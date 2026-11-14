@@ -1687,7 +1687,7 @@ fn resolve_predicate_exact_postings(
 /// Only bare `Column` probes are accepted (matching `try_convert_in_list_to_query` and
 /// `RankJoinRule::leaf_supports_probe_pushdown`): same-family integer joins (`int4 = int8`)
 /// already share `DataType::Int64`, while cross-type Postgres join keys (such as `float8 = int4`)
-/// are projected through `pdb_eval_expr_*` rather than a DataFusion `CastExpr` over a scan column.
+/// arrive as a `CastExpr` or `pdb_eval_expr_*` call over the scan column, so they are rejected.
 fn remap_predicate_expr_to_zero(
     expr_arc: &Arc<dyn PhysicalExpr>,
 ) -> Option<(&Column, Arc<dyn PhysicalExpr>)> {

@@ -506,6 +506,11 @@ pub enum OrderByFeature {
         /// `LIMIT` and `OFFSET` then count values.
         distinct_by: Option<VectorDistinctKey>,
     },
+    /// A JoinScan `SELECT DISTINCT` sort key that is a selected expression: the
+    /// DISTINCT computes it as output column `col_{index + 1}`.
+    DistinctExpr {
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -534,6 +539,7 @@ impl std::fmt::Display for OrderByFeature {
             Self::VectorDistance { name, metric, .. } => {
                 write!(f, "{name} {} vector", metric.operator())
             }
+            Self::DistinctExpr { index } => write!(f, "col_{}", index + 1),
         }
     }
 }

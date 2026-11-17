@@ -3302,6 +3302,34 @@ unsafe fn pathkey_is_in_sort_pathkeys(
     })
 }
 
+/// Whether DISTINCT computes this select-list expression into a column of its own, as
+/// `resolve_target_entry_expr` resolves it to `ResolvedExpr::Expression`. A column, a score or
+/// an indexed expression is not: the sort finds those through the `DistinctColMap`.
+unsafe fn is_computed_select_expr(expr: *mut pg_sys::Expr, sources: &[SourceContext]) -> bool {
+    nodecast!(Var, expr).is_none()
+        && get_score_func_rti(expr).is_none()
+        && sources.iter().all(|source| {
+            source
+                .resolve_fast_field(ResTarget::Expr(expr.cast()), Access::Scalar)
+                .is_none()
+        })
+}
+
+/// Position of `expr` in the final target list. A JoinScan at `UPPERREL_FINAL` outputs that
+/// target list, so its DISTINCT computes the entry at this position as `col_{index + 1}`.
+unsafe fn final_target_index(
+    root: *mut pg_sys::PlannerInfo,
+    expr: *mut pg_sys::Expr,
+) -> Option<usize> {
+    let target = (*root).upper_targets[pg_sys::UpperRelationKind::UPPERREL_FINAL as usize];
+    if target.is_null() {
+        return None;
+    }
+    PgList::<pg_sys::Expr>::from_pg((*target).exprs)
+        .iter_ptr()
+        .position(|entry| pg_sys::equal(strip_wrappers(entry.cast()).cast(), expr.cast()))
+}
+
 /// Extract `ORDER BY` information from the Postgres query planner to pass down to the
 /// DataFusion execution plan.
 ///
@@ -3331,7 +3359,8 @@ unsafe fn pathkey_is_in_sort_pathkeys(
 ///   and ignores members from pruned relations.
 /// - **DISTINCT Target List Filtering:** If `has_distinct` is true, it further restricts members to only
 ///   those explicitly present in the query's `SELECT` target list, as these are the only expressions
-///   preserved by the `Aggregate` node.
+///   preserved by the `Aggregate` node. A member that is a computed expression sorts on the
+///   column the `Aggregate` computes it into.
 ///
 /// # Returns
 /// - `Some(Vec<OrderByInfo>)`: The translated sort instructions containing valid, available columns.
@@ -3412,6 +3441,22 @@ pub(super) unsafe fn extract_orderby(
                 }
             }
 
+            // DISTINCT computes a selected expression into a column of its own, so an ORDER BY
+            // on it sorts on that column. A pathkey that DISTINCT adds needs no sort key.
+            if has_distinct && is_computed_select_expr(check_expr, &sources) {
+                if pathkey_is_in_sort_pathkeys(root, pathkey_ptr) {
+                    let Some(index) = final_target_index(root, check_expr) else {
+                        continue;
+                    };
+                    result.push(OrderByInfo {
+                        feature: OrderByFeature::DistinctExpr { index },
+                        direction,
+                    });
+                }
+                pathkey_resolved = true;
+                break;
+            }
+
             let allowed_rtis: &[pg_sys::Index] = match result.first() {
                 Some(OrderByInfo {
                     feature: OrderByFeature::VectorDistance { rti, .. },
@@ -3447,14 +3492,6 @@ pub(super) unsafe fn extract_orderby(
                 JoinSortExprKind::NoMatch => {}
             }
 
-            // DISTINCT adds non-Var expression pathkeys; skip when deps are fast fields.
-            if !pathkey_resolved
-                && has_distinct
-                && nodecast!(Var, check_expr).is_none()
-                && expression_vars_all_fast(check_expr.cast(), &sources)
-            {
-                pathkey_resolved = true;
-            }
             if pathkey_resolved {
                 break;
             }

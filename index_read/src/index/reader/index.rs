@@ -2633,6 +2633,10 @@ impl SearchIndexReader {
                 ..
             } => unreachable!("ScoreSum ORDER BY is only used in JoinScan"),
             OrderByInfo {
+                feature: OrderByFeature::DistinctExpr { .. },
+                ..
+            } => unreachable!("DISTINCT expression ORDER BY is only used in JoinScan"),
+            OrderByInfo {
                 feature:
                     OrderByFeature::VectorDistance {
                         name, query_vector, ..
@@ -3684,6 +3688,10 @@ impl SearchIndexReader {
                     feature: OrderByFeature::ScoreSum { .. },
                     ..
                 } => unreachable!("ScoreSum ORDER BY is only used in JoinScan"),
+                OrderByInfo {
+                    feature: OrderByFeature::DistinctExpr { .. },
+                    ..
+                } => unreachable!("DISTINCT expression ORDER BY is only used in JoinScan"),
                 OrderByInfo {
                     feature: OrderByFeature::VectorDistance { .. },
                     ..

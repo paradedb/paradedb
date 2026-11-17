@@ -420,7 +420,8 @@ impl AggregateCSClause {
                 | OrderByFeature::ScoreSum { .. }
                 | OrderByFeature::Var { .. }
                 | OrderByFeature::NullTest { .. }
-                | OrderByFeature::VectorDistance { .. } => None,
+                | OrderByFeature::VectorDistance { .. }
+                | OrderByFeature::DistinctExpr { .. } => None,
             })
             .collect()
     }

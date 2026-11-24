@@ -29,7 +29,7 @@ pub(crate) use crate::postgres::var::find_var_relation;
 use crate::api::FieldName;
 use crate::api::operator::boost::{BoostType, boost_to_boost};
 use crate::api::operator::fuzzy::{FuzzyType, fuzzy_to_fuzzy};
-use crate::api::operator::rewrite::SearchOperator;
+pub(crate) use crate::api::operator::rewrite::SearchOperator;
 use crate::api::operator::slop::{SlopType, slop_to_slop};
 use crate::api::tokenizers::{type_can_be_tokenized, type_is_alias, type_is_tokenizer};
 use crate::gucs::per_tuple_cost;
@@ -67,6 +67,7 @@ mod atatat;
 pub(crate) mod boost;
 pub(crate) mod const_score;
 mod eqeqeq;
+mod expand;
 pub(crate) mod fuzzy;
 mod hashhashhash;
 mod ororor;
@@ -107,7 +108,7 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
 
     unsafe fn for_support_simplify(arg: *mut pg_sys::Node, rhs_rewrite: SimplifyRhs) -> Self {
         // Other support request types are handled by their corresponding methods.
-        let Some(request) = nodecast!(SupportRequestSimplify, T_SupportRequestSimplify, arg) else {
+        let Some(request) = nodecast!(SupportRequestSimplify, arg) else {
             return Self::unsupported();
         };
 
@@ -125,7 +126,7 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
         let original_lhs = input_args
             .iter_ptr()
             .last()
-            .and_then(|node| nodecast!(RowExpr, T_RowExpr, node))
+            .and_then(|node| nodecast!(RowExpr, node))
             .and_then(|row| record_field(row, c"original_lhs"));
         let lhs = original_lhs.unwrap_or(lhs);
         let Some(base_var) = lhs.find_node::<pg_sys::Var>() else {
@@ -140,12 +141,17 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
                     && get_expr_result_type(rhs) != searchqueryinput_typoid());
 
         // The LHS must identify a ParadeDB index, optionally with a specific field.
-        let Some((indexrel, field)) = tantivy_field_name_from_node((*request).root, lhs) else {
+        let Some((indexrel, field)) = tantivy_field_name_from_node(
+            (*request).root,
+            lhs,
+            matches!(rhs_rewrite, SimplifyRhs::Rewrite(_)),
+        ) else {
             return Self::unsupported();
         };
 
         let inferred_field = original_lhs.and_then(|_| field.clone());
         let search_query_input_typoid = searchqueryinput_typoid();
+        let mut selectivity_now = None;
         let rhs = match rhs_rewrite {
             SimplifyRhs::SearchQueryInput => {
                 // The canonical search function only accepts an already typed RHS.
@@ -154,13 +160,32 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
                 }
                 rhs
             }
-            SimplifyRhs::Rewrite(operator) => rewrite_rhs_to_search_query_input(
-                operator,
-                search_query_input_typoid,
-                lhs,
-                rhs,
-                field,
-            ),
+            SimplifyRhs::Rewrite(operator) => {
+                let rhs = match &field {
+                    // The term operator does not tokenize its text, so no rule applies to it.
+                    Some(field) if operator != SearchOperator::Term => {
+                        let root = (*request).root;
+                        let parsed = operator == SearchOperator::Parse;
+                        match expand::replace_expand_subquery(root, rhs, &indexrel, field, parsed) {
+                            Some(replaced) => replaced,
+                            None => {
+                                selectivity_now = expand::selectivity_now(
+                                    root, operator, lhs, rhs, &indexrel, field,
+                                );
+                                rhs
+                            }
+                        }
+                    }
+                    _ => rhs,
+                };
+                rewrite_rhs_to_search_query_input(
+                    operator,
+                    search_query_input_typoid,
+                    lhs,
+                    rhs,
+                    field,
+                )
+            }
         };
 
         assert_eq!(
@@ -249,6 +274,23 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
             fields.push(tableoid.cast());
             names.push(pg_sys::makeString(pg_sys::pstrdup(c"tableoid".as_ptr())).cast());
         }
+        // The estimate of a subquery that has no value until the query runs. The restriction
+        // estimator of the operator returns it, so `EXPLAIN` shows it in the `rows` of the scan.
+        if let Some(selectivity) = selectivity_now.and_then(IntoDatum::into_datum) {
+            fields.push(
+                pg_sys::makeConst(
+                    pg_sys::FLOAT8OID,
+                    -1,
+                    pg_sys::Oid::INVALID,
+                    size_of::<f64>() as _,
+                    selectivity,
+                    false,
+                    true,
+                )
+                .cast(),
+            );
+            names.push(pg_sys::makeString(pg_sys::pstrdup(c"selectivity".as_ptr())).cast());
+        }
         // A non-null record preserves strictness even when the original LHS is NULL.
         args.push(
             pg_sys::RowExpr {
@@ -267,7 +309,7 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
 
         // Index tuple descriptors do not preserve the heap column's NOT NULL flag.
         // Use a strict helper only when the chosen anchor is a NOT NULL heap column.
-        let heap_attno = nodecast!(Var, T_Var, lhs).map_or(0, |var| (*var).varattno);
+        let heap_attno = nodecast!(Var, lhs).map_or(0, |var| (*var).varattno);
         let anchor_is_not_null = !derived
             && heap_attno > 0
             && indexrel.heap_relation().is_some_and(|heaprel| {
@@ -465,7 +507,7 @@ unsafe fn resolve_lhs_var_for_group(
         return var;
     }
 
-    let rte = pg_sys::rt_fetch(varno, rtable);
+    let rte = pgrx::rt_fetch!(varno, rtable).get();
     if (*rte).rtekind == pg_sys::RTEKind::RTE_GROUP {
         // PG18 introduces RTE_GROUP for GROUP BY expressions. When a Var references
         // RTE_GROUP, it points to a synthetic range table entry rather than the base
@@ -500,7 +542,7 @@ unsafe fn wrap_with_index(
     rhs: *mut pg_sys::Node,
     inferred_field: Option<FieldName>,
 ) -> Option<*mut pg_sys::Node> {
-    if let Some(rhs_const) = nodecast!(Const, T_Const, rhs) {
+    if let Some(rhs_const) = nodecast!(Const, rhs) {
         // Const nodes are always of type SearchQueryInput, so we can instantiate a new Const version
         let query =
             SearchQueryInput::from_datum((*rhs_const).constvalue, (*rhs_const).constisnull)?;
@@ -524,12 +566,12 @@ unsafe fn wrap_with_index(
     } else {
         // Replace constant index bindings, but preserve user expressions and their effects.
         let mut rhs = rhs;
-        if let Some(function) = nodecast!(FuncExpr, T_FuncExpr, rhs)
+        if let Some(function) = nodecast!(FuncExpr, rhs)
             && (*function).funcid == with_index_procoid()
         {
             let args = PgList::<pg_sys::Node>::from_pg((*function).args);
             if let Some(index) = args.get_ptr(0)
-                && nodecast!(Const, T_Const, index).is_some()
+                && nodecast!(Const, index).is_some()
             {
                 rhs = args
                     .get_ptr(1)
@@ -537,12 +579,12 @@ unsafe fn wrap_with_index(
             }
         }
         if let Some(field) = inferred_field {
-            if nodecast!(Const, T_Const, rhs).is_some() {
+            if nodecast!(Const, rhs).is_some() {
                 return wrap_with_index(indexrel, rhs, Some(field));
             }
-            let function = nodecast!(FuncExpr, T_FuncExpr, rhs)?;
+            let function = nodecast!(FuncExpr, rhs)?;
             let inputs = PgList::<pg_sys::Node>::from_pg((*function).args);
-            let bound_field = nodecast!(Const, T_Const, inputs.get_ptr(0)?)?;
+            let bound_field = nodecast!(Const, inputs.get_ptr(0)?)?;
             if (*bound_field).consttype != crate::api::fieldname_typoid() {
                 return None;
             }
@@ -592,7 +634,7 @@ unsafe fn rewrite_rhs_to_search_query_input(
     let rhs: *mut pg_sys::Node = if get_expr_result_type(rhs) == search_query_input_typoid {
         // the rhs is already of type SearchQueryInput, so we can use it directly
         rhs
-    } else if let Some(const_) = nodecast!(Const, T_Const, rhs) {
+    } else if let Some(const_) = nodecast!(Const, rhs) {
         let rhs_value = match (*const_).consttype {
             // these are used for the @@@, &&&, |||, ###, and === operators
             pg_sys::TEXTOID | pg_sys::VARCHAROID => RHSValue::Text(

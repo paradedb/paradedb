@@ -672,7 +672,7 @@ impl VisibilityChecker {
         let mut ranges: Vec<Range<BlockNumber>> = Vec::new();
         let mut dirty_count = 0u64;
         while block < blocks.end {
-            check_for_interrupts!();
+            check_for_interrupts();
             let span = util::HEAPBLOCKS_PER_PAGE - block % util::HEAPBLOCKS_PER_PAGE;
             let words = (blocks.end - block).min(span).div_ceil(32) as usize;
             let missing = &mut scratch[..words];
@@ -734,7 +734,7 @@ impl VisibilityChecker {
         assert!(first_block.is_multiple_of(32));
         let mut block = u64::from(first_block);
         while !blocks.is_empty() && block < u64::from(self.nblocks) {
-            pgrx::check_for_interrupts!();
+            pgrx::check_for_interrupts();
             let blockno = block as u32;
             let page_offset = blockno % util::HEAPBLOCKS_PER_PAGE;
             let words = blocks
@@ -747,7 +747,8 @@ impl VisibilityChecker {
             self.is_block_all_visible(blockno);
             if self.vmbuff != pg_sys::InvalidBuffer as pg_sys::Buffer {
                 let map = unsafe {
-                    pg_sys::PageGetContents(pg_sys::BufferGetPage(self.vmbuff))
+                    pgrx::PageGetContents!(pgrx::BufferGetPage!(self.vmbuff))
+                        .get()
                         .cast::<u8>()
                         .add((page_offset / util::HEAPBLOCKS_PER_BYTE) as usize)
                 };
@@ -1482,7 +1483,7 @@ impl HeapFetchState {
         call_again: &mut bool,
         all_dead: &mut bool,
     ) -> bool {
-        let blockno = pgrx::itemptr::item_pointer_get_block_number(ctid);
+        let (blockno, _) = pgrx::itemptr::item_pointer_get_both(*ctid);
         if blockno >= self.nblocks {
             return false;
         }
@@ -1635,6 +1636,7 @@ pub struct HeapDocFetcher<'a> {
     categorized_fields: &'a [(SearchField, CategorizedFieldData)],
     created_by_version: Option<Version>,
     oldest_xmin: pg_sys::TransactionId,
+    snapshot_conflict_horizon: pg_sys::TransactionId,
     query_visible: bool,
     root_ctids: bool,
     values: Vec<pg_sys::Datum>,
@@ -1660,6 +1662,7 @@ impl<'a> HeapDocFetcher<'a> {
             categorized_fields,
             created_by_version,
             oldest_xmin,
+            snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
             query_visible,
             root_ctids: false,
             values: vec![pg_sys::Datum::null(); heaptupdesc.len()],
@@ -1680,6 +1683,11 @@ impl<'a> HeapDocFetcher<'a> {
     pub fn with_root_ctids(mut self) -> Self {
         self.root_ctids = true;
         self
+    }
+
+    /// Snapshot-conflict horizon for dead heap versions omitted during materialization.
+    pub fn snapshot_conflict_horizon(&self) -> pg_sys::TransactionId {
+        self.snapshot_conflict_horizon
     }
 
     /// Fetch `ctid` and build the document the index would hold for it, or `None` when there is
@@ -1771,6 +1779,23 @@ impl<'a> HeapDocFetcher<'a> {
                 }
 
                 if htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_DEAD {
+                    // Dropping indexed content needs the same standby snapshot conflict
+                    // as dropping the heap tuple, even if a buffer pin prevented pruning.
+                    {
+                        let buffer = (*self.fetch_state.buffer_heap_slot()).buffer;
+                        let _lock = BorrowedBuffer::from_pg(buffer);
+                        let tuple = (*self.fetch_state.buffer_heap_slot()).base.tuple;
+                        #[cfg(feature = "pg15")]
+                        pg_sys::HeapTupleHeaderAdvanceLatestRemovedXid(
+                            (*tuple).t_data,
+                            &mut self.snapshot_conflict_horizon,
+                        );
+                        #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+                        pg_sys::HeapTupleHeaderAdvanceConflictHorizon(
+                            (*tuple).t_data,
+                            &mut self.snapshot_conflict_horizon,
+                        );
+                    }
                     // table_index_fetch_tuple stored this dead tuple in a buffer-backed slot. Since
                     // this branch skips the tuple, clear the slot before any HOT-chain retry or ctid
                     // skip so the slot releases its buffer pin.
@@ -1919,8 +1944,7 @@ mod util {
     /// The page header is NOT available for the bitmap, so this is smaller than `BLCKSZ`.
     const MAPSIZE: u32 = {
         // SizeOfPageHeaderData == offsetof(PageHeaderData, pd_linp); see pgrx `SizeOfPageHeaderData`.
-        let header =
-            unsafe { pg_sys::MAXALIGN(std::mem::offset_of!(pg_sys::PageHeaderData, pd_linp)) };
+        let header = pg_sys::maxalign(std::mem::offset_of!(pg_sys::PageHeaderData, pd_linp));
         pg_sys::BLCKSZ - header as u32
     };
 

@@ -281,8 +281,10 @@ DROP TABLE vsp_tie;
 -- Parent table holds scalar/JSONB filters; child table holds chunks and
 -- embeddings linked by parent_id. Both IN (semi-join) and JOIN shapes should
 -- rank matching child rows by vector distance.
+-- Omit PRIMARY KEY on `vsp_parents.id` so PG 18.7+ keeps the `IN (SELECT ...)`
+-- tests below as true Semi joins alongside the explicit `JOIN` Inner-join tests.
 CREATE TABLE vsp_parents (
-    id       int PRIMARY KEY,
+    id       int NOT NULL,
     category text NOT NULL,
     metadata jsonb NOT NULL
 );
@@ -586,8 +588,8 @@ LIMIT 2;
 
 RESET paradedb.term_set_bitset_max_density_multi;
 
--- Edge Case 2: Build distinct-key count exceeding `hash_join_inlist_pushdown_max_distinct_values`
-SET paradedb.hash_join_inlist_pushdown_max_distinct_values = 1;
+-- Edge Case 2: Build distinct-key count exceeding `lazy_sort_inlist_pushdown_max_distinct_values`
+SET paradedb.lazy_sort_inlist_pushdown_max_distinct_values = 1;
 
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT c.id, c.parent_id
@@ -610,7 +612,7 @@ WHERE c.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
 
-RESET paradedb.hash_join_inlist_pushdown_max_distinct_values;
+RESET paradedb.lazy_sort_inlist_pushdown_max_distinct_values;
 
 -- Edge Case 3: Sparse join where total matching rows < K (exhausts LazySort cleanly)
 SELECT c.id, c.parent_id
@@ -853,6 +855,41 @@ WHERE c.id @@@ pdb.all()
   AND (p.metadata->>'score')::float8 BETWEEN 20 AND 30
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
+
+-- Edge Case 7: Selective parent filter (2 / 100 = 2% < rank_join_unscored_selectivity_threshold)
+-- over an IVF segment where build distinct-key count exceeds
+-- `lazy_sort_inlist_pushdown_max_distinct_values` (`HashTableLookupExpr` fallback).
+INSERT INTO vsp_parents
+SELECT i, 'gamma', '{"score": 0}'::jsonb
+FROM generate_series(5, 100) i;
+
+REINDEX INDEX vsp_parents_idx;
+ANALYZE vsp_parents;
+
+SET paradedb.lazy_sort_inlist_pushdown_max_distinct_values = 1;
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT c.id, c.parent_id
+FROM vsp_children c
+JOIN vsp_parents p ON p.id = c.parent_id
+WHERE c.id @@@ pdb.all()
+  AND p.id @@@ pdb.all()
+  AND p.category = ANY('{alpha}')
+  AND (p.metadata->>'score')::float8 BETWEEN 20 AND 30
+ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
+LIMIT 5;
+
+SELECT c.id, c.parent_id
+FROM vsp_children c
+JOIN vsp_parents p ON p.id = c.parent_id
+WHERE c.id @@@ pdb.all()
+  AND p.id @@@ pdb.all()
+  AND p.category = ANY('{alpha}')
+  AND (p.metadata->>'score')::float8 BETWEEN 20 AND 30
+ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
+LIMIT 5;
+
+RESET paradedb.lazy_sort_inlist_pushdown_max_distinct_values;
 
 DROP TABLE vsp_children, vsp_parents;
 

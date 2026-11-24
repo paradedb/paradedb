@@ -48,7 +48,7 @@
 //!    the `None` case (parameterized) with a fallback like
 //!    `planning_estimate()`.
 //!
-//! 5. **Watch out for `nodecast!(Const, T_Const, ...)` in new code.**
+//! 5. **Watch out for `nodecast!(Const, ...)` in new code.**
 //!    If you're extracting a value from a PG expression node at planning
 //!    time, ask: "will this work in GENERIC mode?" If the node could be a
 //!    `Param`, use `ParameterizedValue::from_node` instead of `nodecast!`.
@@ -100,7 +100,7 @@ where
             return None;
         }
 
-        if let Some(const_node) = unsafe { nodecast!(Const, T_Const, node) } {
+        if let Some(const_node) = unsafe { nodecast!(Const, node) } {
             let value =
                 unsafe { T::from_datum((*const_node).constvalue, (*const_node).constisnull)? };
             return Some(ParameterizedValue::Static(value));
@@ -112,7 +112,8 @@ where
     /// Resolve at execution time using the executor's parameter list.
     ///
     /// `Static(v)` returns `Some(v.clone())`.
-    /// `Param { param_id }` looks up `estate.es_param_list_info.params[param_id - 1]`.
+    /// `Param { param_id }` reads the parameter from `estate.es_param_list_info`
+    /// with [`fetch_extern_param`].
     /// Returns `None` if the parameter is null or out of range.
     pub fn resolve(&self, estate: *mut pg_sys::EState) -> Option<T> {
         match self {
@@ -121,18 +122,8 @@ where
                 if estate.is_null() {
                     return None;
                 }
-                let param_list = unsafe { (*estate).es_param_list_info };
-                if param_list.is_null() {
-                    return None;
-                }
-                let param_list = unsafe { &*param_list };
-                let num_params = param_list.numParams as usize;
-                let idx = (*param_id - 1) as usize;
-                if idx >= num_params {
-                    return None;
-                }
-                let param_data = &unsafe { param_list.params.as_slice(num_params) }[idx];
-                unsafe { T::from_datum(param_data.value, param_data.isnull) }
+                let param = fetch_extern_param(unsafe { (*estate).es_param_list_info }, *param_id)?;
+                unsafe { T::from_datum(param.value, param.isnull) }
             }
         }
     }
@@ -200,6 +191,34 @@ impl<T: Clone + Hash> Hash for ParameterizedValue<T> {
     }
 }
 
+/// Read extern parameter `param_id` from `param_list` the way PostgreSQL's
+/// `ExecEvalParamExtern` does: through the list's `paramFetch` hook when it
+/// has one, else from its `params` array. PL/pgSQL's list has the hook and no
+/// `params` array. Returns `None` if the list is null, `param_id` is out of
+/// range, or the hook returns no parameter.
+pub fn fetch_extern_param(
+    param_list: pg_sys::ParamListInfo,
+    param_id: i32,
+) -> Option<pg_sys::ParamExternData> {
+    if param_list.is_null() {
+        return None;
+    }
+    let num_params = unsafe { (*param_list).numParams };
+    if param_id < 1 || param_id > num_params {
+        return None;
+    }
+    match unsafe { (*param_list).paramFetch } {
+        Some(fetch) => {
+            let mut workspace = pg_sys::ParamExternData::default();
+            unsafe { fetch(param_list, param_id, false, &mut workspace).as_ref() }.copied()
+        }
+        None => {
+            let params = unsafe { (*param_list).params.as_slice(num_params as usize) };
+            Some(params[(param_id - 1) as usize])
+        }
+    }
+}
+
 /// Walk through commonly-inserted coercion wrappers to find an extern Param's
 /// `paramid`. Returns `None` if the node is not (or does not wrap) a Param of
 /// kind `PARAM_EXTERN`.
@@ -208,7 +227,7 @@ fn unwrap_to_extern_param_id(node: *mut pg_sys::Node) -> Option<i32> {
         return None;
     }
 
-    if let Some(param) = unsafe { nodecast!(Param, T_Param, node) } {
+    if let Some(param) = unsafe { nodecast!(Param, node) } {
         let param = unsafe { &*param };
         if param.paramkind == pg_sys::ParamKind::PARAM_EXTERN {
             return Some(param.paramid);
@@ -216,19 +235,19 @@ fn unwrap_to_extern_param_id(node: *mut pg_sys::Node) -> Option<i32> {
         return None;
     }
 
-    if let Some(func_expr) = unsafe { nodecast!(FuncExpr, T_FuncExpr, node) } {
+    if let Some(func_expr) = unsafe { nodecast!(FuncExpr, node) } {
         let args = unsafe { PgList::<pg_sys::Node>::from_pg((*func_expr).args) };
         if args.len() == 1 {
             return unwrap_to_extern_param_id(args.get_ptr(0).unwrap());
         }
     }
 
-    if let Some(relabel) = unsafe { nodecast!(RelabelType, T_RelabelType, node) } {
+    if let Some(relabel) = unsafe { nodecast!(RelabelType, node) } {
         let relabel = unsafe { &*relabel };
         return unwrap_to_extern_param_id(relabel.arg.cast());
     }
 
-    if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, T_CoerceViaIO, node) } {
+    if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, node) } {
         let coerce = unsafe { &*coerce };
         return unwrap_to_extern_param_id(coerce.arg.cast());
     }

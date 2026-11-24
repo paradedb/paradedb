@@ -17,19 +17,158 @@
 
 pub use storage::index::synonym_index::*;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::api::HashMap;
+use crate::gucs;
 use crate::index::fast_fields_helper::FFHelper;
+use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
+use crate::index::synonym_cache::{cache_rules, cached_keys, cached_rules};
+use crate::postgres::access::{IndexAccess, IndexOid};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::utils::ActiveSnapshotGuard;
 use anyhow::anyhow;
 use pgrx::{FromDatum, pg_sys};
-use tantivy::synonyms::{
-    CompiledRule, DEFAULT_MAX_RULES_PER_KEY, KeyDocs, SegmentSynonyms, SynonymSource,
-};
+use tantivy::synonyms::{CompiledRule, Expansion, KeyDocs, SegmentSynonyms, SynonymSource, expand};
 use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{DocId, SegmentOrdinal, SegmentReader};
+
+/// A query can hold the oid of any index, so the rights of the role on the rules table are
+/// checked here.
+pub fn open_synonym_index(index: pg_sys::Oid) -> anyhow::Result<IndexAccess> {
+    let index = IndexOid::from(index).read();
+    let name = index.name();
+    if unsafe { pg_sys::get_rel_relkind(index.oid()) } as u8 == pg_sys::RELKIND_PARTITIONED_INDEX {
+        return Err(anyhow!(
+            "synonym index \"{name}\" cannot be a partitioned index"
+        ));
+    }
+    if index.options().synonym_rule_field().is_none() {
+        return Err(anyhow!("\"{name}\" is not a synonym index"));
+    }
+    if !unsafe { (*index.rd_index).indisvalid } {
+        return Err(anyhow!("synonym index \"{name}\" is not valid"));
+    }
+    // A `DROP` or a `TRUNCATE` must wait for a transaction that expanded with these rules, so both
+    // locks stay until the transaction ends.
+    unsafe {
+        pg_sys::LockRelationOid(index.heap().oid(), pg_sys::AccessShareLock as _);
+        pg_sys::LockRelationOid(index.oid(), pg_sys::AccessShareLock as _);
+    }
+    Ok(index)
+}
+
+pub fn expand_with_index(index: &IndexAccess, tokens: &[String]) -> anyhow::Result<Vec<Expansion>> {
+    Ok(expand_each_with_index(index, &[tokens])?.remove(0))
+}
+
+/// The expansions of each list of tokens. One reader of the index serves all the lists.
+pub fn expand_each_with_index(
+    index: &IndexAccess,
+    token_lists: &[&[String]],
+) -> anyhow::Result<Vec<Vec<Expansion>>> {
+    let _snapshot = ActiveSnapshotGuard::ensure();
+    let reader = SearchIndexReader::empty(index, MvccSatisfies::Snapshot)?;
+    let mut source =
+        unsafe { HeapRuleSource::open(index, index.heap(), &reader, pg_sys::GetActiveSnapshot())? };
+    let expansions = expand_each(token_lists, &mut source);
+    source.close();
+    expansions
+}
+
+/// The expansions of each list of tokens with rules that a subquery read. `analyzer` is the one
+/// that made the tokens, and it compiles the rules once for all the lists.
+pub fn expand_each_with_rules(
+    rules: &[String],
+    analyzer: &mut TextAnalyzer,
+    token_lists: &[&[String]],
+) -> anyhow::Result<Vec<Vec<Expansion>>> {
+    expand_each(token_lists, &mut ListedRuleSource::compile(rules, analyzer))
+}
+
+fn expand_each(
+    token_lists: &[&[String]],
+    source: &mut impl SynonymSource,
+) -> anyhow::Result<Vec<Vec<Expansion>>> {
+    let max_alternatives = gucs::synonyms_max_alternatives();
+    token_lists
+        .iter()
+        .map(|tokens| {
+            let mut expansions = expand(tokens, source)?;
+            for expansion in &mut expansions {
+                expansion.cap(max_alternatives);
+            }
+            Ok(expansions)
+        })
+        .collect()
+}
+
+/// Rules that a subquery read, as one segment whose documents are the rules in their order.
+struct ListedRuleSource {
+    rules: Vec<Arc<[CompiledRule]>>,
+    /// The keys of the rules by their first token.
+    keys: HashMap<String, Arc<[KeyDocs]>>,
+}
+
+impl ListedRuleSource {
+    fn compile(rules: &[String], analyzer: &mut TextAnalyzer) -> Self {
+        let rules: Vec<Arc<[CompiledRule]>> = rules
+            .iter()
+            .map(|rule| {
+                CompiledRule::from_line(rule, analyzer)
+                    .into_iter()
+                    .collect()
+            })
+            .collect();
+        let mut docs_of_key: BTreeMap<&[String], Vec<DocId>> = BTreeMap::new();
+        for (doc, rule) in rules.iter().enumerate() {
+            for key in rule.iter().flat_map(|rule| &rule.keys) {
+                let docs = docs_of_key.entry(key.as_slice()).or_default();
+                if docs.last() != Some(&(doc as DocId)) {
+                    docs.push(doc as DocId);
+                }
+            }
+        }
+        // The same setting caps the rules of a key in each segment of a synonym index.
+        let max_rules_per_key = gucs::synonyms_max_rules_per_key();
+        let mut keys_of_token: HashMap<String, Vec<KeyDocs>> = HashMap::default();
+        for (key, mut docs) in docs_of_key {
+            let Some(first) = key.first() else {
+                continue;
+            };
+            docs.truncate(max_rules_per_key);
+            keys_of_token
+                .entry(first.clone())
+                .or_default()
+                .push(KeyDocs {
+                    key: key.to_vec(),
+                    docs,
+                });
+        }
+        let keys = keys_of_token
+            .into_iter()
+            .map(|(token, keys)| (token, keys.into()))
+            .collect();
+        Self { rules, keys }
+    }
+}
+
+impl SynonymSource for ListedRuleSource {
+    fn token_keys(&mut self, token: &str) -> tantivy::Result<Vec<Arc<[KeyDocs]>>> {
+        Ok(vec![self.keys.get(token).cloned().unwrap_or_default()])
+    }
+
+    fn alive_rules(
+        &mut self,
+        _segment: usize,
+        doc: DocId,
+    ) -> tantivy::Result<Option<Arc<[CompiledRule]>>> {
+        Ok(self.rules.get(doc as usize).cloned())
+    }
+}
 
 /// The rules of a synonym index, read through its table. A matched document's rule text comes
 /// from its heap row, fetched under the snapshot, and the same fetch says whether the rule is
@@ -41,6 +180,7 @@ pub struct HeapRuleSource {
     slot: *mut pg_sys::TupleTableSlot,
     attnum: i32,
     analyzer: TextAnalyzer,
+    max_rules_per_key: usize,
 }
 
 impl HeapRuleSource {
@@ -93,6 +233,7 @@ impl HeapRuleSource {
             slot,
             attnum: attno as i32 + 1,
             analyzer: rule_analyzer(options, &rule_field),
+            max_rules_per_key: gucs::synonyms_max_rules_per_key(),
         })
     }
 
@@ -106,10 +247,10 @@ impl SynonymSource for HeapRuleSource {
     fn token_keys(&mut self, token: &str) -> tantivy::Result<Vec<Arc<[KeyDocs]>>> {
         self.segments
             .iter()
-            .map(|(synonyms, _)| {
-                Ok(synonyms
-                    .token_keys(token, DEFAULT_MAX_RULES_PER_KEY)?
-                    .into())
+            .map(|(synonyms, reader)| {
+                cached_keys(reader.segment_id(), token, self.max_rules_per_key, || {
+                    Ok(synonyms.token_keys(token, self.max_rules_per_key)?.into())
+                })
             })
             .collect()
     }
@@ -128,6 +269,11 @@ impl SynonymSource for HeapRuleSource {
             return Ok(None);
         };
         let (slot, attnum) = (self.slot, self.attnum);
+        let segment_id = self.segments[segment].1.segment_id();
+        if let Some(rules) = cached_rules(segment_id, doc) {
+            let alive = self.visibility.exec_if_visible(ctid, slot, |_| ());
+            return Ok(alive.map(|()| rules));
+        }
         let text = self.visibility.exec_if_visible(ctid, slot, |_| unsafe {
             let mut isnull = false;
             let datum = pg_sys::slot_getattr(slot, attnum, &mut isnull);
@@ -136,10 +282,11 @@ impl SynonymSource for HeapRuleSource {
         let Some(text) = text else {
             return Ok(None);
         };
-        let rules: Vec<CompiledRule> = text
+        let rules: Arc<[CompiledRule]> = text
             .iter()
             .filter_map(|line| CompiledRule::from_line(line, &mut self.analyzer))
             .collect();
-        Ok(Some(rules.into()))
+        cache_rules(segment_id, doc, rules.clone());
+        Ok(Some(rules))
     }
 }

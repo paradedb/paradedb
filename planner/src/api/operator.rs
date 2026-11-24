@@ -28,11 +28,12 @@ use crate::postgres::customscan::opexpr::{
     UnwrapFromExpr, expr_matches_node, vars_equal_ignoring_varno,
 };
 use crate::postgres::deparse::deparse_expr;
+use crate::postgres::lookup_bm25_index;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
 use crate::postgres::var::{VarContext, find_json_path, find_var_relation};
-use pgrx::{PgList, pg_sys};
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 
 /// Given a [`pg_sys::PlannerInfo`] and a [`pg_sys::Node`] from it, figure out the name of the `Node`.
 ///
@@ -40,13 +41,14 @@ use pgrx::{PgList, pg_sys};
 pub unsafe fn tantivy_field_name_from_node(
     root: *mut pg_sys::PlannerInfo,
     node: *mut pg_sys::Node,
+    error_on_missing_field: bool,
 ) -> Option<(PgSearchRelation, Option<FieldName>)> {
     let (heaprelid, _, targetlist) = find_node_relation(node, root);
     if heaprelid == pg_sys::Oid::INVALID {
         return None;
     }
-    let (heaprel, indexrel) = rel_get_bm25_index(heaprelid).unwrap_or_else(|| {
-        panic!(
+    let (heaprel, indexrel) = lookup_bm25_index(heaprelid).unwrap_or_report(|| {
+        format!(
             "`{}` does not contain a `USING paradedb` index",
             PgSearchRelation::open(heaprelid).name()
         )
@@ -68,8 +70,27 @@ pub unsafe fn tantivy_field_name_from_node(
     };
     let field_name = field_name_from_node(context, &heaprel, &indexrel, field_node);
     if field_name.is_none() {
-        let var = nodecast!(Var, T_Var, node)?;
+        let var = nodecast!(Var, node)?;
         if (*var).varattno != 0 {
+            // Typed SearchQueryInput calls can execute without an inferred field,
+            // for example `unindexed_column @@@ paradedb.empty()`.
+            if error_on_missing_field
+                && let Some(field_var) = nodecast!(Var, field_node)
+                && let Some(column) = attname_from_var(&heaprel, field_var)
+            {
+                ErrorReport::new(
+                    PgSqlErrorCode::ERRCODE_UNDEFINED_COLUMN,
+                    format!(
+                        "column \"{column}\" is not included in ParadeDB index \"{}\"",
+                        indexrel.name()
+                    ),
+                    function_name!(),
+                )
+                .set_hint(format!(
+                    "Recreate the index including column \"{column}\" to search it with a ParadeDB operator."
+                ))
+                .report(PgLogLevel::ERROR);
+            }
             return None;
         }
     }
@@ -88,10 +109,7 @@ unsafe fn var_matches_tokenizer_expr(var: *const pg_sys::Var, expr: *mut pg_sys:
         return false;
     }
     let expr_var = vars[0];
-    if !vars_equal_ignoring_varno(expr_var, var) {
-        return false;
-    }
-    true
+    vars_equal_ignoring_varno(expr_var, var)
 }
 
 pub unsafe fn field_name_from_node(
@@ -100,7 +118,7 @@ pub unsafe fn field_name_from_node(
     indexrel: &PgSearchRelation,
     node: *mut pg_sys::Node,
 ) -> Option<FieldName> {
-    if let Some(relabel) = nodecast!(RelabelType, T_RelabelType, node)
+    if let Some(relabel) = nodecast!(RelabelType, node)
         && type_is_alias((*relabel).resulttype)
     {
         let typmod = AliasTypmod::try_from((*relabel).resulttypmod).unwrap_or_else(|e| e.report());
@@ -110,7 +128,7 @@ pub unsafe fn field_name_from_node(
     }
 
     let index_info = unsafe { *indexrel.index_info() };
-    if let Some(var) = nodecast!(Var, T_Var, node) {
+    if let Some(var) = nodecast!(Var, node) {
         if (*var).varattno == 0 {
             return None;
         }

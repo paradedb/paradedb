@@ -21,6 +21,7 @@ mod cost;
 pub mod exec_methods;
 pub mod parallel;
 pub mod privdat;
+mod vector_cost;
 pub use planner::postgres::customscan::basescan::{missing_scan_error, projections};
 mod scan_state;
 pub mod telemetry;
@@ -43,7 +44,7 @@ use crate::api::operator::{
     estimate_query_cost, estimate_selectivity_and_cost, expr_contains_search_predicate,
 };
 use crate::api::window_aggregate::window_agg_oid;
-use crate::api::{HashMap, HashSet, Varno};
+use crate::api::{HashMap, HashSet, OrderByFeature, OrderByInfo, Varno};
 use crate::gucs;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField};
 use crate::index::mvcc::MvccSatisfies;
@@ -51,7 +52,7 @@ use crate::index::reader::index::{MAX_TOPK_FEATURES, SearchIndexReader};
 use crate::postgres::customscan::basescan::exec_methods::{
     ExecState, fast_fields, normal::NormalScanExecState,
 };
-use crate::postgres::customscan::basescan::privdat::PrivateData;
+use crate::postgres::customscan::basescan::privdat::{PrivateData, VectorFilterPlan};
 
 use crate::postgres::customscan::basescan::projections::snippet::{
     SnippetType, snippet_funcoids, snippet_positions_funcoids, snippets_funcoids, uses_snippets,
@@ -63,7 +64,7 @@ use crate::postgres::customscan::basescan::projections::window_agg::{
 use crate::postgres::customscan::basescan::scan_state::{BasePlaceholders, BaseScanState};
 use crate::postgres::customscan::bitmap_intersection;
 use crate::postgres::customscan::builders::custom_path::{
-    CustomPathBuilder, ExecMethodType, Flags, RestrictInfoType, restrict_info,
+    CustomPathBuilder, ExecMethodType, Flags, OrderByStyle, RestrictInfoType, restrict_info,
 };
 use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
 use crate::postgres::customscan::builders::custom_state::{
@@ -75,7 +76,8 @@ use crate::postgres::customscan::orderby::{
     PathKeyInfo, UnusableReason, extract_pathkey_styles_with_sortability_check,
 };
 use crate::postgres::customscan::parallel::{
-    RowEstimate, compute_nworkers, max_useful_workers, segment_view,
+    QualParallelDependency, RelParallelWorkers, RowEstimate, ScanParallelStructure,
+    compute_nworkers, max_useful_workers, segment_view,
 };
 use crate::postgres::customscan::projections::{
     PlaceholderColumn, PlaceholderColumns, inject_placeholders, pullout_funcexprs,
@@ -84,11 +86,11 @@ use crate::postgres::customscan::qual_inspect::{
     PlannerContext, Qual, QualExtractState, SecurityPushdown, classify_security_pushdown,
     extract_join_predicates, extract_quals, is_subplan, optimize_quals_with_heap_expr,
 };
-use crate::postgres::customscan::score_funcoids;
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::customscan::{
     self, CustomScan, CustomScanState, RelPathlistHookArgs, range_table,
 };
+use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
 use crate::postgres::rel::PgSearchRelation;
@@ -109,6 +111,7 @@ use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 use tantivy::snippet::SnippetGenerator;
+use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
 use super::pullup::SourceContext;
 
@@ -136,8 +139,10 @@ impl BaseScan {
     ///    segment view with `MvccSatisfies::ParallelWorker`.
     ///
     /// 2. **Serial or Replicated Scan** (no `parallel_state`):
-    ///    Either the main backend running a serial path, or a `parallel_safe` but not
-    ///    `parallel_aware` scan inside a worker (e.g. the inner side of a Parallel Hash Join).
+    ///    Either the main backend running a serial path, a `parallel_safe` but not
+    ///    `parallel_aware` scan inside a worker (e.g. the inner side of a Parallel Hash Join),
+    ///    or a `parallel_aware` scan running locally on the leader when `es_use_parallel_mode`
+    ///    is false or `InitializeParallelDSM` falls back to private memory (`es_query_dsa == NULL`).
     ///    Each such scan reads the full data set on its own, so it opens with
     ///    `MvccSatisfies::Snapshot`. The leader's very first open falls here too: it runs from
     ///    `estimate_dsm_custom_scan`, before any DSM is attached, and it is the open the
@@ -201,21 +206,39 @@ impl BaseScan {
         )
         .expect("should be able to open the search index reader");
         search_reader.vector_routing_plan = state.custom_state().vector_routing_plan.clone();
+        if let Some(OrderByInfo {
+            feature: OrderByFeature::VectorDistance { name, .. },
+            ..
+        }) = state
+            .custom_state()
+            .orderby_info()
+            .as_ref()
+            .and_then(|orders| orders.first())
+        {
+            search_reader.vector_filter_strategy = Some(
+                match state
+                    .custom_state()
+                    .vector_filter_plan
+                    .expect("vector scan requires a filter plan")
+                {
+                    VectorFilterPlan::Planned(strategy) => strategy,
+                    VectorFilterPlan::Deferred => search_reader
+                        .plan_vector_filter(name)
+                        .expect("runtime vector filter planning should succeed"),
+                },
+            );
+        }
+        // Per-segment vector statistics are read by EXPLAIN ANALYZE's stage accounting, its I/O
+        // trace and the `paradedb.vector_stats` display; otherwise nothing reads them.
+        search_reader.vector_segment_info = gucs::vector_stats()
+            || state.custom_state().explain_stage_accounting
+            || state.custom_state().io_trace.is_some();
         let ffhelper = Arc::new(FFHelper::for_ctid(&search_reader));
         if let Some(checker) = state.custom_state_mut().visibility_checker.as_mut() {
             checker.set_ffhelper(Arc::clone(&ffhelper));
         }
         state.custom_state_mut().search_reader = Some(search_reader);
-
-        let parallel_aware = unsafe { (*(*state.planstate()).plan).parallel_aware };
-        if !parallel_aware
-            && let Some(cell) = state.custom_state().bitmap_cell.clone()
-            && cell.get().is_none()
-            && let Some(bitmap_exec) = state.custom_state_mut().bitmap_exec.as_mut()
-            && let Some(source) = unsafe { bitmap_exec.private_source() }
-        {
-            cell.fill(source);
-        }
+        state.custom_state_mut().score_explanation_weight.take();
 
         let csstate = addr_of_mut!(state.csstate);
         state.custom_state_mut().init_exec_method(csstate);
@@ -229,12 +252,14 @@ impl BaseScan {
                 if let Some(ref join_predicate) = state.custom_state().join_predicates {
                     // Combine base query with join predicate for snippet generation
                     let base_query = state.custom_state().search_query_input();
-                    Some(SearchQueryInput::Boolean {
-                        must: vec![base_query.clone()],
-                        should: vec![join_predicate.clone()],
+                    let base_query = Arc::unwrap_or_clone(base_query);
+                    let join_predicate = Arc::unwrap_or_clone(join_predicate.clone());
+                    Some(Arc::new(SearchQueryInput::Boolean {
+                        must: vec![base_query],
+                        should: vec![join_predicate],
                         must_not: vec![],
                         minimum_should_match: None,
-                    })
+                    }))
                 } else {
                     None
                 };
@@ -243,6 +268,7 @@ impl BaseScan {
                 // Use enhanced query if available, otherwise use base query
                 let query_to_use = enhanced_query_for_snippets
                     .as_ref()
+                    .map(Arc::clone)
                     .unwrap_or_else(|| state.custom_state().search_query_input());
 
                 let mut new_generator = state
@@ -252,7 +278,7 @@ impl BaseScan {
                     .unwrap()
                     .snippet_generator(
                         snippet_type.field().root(),
-                        query_to_use,
+                        &query_to_use,
                         std::ptr::NonNull::new(expr_context),
                     );
 
@@ -537,7 +563,7 @@ pub(super) fn query_has_window_agg_functions(root: *mut pg_sys::PlannerInfo) -> 
     if !parse.targetList.is_null() {
         let target_list = unsafe { PgList::<pg_sys::TargetEntry>::from_pg(parse.targetList) };
         for te in target_list.iter_ptr() {
-            let Some(func_expr) = (unsafe { nodecast!(FuncExpr, T_FuncExpr, (*te).expr) }) else {
+            let Some(func_expr) = (unsafe { nodecast!(FuncExpr, (*te).expr) }) else {
                 continue;
             };
 
@@ -610,7 +636,7 @@ fn classify_target_list_srf(root: *mut pg_sys::PlannerInfo) -> TargetListSrf {
         if te.expr.is_null() || !unsafe { pg_sys::expression_returns_set(te.expr.cast()) } {
             continue;
         }
-        match unsafe { nodecast!(FuncExpr, T_FuncExpr, te.expr) } {
+        match unsafe { nodecast!(FuncExpr, te.expr) } {
             Some(func_expr)
                 if is_unnest_func(unsafe { (*func_expr).funcid })
                     && unsafe { unnest_arg_is_paradedb_srf(func_expr) } =>
@@ -642,7 +668,7 @@ unsafe fn unnest_arg_is_paradedb_srf(unnest_expr: *mut pg_sys::FuncExpr) -> bool
         return false;
     }
     let arg = args.get_ptr(0).unwrap_or(std::ptr::null_mut());
-    let Some(inner) = nodecast!(FuncExpr, T_FuncExpr, arg) else {
+    let Some(inner) = nodecast!(FuncExpr, arg) else {
         return false;
     };
     let inner_oid = (*inner).funcid;
@@ -811,25 +837,27 @@ unsafe fn runs_after_lower_security_quals(
 ///
 /// Three conditions must hold:
 ///   1. This rel bounds the output cardinality (single rel, partitioned, or
-///      the driving side of a LEFT LATERAL join). Without this, pushing LIMIT
-///      to the inner side of a join would silently truncate results.
+///      the preserved driving side of a LEFT LATERAL join whose ORDER BY can
+///      be satisfied by this scan). Without this, pushing LIMIT to a filtered
+///      or inner side of a join would silently truncate results.
 ///   2. No non-pushable predicates sit between this scan and the LIMIT.
 ///   3. No unsafe SRFs (anything other than `unnest`) in the target list.
 ///
 /// Independent of whether PG's `limit_tuples` is set or the LIMIT involves a
-/// `Param` — that's the caller's policy decision.
+/// `Param`: that's the caller's policy decision.
 unsafe fn is_limit_pushdown_safe(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
     baserels: *mut pg_sys::Bitmapset,
     rti: pg_sys::Index,
+    topk_pathkey_info: &PathKeyInfo,
     quals: &Option<Qual>,
     has_deferred_quals: bool,
 ) -> bool {
     let rel_is_single_or_partitioned = pg_sys::bms_equal((*rel).relids, baserels)
         || range_table::is_partitioned_table_setup(root, (*rel).relids, baserels);
-    let is_left_driven_lateral =
-        is_left_join_lateral(root, rel) && where_clause_only_references_left(root, rti);
+    let is_left_driven_lateral = !matches!(topk_pathkey_info, PathKeyInfo::Unusable(_))
+        && is_driving_left_join_lateral(root, rel, rti);
 
     (rel_is_single_or_partitioned || is_left_driven_lateral)
         && has_non_pushable_predicates(rel, quals, has_deferred_quals).is_ok()
@@ -1068,6 +1096,7 @@ impl CustomScan for BaseScan {
                         rel,
                         baserels,
                         rti,
+                        &topk_pathkey_info,
                         &Some(quals.clone()),
                         has_deferred_quals,
                     )
@@ -1097,7 +1126,19 @@ impl CustomScan for BaseScan {
                 .collect(),
             );
 
-            let mut query = SearchQueryInput::from(&quals);
+            let mut query = Arc::new(SearchQueryInput::from(&quals));
+            let vector_field =
+                topk_pathkey_info
+                    .pathkeys()
+                    .and_then(|orders| match orders.first() {
+                        Some(OrderByStyle::VectorDistance { name, .. }) if is_maybe_topk => {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    });
+            let is_vector_topk = vector_field.is_some();
+            let rel_parallel_workers = RelParallelWorkers::from_pg((*rel).rel_parallel_workers);
+
             let norm_selec = if restrict_info.len() == 1 {
                 (*restrict_info.get_ptr(0).unwrap()).norm_selec
             } else {
@@ -1109,14 +1150,15 @@ impl CustomScan for BaseScan {
             // reuses that open instead of opening the index a second time.
             let mut precomputed_query_cost: Option<u64> = None;
             let mut precomputed_segment_count: Option<usize> = None;
+            let mut vector_filter_plan = None;
 
             let estimation_query = EstimationQuery::decide(&quals, &query, builder.args().root);
 
-            let selectivity = if norm_selec != UNASSIGNED_SELECTIVITY {
+            let selectivity = if norm_selec != UNASSIGNED_SELECTIVITY && !is_vector_topk {
                 // we can use the norm_selec that already happened
                 norm_selec
             } else {
-                match estimation_query.resolve(&query) {
+                match estimation_query.resolve(query.clone()) {
                     Ok(indexable) => {
                         // Ask the index. This is the one branch that opens, so reuse that same
                         // open's cost and segment count for the worker decision instead of opening
@@ -1125,12 +1167,27 @@ impl CustomScan for BaseScan {
                             source_context.indexrel().unwrap(),
                             indexable.clone(),
                             None,
+                            vector_field.as_ref(),
                         );
                         precomputed_query_cost = estimated.query_cost;
                         precomputed_segment_count = estimated.segment_count;
-                        estimated.selectivity.unwrap_or(UNKNOWN_SELECTIVITY)
+                        vector_filter_plan =
+                            vector_field.as_ref().map(|_| {
+                                VectorFilterPlan::Planned(estimated.vector_filter_strategy.expect(
+                                    "vector filter strategy must be selected during planning",
+                                ))
+                            });
+                        if norm_selec != UNASSIGNED_SELECTIVITY {
+                            norm_selec
+                        } else {
+                            estimated.selectivity.unwrap_or(UNKNOWN_SELECTIVITY)
+                        }
                     }
-                    Err(guess) => guess,
+                    Err(guess) => {
+                        vector_filter_plan =
+                            vector_field.as_ref().map(|_| VectorFilterPlan::Deferred);
+                        guess
+                    }
                 }
             };
 
@@ -1138,14 +1195,28 @@ impl CustomScan for BaseScan {
                 SearchIndexReader::estimate_segment_count(
                     source_context.indexrel().unwrap(),
                     &source_context.schema().unwrap(),
-                    estimation_query.resolve(&query).ok(),
+                    estimation_query.resolve(query.clone()).ok(),
                 )
             });
+            let parallel_structure = ScanParallelStructure {
+                segment_count,
+                rel_parallel_workers,
+                qual_dependency: QualParallelDependency::from_quals(&quals, root),
+            };
+            let available_workers = || {
+                if (*rel).consider_parallel {
+                    max_useful_workers(parallel_structure)
+                } else {
+                    0
+                }
+            };
 
             // Use planning_estimate for costing so parameterized limits still
             // contribute a non-zero row estimate (otherwise the parallel-worker
             // estimator collapses).
             let float_limit = limit_offset.as_ref().map(|lo| lo.planning_estimate());
+
+            custom_private.set_vector_filter_plan(vector_filter_plan);
 
             custom_private.set_heaprelid(source_context.heaprel.oid());
             custom_private.set_indexrelid(source_context.indexrel().unwrap().oid());
@@ -1192,7 +1263,7 @@ impl CustomScan for BaseScan {
             )
             .and_then(|planner| planner.harvest());
             if let Some(harvested) = &harvested_bitmap {
-                harvested.rewrite_query(&mut query);
+                harvested.rewrite_query(Arc::make_mut(&mut query));
                 custom_private.set_query(query.clone());
             }
 
@@ -1227,61 +1298,63 @@ impl CustomScan for BaseScan {
                     _ => pg_sys::cpu_tuple_cost,
                 };
 
-                let drive_cost = match (&method, row_estimate) {
-                    // Posting costs omit vector work; preserve the fallback for runtime filters.
-                    (
-                        ExecMethodType::TopK {
-                            orderby_info: Some(orderby),
-                            ..
-                        },
-                        _,
-                    ) if matches!(estimation_query, EstimationQuery::Folded(_))
-                        && orderby
-                            .first()
-                            .is_some_and(|order| order.is_vector_distance()) =>
-                    {
-                        None
-                    }
-                    (_, RowEstimate::Known(_)) => costable_drive_cost(
-                        &query,
+                let is_sorted = method.declares_sorted_output();
+                let consider_parallel_local = (*builder.args().rel).consider_parallel;
+
+                let drive_cost = match row_estimate {
+                    _ if is_vector_topk => None,
+                    RowEstimate::Known(_) => costable_drive_cost(
+                        query.clone(),
                         &estimation_query,
                         source_context.indexrel().unwrap(),
                         &quals,
                         builder.args().root,
                         &mut cost_memo,
                     ),
-                    (_, RowEstimate::Unknown) => None,
+                    RowEstimate::Unknown => None,
                 };
 
-                let is_sorted = method.declares_sorted_output();
-                let consider_parallel_local = (*builder.args().rel).consider_parallel;
-                let prunability = topk_can_prune_for_method(&method, builder.args().root, &quals);
-
                 // Decide the policy first: its reason gates the path cost below.
-                let policy = if query.is_match_all()
-                    && !quals.contains_heap_expr()
-                    && matches!(&method, ExecMethodType::TopK { orderby_info: Some(orderby), .. }
-                        if orderby.first().is_some_and(|order| order.is_vector_distance()))
-                {
+                let policy = if let Some(VectorFilterPlan::Planned(strategy)) = vector_filter_plan {
+                    let work = vector_field.as_ref().and_then(|field| {
+                        vector_cost::VectorWork::for_query(
+                            strategy,
+                            estimation_query
+                                .resolve(query.clone())
+                                .unwrap_or(query.clone()),
+                            (*rel).tuples.max(1.0),
+                            selectivity,
+                            field,
+                            source_context.indexrel().unwrap().options(),
+                        )
+                    });
+                    WorkerPathPolicy::for_vector_topk(
+                        strategy,
+                        available_workers(),
+                        work,
+                        parallel_leader_participates,
+                    )
+                } else if matches!(vector_filter_plan, Some(VectorFilterPlan::Deferred)) {
                     WorkerPathPolicy::SerialOnly {
-                        reason: WorkerDecisionReason::UnfilteredVectorTopK,
+                        reason: WorkerDecisionReason::VectorWork,
                     }
                 } else {
                     decide_scan_parallelism(ScanParallelismInputs {
-                        prunability,
+                        prunability: topk_can_prune_for_method(&method, root, &quals),
                         query: &query,
                         drive_cost,
                         row_estimate,
                         is_sorted,
                         limit: float_limit,
                         base_result_rows,
-                        segment_count,
+                        structure: parallel_structure,
                         consider_parallel: consider_parallel_local,
-                        quals: &quals,
-                        root: builder.args().root,
                         parallel_leader_participates,
                         is_join_context,
                         has_grouping,
+                        expands_with_synonyms: &|| {
+                            query.expands_with_synonyms(&source_context.schema().unwrap())
+                        },
                     })
                 };
                 let reason = policy.reason();
@@ -1292,7 +1365,7 @@ impl CustomScan for BaseScan {
                 // applied to the cost.)
                 let path_drive_cost = match reason {
                     WorkerDecisionReason::BlockWandPrunable
-                    | WorkerDecisionReason::UnfilteredVectorTopK
+                    | WorkerDecisionReason::VectorWork
                     | WorkerDecisionReason::DocumentCount => None,
                     WorkerDecisionReason::CostModel
                     | WorkerDecisionReason::CostModelLimited
@@ -1481,6 +1554,7 @@ impl CustomScan for BaseScan {
             let funcoids: Vec<pg_sys::Oid> = score_funcoids()
                 .iter()
                 .copied()
+                .chain([explain_score_funcoid()])
                 .chain(snippet_funcoids().iter().copied())
                 .chain(snippets_funcoids().iter().copied())
                 .chain(snippet_positions_funcoids().iter().copied())
@@ -1522,7 +1596,8 @@ impl CustomScan for BaseScan {
                 rti as pg_sys::Index,
                 &indexrel,
                 true,
-            );
+            )
+            .map(Arc::new);
 
             builder
                 .custom_private_mut()
@@ -1599,6 +1674,17 @@ impl CustomScan for BaseScan {
                 .map(|q| q.collect_expression_nodes())
                 .unwrap_or_default();
 
+            // A Top K method carries the ORDER BY, query vector included, from here on.
+            if matches!(
+                builder.custom_private().exec_method_type(),
+                ExecMethodType::TopK {
+                    orderby_info: Some(_),
+                    ..
+                }
+            ) {
+                builder.custom_private_mut().clear_maybe_orderby_info();
+            }
+
             let mut scan = builder.build();
             if !subplan_quals.is_empty() {
                 scan.scan.plan.qual = subplan_quals.into_pg();
@@ -1641,6 +1727,7 @@ impl CustomScan for BaseScan {
         builder.custom_state().segment_count = builder.custom_private().segment_count();
         builder.custom_state().worker_selection_reason =
             builder.custom_private().worker_selection_reason();
+        builder.custom_state().vector_filter_plan = builder.custom_private().vector_filter_plan();
         builder.custom_state().var_attname_lookup = builder
             .custom_private()
             .var_attname_lookup()
@@ -1657,10 +1744,17 @@ impl CustomScan for BaseScan {
         builder.custom_state().snippet_funcoids = snippet_funcoids;
         builder.custom_state().snippets_funcoids = snippets_funcoids;
         builder.custom_state().snippet_positions_funcoids = snippet_positions_funcoids;
-        builder.custom_state().need_scores = builder
+        builder.custom_state().need_score_explanation = builder
             .target_list()
             .as_ptr()
-            .contains_score_for_relation(score_funcoids, builder.custom_state().execution_rti);
+            .contains_explain_score_for_relation(builder.custom_state().execution_rti);
+        // A query can call `pdb.explain_score` and not `pdb.score`. The scan must still score the
+        // rows, because the explanation is of that score.
+        builder.custom_state().need_scores = builder.custom_state().need_score_explanation
+            || builder
+                .target_list()
+                .as_ptr()
+                .contains_score_for_relation(score_funcoids, builder.custom_state().execution_rti);
 
         // Store join snippet predicates in the scan state
         builder.custom_state().join_predicates = builder.custom_private().join_predicates().clone();
@@ -1673,7 +1767,6 @@ impl CustomScan for BaseScan {
         let base_query = builder
             .custom_private()
             .query()
-            .clone()
             .expect("should have a SearchQueryInput");
         builder
             .custom_state()
@@ -1690,13 +1783,13 @@ impl CustomScan for BaseScan {
 
                 // Only enhance scoring if the base query doesn't already have search predicates
                 // If base query has @@@ conditions, it already provides scoring context
-                if !base_query_has_search_predicates(original_base_query, state.indexrelid) {
+                if !base_query_has_search_predicates(&original_base_query, state.indexrelid) {
                     // Combine base query with join predicate using Boolean structure
                     // This provides enhanced search context for scoring while maintaining
                     // the same filtering behavior as the base query
                     enhanced_score_query = Some(SearchQueryInput::Boolean {
-                        must: vec![original_base_query.clone()],
-                        should: vec![join_predicate.clone()],
+                        must: vec![Arc::unwrap_or_clone(original_base_query)],
+                        should: vec![Arc::unwrap_or_clone(join_predicate.clone())],
                         must_not: vec![],
                         minimum_should_match: None,
                     });
@@ -1708,7 +1801,7 @@ impl CustomScan for BaseScan {
             if let Some(enhanced_score_query) = enhanced_score_query {
                 builder
                     .custom_state()
-                    .set_base_search_query_input(enhanced_score_query);
+                    .set_base_search_query_input(Arc::new(enhanced_score_query));
             }
         }
 
@@ -1778,6 +1871,38 @@ impl CustomScan for BaseScan {
             && let Some(reason) = state.custom_state().worker_selection_reason
         {
             explainer.add_text("Worker Selection", reason.to_string());
+        }
+
+        if explainer.is_verbose()
+            && let Some(plan) = state.custom_state().vector_filter_plan
+        {
+            explainer.add_text(
+                "Vector Filtering",
+                match state
+                    .custom_state()
+                    .search_reader
+                    .as_ref()
+                    .and_then(|reader| reader.vector_filter_strategy)
+                    .map(VectorFilterPlan::Planned)
+                    .unwrap_or(plan)
+                {
+                    VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
+                        uses_fast_fields: false,
+                    }) => "Pre (postings)",
+                    VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
+                        uses_fast_fields: true,
+                    }) => "Pre (fast fields)",
+                    VectorFilterPlan::Planned(VectorFilterStrategy::Post {
+                        stage: PostFilterStage::BeforeQuantizedScoring,
+                        ..
+                    }) => "Post (before quantized scoring)",
+                    VectorFilterPlan::Planned(VectorFilterStrategy::Post {
+                        stage: PostFilterStage::AfterQuantizedScoring,
+                        ..
+                    }) => "Post (after quantized scoring)",
+                    VectorFilterPlan::Deferred => "Deferred until execution",
+                },
+            );
         }
 
         if explainer.is_analyze() {
@@ -1887,7 +2012,7 @@ impl CustomScan for BaseScan {
 
         // Only process the query if it's initialized
         // For EXPLAIN without ANALYZE, the query might not be initialized yet
-        if !matches!(base_query, SearchQueryInput::Uninitialized) {
+        if !matches!(&*base_query, SearchQueryInput::Uninitialized) {
             if base_query.is_full_scan_query() {
                 explainer.add_bool("Full Index Scan", true);
             }
@@ -1917,7 +2042,7 @@ impl CustomScan for BaseScan {
                             SearchIndexReader::mvcc_for_estimation(indexrel, &query_for_estimates);
                         let temp_reader = SearchIndexReader::open_with_context(
                             indexrel,
-                            query_for_estimates.clone(),
+                            Arc::new(query_for_estimates.clone()),
                             false,      // don't need scores for estimates
                             mvcc_style, // Use snapshot when prunable, largest segment otherwise
                             None,       // No expr_context needed for estimates
@@ -1935,7 +2060,7 @@ impl CustomScan for BaseScan {
                 explainer.add_query_with_estimates(&query_tree);
             } else {
                 // Regular display without estimates
-                explainer.add_query(base_query);
+                explainer.add_query(&base_query);
             }
         } else {
             explainer.add_text("Tantivy Query", "(query not yet initialized)");
@@ -2075,6 +2200,20 @@ impl CustomScan for BaseScan {
         if state.custom_state().search_reader.is_none() {
             Self::init_search_reader(state);
         }
+        // Populate the private bitmap cursor source when running without attached parallel DSM
+        // state. Handling this here (rather than gating on `!plan.parallel_aware` in
+        // `init_search_reader`) covers both genuinely serial scans and `parallel_aware` scans
+        // that fell back to leader-only local execution (e.g. `es_use_parallel_mode = false` or
+        // PostgreSQL's `InitializeParallelDSM` private-memory fallback with `es_query_dsa == NULL`),
+        // without eagerly building a private bitmap during `estimate_dsm_custom_scan`.
+        if state.custom_state().parallel.is_none()
+            && let Some(cell) = state.custom_state().bitmap_cell.clone()
+            && cell.get().is_none()
+            && let Some(bitmap_exec) = state.custom_state_mut().bitmap_exec.as_mut()
+            && let Some(source) = unsafe { bitmap_exec.private_source() }
+        {
+            cell.fill(source);
+        }
         // Build the leader's routing plan on first execution; workers wait for publication
         // only when they need the plan, after evaluating their segment filters.
         if state.custom_state().vector_routing_pending {
@@ -2131,7 +2270,11 @@ impl CustomScan for BaseScan {
                 }
 
                 // SearchResults found a match
-                ExecState::FromHeap { ctid, score } => {
+                ExecState::FromHeap {
+                    ctid,
+                    score,
+                    doc_address,
+                } => {
                     unsafe {
                         let slot = match check_visibility(state, ctid, state.scanslot().cast()) {
                             // the ctid is visible
@@ -2218,6 +2361,15 @@ impl CustomScan for BaseScan {
                                     estate,
                                 );
 
+                                if state.custom_state().need_score_explanation {
+                                    let explanation =
+                                        state.custom_state().explain_score(doc_address);
+                                    projection.set(
+                                        placeholders.score_explanation,
+                                        explanation.into_datum(),
+                                    );
+                                }
+
                                 projection.project(slot)
                             });
                             finish_result_assembly_accounting(state, result_assembly_accounting);
@@ -2258,6 +2410,7 @@ impl CustomScan for BaseScan {
         state.custom_state_mut().drop_exec_method();
         drop(state.custom_state_mut().visibility_checker.take());
         drop(state.custom_state_mut().doc_from_heap_state.take());
+        drop(state.custom_state_mut().score_explanation_weight.take());
         drop(state.custom_state_mut().search_reader.take());
         drop(std::mem::take(
             &mut state.custom_state_mut().snippet_generators,
@@ -2296,7 +2449,7 @@ unsafe fn is_minmax_implicit_limit(root: *mut pg_sys::PlannerInfo) -> bool {
     }
 
     // Must have LIMIT 1 as a constant int8 (PostgreSQL's MIN/MAX always uses exactly LIMIT 1).
-    let Some(limit_const) = nodecast!(Const, T_Const, parse.limitCount) else {
+    let Some(limit_const) = nodecast!(Const, parse.limitCount) else {
         return false;
     };
     if (*limit_const).constisnull
@@ -2387,7 +2540,7 @@ unsafe fn window_funcs_are_position_only(parse: *mut pg_sys::Query) -> bool {
         return false;
     }
     !parse.targetList.any(|node| {
-        nodecast!(WindowFunc, T_WindowFunc, node).is_some_and(|wfunc| {
+        nodecast!(WindowFunc, node).is_some_and(|wfunc| {
             !matches!(
                 (*wfunc).winfnoid.to_u32(),
                 pg_sys::F_ROW_NUMBER | pg_sys::F_RANK_ | pg_sys::F_DENSE_RANK_
@@ -2806,10 +2959,11 @@ unsafe fn inject_pdb_placeholders(state: &mut CustomScanStateWrapper<BaseScan>) 
     // the forced projection we must do later.
     let mut columns = PlaceholderColumns::default();
 
-    let (targetlist, score, snippets) = inject_placeholders(
+    let (targetlist, score, score_explanation, snippets) = inject_placeholders(
         (*(*planstate).plan).targetlist,
         state.custom_state().planning_rti,
         state.custom_state().score_funcoids,
+        explain_score_funcoid(),
         state.custom_state().snippet_funcoids,
         state.custom_state().snippets_funcoids,
         state.custom_state().snippet_positions_funcoids,
@@ -2848,6 +3002,7 @@ unsafe fn inject_pdb_placeholders(state: &mut CustomScanStateWrapper<BaseScan>) 
     state.custom_state_mut().placeholders = Some(BasePlaceholders {
         projection,
         score,
+        score_explanation,
         snippets,
         window_aggs,
     });
@@ -2900,7 +3055,7 @@ unsafe fn is_junk_vector_distance(te: *mut pg_sys::TargetEntry) -> bool {
     if te.is_null() || !(*te).resjunk {
         return false;
     }
-    nodecast!(OpExpr, T_OpExpr, (*te).expr.cast::<pg_sys::Node>())
+    nodecast!(OpExpr, (*te).expr.cast::<pg_sys::Node>())
         .is_some_and(|opexpr| VectorMetric::from_opoid((*opexpr).opno).is_some())
 }
 
@@ -2975,7 +3130,7 @@ fn replace_window_agg_with_placeholder(
     }
 
     // Check if this is the window_agg FuncExpr
-    if let Some(funcexpr) = unsafe { nodecast!(FuncExpr, T_FuncExpr, node) } {
+    if let Some(funcexpr) = unsafe { nodecast!(FuncExpr, node) } {
         let funcexpr = unsafe { &*funcexpr };
         if funcexpr.funcid == window_agg_procid {
             // Found it! Replace with a placeholder Var node
@@ -3084,7 +3239,7 @@ unsafe fn collect_maybe_fast_field_referenced_columns(
     // Check reltarget exprs.
     let reltarget_exprs = PgList::<pg_sys::Expr>::from_pg((*(*rel).reltarget).exprs);
     for rte in reltarget_exprs.iter_ptr() {
-        if let Some(var) = nodecast!(Var, T_Var, rte)
+        if let Some(var) = nodecast!(Var, rte)
             && (*var).varno as u32 == rte_index
         {
             referenced_columns.insert((*var).varattno);
@@ -3275,158 +3430,128 @@ unsafe fn maybe_project_snippets(
     }
 }
 
-/// Check if the query contains a LEFT JOIN LATERAL pattern
+/// Returns true if `rel` (`rti`) is the preserved driving base relation of a
+/// `LEFT JOIN LATERAL` spine and all `WHERE` quals along that spine reference
+/// only `rel`.
 ///
-/// This function verifies that the query has the specific structure:
-/// `... LEFT JOIN LATERAL (...) ...`
+/// By the time `set_rel_pathlist_hook` runs, `subquery_planner` has already run
+/// `pull_up_sublinks`, `pull_up_subqueries`, `reduce_outer_joins`,
+/// `remove_useless_joins`, and `reduce_unique_semijoins` on `parse->jointree`:
+/// - `RIGHT JOIN`s have been flipped to `JOIN_LEFT`.
+/// - `LEFT JOIN`s whose nullable side is filtered by a strict or `IS NULL`
+///   `WHERE` predicate have been reduced to `JOIN_INNER` or `JOIN_ANTI`.
 ///
-/// We verify:
-/// 1. The parse tree contains a LEFT JOIN node
-/// 2. That LEFT JOIN's right side is marked as LATERAL in the range table
-///
-/// This enables Top K optimization because LEFT JOIN semantics guarantee all
-/// left-side rows are preserved. If WHERE/ORDER BY/LIMIT only reference the
-/// left table, we can safely apply Top K to the left scan before the join.
-unsafe fn is_left_join_lateral(
+/// Walking strictly down the single-child `FromExpr` / `JOIN_LEFT.larg` spine
+/// to `RangeTblRef(rti)` therefore proves that every join in the query preserves
+/// all rows of `rel` (at least 1 output row per row of `rel`), while requiring
+/// at least one `JOIN_LEFT` along that spine to carry a lateral reference in its
+/// `rarg`.
+unsafe fn is_driving_left_join_lateral(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
-) -> bool {
-    // Check if this is a join query
-    if !(*root).hasJoinRTEs {
-        return false;
-    }
-
-    // Check if this is a base relation (not a join itself)
-    if (*rel).reloptkind != pg_sys::RelOptKind::RELOPT_BASEREL {
-        return false;
-    }
-
-    // Check the parse tree for LEFT JOIN patterns with LATERAL
-    // We need to verify:
-    // 1. There's a LEFT JOIN in the query
-    // 2. The right side of that LEFT JOIN is LATERAL
-    //
-    // We use a combination of checks:
-    // - Parse tree: to find LEFT JOIN structure
-    // - RTE lateral flag: to confirm the right side is LATERAL
-
-    // First, quickly check if any LATERAL references exist at all
-    let simple_rel_array = (*root).simple_rel_array;
-    if simple_rel_array.is_null() {
-        return false;
-    }
-
-    let mut has_lateral = false;
-    let simple_rel_array_size = (*root).simple_rel_array_size;
-    for i in 1..simple_rel_array_size {
-        let other_rel = *simple_rel_array.add(i as usize);
-        if !other_rel.is_null() && !(*other_rel).lateral_relids.is_null() {
-            has_lateral = true;
-            break;
-        }
-    }
-
-    if !has_lateral {
-        return false;
-    }
-
-    // Now check the parse tree for LEFT JOIN structure
-    let jointree = (*(*root).parse).jointree;
-    if jointree.is_null() || (*jointree).fromlist.is_null() {
-        return false;
-    }
-
-    let fromlist = PgList::<pg_sys::Node>::from_pg((*jointree).fromlist);
-    for node in fromlist.iter_ptr() {
-        if has_left_join_lateral_pattern(node, (*root).parse) {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// Recursively check if a node contains a LEFT JOIN LATERAL pattern
-fn has_left_join_lateral_pattern(node: *mut pg_sys::Node, query: *mut pg_sys::Query) -> bool {
-    if node.is_null() {
-        return false;
-    }
-
-    if let Some(join_expr) = unsafe { nodecast!(JoinExpr, T_JoinExpr, node) } {
-        let join_expr = unsafe { &*join_expr };
-        // Check if this is a LEFT JOIN
-        if join_expr.jointype == pg_sys::JoinType::JOIN_LEFT {
-            // Check if the right side has LATERAL
-            if is_lateral_subquery(join_expr.rarg, query) {
-                return true;
-            }
-        }
-
-        // Recursively check nested joins
-        if has_left_join_lateral_pattern(join_expr.larg, query) {
-            return true;
-        }
-        if has_left_join_lateral_pattern(join_expr.rarg, query) {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// Check if a node represents a LATERAL subquery
-fn is_lateral_subquery(node: *mut pg_sys::Node, query: *mut pg_sys::Query) -> bool {
-    if node.is_null() || query.is_null() {
-        return false;
-    }
-
-    // Check if it's a RangeTblRef pointing to a LATERAL RTE
-    if let Some(rtref) = unsafe { nodecast!(RangeTblRef, T_RangeTblRef, node) } {
-        let rtable = unsafe { (*query).rtable };
-        if !rtable.is_null() {
-            let rte = unsafe { pg_sys::rt_fetch((*rtref).rtindex as pg_sys::Index, rtable) };
-            if !rte.is_null() && unsafe { (*rte).lateral } {
-                return true;
-            }
-        }
-    }
-
-    // For nested joins, recursively check
-    if let Some(join_expr) = unsafe { nodecast!(JoinExpr, T_JoinExpr, node) } {
-        let join_expr = unsafe { &*join_expr };
-        if is_lateral_subquery(join_expr.larg, query) {
-            return true;
-        }
-        if is_lateral_subquery(join_expr.rarg, query) {
-            return true;
-        }
-    }
-
-    false
-}
-
-/// Verify WHERE clause only references the left table (current relation)
-///
-/// This method is used to check whether we can safely push down a LEFT LATERAL JOIN as Top K.
-/// Because Top K eliminates rows _before_ the JOIN is actually executed, the WHERE clause (and
-/// join condition) may only reference the left hand side of the join to avoid eliminating rows via the
-/// limit which would be filtered by conditions on the right hand side.
-unsafe fn where_clause_only_references_left(
-    root: *mut pg_sys::PlannerInfo,
     rti: pg_sys::Index,
 ) -> bool {
-    // Get WHERE clause
-    let quals = if !(*root).parse.is_null()
-        && !(*(*root).parse).jointree.is_null()
-        && !(*(*(*root).parse).jointree).quals.is_null()
+    if !(*root).hasJoinRTEs
+        || (*rel).reloptkind != pg_sys::RelOptKind::RELOPT_BASEREL
+        || (*root).parse.is_null()
     {
-        (*(*(*root).parse).jointree).quals
-    } else {
-        return true; // No WHERE clause means it only references left
-    };
+        return false;
+    }
 
-    !quals.any(|node| {
-        nodecast!(Var, T_Var, node)
-            .is_some_and(|var| (*var).varno as i32 != rti as i32 && (*var).varno > 0)
-    })
+    let jointree = (*(*root).parse).jointree;
+    if jointree.is_null() {
+        return false;
+    }
+
+    let mut node = jointree as *mut pg_sys::Node;
+    let mut saw_lateral_on_rhs = false;
+
+    loop {
+        if node.is_null() {
+            return false;
+        }
+        if let Some(from_expr) = nodecast!(FromExpr, node) {
+            let from_expr = &*from_expr;
+            if !quals_only_reference_rel(root, from_expr.quals, rel) {
+                return false;
+            }
+            let fromlist = PgList::<pg_sys::Node>::from_pg(from_expr.fromlist);
+            if fromlist.len() != 1 {
+                return false;
+            }
+            node = fromlist.get_ptr(0).unwrap();
+        } else if let Some(join_expr) = nodecast!(JoinExpr, node) {
+            let join_expr = &*join_expr;
+            if join_expr.jointype != pg_sys::JoinType::JOIN_LEFT {
+                return false;
+            }
+            if !saw_lateral_on_rhs && subtree_has_lateral(join_expr.rarg, root) {
+                saw_lateral_on_rhs = true;
+            }
+            node = join_expr.larg;
+        } else if let Some(rtref) = nodecast!(RangeTblRef, node) {
+            return saw_lateral_on_rhs && ((*rtref).rtindex as pg_sys::Index == rti);
+        } else {
+            return false;
+        }
+    }
+}
+
+/// Returns true if any relation inside `node` is marked `LATERAL` in the range
+/// table or carries `lateral_relids` on its `RelOptInfo` (which covers pulled-up
+/// lateral subqueries whose inner `RTE_RELATION` was not itself syntactically
+/// `LATERAL`).
+unsafe fn subtree_has_lateral(node: *mut pg_sys::Node, root: *mut pg_sys::PlannerInfo) -> bool {
+    if node.is_null() || (*root).parse.is_null() {
+        return false;
+    }
+
+    if let Some(rtref) = nodecast!(RangeTblRef, node) {
+        let rti = (*rtref).rtindex as pg_sys::Index;
+        if rti == 0 {
+            return false;
+        }
+        let rtable = (*(*root).parse).rtable;
+        if !rtable.is_null() {
+            let rte = pgrx::rt_fetch!(rti, rtable).get();
+            if !rte.is_null() && (*rte).lateral {
+                return true;
+            }
+        }
+        if !(*root).simple_rel_array.is_null() && (rti as i32) < (*root).simple_rel_array_size {
+            let other_rel = *(*root).simple_rel_array.add(rti as usize);
+            if !other_rel.is_null() && !(*other_rel).lateral_relids.is_null() {
+                return true;
+            }
+        }
+        false
+    } else if let Some(join_expr) = nodecast!(JoinExpr, node) {
+        let join_expr = &*join_expr;
+        subtree_has_lateral(join_expr.larg, root) || subtree_has_lateral(join_expr.rarg, root)
+    } else if let Some(from_expr) = nodecast!(FromExpr, node) {
+        let fromlist = PgList::<pg_sys::Node>::from_pg((*from_expr).fromlist);
+        fromlist
+            .iter_ptr()
+            .any(|child| subtree_has_lateral(child, root))
+    } else {
+        false
+    }
+}
+
+/// Verify `quals` only reference `rel` (and are not nulled by any outer join).
+///
+/// Uses Postgres's `pull_varnos`, which accounts for `Var`s, `varnullingrels`,
+/// and `PlaceHolderVar`s (`phrels` / `phnullingrels`) from pulled-up subqueries.
+unsafe fn quals_only_reference_rel(
+    root: *mut pg_sys::PlannerInfo,
+    quals: *mut pg_sys::Node,
+    rel: *mut pg_sys::RelOptInfo,
+) -> bool {
+    if quals.is_null() {
+        return true;
+    }
+    let varnos = pg_sys::pull_varnos(root, quals);
+    let is_subset = pg_sys::bms_is_subset(varnos, (*rel).relids);
+    pg_sys::bms_free(varnos);
+    is_subset
 }

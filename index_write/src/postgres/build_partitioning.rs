@@ -32,7 +32,8 @@ use anyhow::{Result, bail};
 use std::ptr::addr_of_mut;
 use std::sync::Arc;
 
-use pgrx::itemptr::item_pointer_set_all;
+use crate::postgres::utils::item_pointer_set_all;
+use pgrx::cmacros::c::Pointer;
 use pgrx::{FromDatum, PgMemoryContexts, check_for_interrupts, pg_sys};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -69,6 +70,10 @@ const MAX_SAMPLE_BLOCKS: u32 = 4096;
 /// default statistics target. Rows beyond it are reservoir-sampled so the kept set stays
 /// uniform over the visited blocks.
 const MAX_SAMPLE_ROWS: usize = 30_000;
+
+/// Minimum recommended sampled rows per coarse vector partition before warning that
+/// `maintenance_work_mem` is constraining partition training.
+const VECTOR_MIN_SAMPLES_PER_PARTITION: usize = 64;
 
 /// Current, previous, and returned centroids coexist at the end of training.
 const VECTOR_TRAINING_CENTROID_BUFFERS: usize = 3;
@@ -271,10 +276,11 @@ impl VectorPartitioning {
                 SuperKMeansConfig {
                     seed: SAMPLE_SEED as u64,
                     n_threads: 1,
-                    angular: metric != VectorMetric::L2,
+                    angular: metric.is_angular(),
                     use_blas_only: true,
                     data_already_rotated: true,
                     suppress_warnings: true,
+                    use_aggressive_split: false,
                     ..Default::default()
                 },
             );
@@ -348,23 +354,7 @@ pub(super) fn plan_partition_boundaries(
 
     let sample_rows = vector.map_or(MAX_SAMPLE_ROWS, |(dimensions, _)| {
         let budget = (unsafe { pg_sys::maintenance_work_mem } as usize).saturating_mul(1024);
-        let vector_bytes = dimensions.saturating_mul(std::mem::size_of::<f32>());
-        let centroid_bytes = target_partitions.saturating_mul(
-            vector_bytes
-                .saturating_mul(VECTOR_TRAINING_CENTROID_BUFFERS)
-                .saturating_add(VECTOR_TRAINING_BOOKKEEPING_BYTES),
-        );
-        let ratio_bytes = dimensions
-            .saturating_add(1)
-            .saturating_mul(std::mem::size_of::<f32>());
-        let fixed_bytes = centroid_bytes
-            .saturating_add(vector_bytes)
-            .saturating_add(ratio_bytes);
-        // One vector buffer plus row state and a conservatively unbatched distance buffer.
-        let row_bytes = vector_bytes
-            .saturating_add(VECTOR_TRAINING_BOOKKEEPING_BYTES)
-            .saturating_add(target_partitions.min(Y_BATCH_SIZE) * std::mem::size_of::<f32>());
-        (budget.saturating_sub(fixed_bytes) / row_bytes).clamp(1, MAX_SAMPLE_ROWS)
+        vector_training_sample_rows(dimensions, target_partitions, budget)
     });
     let categorized_fields = schema.categorized_fields();
     if let Some((dimensions, metric)) = vector {
@@ -424,6 +414,46 @@ pub(super) fn plan_partition_boundaries(
         target_partitions,
         ctid_fallback,
     ))))
+}
+
+fn vector_training_sample_rows(
+    dimensions: usize,
+    target_partitions: usize,
+    budget_bytes: usize,
+) -> usize {
+    let min_rows = target_partitions
+        .saturating_mul(VECTOR_MIN_SAMPLES_PER_PARTITION)
+        .min(MAX_SAMPLE_ROWS);
+    let vector_bytes = dimensions.saturating_mul(std::mem::size_of::<f32>());
+    let centroid_bytes = target_partitions.saturating_mul(
+        vector_bytes
+            .saturating_mul(VECTOR_TRAINING_CENTROID_BUFFERS)
+            .saturating_add(VECTOR_TRAINING_BOOKKEEPING_BYTES),
+    );
+    let ratio_bytes = dimensions
+        .saturating_add(1)
+        .saturating_mul(std::mem::size_of::<f32>());
+    let fixed_bytes = centroid_bytes
+        .saturating_add(vector_bytes)
+        .saturating_add(ratio_bytes);
+    // One vector buffer plus row state and a conservatively unbatched distance buffer.
+    let row_bytes = vector_bytes
+        .saturating_add(VECTOR_TRAINING_BOOKKEEPING_BYTES)
+        .saturating_add(target_partitions.min(Y_BATCH_SIZE) * std::mem::size_of::<f32>());
+    let max_budget_rows = budget_bytes.saturating_sub(fixed_bytes) / row_bytes.max(1);
+    if max_budget_rows < min_rows {
+        let samples_per_partition = max_budget_rows / target_partitions.max(1);
+        let recommended_mb = fixed_bytes
+            .saturating_add(min_rows.saturating_mul(row_bytes))
+            .div_ceil(1024 * 1024);
+        pgrx::warning!(
+            "`maintenance_work_mem` only fits {} training samples per vector partition (minimum recommended is {}); consider increasing `maintenance_work_mem` to at least {}MB",
+            samples_per_partition,
+            VECTOR_MIN_SAMPLES_PER_PARTITION,
+            recommended_mb
+        );
+    }
+    max_budget_rows.clamp(1, MAX_SAMPLE_ROWS)
 }
 
 /// Whether `dim` has a columnar field at all, whatever order that column is in.
@@ -697,12 +727,12 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
     let mut result: anyhow::Result<()> = Ok(());
     unsafe {
         while pg_sys::BlockSampler_HasMore(addr_of_mut!(sampler)) {
-            check_for_interrupts!();
+            check_for_interrupts();
             let blockno = pg_sys::BlockSampler_Next(addr_of_mut!(sampler));
 
             let buffer = HeapBufferPin::read(heaprel, blockno);
             let buf = buffer.buffer();
-            let page = pg_sys::BufferGetPage(buf);
+            let page = pgrx::BufferGetPage!(buf).get();
 
             // Under the content lock, only test visibility (which also sets hint bits) and record
             // the offsets to index. Detoast, expression evaluation, and projection run afterward
@@ -711,9 +741,9 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
             indexed_offsets.clear();
             {
                 let _content_lock = BorrowedBuffer::from_pg(buf);
-                let max_offset = pg_sys::PageGetMaxOffsetNumber(page);
+                let max_offset = pgrx::PageGetMaxOffsetNumber!(Pointer::from(page)).get_as();
                 for offset in pg_sys::FirstOffsetNumber..=max_offset {
-                    let item_id = pg_sys::PageGetItemId(page, offset);
+                    let item_id = pgrx::PageGetItemId!(Pointer::from(page), offset).get();
                     if (*item_id).lp_flags() != pg_sys::LP_NORMAL {
                         continue;
                     }
@@ -723,7 +753,9 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
                         t_len: (*item_id).lp_len(),
                         t_self,
                         t_tableOid: heaprel.oid(),
-                        t_data: pg_sys::PageGetItem(page, item_id).cast(),
+                        t_data: pgrx::PageGetItem!(Pointer::from(page), item_id)
+                            .get()
+                            .cast(),
                     };
                     if is_indexed(addr_of_mut!(tuple), buf) {
                         indexed_offsets.push(offset);
@@ -747,14 +779,16 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
                         j
                     };
 
-                    let item_id = pg_sys::PageGetItemId(page, offset);
+                    let item_id = pgrx::PageGetItemId!(Pointer::from(page), offset).get();
                     let mut t_self = pg_sys::ItemPointerData::default();
                     item_pointer_set_all(&mut t_self, blockno, offset);
                     let mut tuple = pg_sys::HeapTupleData {
                         t_len: (*item_id).lp_len(),
                         t_self,
                         t_tableOid: heaprel.oid(),
-                        t_data: pg_sys::PageGetItem(page, item_id).cast(),
+                        t_data: pgrx::PageGetItem!(Pointer::from(page), item_id)
+                            .get()
+                            .cast(),
                     };
                     pg_sys::ExecStoreBufferHeapTuple(addr_of_mut!(tuple), slot, buf);
                     pg_sys::slot_getallattrs(slot);

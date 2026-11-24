@@ -20,14 +20,14 @@ use crate::postgres::customscan::basescan::projections::snippet::{
     snippet_funcoids, snippet_positions_funcoids,
 };
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
-use crate::postgres::customscan::score_funcoids;
+use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::node::NodeExt;
 use pgrx::{PgList, pg_sys};
 
 pub trait CustomScanNodeExt: NodeExt {
     fn contains_score(self) -> bool {
         self.any(|node| {
-            unsafe { nodecast!(FuncExpr, T_FuncExpr, node) }
+            unsafe { nodecast!(FuncExpr, node) }
                 .is_some_and(|expr| score_funcoids().contains(&unsafe { (*expr).funcid }))
         })
     }
@@ -38,26 +38,32 @@ pub trait CustomScanNodeExt: NodeExt {
         rti: pg_sys::Index,
     ) -> bool {
         self.any(|node| {
-            if let Some(funcexpr) = unsafe { nodecast!(FuncExpr, T_FuncExpr, node) }
+            if let Some(funcexpr) = unsafe { nodecast!(FuncExpr, node) }
                 && score_funcoids.contains(&unsafe { (*funcexpr).funcid })
             {
                 let args = unsafe { PgList::<pg_sys::Node>::from_pg((*funcexpr).args) };
                 assert!(args.len() == 1, "score function must have 1 argument");
-                return unsafe { nodecast!(Var, T_Var, args.get_ptr(0).unwrap()) }
+                return unsafe { nodecast!(Var, args.get_ptr(0).unwrap()) }
                     .is_some_and(|var| unsafe { (*var).varno } == rti as i32);
             }
             false
         })
     }
 
+    fn contains_explain_score_for_relation(self, rti: pg_sys::Index) -> bool {
+        self.contains_score_for_relation([explain_score_funcoid(); 2], rti)
+    }
+
     fn maybe_needs_const_projections(self) -> bool {
         let score_funcoids = score_funcoids();
+        let explain_score_funcoid = explain_score_funcoid();
         let snippet_funcoids = snippet_funcoids();
         let snippet_positions_funcoids = snippet_positions_funcoids();
         self.any(|node| {
-            unsafe { nodecast!(FuncExpr, T_FuncExpr, node) }.is_some_and(|expr| {
+            unsafe { nodecast!(FuncExpr, node) }.is_some_and(|expr| {
                 let funcid = unsafe { (*expr).funcid };
                 score_funcoids.contains(&funcid)
+                    || funcid == explain_score_funcoid
                     || snippet_funcoids.contains(&funcid)
                     || snippet_positions_funcoids.contains(&funcid)
             })
@@ -66,7 +72,7 @@ pub trait CustomScanNodeExt: NodeExt {
 
     fn has_unsupported_collation(self) -> bool {
         self.any(|node| {
-            let Some(op_expr) = (unsafe { nodecast!(OpExpr, T_OpExpr, node) }) else {
+            let Some(op_expr) = (unsafe { nodecast!(OpExpr, node) }) else {
                 return false;
             };
             let op_expr = unsafe { &*op_expr };

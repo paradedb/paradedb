@@ -32,13 +32,17 @@ use crate::postgres::index::{any_leaf_partition_index, is_partitioned_index};
 use crate::postgres::node::NodeExt;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::search_operator_relations::top_parent;
 use crate::postgres::utils::strip_relabel;
 use crate::query::SearchQueryInput;
 use crate::query::heap_field_filter::HeapFieldFilter;
 use crate::query::pdb_query::pdb;
 use crate::schema::SearchIndexSchemaQueryExt;
 use pg_sys::BoolExprType;
-use pgrx::{FromDatum, IntoDatum, PgList, pg_guard, pg_sys};
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{
+    FromDatum, IntoDatum, PgList, PgLogLevel, PgSqlErrorCode, function_name, pg_guard, pg_sys,
+};
 use std::ops::Bound;
 
 #[derive(Debug, Clone)]
@@ -137,6 +141,10 @@ pub enum Qual {
     And(Vec<Qual>),
     Or(Vec<Qual>),
     Not(Box<Qual>),
+    /// A clause PostgreSQL attached from a row-level security policy: its
+    /// `RestrictInfo.security_level` is below `PlannerInfo.qual_security_level`. It
+    /// restricts which rows the user may see, so it is lowered at a constant score of `0.0`.
+    Security(Box<Qual>),
 }
 
 impl Qual {
@@ -161,6 +169,7 @@ impl Qual {
             Qual::And(quals) => quals.iter().any(|q| q.contains_all()),
             Qual::Or(quals) => quals.iter().any(|q| q.contains_all()),
             Qual::Not(qual) => qual.contains_all(),
+            Qual::Security(qual) => qual.contains_all(),
         }
     }
 
@@ -183,6 +192,7 @@ impl Qual {
             Qual::And(quals) => quals.iter().any(|q| q.contains_external_var()),
             Qual::Or(quals) => quals.iter().any(|q| q.contains_external_var()),
             Qual::Not(qual) => qual.contains_external_var(),
+            Qual::Security(qual) => qual.contains_external_var(),
         }
     }
 
@@ -205,6 +215,7 @@ impl Qual {
             Qual::And(quals) => quals.iter().any(|q| q.contains_correlated_param(root)),
             Qual::Or(quals) => quals.iter().any(|q| q.contains_correlated_param(root)),
             Qual::Not(qual) => qual.contains_correlated_param(root),
+            Qual::Security(qual) => qual.contains_correlated_param(root),
         }
     }
 
@@ -227,6 +238,7 @@ impl Qual {
             Qual::And(quals) => quals.iter().any(|q| q.contains_exprs()),
             Qual::Or(quals) => quals.iter().any(|q| q.contains_exprs()),
             Qual::Not(qual) => qual.contains_exprs(),
+            Qual::Security(qual) => qual.contains_exprs(),
         }
     }
 
@@ -249,6 +261,7 @@ impl Qual {
             Qual::And(quals) => quals.iter().any(|q| q.contains_score_exprs()),
             Qual::Or(quals) => quals.iter().any(|q| q.contains_score_exprs()),
             Qual::Not(qual) => qual.contains_score_exprs(),
+            Qual::Security(qual) => qual.contains_score_exprs(),
         }
     }
 
@@ -259,6 +272,7 @@ impl Qual {
             Qual::And(quals) => quals.iter_mut().for_each(|q| q.collect_exprs(exprs)),
             Qual::Or(quals) => quals.iter_mut().for_each(|q| q.collect_exprs(exprs)),
             Qual::Not(qual) => qual.collect_exprs(exprs),
+            Qual::Security(qual) => qual.collect_exprs(exprs),
             _ => {}
         }
     }
@@ -266,6 +280,9 @@ impl Qual {
     /// True if, as a top-level AND branch, [`optimize_quals_with_heap_expr`] merges this qual
     /// into the `indexed_query` of the innermost sibling heap filter.
     pub fn is_indexed_conjunct(&self) -> bool {
+        if let Qual::Security(inner) = self {
+            return inner.is_indexed_conjunct();
+        }
         matches!(
             self,
             Qual::OpExpr { .. }
@@ -296,6 +313,9 @@ impl Qual {
                 .collect::<Option<_>>()
                 .map(Qual::Or),
             Qual::Not(inner) if inner.contains_heap_expr() => None,
+            Qual::Security(inner) => inner
+                .without_heap_exprs()
+                .map(|inner| Qual::Security(Box::new(inner))),
             other => Some(other),
         }
     }
@@ -305,9 +325,25 @@ impl Qual {
         match self {
             Qual::HeapExpr { .. } => true,
             Qual::Not(inner) => inner.contains_heap_expr(),
+            Qual::Security(inner) => inner.contains_heap_expr(),
             Qual::And(quals) | Qual::Or(quals) => quals.iter().any(|q| q.contains_heap_expr()),
             _ => false,
         }
+    }
+}
+
+/// Wraps `qual` in [`Qual::Security`]. The arms of an OR clause are `RestrictInfo` nodes at
+/// the same level, so they arrive already wrapped and are left as they are. A heap filter is
+/// left as it is: the heap-filter machinery matches `Qual::HeapExpr` in place, and its indexed
+/// part is already the zero-score `All`. A score condition is left as it is too, since the AND
+/// lowering must see it at the top level.
+fn mark_security(qual: Qual) -> Qual {
+    match qual {
+        Qual::And(quals) => Qual::And(quals.into_iter().map(mark_security).collect()),
+        Qual::Or(quals) => Qual::Or(quals.into_iter().map(mark_security).collect()),
+        Qual::Security(_) => qual,
+        other if other.contains_heap_expr() || other.contains_score_exprs() => other,
+        other => Qual::Security(Box::new(other)),
     }
 }
 
@@ -547,6 +583,7 @@ impl From<&Qual> for SearchQueryInput {
                     lenient: Some(false),
                     conjunction_mode: None,
                     fuzzy_data: None,
+                    synonyms: None,
                 },
             },
             Qual::ScoreExpr { opoid, value } => unsafe {
@@ -674,6 +711,16 @@ impl From<&Qual> for SearchQueryInput {
                 }
             }
             Qual::Not(qual) => negated_search_query_input(qual.as_ref()),
+            Qual::Security(qual) => {
+                assert!(
+                    !qual.contains_heap_expr() && !qual.contains_score_exprs(),
+                    "Qual::Security must not wrap a heap filter or a score condition"
+                );
+                SearchQueryInput::ConstScore {
+                    query: Box::new(SearchQueryInput::from(qual.as_ref())),
+                    score: 0.0,
+                }
+            }
         }
     }
 }
@@ -848,6 +895,77 @@ pub unsafe fn has_leaky_heap_filter(
     })
 }
 
+/// Whether `ri`, a clause on `rti`, came from the range table entry's `securityQuals`: a
+/// row-level security policy. A clause PostgreSQL regenerated from an equivalence class
+/// carries the class's lowest level, not the level of the clause it stands for: a policy's
+/// `division = 1` and the statement's `client_id = 1` share one class through the constant
+/// and both come back at the policy's level, so a class member's clause is a policy only if
+/// every source in `ec_sources` on that member is. A partition child's copy keeps the
+/// parent's level but no class link (`apply_child_basequals`), so the top parent's clause is
+/// classified in its place.
+unsafe fn is_security_clause(
+    root: *mut pg_sys::PlannerInfo,
+    rti: pg_sys::Index,
+    ri: &pg_sys::RestrictInfo,
+) -> bool {
+    let user_level = unsafe { (*root).qual_security_level };
+    if ri.security_level >= user_level {
+        return false;
+    }
+    let ri = if ri.left_ec.is_null() {
+        match unsafe { parent_clause(root, rti, ri) } {
+            Some(parent_ri) => unsafe { &*parent_ri },
+            None => return true,
+        }
+    } else {
+        ri
+    };
+    if ri.left_ec.is_null() {
+        return true;
+    }
+    let on_member = |em: *mut pg_sys::EquivalenceMember| {
+        !em.is_null() && !unsafe { (*em).em_is_const } && (em == ri.left_em || em == ri.right_em)
+    };
+    unsafe { PgList::<pg_sys::RestrictInfo>::from_pg((*ri.left_ec).ec_sources) }
+        .iter_ptr()
+        .map(|source| unsafe { &*source })
+        .filter(|source| on_member(source.left_em) || on_member(source.right_em))
+        .all(|source| source.security_level < user_level)
+}
+
+/// The top parent relation's clause that `apply_child_basequals` copied down to `rti` as
+/// `ri`: the one whose clause, translated to the child's columns, is equal to the child's.
+unsafe fn parent_clause(
+    root: *mut pg_sys::PlannerInfo,
+    rti: pg_sys::Index,
+    ri: &pg_sys::RestrictInfo,
+) -> Option<*mut pg_sys::RestrictInfo> {
+    let (parent_rti, _) = unsafe { top_parent(root, rti) }?;
+    if parent_rti == rti {
+        return None;
+    }
+    let rel = |rti: pg_sys::Index| unsafe { *(*root).simple_rel_array.add(rti as usize) };
+    let (child, parent) = (rel(rti), rel(parent_rti));
+    if child.is_null() || parent.is_null() {
+        return None;
+    }
+    unsafe { PgList::<pg_sys::RestrictInfo>::from_pg((*parent).baserestrictinfo) }
+        .iter_ptr()
+        .find(|&parent_ri| unsafe {
+            let clause = (*parent_ri).clause.cast();
+            #[cfg(feature = "pg15")]
+            let translated = pg_sys::adjust_appendrel_attrs_multilevel(
+                root,
+                clause,
+                (*child).relids,
+                (*parent).relids,
+            );
+            #[cfg(not(feature = "pg15"))]
+            let translated = pg_sys::adjust_appendrel_attrs_multilevel(root, clause, child, parent);
+            pg_sys::equal(translated.cast(), ri.clause.cast())
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn extract_quals(
     context: &PlannerContext,
@@ -924,14 +1042,14 @@ pub fn extract_quals(
         }
 
         pg_sys::NodeTag::T_RestrictInfo => {
-            let ri = unsafe { nodecast!(RestrictInfo, T_RestrictInfo, node) }?;
+            let ri = unsafe { nodecast!(RestrictInfo, node) }?;
             let ri = unsafe { &*ri };
             let clause = if !ri.orclause.is_null() {
                 ri.orclause
             } else {
                 ri.clause
             };
-            extract_quals(
+            let qual = extract_quals(
                 context,
                 rti,
                 clause.cast(),
@@ -940,7 +1058,15 @@ pub fn extract_quals(
                 convert_external_to_special_qual,
                 state,
                 attempt_pushdown,
-            )
+            )?;
+            let from_security_qual = context
+                .planner_info()
+                .is_some_and(|root| unsafe { is_security_clause(root, rti, ri) });
+            Some(if from_security_qual {
+                mark_security(qual)
+            } else {
+                qual
+            })
         }
 
         pg_sys::NodeTag::T_OpExpr => unsafe {
@@ -970,7 +1096,7 @@ pub fn extract_quals(
         },
 
         pg_sys::NodeTag::T_BoolExpr => {
-            let boolexpr = unsafe { nodecast!(BoolExpr, T_BoolExpr, node) }?;
+            let boolexpr = unsafe { nodecast!(BoolExpr, node) }?;
             let boolexpr = unsafe { &*boolexpr };
             let mut quals = unsafe {
                 list(
@@ -1031,7 +1157,7 @@ pub fn extract_quals(
                 // T_Var nodes represent boolean field references without explicit "= true" comparison
                 // PostgreSQL parser generates T_Var for "WHERE bool_field" vs T_OpExpr for "WHERE bool_field = true"
                 // We need to handle both cases since they're semantically equivalent
-                let var_node = unsafe { nodecast!(Var, T_Var, node) }?;
+                let var_node = unsafe { nodecast!(Var, node) }?;
                 if let Some(qual) = unsafe {
                     try_create_heap_expr_from_var(
                         root,
@@ -1058,7 +1184,7 @@ pub fn extract_quals(
                     return None;
                 }
 
-                let var_node = unsafe { nodecast!(Var, T_Var, node) }?;
+                let var_node = unsafe { nodecast!(Var, node) }?;
                 // Check if this var references our relation
                 if unsafe { (*var_node).varno } as pg_sys::Index != rti {
                     return if external_is_special {
@@ -1082,7 +1208,18 @@ pub fn extract_quals(
         }
 
         pg_sys::NodeTag::T_NullTest => {
-            let nulltest = unsafe { nodecast!(NullTest, T_NullTest, node) }?;
+            let nulltest = unsafe { nodecast!(NullTest, node) }?;
+            // Generic plans keep optional-filter guards as parameter expressions,
+            // which can include casts. Evaluate them at execution like OpExpr predicates.
+            if unsafe { (*nulltest).arg.contains_param() } {
+                state.uses_heap_expr = true;
+                state.uses_tantivy_to_query = true;
+                return Some(Qual::HeapExpr {
+                    expr_node: node,
+                    expr_desc: deparse_expr(Some(context), indexrel, node),
+                    search_query_input: Box::new(SearchQueryInput::All),
+                });
+            }
             // Note: PushdownField::try_new requires PlannerInfo
             if let Some(root) = context.planner_info() {
                 if let Some(field) =
@@ -1160,7 +1297,7 @@ pub fn extract_quals(
         },
 
         pg_sys::NodeTag::T_Const => {
-            let const_node = unsafe { nodecast!(Const, T_Const, node) }?;
+            let const_node = unsafe { nodecast!(Const, node) }?;
             let const_node = unsafe { &*const_node };
 
             // Check if this is a boolean constant
@@ -1354,6 +1491,29 @@ unsafe fn opexpr(
     }
 }
 
+/// A search operator works on a field of the index, so an expression that the index does not
+/// have can't be its left side.
+unsafe fn report_unindexed_lhs(
+    context: &PlannerContext,
+    indexrel: &PgSearchRelation,
+    opexpr: &OpExpr,
+) -> ! {
+    // The first argument of the operator still has the casts that the user wrote.
+    let lhs = opexpr.args().get_ptr(0).unwrap_or(std::ptr::null_mut());
+    ErrorReport::new(
+        PgSqlErrorCode::ERRCODE_UNDEFINED_COLUMN,
+        format!(
+            "expression \"{}\" is not included in ParadeDB index \"{}\"",
+            deparse_expr(Some(context), indexrel, lhs),
+            indexrel.name()
+        ),
+        function_name!(),
+    )
+    .set_hint("Recreate the index including this expression to search it with a ParadeDB operator.")
+    .report(PgLogLevel::ERROR);
+    unreachable!("an ERROR report does not return")
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn node_opexpr(
     context: &PlannerContext,
@@ -1367,13 +1527,22 @@ unsafe fn node_opexpr(
     convert_external_to_special_qual: bool,
     attempt_pushdown: bool,
 ) -> Option<Qual> {
-    while let Some(relabel_target) = nodecast!(RelabelType, T_RelabelType, rhs) {
+    while let Some(relabel_target) = nodecast!(RelabelType, rhs) {
         rhs = (*relabel_target).arg.cast();
     }
 
-    let rhs_as_const = nodecast!(Const, T_Const, rhs);
+    let rhs_as_const = nodecast!(Const, rhs);
 
     let is_our_operator = is_anyelement_search_opoid(opexpr.opno());
+
+    // The support function leaves a search operator as written when its left side is not a field
+    // of the index. Only the planner sees the result, since the planner hook runs before it.
+    let rhs_type = pg_sys::exprType(rhs);
+    let unindexed_lhs = is_our_operator
+        && matches!(context, PlannerContext::Planner(_))
+        && rhs_type != searchqueryinput_typoid()
+        && !(opexpr.use_or().is_some()
+            && pg_sys::get_element_type(rhs_type) == searchqueryinput_typoid());
 
     if rhs_as_const.is_none() {
         // the rhs expression is not a Const, so it's some kind of expression
@@ -1385,6 +1554,9 @@ unsafe fn node_opexpr(
                 // so indicate we can't handle this expression at all
                 return None;
             } else {
+                if unindexed_lhs {
+                    report_unindexed_lhs(context, indexrel, &opexpr);
+                }
                 // it uses our operator, so we directly know how to handle it
                 // this is the case of:  field @@@ paradedb.xxx(EXPR) where EXPR likely includes something
                 // that's parameterized
@@ -1425,6 +1597,9 @@ unsafe fn node_opexpr(
     if is_our_operator {
         // the rhs expression is a Const, so we can use it directly
         if is_node_range_table_entry(lhs, rti) {
+            if unindexed_lhs {
+                report_unindexed_lhs(context, indexrel, &opexpr);
+            }
             // the node comes from this range table entry, so we can use the full expression directly
             state.uses_tantivy_to_query = true;
             Some(Qual::OpExpr {
@@ -1614,7 +1789,7 @@ pub fn collect_implicit_and_conjuncts(
         return;
     }
 
-    if let Some(bool_expr) = unsafe { nodecast!(BoolExpr, T_BoolExpr, node) }
+    if let Some(bool_expr) = unsafe { nodecast!(BoolExpr, node) }
         && unsafe { (*bool_expr).boolop } == pg_sys::BoolExprType::AND_EXPR
     {
         let args = unsafe { PgList::<pg_sys::Node>::from_pg((*bool_expr).args) };
@@ -1646,7 +1821,7 @@ unsafe fn booltest(
     external_is_special: bool,
     state: &mut QualExtractState,
 ) -> Option<Qual> {
-    let booltest = nodecast!(BooleanTest, T_BooleanTest, node)?;
+    let booltest = nodecast!(BooleanTest, node)?;
     let arg = (*booltest).arg;
 
     // We only support boolean test for simple field references (Var nodes)
@@ -1775,7 +1950,7 @@ fn simplify_join_clause_for_relation(
         pg_sys::NodeTag::T_OpExpr => unsafe { simplify_node_for_relation(node, current_rti) },
 
         pg_sys::NodeTag::T_BoolExpr => {
-            let boolexpr = unsafe { nodecast!(BoolExpr, T_BoolExpr, node) }?;
+            let boolexpr = unsafe { nodecast!(BoolExpr, node) }?;
             let boolexpr = unsafe { &*boolexpr };
             let args = unsafe { PgList::<pg_sys::Node>::from_pg(boolexpr.args) };
             let mut simplified_args = Vec::new();
@@ -1834,7 +2009,7 @@ fn simplify_join_clause_for_relation(
         }
 
         pg_sys::NodeTag::T_RestrictInfo => {
-            let ri = unsafe { nodecast!(RestrictInfo, T_RestrictInfo, node) }?;
+            let ri = unsafe { nodecast!(RestrictInfo, node) }?;
             let ri = unsafe { &*ri };
             let clause = if !ri.orclause.is_null() {
                 ri.orclause
@@ -1895,7 +2070,7 @@ unsafe fn create_bool_const_false() -> Option<*mut pg_sys::Node> {
 
 /// Check if a node is a boolean constant TRUE
 unsafe fn is_bool_const_true(node: *mut pg_sys::Node) -> bool {
-    if let Some(const_node) = nodecast!(Const, T_Const, node) {
+    if let Some(const_node) = nodecast!(Const, node) {
         (*const_node).consttype == pg_sys::BOOLOID
             && !(*const_node).constisnull
             && bool::from_datum((*const_node).constvalue, false).unwrap_or(false)
@@ -2098,7 +2273,7 @@ unsafe fn try_create_heap_expr_from_null_test(
     // Extract the field being tested
     let arg = (*nulltest).arg;
     // Check if the arg is a Var referencing our relation
-    if let Some(var) = nodecast!(Var, T_Var, arg) {
+    if let Some(var) = nodecast!(Var, arg) {
         create_heap_expr_for_field_ref(
             root,
             nulltest as *mut pg_sys::Node,
@@ -2206,6 +2381,78 @@ mod tests {
             query: pdb::Query::Exists,
         };
         assert_eq!(got, want);
+    }
+
+    #[pg_test]
+    fn test_security_qual_scores_zero() {
+        let qual = Qual::Security(Box::new(Qual::And(vec![
+            Qual::PushdownVarEqTrue {
+                field: PushdownField::new("foo"),
+            },
+            Qual::Not(Box::new(Qual::PushdownIsNotNull {
+                field: PushdownField::new("bar"),
+            })),
+        ])));
+        let got = SearchQueryInput::from(&qual);
+        let want = SearchQueryInput::ConstScore {
+            query: Box::new(SearchQueryInput::Boolean {
+                must: vec![
+                    SearchQueryInput::FieldedQuery {
+                        field: "foo".into(),
+                        query: pdb::Query::Term {
+                            value: PdbOwnedValue::Bool(true),
+                        },
+                    },
+                    SearchQueryInput::Boolean {
+                        must: vec![SearchQueryInput::All],
+                        should: vec![],
+                        must_not: vec![SearchQueryInput::FieldedQuery {
+                            field: "bar".into(),
+                            query: pdb::Query::Exists,
+                        }],
+                        minimum_should_match: None,
+                    },
+                ],
+                should: vec![],
+                must_not: vec![],
+                minimum_should_match: None,
+            }),
+            score: 0.0,
+        };
+        assert_eq!(got, want);
+
+        // A heap filter is never wrapped, so the heap-filter machinery still sees it in place.
+        let marked = mark_security(Qual::And(vec![
+            Qual::PushdownIsNotNull {
+                field: PushdownField::new("baz"),
+            },
+            Qual::HeapExpr {
+                expr_node: std::ptr::null_mut(),
+                expr_desc: "leaky(x)".to_string(),
+                search_query_input: Box::new(SearchQueryInput::All),
+            },
+        ]));
+        assert!(matches!(
+            &marked,
+            Qual::And(quals)
+                if matches!(quals[0], Qual::Security(_)) && matches!(quals[1], Qual::HeapExpr { .. })
+        ));
+
+        // The arms of an OR policy are marked when their own `RestrictInfo` is lowered, so the
+        // OR itself marks nothing twice.
+        let arms = Qual::Or(vec![
+            Qual::Security(Box::new(Qual::PushdownVarEqTrue {
+                field: PushdownField::new("foo"),
+            })),
+            Qual::Security(Box::new(Qual::PushdownIsNotNull {
+                field: PushdownField::new("bar"),
+            })),
+        ]);
+        assert!(matches!(
+            mark_security(arms),
+            Qual::Or(quals)
+                if quals.iter().all(|arm| matches!(arm, Qual::Security(inner) if !matches!(**inner, Qual::Security(_))))
+        ));
     }
 
     #[pg_test]

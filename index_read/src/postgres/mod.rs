@@ -31,11 +31,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::gucs;
 use crate::index::mvcc::{MutableSegmentBound, SegmentView, SegmentViewDocs, SegmentViewEntry};
 use crate::index::reader::vector::VectorRoutingResults;
-use crate::postgres::catalog::OidExt;
 use crate::postgres::condition_variable::ConditionVariable;
 use crate::postgres::customscan::mpp::check_for_interrupts_or_cancel;
 use crate::postgres::locks::Spinlock;
-use crate::postgres::options::IndexType;
 use crate::postgres::shared_threshold::ParallelScanThresholdState;
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::SharedBitmapHandle;
@@ -66,31 +64,65 @@ impl TryFrom<pg_sys::StrategyNumber> for ScanStrategy {
     }
 }
 
-/// Finds and returns the `USING paradedb` index on the specified relation with the highest OID,
-/// along with the heap relation. Returns [`None`] if there isn't one.
-///
-/// Filters out indexes that aren't yet `indisvalid` (e.g. mid-`CREATE INDEX CONCURRENTLY`
-/// or a failed `REINDEX`). When more than one valid ParadeDB index exists on the relation
-/// (only possible via `CREATE INDEX CONCURRENTLY`, which bypasses the single-ParadeDB-index
-/// check), the highest-OID one is chosen so that the index added most recently wins.
+/// Outcome of looking up the usable `USING paradedb` search index on a relation.
+#[derive(Debug)]
+pub enum Bm25IndexLookup {
+    Found {
+        table: PgSearchRelation,
+        index: PgSearchRelation,
+    },
+    /// The table has no valid `USING paradedb` search index.
+    Missing,
+    /// This backend runs on a hot standby, where ParadeDB Community serves no index.
+    HotStandby,
+    /// The index reached this server through replication before it was promoted.
+    BlockedAfterPromotion(PgSearchRelation),
+}
+
+impl Bm25IndexLookup {
+    /// Returns `(table, index)` when usable, or raises the error for this outcome (`missing`
+    /// supplies the caller's message for [`Bm25IndexLookup::Missing`]).
+    pub fn unwrap_or_report(
+        self,
+        missing: impl FnOnce() -> String,
+    ) -> (PgSearchRelation, PgSearchRelation) {
+        match self {
+            Self::Found { table, index } => (table, index),
+            Self::Missing => pgrx::error!("{}", missing()),
+            Self::HotStandby => crate::postgres::utils::report_hot_standby(),
+            Self::BlockedAfterPromotion(index) => index.report_blocked_after_promotion(),
+        }
+    }
+}
+
+/// Looks up the `USING paradedb` search index on `relid`, along with its heap relation.
+/// [`PgSearchRelation::bm25_index`] picks the index.
+pub fn lookup_bm25_index(relid: pg_sys::Oid) -> Bm25IndexLookup {
+    if relid == pg_sys::Oid::INVALID {
+        return Bm25IndexLookup::Missing;
+    }
+    if crate::postgres::utils::in_hot_standby() {
+        return Bm25IndexLookup::HotStandby;
+    }
+
+    let table = PgSearchRelation::with_lock(relid, pg_sys::AccessShareLock as _);
+    match table.bm25_index() {
+        Some(index) if index.blocked_after_promotion() => {
+            Bm25IndexLookup::BlockedAfterPromotion(index)
+        }
+        Some(index) => Bm25IndexLookup::Found { table, index },
+        None => Bm25IndexLookup::Missing,
+    }
+}
+
+/// [`lookup_bm25_index`] for callers that plan without the index when there is none.
 pub fn rel_get_bm25_index(
     relid: pg_sys::Oid,
 ) -> Option<(rel::PgSearchRelation, rel::PgSearchRelation)> {
-    if relid == pg_sys::Oid::INVALID {
-        return None;
+    match lookup_bm25_index(relid) {
+        Bm25IndexLookup::Found { table, index } => Some((table, index)),
+        _ => None,
     }
-
-    let rel = PgSearchRelation::with_lock(relid, pg_sys::AccessShareLock as _);
-    let index = unsafe {
-        rel.indices(pg_sys::AccessShareLock as _)
-            .filter(|index| {
-                pg_sys::get_index_isvalid(index.oid())
-                    && (*index.rd_rel).relam.is_paradedb_am()
-                    && index.index_type() == IndexType::Search
-            })
-            .max_by_key(|i| i.oid().to_u32())?
-    };
-    Some((rel, index))
 }
 
 // 16 bytes for segment UUID
@@ -623,6 +655,8 @@ pub struct ParallelScanState {
     vector_routing_cv: ConditionVariable,
 
     spilled: AtomicU32,
+    /// `InList` dynamic filter pushdown cap mode (`Standard` vs `LazySortProbe`) propagated to MPP workers.
+    pub inlist_pushdown_mode: crate::gucs::InListPushdownMode,
 
     payload: ParallelScanPayload, // must be last field, b/c it allocates on the heap after this struct
 }
@@ -678,6 +712,7 @@ impl ParallelScanState {
         self.vector_routing_ready = false;
         self.vector_routing_cv.init();
         self.spilled.store(0, Ordering::Relaxed);
+        self.inlist_pushdown_mode = crate::gucs::InListPushdownMode::Standard;
         self.shared_threshold.init();
         self.populate(
             &args.all_sources,
@@ -897,7 +932,7 @@ impl ParallelScanState {
     /// return the single final result.
     pub fn aggregation_wait(&mut self) -> IntermediateAggregationResults {
         loop {
-            check_for_interrupts!();
+            check_for_interrupts();
 
             // Re-arm the condition variable on every iteration.
             // After ConditionVariableSleep returns (spurious wake, interrupt, or broadcast),
@@ -1004,7 +1039,7 @@ impl ParallelScanState {
     fn wait_for_initialization(&mut self) {
         loop {
             // Check for interrupts to allow query cancellation
-            pgrx::check_for_interrupts!();
+            pgrx::check_for_interrupts();
 
             // Re-arm the condition variable on every iteration.
             // After ConditionVariableSleep returns (spurious wake, interrupt, or broadcast),
@@ -1344,6 +1379,7 @@ mod tests {
     use crate::index::reader::index::test_support::{range_query, segmented_index_fixture};
     use crate::index::segment_pruning::STATS_OPENS;
     use pgrx::prelude::*;
+    use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
 
     #[pg_test]
@@ -1381,7 +1417,7 @@ mod tests {
         let (index_rel, _heap) = segmented_index_fixture("lazy_claim_pruning", 4, false);
         let reader = SearchIndexReader::open(
             &index_rel,
-            range_query("id", 11, 20),
+            Arc::new(range_query("id", 11, 20)),
             false,
             MvccSatisfies::Snapshot,
         )

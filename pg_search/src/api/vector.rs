@@ -791,7 +791,8 @@ fn decode_queries_capped(
         "queries must have type vector[]"
     );
 
-    let array = pgrx::AnyArray::into::<pgrx::Array<pg_sys::Datum>>(queries)
+    let array = queries
+        .value::<pgrx::Array<pg_sys::Datum>>()?
         .context("could not decode queries vector[]")?;
     let mut decoded = Vec::new();
     let mut input_count = 0usize;
@@ -1209,13 +1210,15 @@ mod unit_tests {
 mod tests {
     use super::*;
     use crate::api::vector_test_support::*;
+    use std::sync::Arc;
+
     #[pg_test]
     fn vector_header_validation_is_cached() {
         let index = vector_metadata_fixture();
         let trace = crate::index::reader::io_stats::Trace::default();
         let reader = SearchIndexReader::open_with_context(
             &index,
-            crate::query::SearchQueryInput::Empty,
+            Arc::new(crate::query::SearchQueryInput::Empty),
             false,
             crate::index::mvcc::MvccSatisfies::Snapshot,
             None,

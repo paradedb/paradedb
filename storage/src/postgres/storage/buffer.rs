@@ -27,6 +27,7 @@ use crate::postgres::storage::fsm::v2::V2FSM;
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::storage::utils::{BM25Page, RelationBufferAccess};
 use crate::postgres::storage::xlog::{XlogFlag, XlogStyle, finish_xlog};
+use pgrx::cmacros::c::Pointer;
 use pgrx::pg_sys;
 use stable_deref_trait::StableDeref;
 use std::mem::size_of;
@@ -207,7 +208,23 @@ struct UnlockReleaseBufferOnMainThread(pg_sys::Buffer);
 
 crate::impl_safe_drop!(UnlockReleaseBufferOnMainThread, |self| {
     unsafe {
-        if pg_sys::InterruptHoldoffCount > 0 && crate::postgres::utils::IsTransactionState() {
+        if !crate::postgres::utils::IsTransactionState() && !pg_sys::InRecovery {
+            return;
+        }
+        // Shared buffers (`> 0`) acquire a content LWLock in `LockBuffer`, keeping
+        // `InterruptHoldoffCount > 0` until released or cleared by `(Sub)TransactionAbort`. Local
+        // `TEMP` buffers (`< 0`) take no LWLock in `LockBuffer`, so when `SearchIndexManifest` or
+        // `FFHelper` drops at `EndCustomScan` (outside `HeldInterrupts`), `InterruptHoldoffCount`
+        // is `0`; check `LocalRefCount` directly so local `TEMP` buffer pins do not leak.
+        let still_held = if self.0 < 0 {
+            let bufid = (-self.0 - 1) as isize;
+            !pg_sys::LocalRefCount.is_null()
+                && (bufid as i32) < pg_sys::NLocBuffer
+                && *pg_sys::LocalRefCount.offset(bufid) > 0
+        } else {
+            pg_sys::InterruptHoldoffCount > 0
+        };
+        if still_held {
             pg_sys::UnlockReleaseBuffer(self.0);
         }
     }
@@ -250,8 +267,8 @@ impl Buffer {
         // guard buys nothing for a function that cannot ERROR (see
         // `crate::postgres::utils::IsTransactionState`).
         assert!(
-            unsafe { crate::postgres::utils::IsTransactionState() },
-            "buffer cannot be allocated outside of a transaction"
+            unsafe { crate::postgres::utils::IsTransactionState() || pg_sys::InRecovery },
+            "buffer cannot be allocated outside of a transaction or WAL recovery"
         );
         assert!(pg_buffer != pg_sys::InvalidBuffer as pg_sys::Buffer);
         Self {
@@ -262,7 +279,7 @@ impl Buffer {
     }
 
     pub fn page(&self) -> Page<'_> {
-        let pg_page = unsafe { pg_sys::BufferGetPage(self.pg_buffer) };
+        let pg_page = unsafe { pgrx::BufferGetPage!(self.pg_buffer).get() };
         Page {
             pg_page,
             _buffer: Some(self),
@@ -297,7 +314,7 @@ impl Buffer {
     }
 
     pub fn page_size(&self) -> pg_sys::Size {
-        unsafe { pg_sys::BufferGetPageSize(self.pg_buffer) }
+        pgrx::BufferGetPageSize!(self.pg_buffer).get_usize()
     }
 
     pub fn upgrade(self, bman: &mut BufferManager) -> BufferMut {
@@ -355,9 +372,14 @@ impl Deref for BufferMut {
     }
 }
 
+#[cfg(feature = "pg15")]
+pub(crate) type IndexLocator = pg_sys::RelFileNode;
+#[cfg(not(feature = "pg15"))]
+pub(crate) type IndexLocator = pg_sys::RelFileLocator;
+
 crate::impl_safe_drop!(BufferMut, |self| {
     unsafe {
-        if crate::postgres::utils::IsTransactionState() {
+        if crate::postgres::utils::IsTransactionState() || pg_sys::InRecovery {
             // it's safe to either mark buffers dirty or finish the xlog record
             finish_xlog(self)
         }
@@ -365,6 +387,35 @@ crate::impl_safe_drop!(BufferMut, |self| {
 });
 
 impl BufferMut {
+    /// Pins and exclusively locks an existing main-fork block for WAL redo, returning `None` when
+    /// the block does not exist (`RBM_NORMAL_NO_LOG`, matching `XLogReadBufferForRedo`).
+    pub(crate) unsafe fn read_for_redo(
+        locator: IndexLocator,
+        blockno: pg_sys::BlockNumber,
+        lsn: pg_sys::XLogRecPtr,
+    ) -> Option<Self> {
+        assert!(pg_sys::InRecovery, "read_for_redo requires WAL recovery");
+        if !crate::postgres::storage::block::block_number_is_valid(blockno) {
+            return None;
+        }
+        let pg_buffer = pg_sys::XLogReadBufferExtended(
+            locator,
+            pg_sys::ForkNumber::MAIN_FORKNUM,
+            blockno,
+            pg_sys::ReadBufferMode::RBM_NORMAL_NO_LOG,
+            pg_sys::InvalidBuffer as pg_sys::Buffer,
+        );
+        if pg_buffer == pg_sys::InvalidBuffer as pg_sys::Buffer {
+            return None;
+        }
+        pg_sys::LockBuffer(pg_buffer, pg_sys::BUFFER_LOCK_EXCLUSIVE as _);
+        block_tracker::track!(Write, blockno);
+        Some(Self {
+            style: XlogStyle::Redo(lsn),
+            dirty: false,
+            inner: Buffer::new(pg_buffer),
+        })
+    }
     pub fn init_page(&mut self) -> PageMut<'_> {
         self.assert_mutable();
         let page_size = self.page_size();
@@ -373,7 +424,9 @@ impl BufferMut {
         unsafe {
             pg_sys::PageInit(page.pg_page, page_size, size_of::<BM25PageSpecialData>());
 
-            let special = pg_sys::PageGetSpecialPointer(page.pg_page) as *mut BM25PageSpecialData;
+            let special = pgrx::PageGetSpecialPointer!(Pointer::from(page.pg_page))
+                .get()
+                .cast::<BM25PageSpecialData>();
             (*special).next_blockno = pg_sys::InvalidBlockNumber;
             (*special).xmax = pg_sys::InvalidTransactionId;
         }
@@ -446,6 +499,13 @@ impl BufferMut {
         {
             match self.style {
                 XlogStyle::Unlogged => {}
+                XlogStyle::Redo(_) => {
+                    assert!(
+                        unsafe { pg_sys::InRecovery },
+                        "{}: redo buffer mutated outside WAL recovery",
+                        std::panic::Location::caller()
+                    );
+                }
                 XlogStyle::FullPageImage | XlogStyle::GenericXlog(_) => {
                     assert!(
                         unsafe { pg_sys::XLogInsertAllowed() },
@@ -558,11 +618,11 @@ impl<'a> Page<'a> {
     }
 
     pub fn is_empty(&self) -> bool {
-        unsafe { pg_sys::PageIsEmpty(self.pg_page) }
+        unsafe { pgrx::PageIsEmpty!(Pointer::from(self.pg_page)) }
     }
 
     pub fn max_offset_number(&self) -> pg_sys::OffsetNumber {
-        unsafe { pg_sys::PageGetMaxOffsetNumber(self.pg_page) }
+        unsafe { pgrx::PageGetMaxOffsetNumber!(Pointer::from(self.pg_page)).get_as() }
     }
 
     pub fn deserialize_item<T: From<PgItem>>(
@@ -580,8 +640,26 @@ impl<'a> Page<'a> {
         unsafe { &*(self.pg_page as *const pg_sys::PageHeaderData) }
     }
 
+    // `PageGetLSN` and `PageSetLSN` are macros on PostgreSQL 15, with no binding; from 16 they
+    // are functions.
+    pub fn lsn(&self) -> pg_sys::XLogRecPtr {
+        #[cfg(feature = "pg15")]
+        {
+            let lsn = self.header().pd_lsn;
+            ((lsn.xlogid as u64) << 32) | lsn.xrecoff as u64
+        }
+        #[cfg(not(feature = "pg15"))]
+        unsafe {
+            pg_sys::PageGetLSN(self.pg_page)
+        }
+    }
+
     pub fn special<T>(&self) -> &T {
-        unsafe { &*(pg_sys::PageGetSpecialPointer(self.pg_page) as *const T) }
+        unsafe {
+            &*pgrx::PageGetSpecialPointer!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<T>()
+        }
     }
 
     pub fn as_slice(&self) -> &[u8] {
@@ -600,16 +678,27 @@ impl<'a> Page<'a> {
     }
 
     pub fn contents<T: Copy>(&self) -> T {
-        unsafe { (pg_sys::PageGetContents(self.pg_page) as *const T).read_unaligned() }
+        unsafe {
+            pgrx::PageGetContents!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<T>()
+                .read_unaligned()
+        }
     }
 
     pub fn contents_ref<T>(&self) -> &'a T {
-        unsafe { &*(pg_sys::PageGetContents(self.pg_page) as *const T) }
+        unsafe {
+            &*pgrx::PageGetContents!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<T>()
+        }
     }
 
     pub fn next_blockno(&self) -> pg_sys::BlockNumber {
         unsafe {
-            let special = pg_sys::PageGetSpecialPointer(self.pg_page) as *mut BM25PageSpecialData;
+            let special = pgrx::PageGetSpecialPointer!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<BM25PageSpecialData>();
             (*special).next_blockno
         }
     }
@@ -622,19 +711,20 @@ pub struct PageMut<'a> {
 
 impl<'a> PageMut<'a> {
     pub fn max_offset_number(&self) -> pg_sys::OffsetNumber {
-        unsafe { pg_sys::PageGetMaxOffsetNumber(self.pg_page) }
+        unsafe { pgrx::PageGetMaxOffsetNumber!(Pointer::from(self.pg_page)).get_as() }
     }
 
     pub fn item_is_dead(&self, offno: pg_sys::OffsetNumber) -> bool {
         unsafe {
-            let item_id = pg_sys::PageGetItemId(self.pg_page, offno);
+            let item_id = pgrx::PageGetItemId!(Pointer::from(self.pg_page), offno).get();
             (*item_id).lp_flags() == pg_sys::LP_DEAD
         }
     }
 
     pub fn mark_item_dead(&mut self, offno: pg_sys::OffsetNumber) {
         self.buffer.assert_mutable();
-        let item_id = unsafe { &mut *pg_sys::PageGetItemId(self.pg_page, offno) };
+        let item_id =
+            unsafe { &mut *pgrx::PageGetItemId!(Pointer::from(self.pg_page), offno).get() };
         debug_assert!(
             item_id.lp_flags() != pg_sys::LP_DEAD,
             "item is already dead"
@@ -738,9 +828,29 @@ impl<'a> PageMut<'a> {
         header
     }
 
+    pub fn set_lsn(&mut self, lsn: pg_sys::XLogRecPtr) {
+        self.buffer.assert_mutable();
+        #[cfg(feature = "pg15")]
+        {
+            self.header_mut().pd_lsn = pg_sys::PageXLogRecPtr {
+                xlogid: (lsn >> 32) as u32,
+                xrecoff: lsn as u32,
+            };
+        }
+        #[cfg(not(feature = "pg15"))]
+        unsafe {
+            pg_sys::PageSetLSN(self.pg_page, lsn);
+        }
+        self.buffer.dirty = true;
+    }
+
     pub fn special_mut<T>(&mut self) -> &mut T {
         self.buffer.assert_mutable();
-        let special = unsafe { &mut *(pg_sys::PageGetSpecialPointer(self.pg_page) as *mut T) };
+        let special = unsafe {
+            &mut *pgrx::PageGetSpecialPointer!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<T>()
+        };
         self.buffer.dirty = true;
         special
     }
@@ -802,15 +912,21 @@ impl<'a> PageMut<'a> {
     }
 
     pub fn contents_mut<T>(&mut self) -> &'a mut T {
+        const {
+            assert!(
+                std::mem::size_of::<T>() + std::mem::size_of::<pg_sys::PageHeaderData>()
+                    <= u16::MAX as usize
+            )
+        }
         self.buffer.assert_mutable();
         let contents = unsafe {
-            let contents = pg_sys::PageGetContents(self.pg_page) as *mut T;
+            let contents = pgrx::PageGetContents!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<T>();
 
-            // adjust pd_lower at the same time
-            let header = self.pg_page as *mut pg_sys::PageHeaderData;
-            (*header).pd_lower = (contents.add(1) as usize - header as usize)
-                .try_into()
-                .expect("pd_lower overflowed");
+            // adjust pd_lower so full-page images include `T` instead of dropping it as the hole
+            let header = self.pg_page.cast::<pg_sys::PageHeaderData>();
+            (*header).pd_lower = (contents.add(1) as usize - header as usize) as u16;
 
             &mut *contents
         };
@@ -820,7 +936,9 @@ impl<'a> PageMut<'a> {
 
     pub fn next_blockno(&self) -> pg_sys::BlockNumber {
         unsafe {
-            let special = pg_sys::PageGetSpecialPointer(self.pg_page) as *mut BM25PageSpecialData;
+            let special = pgrx::PageGetSpecialPointer!(Pointer::from(self.pg_page))
+                .get()
+                .cast::<BM25PageSpecialData>();
             (*special).next_blockno
         }
     }
@@ -1056,7 +1174,7 @@ impl BufferManager {
             }
 
             unsafe {
-                pgrx::check_for_interrupts!();
+                pgrx::check_for_interrupts();
                 pg_sys::pg_usleep(poll_us);
             }
         }
@@ -1094,36 +1212,21 @@ impl BufferManager {
     }
 
     pub fn get_buffer_for_cleanup(&mut self, blockno: pg_sys::BlockNumber) -> BufferMut {
-        /// Forgets a block tracked before `LockBufferForCleanup` if that call errors out: pgrx
-        /// runs `Drop` handlers when a function it wraps raises an ERROR.
-        struct InFlightCleanupGuard {
-            #[cfg_attr(not(feature = "block_tracker"), allow(dead_code))]
-            blockno: pg_sys::BlockNumber,
-            active: bool,
-        }
-
-        // NOTE: We intentionally do NOT use `impl_safe_drop!` here because the guard exists to run
-        // while an ERROR unwinds, and its body is only tracker bookkeeping.
-        impl Drop for InFlightCleanupGuard {
-            fn drop(&mut self) {
-                if self.active {
-                    block_tracker::forget!(self.blockno);
-                }
-            }
-        }
-
         unsafe {
             let pg_buffer = self.rbufacc.get_buffer(blockno, None);
             block_tracker::track!(Cleanup, blockno);
-            let mut guard = InFlightCleanupGuard {
-                blockno,
-                active: true,
-            };
+            // Forgets a block tracked before `LockBufferForCleanup` if that call errors out: pgrx
+            // runs `Drop` handlers when a function it wraps raises an ERROR.
+            // NOTE: We intentionally do NOT use `impl_safe_drop!` here because the guard exists to
+            // run while an ERROR unwinds, and its body is only tracker bookkeeping.
+            let guard = std::mem::DropGuard::new((), |()| {
+                block_tracker::forget!(blockno);
+            });
 
             pg_sys::LockBufferForCleanup(pg_buffer);
 
             // Hand over tracking responsibility to BufferMut's Drop
-            guard.active = false;
+            std::mem::DropGuard::dismiss(guard);
 
             BufferMut {
                 style: XlogFlag::ExistingBuffer.into_style(self.rbufacc.rel()),

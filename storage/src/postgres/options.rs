@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Ref, RefCell};
 use std::ffi::CStr;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
@@ -36,7 +36,6 @@ use pgrx::pg_sys::AsPgCStr;
 use pgrx::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Map;
-use tantivy::vector::clustering;
 use tokenizers::SearchTokenizer;
 /* ADDING OPTIONS
  * in init(), call pg_sys::add_{type}_reloption (check postgres docs for what args you need)
@@ -76,8 +75,13 @@ pub const DEFAULT_BACKGROUND_LAYER_SIZES: &[u64] = &[
 pub const DEFAULT_MUTABLE_SEGMENT_ROWS: usize = 1000;
 pub const MAX_MUTABLE_SEGMENT_ROWS: usize = 10000;
 
-pub const DEFAULT_MAX_LEAF_SIZE: i32 = clustering::DEFAULT_MAX_LEAF_SIZE as i32;
-pub const DEFAULT_TRAINING_SAMPLE_RATIO: f64 = clustering::DEFAULT_TRAINING_SAMPLE_RATIO;
+pub const DEFAULT_TARGET_LEAF_SIZE: i32 = 400;
+/// `0` chooses the training sample from `target_leaf_size` and `maintenance_work_mem`.
+pub const DEFAULT_TRAINING_SAMPLE_RATIO: f64 = 0.32;
+/// Default `replication`: every vector of a quantized IVF field in two clusters.
+pub const DEFAULT_REPLICATION: i32 = 2;
+/// Largest `replication` the IVF writer supports.
+pub const MAX_REPLICATION: i32 = 2;
 
 #[pg_guard]
 extern "C-unwind" fn validate_key_field(value: *const std::os::raw::c_char) {
@@ -237,7 +241,7 @@ fn cstr_to_rust_str(value: *const std::os::raw::c_char) -> String {
         .to_string()
 }
 
-const NUM_REL_OPTS: usize = 19;
+const NUM_REL_OPTS: usize = 20;
 #[pg_guard]
 pub unsafe extern "C-unwind" fn amoptions(
     reloptions: pg_sys::Datum,
@@ -322,6 +326,13 @@ pub unsafe extern "C-unwind" fn amoptions(
             isset_offset: 0,
         },
         pg_sys::relopt_parse_elt {
+            optname: "replication".as_pg_cstr(),
+            opttype: pg_sys::relopt_type::RELOPT_TYPE_INT,
+            offset: std::mem::offset_of!(BM25IndexOptionsData, replication) as i32,
+            #[cfg(feature = "pg18")]
+            isset_offset: 0,
+        },
+        pg_sys::relopt_parse_elt {
             optname: "target_segment_count".as_pg_cstr(),
             opttype: pg_sys::relopt_type::RELOPT_TYPE_INT,
             offset: std::mem::offset_of!(BM25IndexOptionsData, target_segment_count) as i32,
@@ -358,9 +369,9 @@ pub unsafe extern "C-unwind" fn amoptions(
             isset_offset: 0,
         },
         pg_sys::relopt_parse_elt {
-            optname: "max_leaf_size".as_pg_cstr(),
+            optname: "target_leaf_size".as_pg_cstr(),
             opttype: pg_sys::relopt_type::RELOPT_TYPE_INT,
-            offset: std::mem::offset_of!(BM25IndexOptionsData, max_leaf_size) as i32,
+            offset: std::mem::offset_of!(BM25IndexOptionsData, target_leaf_size) as i32,
             #[cfg(feature = "pg18")]
             isset_offset: 0,
         },
@@ -411,16 +422,14 @@ struct LazyInfo {
     inet: Rc<RefCell<Option<HashMap<FieldName, SearchFieldConfig>>>>,
 
     attributes: Rc<RefCell<HashMap<FieldName, ExtractedFieldAttribute>>>,
-    index_type: Rc<Cell<Option<IndexType>>>,
     synonym_rule_field: Rc<RefCell<Option<Option<FieldName>>>>,
 }
 
-/// What a `paradedb` index is for. A synonym index holds the rules that expand the queries on
-/// other indexes, so no scan reads it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum IndexType {
-    Search,
-    Synonym,
+/// Identifies a PostgreSQL heap column (`(relid, attnum)`) in `pg_statistic`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeapStatTarget {
+    pub relid: pg_sys::Oid,
+    pub attnum: pg_sys::AttrNumber,
 }
 
 #[derive(Clone, Debug)]
@@ -456,19 +465,19 @@ impl BM25IndexOptions {
         self.options_data().vector_router_quantization
     }
 
-    pub fn target_segment_count(&self) -> usize {
-        self.explicit_target_segment_count().unwrap_or_else(|| {
-            default_target_segment_count(WorkerStyle::Query.max(), self.partition_by().len())
-        })
+    /// Number of IVF clusters new quantized IVF segments assign each vector to: 1, or 2 with a
+    /// second cluster. Captured in stored index settings during creation or rebuilding.
+    pub fn replication(&self) -> u8 {
+        self.options_data().replication as u8
     }
 
-    /// The target the user asked for, by GUC or reloption, or `None` when the default applies.
-    pub fn explicit_target_segment_count(&self) -> Option<usize> {
-        // An expansion looks a token up in every segment of a synonym index, so its merges fold
-        // it back to one.
-        if self.index_type() == IndexType::Synonym {
-            return Some(1);
-        }
+    pub(super) fn default_target_segment_count(&self) -> usize {
+        default_target_segment_count(WorkerStyle::Query.max(), self.partition_by().len())
+    }
+
+    /// The setting alone. `PgSearchRelation::explicit_target_segment_count` also knows the kind
+    /// of the index.
+    pub(super) fn explicit_target_segment_count(&self) -> Option<usize> {
         let global_tsc = global_target_segment_count();
         if global_tsc != 0 {
             return Some(global_tsc as usize);
@@ -478,11 +487,9 @@ impl BM25IndexOptions {
             .map(|count| count as usize)
     }
 
-    pub fn mutable_segment_rows(&self) -> Option<NonZeroUsize> {
-        // A lookup reads the terms of the rule field, and a mutable segment holds only ctids.
-        if self.index_type() == IndexType::Synonym {
-            return None;
-        }
+    /// The setting alone. `PgSearchRelation::mutable_segment_rows` also knows the kind of the
+    /// index.
+    pub(super) fn mutable_segment_rows(&self) -> Option<NonZeroUsize> {
         match gucs::global_mutable_segment_rows() {
             Some(rows) if rows > 0 => NonZeroUsize::new(rows),
             Some(0) => None,
@@ -490,13 +497,15 @@ impl BM25IndexOptions {
         }
     }
 
-    /// Returns the maximum number of training vectors per clustering leaf.
-    pub fn max_leaf_size(&self) -> usize {
-        self.options_data().max_leaf_size()
+    /// Returns the configured target vectors per clustering leaf on the full
+    /// dataset. Tantivy scales this by `training_sample_ratio` during training.
+    pub fn target_leaf_size(&self) -> usize {
+        self.options_data().target_leaf_size()
     }
 
-    /// Returns the fraction of vectors sampled for IVF training.
-    pub fn training_sample_ratio(&self) -> f32 {
+    /// Configured `training_sample_ratio`: `None` when `0` (automatic), or `Some(ratio)` when
+    /// explicitly set above `0`.
+    pub fn training_sample_ratio(&self) -> Option<f32> {
         self.options_data().training_sample_ratio()
     }
 
@@ -526,11 +535,10 @@ impl BM25IndexOptions {
 
     /// The rule column of a synonym index, its one key column, typed `pdb.synonym_rule`.
     pub fn synonym_rule_field(&self) -> Option<FieldName> {
-        if self.index_type() == IndexType::Search {
-            return None;
-        }
         if self.lazy.synonym_rule_field.borrow().is_none() {
-            let field = self.synonym_rule_columns().into_iter().next();
+            let field = unsafe { is_synonym_index_relation(self.indexrel) }
+                .then(|| self.synonym_rule_columns().into_iter().next())
+                .flatten();
             *self.lazy.synonym_rule_field.borrow_mut() = Some(field);
         }
         self.lazy.synonym_rule_field.borrow().clone().flatten()
@@ -556,17 +564,18 @@ impl BM25IndexOptions {
             .collect()
     }
 
-    pub fn index_type(&self) -> IndexType {
-        if let Some(index_type) = self.lazy.index_type.get() {
-            return index_type;
+    /// Returns the OID of the heap relation indexed by this BM25 index, when backed by a live
+    /// PostgreSQL index relation.
+    pub(crate) fn heap_relid(&self) -> Option<pg_sys::Oid> {
+        if self.indexrel.is_null() {
+            return None;
         }
-        let index_type = if unsafe { is_synonym_index_relation(self.indexrel) } {
-            IndexType::Synonym
-        } else {
-            IndexType::Search
-        };
-        self.lazy.index_type.set(Some(index_type));
-        index_type
+        let rd_index = unsafe { (*self.indexrel).rd_index };
+        if rd_index.is_null() {
+            return None;
+        }
+        let relid = unsafe { (*rd_index).indrelid };
+        (relid != pg_sys::InvalidOid).then_some(relid)
     }
 
     /// Returns either the config explicitly set in the CREATE INDEX WITH options,
@@ -900,10 +909,11 @@ struct BM25IndexOptionsData {
     mutable_segment_rows: i32,
     sort_by_offset: i32,
     search_tokenizer_offset: i32,
-    max_leaf_size: i32,
+    target_leaf_size: i32,
     training_sample_ratio: f64,
     partition_by_offset: i32,
     vector_router_quantization: bool,
+    replication: i32,
 }
 
 static DEFAULT_INDEX_OPTIONS: BM25IndexOptionsData = BM25IndexOptionsData {
@@ -923,10 +933,11 @@ static DEFAULT_INDEX_OPTIONS: BM25IndexOptionsData = BM25IndexOptionsData {
     mutable_segment_rows: DEFAULT_MUTABLE_SEGMENT_ROWS as i32,
     sort_by_offset: 0,
     search_tokenizer_offset: 0,
-    max_leaf_size: DEFAULT_MAX_LEAF_SIZE,
+    target_leaf_size: DEFAULT_TARGET_LEAF_SIZE,
     training_sample_ratio: DEFAULT_TRAINING_SAMPLE_RATIO,
     partition_by_offset: 0,
     vector_router_quantization: true,
+    replication: DEFAULT_REPLICATION,
 };
 
 impl BM25IndexOptionsData {
@@ -966,14 +977,16 @@ impl BM25IndexOptionsData {
         }
     }
 
-    /// Returns the maximum number of training vectors per clustering leaf.
-    pub fn max_leaf_size(&self) -> usize {
-        self.max_leaf_size as usize
+    /// Returns the configured target vectors per clustering leaf on the full
+    /// dataset. Tantivy scales this by `training_sample_ratio` during training.
+    pub fn target_leaf_size(&self) -> usize {
+        self.target_leaf_size as usize
     }
 
-    /// Returns the fraction of vectors sampled for IVF training.
-    pub fn training_sample_ratio(&self) -> f32 {
-        self.training_sample_ratio as f32
+    /// Returns the explicit fraction of vectors sampled for IVF training, or `None` when `0`
+    /// selects automatic sizing.
+    pub fn training_sample_ratio(&self) -> Option<f32> {
+        (self.training_sample_ratio > 0.0).then_some(self.training_sample_ratio as f32)
     }
 
     /// Returns the sort_by configuration.
@@ -1184,6 +1197,18 @@ pub unsafe fn init() {
     );
     pg_sys::add_int_reloption(
         RELOPT_KIND_PDB,
+        "replication".as_pg_cstr(),
+        "Number of IVF clusters each vector is assigned to. 2 adds a second cluster chosen to cover \
+         queries the first misses; roughly doubles the quantized rows and index build time. \
+         Full-precision rows are not duplicated."
+            .as_pg_cstr(),
+        DEFAULT_REPLICATION,
+        1,
+        MAX_REPLICATION,
+        pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
+    );
+    pg_sys::add_int_reloption(
+        RELOPT_KIND_PDB,
         "target_segment_count".as_pg_cstr(),
         "When creating or reindexing, how many segments should be created".as_pg_cstr(),
         0,
@@ -1226,9 +1251,9 @@ pub unsafe fn init() {
     );
     pg_sys::add_int_reloption(
         RELOPT_KIND_PDB,
-        "max_leaf_size".as_pg_cstr(),
-        "Maximum training vectors per leaf in hierarchical IVF clustering".as_pg_cstr(),
-        DEFAULT_MAX_LEAF_SIZE,
+        "target_leaf_size".as_pg_cstr(),
+        "Target training vectors per leaf in hierarchical IVF clustering".as_pg_cstr(),
+        DEFAULT_TARGET_LEAF_SIZE,
         1,
         i32::MAX,
         pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
@@ -1236,9 +1261,9 @@ pub unsafe fn init() {
     pg_sys::add_real_reloption(
         RELOPT_KIND_PDB,
         "training_sample_ratio".as_pg_cstr(),
-        "Fraction of vectors sampled for IVF clustering at index build time".as_pg_cstr(),
+        "Fraction of vectors sampled for IVF training. 0 chooses it from target_leaf_size and maintenance_work_mem".as_pg_cstr(),
         DEFAULT_TRAINING_SAMPLE_RATIO,
-        0.000001,
+        0.0,
         1.0,
         pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
     );
@@ -1473,14 +1498,14 @@ mod tests {
             .unwrap();
         let indexrel = PgSearchRelation::open(oid);
         Spi::run("SET max_parallel_workers_per_gather = 2;").unwrap();
-        assert_eq!(indexrel.options().target_segment_count(), 8);
+        assert_eq!(indexrel.target_segment_count(), 8);
         Spi::run("SET max_parallel_workers_per_gather = 8;").unwrap();
-        assert_eq!(indexrel.options().target_segment_count(), 16);
+        assert_eq!(indexrel.target_segment_count(), 16);
         drop(indexrel);
 
         Spi::run("ALTER INDEX segment_target_idx SET (target_segment_count = 3);").unwrap();
         let indexrel = PgSearchRelation::open(oid);
-        assert_eq!(indexrel.options().target_segment_count(), 3);
+        assert_eq!(indexrel.target_segment_count(), 3);
         unsafe {
             pg_sys::SetConfigOption(
                 c"paradedb.global_target_segment_count".as_ptr(),
@@ -1489,7 +1514,7 @@ mod tests {
                 pg_sys::GucSource::PGC_S_FILE,
             );
         }
-        assert_eq!(indexrel.options().target_segment_count(), 7);
+        assert_eq!(indexrel.target_segment_count(), 7);
         unsafe {
             pg_sys::SetConfigOption(
                 c"paradedb.global_target_segment_count".as_ptr(),
@@ -1498,7 +1523,7 @@ mod tests {
                 pg_sys::GucSource::PGC_S_FILE,
             );
         }
-        assert_eq!(indexrel.options().target_segment_count(), 3);
+        assert_eq!(indexrel.target_segment_count(), 3);
     }
 
     #[pg_test]

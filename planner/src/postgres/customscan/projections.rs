@@ -56,6 +56,11 @@ pub fn placeholder_procid() -> pg_sys::Oid {
     }
 }
 
+/// True for expressions with no column references, such as a `Const` or a `Param`.
+fn has_no_vars(expr: *mut pg_sys::Expr) -> bool {
+    unsafe { !pg_sys::contain_var_clause(expr.cast()) }
+}
+
 /// Create a placeholder target list for aggregate custom scans.
 ///
 /// This is called AFTER `replace_aggrefs_in_target_list` has replaced Aggrefs with FuncExprs.
@@ -103,7 +108,10 @@ pub fn create_placeholder_targetlist(
         let is_top_level_placeholder = unsafe { (*te.expr).type_ } == pg_sys::NodeTag::T_FuncExpr
             && unsafe { (*(te.expr as *mut pg_sys::FuncExpr)).funcid } == placeholder_funcid;
 
-        !is_top_level_placeholder && te.expr.contains_functions(&[placeholder_funcid])
+        // A wrapped placeholder, or an expression without columns (e.g. a Const or Param) that
+        // the projection evaluates.
+        !is_top_level_placeholder
+            && (te.expr.contains_functions(&[placeholder_funcid]) || has_no_vars(te.expr))
     });
 
     if !needs_projection {
@@ -181,10 +189,7 @@ pub fn create_placeholder_targetlist(
         // For all other nodes, use the standard mutator to walk children
         #[cfg(not(any(feature = "pg16", feature = "pg17", feature = "pg18")))]
         {
-            let fnptr = placeholder_mutator as *const ();
-            let mutator: unsafe extern "C-unwind" fn() -> *mut pg_sys::Node =
-                std::mem::transmute(fnptr);
-            pg_sys::expression_tree_mutator(node, Some(mutator), context)
+            pg_sys::expression_tree_mutator(node, Some(placeholder_mutator), context)
         }
 
         #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
@@ -214,12 +219,8 @@ pub fn create_placeholder_targetlist(
 
         ctx.current_te_idx = i;
 
-        // AggregateScan assumes a contiguous, non-resjunk targetlist.
-        // Wrapper support doesn't change this assumption.
-        debug_assert!(
-            !te.resjunk,
-            "AggregateScan does not support resjunk target entries"
-        );
+        // The plan target list may end with resjunk entries (e.g. a GROUP BY key that is not
+        // selected); they come after all real columns, so resnos stay contiguous.
         debug_assert!(
             te.resno as usize == i + 1,
             "AggregateScan expects contiguous resno values (1, 2, 3, ...)"
@@ -239,6 +240,9 @@ pub fn create_placeholder_targetlist(
             let ctx_ptr = &mut ctx as *mut PlaceholderContext as *mut core::ffi::c_void;
             let new_expr = unsafe { placeholder_mutator(te.expr as *mut pg_sys::Node, ctx_ptr) };
             unsafe { (*new_te).expr = new_expr as *mut pg_sys::Expr };
+        } else if has_no_vars(te.expr) {
+            // No Vars and no placeholders: keep the expression so ExecProject evaluates it
+            // (resolving Params at execution time).
         } else {
             // It's a grouping column!
             // The value for this column will be placed directly in the scan_slot at attribute (i + 1).
@@ -279,7 +283,6 @@ pub unsafe fn placeholder_support(arg: Internal) -> ReturnedNodePointer {
     // computed within our Custom Scan execution context.
     if let Some(srs) = nodecast!(
         SupportRequestSimplify,
-        T_SupportRequestSimplify,
         arg.unwrap().unwrap().cast_mut_ptr::<pg_sys::Node>()
     ) {
         if (*srs).root.is_null() {
@@ -296,7 +299,7 @@ pub unsafe fn placeholder_support(arg: Internal) -> ReturnedNodePointer {
             && (*(*root).parse).jointree.any(|node| {
                 (*node).type_ == pg_sys::NodeTag::T_JoinExpr
                     // Comma joins have multiple fromlist entries without a JoinExpr.
-                    || nodecast!(FromExpr, T_FromExpr, node).is_some_and(|from_expr| {
+                    || nodecast!(FromExpr, node).is_some_and(|from_expr| {
                         PgList::<pg_sys::Node>::from_pg((*from_expr).fromlist).len() > 1
                     })
             });
@@ -351,7 +354,7 @@ pub unsafe fn pullout_funcexprs(
 ) -> Vec<(*mut pg_sys::FuncExpr, *mut pg_sys::Var, FieldName)> {
     let mut matches = Vec::new();
     node.walk(|node| {
-        if let Some(funcexpr) = nodecast!(FuncExpr, T_FuncExpr, node)
+        if let Some(funcexpr) = nodecast!(FuncExpr, node)
             && funcids.contains(&(*funcexpr).funcid)
         {
             let args = PgList::<pg_sys::Node>::from_pg((*funcexpr).args);
@@ -484,6 +487,7 @@ pub unsafe fn inject_placeholders(
     targetlist: *mut pg_sys::List,
     rti: pg_sys::Index,
     score_funcoids: [pg_sys::Oid; 2],
+    explain_score_funcoid: pg_sys::Oid,
     snippet_funcoids: [pg_sys::Oid; 2],
     snippets_funcoids: [pg_sys::Oid; 2],
     snippet_positions_funcoids: [pg_sys::Oid; 2],
@@ -492,6 +496,7 @@ pub unsafe fn inject_placeholders(
     columns: &mut PlaceholderColumns,
 ) -> (
     *mut pg_sys::List,
+    PlaceholderColumn,
     PlaceholderColumn,
     HashMap<SnippetType, Vec<PlaceholderColumn>>,
 ) {
@@ -506,10 +511,13 @@ pub unsafe fn inject_placeholders(
 
         #[inline(always)]
         unsafe fn inner(node: *mut pg_sys::Node, data: &mut Data) -> Option<*mut pg_sys::Node> {
-            let funcexpr = nodecast!(FuncExpr, T_FuncExpr, node)?;
+            let funcexpr = nodecast!(FuncExpr, node)?;
 
             if data.score_funcoids.contains(&(*funcexpr).funcid) {
                 return Some(data.score_var.cast());
+            }
+            if (*funcexpr).funcid == data.explain_score_funcoid {
+                return Some(data.score_explanation_var.cast());
             }
 
             let mut this_snippet_type = None;
@@ -568,9 +576,6 @@ pub unsafe fn inject_placeholders(
 
         #[cfg(not(any(feature = "pg16", feature = "pg17", feature = "pg18")))]
         {
-            let fnptr = walker as *const ();
-            let walker: unsafe extern "C-unwind" fn() -> *mut pg_sys::Node =
-                std::mem::transmute(fnptr);
             pg_sys::expression_tree_mutator(node, Some(walker), context)
         }
 
@@ -586,6 +591,9 @@ pub unsafe fn inject_placeholders(
         score_funcoids: [pg_sys::Oid; 2],
         score_var: *mut pg_sys::Var,
 
+        explain_score_funcoid: pg_sys::Oid,
+        score_explanation_var: *mut pg_sys::Var,
+
         snippet_funcoids: [pg_sys::Oid; 2],
         snippets_funcoids: [pg_sys::Oid; 2],
         snippet_positions_funcoids: [pg_sys::Oid; 2],
@@ -597,11 +605,16 @@ pub unsafe fn inject_placeholders(
     }
 
     let (score_placeholder, score_var) = columns.add(pg_sys::FLOAT4OID, pg_sys::Oid::INVALID);
+    let (score_explanation_placeholder, score_explanation_var) =
+        columns.add(pg_sys::JSONBOID, pg_sys::Oid::INVALID);
     let mut data = Data {
         rti,
 
         score_funcoids,
         score_var,
+
+        explain_score_funcoid,
+        score_explanation_var,
 
         snippet_funcoids,
         snippets_funcoids,
@@ -615,6 +628,7 @@ pub unsafe fn inject_placeholders(
     (
         targetlist.cast(),
         score_placeholder,
+        score_explanation_placeholder,
         data.snippet_placeholders,
     )
 }

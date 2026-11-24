@@ -30,7 +30,7 @@ use crate::postgres::types::{TantivyValue, TantivyValueError};
 
 use crate::schema::{CategorizedFieldData, SearchFieldType};
 use anyhow::Result;
-use pgrx::itemptr::{item_pointer_get_both, item_pointer_set_all};
+use pgrx::itemptr::item_pointer_get_both;
 use pgrx::*;
 
 use std::collections::BTreeMap;
@@ -45,6 +45,30 @@ unsafe extern "C-unwind" {
     // SAFETY: `IsTransactionState()` doesn't raise an ERROR.  As such, we can avoid the pgrx
     // sigsetjmp overhead by linking to the function directly.
     pub fn IsTransactionState() -> bool;
+}
+
+/// `IsA()` for a node pointer that may be NULL, as the `pgrx::is_a` that pgrx 0.20 removed.
+///
+/// # Safety
+///
+/// `node` must be NULL or point to a live `Node`.
+#[inline]
+pub unsafe fn is_a(node: *mut pg_sys::Node, tag: pg_sys::NodeTag) -> bool {
+    unsafe { <pg_sys::Node as pg_sys::PgNode>::is_a_ptr(node, tag) }
+}
+
+/// Argument `num` of `fcinfo`, or `None` when it is SQL NULL, as the `pg_getarg_datum` that
+/// pgrx 0.20 removed.
+///
+/// # Safety
+///
+/// `fcinfo` must point to a live `FunctionCallInfo` whose arguments are initialized.
+#[inline]
+pub unsafe fn pg_getarg_datum(
+    fcinfo: pg_sys::FunctionCallInfo,
+    num: usize,
+) -> Option<pg_sys::Datum> {
+    unsafe { pgrx::fcinfo::pg_get_nullable_datum(fcinfo, num) }.into()
 }
 
 pub fn vacuum_delay_point() {
@@ -152,7 +176,7 @@ pub trait PgMemoryContextsExt {
     /// std, tokio, tantivy and DataFusion types: there is no `Drop` of ours on them to put
     /// `impl_safe_drop!` on. Our own `Drop`s are checked by `.github/scripts/check_impl_drop.py`.
     ///
-    /// The body mirrors pgrx 0.19.2's `leak_and_drop_on_delete` (`memcxt.rs`) plus the
+    /// The body mirrors pgrx 0.20.1's `leak_and_drop_on_delete` (`memcxt.rs`) plus the
     /// `proc_exit` check; keep it in sync when bumping pgrx.
     fn leak_and_drop_unless_exiting<T>(&mut self, v: T) -> *mut T;
 }
@@ -169,15 +193,16 @@ impl PgMemoryContextsExt for PgMemoryContexts {
             drop(unsafe { Box::from_raw(ptr.cast::<T>()) });
         }
 
-        let leaked = Box::leak(Box::new(v));
         unsafe {
             // SAFETY: the callback struct is plain pointers, all set before it is registered.
             let callback = self.palloc_struct::<pg_sys::MemoryContextCallback>();
+            // Keep Rust ownership until callback allocation succeeds.
+            let leaked = Box::leak(Box::new(v));
             (*callback).func = Some(drop_unless_exiting::<T>);
             (*callback).arg = (leaked as *mut T).cast();
             pg_sys::MemoryContextRegisterResetCallback(self.value(), callback);
+            leaked
         }
-        leaked
     }
 }
 
@@ -418,6 +443,18 @@ pub fn u64_to_item_pointer(value: u64, tid: &mut pg_sys::ItemPointerData) {
     item_pointer_set_all(tid, blockno, offno);
 }
 
+/// Stores `blockno` and `offno` in `tid`, as the `item_pointer_set_all` that pgrx 0.20 removed.
+#[inline(always)]
+pub fn item_pointer_set_all(
+    tid: &mut pg_sys::ItemPointerData,
+    blockno: pg_sys::BlockNumber,
+    offno: pg_sys::OffsetNumber,
+) {
+    tid.ip_blkid.bi_hi = (blockno >> 16) as u16;
+    tid.ip_blkid.bi_lo = blockno as u16;
+    tid.ip_posid = offno;
+}
+
 /// The block number packed into a ctid by [`item_pointer_to_u64`].
 #[inline(always)]
 pub fn u64_ctid_block_number(value: u64) -> pg_sys::BlockNumber {
@@ -476,12 +513,14 @@ pub enum FieldSource {
 
 impl FieldSource {
     /// The zero-based heap attribute the field holds. A tokenizer cast leaves the
-    /// column's value as it is, so it names that column; a computed expression or a
-    /// composite field has no single column to read back.
+    /// column's value as it is, so it names that column. A computed expression has no
+    /// column to read back, and a composite field does not record the column it reads.
     pub fn heap_attno(&self) -> Option<usize> {
         match *self {
             FieldSource::Heap { attno } => Some(attno),
             FieldSource::Expression { attno, .. } => attno,
+            // A column for a composite field changes the vector sort and the synonym rule
+            // column check, which both find their fields through this function.
             FieldSource::CompositeField { .. } => None,
         }
     }
@@ -609,7 +648,7 @@ pub fn strip_tokenizer_cast(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
         return node;
     }
 
-    if let Some(func) = unsafe { nodecast!(FuncExpr, T_FuncExpr, node) } {
+    if let Some(func) = unsafe { nodecast!(FuncExpr, node) } {
         let func = unsafe { &*func };
         if type_is_tokenizer(func.funcresulttype) {
             let args = unsafe { PgList::<pg_sys::Node>::from_pg(func.args) };
@@ -617,13 +656,13 @@ pub fn strip_tokenizer_cast(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
                 return strip_tokenizer_cast(arg);
             }
         }
-    } else if let Some(relabel) = unsafe { nodecast!(RelabelType, T_RelabelType, node) } {
+    } else if let Some(relabel) = unsafe { nodecast!(RelabelType, node) } {
         // RelabelType doesn't change physical datum representation, so it is safe to strip.
         return strip_tokenizer_cast(unsafe { (*relabel).arg }.cast());
-    } else if let Some(coerce) = unsafe { nodecast!(CoerceToDomain, T_CoerceToDomain, node) } {
+    } else if let Some(coerce) = unsafe { nodecast!(CoerceToDomain, node) } {
         // CoerceToDomain doesn't change physical datum representation, so it is safe to strip.
         return strip_tokenizer_cast(unsafe { (*coerce).arg }.cast());
-    } else if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, T_CoerceViaIO, node) } {
+    } else if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, node) } {
         // CoerceViaIO (e.g. `text::int`) CAN change the underlying physical representation.
         // We must only strip it if it explicitly targets a tokenizer type.
         let coerce = unsafe { &*coerce };
@@ -633,6 +672,14 @@ pub fn strip_tokenizer_cast(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     }
 
     node
+}
+
+/// The one-based heap attribute that `node` reads, when `node` is a column, plain or under a
+/// tokenizer cast. A field over such a node holds the column's value as it is.
+pub fn heap_attno_read_by(node: *mut pg_sys::Node) -> Option<pg_sys::AttrNumber> {
+    let var = unsafe { nodecast!(Var, strip_tokenizer_cast(node)) }?;
+    let attno = unsafe { (*var).varattno };
+    (attno > 0).then_some(attno)
 }
 
 /// Strips the `RelabelType` wrappers from an expression.
@@ -657,23 +704,23 @@ pub fn strip_unnest_and_relabel(mut node: *mut pg_sys::Node) -> (*mut pg_sys::No
             return (node, found_unnest);
         }
 
-        if let Some(relabel) = unsafe { nodecast!(RelabelType, T_RelabelType, node) } {
+        if let Some(relabel) = unsafe { nodecast!(RelabelType, node) } {
             node = unsafe { (*relabel).arg }.cast();
             continue;
         }
-        if let Some(coerce) = unsafe { nodecast!(CoerceToDomain, T_CoerceToDomain, node) } {
+        if let Some(coerce) = unsafe { nodecast!(CoerceToDomain, node) } {
             node = unsafe { (*coerce).arg }.cast();
             continue;
         }
-        if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, T_CoerceViaIO, node) } {
+        if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, node) } {
             node = unsafe { (*coerce).arg }.cast();
             continue;
         }
-        if let Some(phv) = unsafe { nodecast!(PlaceHolderVar, T_PlaceHolderVar, node) } {
+        if let Some(phv) = unsafe { nodecast!(PlaceHolderVar, node) } {
             node = unsafe { (*phv).phexpr }.cast();
             continue;
         }
-        if let Some(func) = unsafe { nodecast!(FuncExpr, T_FuncExpr, node) }
+        if let Some(func) = unsafe { nodecast!(FuncExpr, node) }
             && let func = unsafe { &*func }
             && is_unnest_func(func.funcid)
         {
@@ -817,7 +864,7 @@ pub fn extract_numeric_precision_scale(typmod: i32) -> (u16, Option<i16>) {
 
     // Extract precision and scale from typmod
     // See PostgreSQL's make_numeric_typmod() and numeric_typmod_scale()
-    let typmod_val = (typmod - pg_sys::VARHDRSZ as i32) as u32;
+    let typmod_val = (typmod - pg_sys::VARHDRSZ) as u32;
 
     // Precision is in upper 16 bits
     let precision = ((typmod_val >> 16) & 0xFFFF) as u16;
@@ -985,6 +1032,38 @@ pub fn lookup_pdb_function(func_name: &str, arg_types: &[pg_sys::Oid]) -> pg_sys
 /// that only exist after `CREATE EXTENSION pg_search`.
 pub fn pg_search_extension_installed() -> bool {
     unsafe { pg_sys::get_extension_oid(c"pg_search".as_ptr(), true) != pg_sys::InvalidOid }
+}
+
+/// True in a backend of a hot standby that is still replaying WAL. ParadeDB Community does not
+/// serve its indexes there: `rel_get_bm25_index` and `amcanreturn` answer "no index" so the
+/// planner never opens one for a query that does not need it, and `RelationBufferAccess::open`
+/// refuses for the statements that do.
+pub fn in_hot_standby() -> bool {
+    // `RecoveryInProgress` latches `LocalRecoveryInProgress` false on a primary without a lock.
+    unsafe { pg_sys::RecoveryInProgress() }
+}
+
+/// The error a statement that needs a ParadeDB index gets on a hot standby.
+pub fn report_hot_standby() -> ! {
+    report_community_limit(
+        "Serving reads from a standby requires write-ahead log (WAL) integration, which is supported on ParadeDB Enterprise, not ParadeDB Community".into(),
+        None,
+    )
+}
+
+/// Raises `0A000` for something ParadeDB Community does not do, with the Enterprise detail.
+pub fn report_community_limit(message: String, hint: Option<String>) -> ! {
+    let mut report = pg_sys::panic::ErrorReport::new(
+        PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
+        message,
+        function_name!(),
+    )
+    .set_detail("ParadeDB Enterprise is commercially licensed and included with ParadeDB Cloud. To self-host ParadeDB Enterprise, contact sales@paradedb.com.");
+    if let Some(hint) = hint {
+        report = report.set_hint(hint);
+    }
+    report.report(PgLogLevel::ERROR);
+    unreachable!("ErrorReport::report at ERROR level does not return")
 }
 
 /// RAII wrapper for `pg_sys::List` that automatically frees the list on drop.
@@ -1212,16 +1291,13 @@ pub unsafe fn strip_placeholder_vars_deep(node: *mut pg_sys::Node) -> *mut pg_sy
         if node.is_null() {
             return std::ptr::null_mut();
         }
-        if let Some(phv) = crate::nodecast!(PlaceHolderVar, T_PlaceHolderVar, node) {
+        if let Some(phv) = crate::nodecast!(PlaceHolderVar, node) {
             return strip_phv_mutator((*phv).phexpr.cast(), context);
         }
 
         #[cfg(not(any(feature = "pg16", feature = "pg17", feature = "pg18")))]
         {
-            let fnptr = strip_phv_mutator as *const ();
-            let mutator: unsafe extern "C-unwind" fn() -> *mut pg_sys::Node =
-                std::mem::transmute(fnptr);
-            pg_sys::expression_tree_mutator(node, Some(mutator), context)
+            pg_sys::expression_tree_mutator(node, Some(strip_phv_mutator), context)
         }
 
         #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]

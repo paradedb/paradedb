@@ -414,6 +414,19 @@ ORDER BY id LIMIT 5;
 
 -- Parallel partial paths carry the same bitmap child (one build shared via DSA);
 -- not golden-tested because the parallel plan shape depends on segment count.
+-- A parallel-aware Base Scan that falls back to local execution (e.g. PL/pgSQL
+-- SELECT INTO with es_use_parallel_mode = false) still populates its bitmap privately.
+SET max_parallel_workers_per_gather TO 1;
+SET debug_parallel_query TO on;
+DO $$ DECLARE x bigint; BEGIN
+  SELECT id INTO x FROM providers
+  WHERE description === 'cardiology' AND specialty = 'specialty13';
+  IF x IS NULL OR x % 50 <> 13 THEN
+    RAISE EXCEPTION 'unexpected id: %', x;
+  END IF;
+END $$;
+RESET debug_parallel_query;
+SET max_parallel_workers_per_gather TO 0;
 -- True executor rescans: a lateral nested loop rescans the inner Base Scan per
 -- outer row (a generic-plan EXECUTE only creates fresh executor states).
 SELECT v.k, s.id FROM (VALUES (13), (17)) v(k)
@@ -890,8 +903,8 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM providers
 WHERE description === 'cardiology' AND specialty LIKE 'specialty13%'
 ORDER BY id LIMIT 5;
-                                                                                                                                                               QUERY PLAN                                                                                                                                                                
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Base Scan) on providers
          Table: providers
@@ -900,7 +913,7 @@ ORDER BY id LIMIT 5;
          Scores: false
             TopK Order By: id asc
             TopK Limit: 5
-         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"range":{"field":"id","lower_bound":{"included":0},"upper_bound":null}},{"with_index":{"query":{"term":{"field":"description","value":"cardiology"}}}}]}},"always_filters":[{"heap_filter":"(specialty ~~ 'specialty13%'::text)"}]}}]}}
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"const_score":{"query":{"range":{"field":"id","lower_bound":{"included":0},"upper_bound":null}},"score":0.0}},{"with_index":{"query":{"term":{"field":"description","value":"cardiology"}}}}]}},"always_filters":[{"heap_filter":"(specialty ~~ 'specialty13%'::text)"}]}}]}}
 (9 rows)
 
 SELECT count(*) AS rls_like_count FROM (

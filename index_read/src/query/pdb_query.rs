@@ -18,9 +18,17 @@
 
 use crate::api::FieldName;
 use crate::api::version::{Version, VersionInfo};
+use crate::gucs;
+use crate::index::synonym_index::{
+    expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
+};
+use crate::postgres::catalog::OidExt;
 use crate::postgres::datetime::PostgresDateTime;
+use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
+use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::is_datetime_type;
+use crate::query::estimate::RangeQueryWithEstimate;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::numeric::{
     clamp_int_bounds, convert_value_for_field, convert_value_for_range_field,
@@ -42,26 +50,34 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pgrx::AnyNumeric;
 use pgrx::PgOid;
-use pgrx::pg_sys::BuiltinOid;
+use pgrx::pg_sys::{self, BuiltinOid};
 use pgrx::{InOutFuncs, StringInfo, pg_schema};
 use serde_json::Value;
 use std::collections::Bound;
 use std::ffi::CStr;
 use tantivy::query::{
-    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, EmptyQuery, ExistsQuery,
-    FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
-    Query as TantivyQuery, Query, QueryParser, RangeQuery, RegexPhraseQuery, RegexQuery, TermQuery,
-    TermSetQuery,
+    AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
+    ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
+    Query as TantivyQuery, Query, QueryParser, RangeQuery, RegexPhraseQuery, RegexQuery,
+    SynonymQuery, TermQuery, TermSetQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
-use tantivy::schema::FieldType;
+use tantivy::schema::{Field, FieldType, Type};
+use tantivy::synonyms::{Expansion, expansion_query};
+use tantivy::tokenizer::TextAnalyzer;
 use tantivy::{Searcher, Term};
+use tantivy_common::json_path_writer::JSON_END_OF_PATH;
 use tokenizers::SearchTokenizer;
 
 use super::dot_path_to_facet;
 
 pub fn to_search_query_input(field: FieldName, query: pdb::Query) -> SearchQueryInput {
-    SearchQueryInput::FieldedQuery { field, query }
+    match query {
+        pdb::Query::ScoreAdjusted { query, score } => {
+            SearchQueryInput::score_adjusted(to_search_query_input(field, *query), score)
+        }
+        query => SearchQueryInput::FieldedQuery { field, query },
+    }
 }
 
 pub fn to_search_query_input_unfielded(query: pdb::Query) -> SearchQueryInput {
@@ -74,7 +90,7 @@ pub mod pdb {
     use crate::query::more_like_this::MoreLikeThisOptions;
     use crate::query::proximity::{ProximityClause, ProximityDistance};
     use crate::query::range::{deserialize_bound, serialize_bound};
-    use pgrx::PostgresType;
+    use pgrx::{PostgresType, pg_sys};
     use serde::{Deserialize, Serialize};
     use std::collections::Bound;
     use std::fmt::{Display, Formatter};
@@ -156,6 +172,16 @@ pub mod pdb {
         Const(tantivy::Score),
     }
 
+    /// Where a query reads its synonym rules.
+    #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+    #[serde(untagged)]
+    pub enum SynonymRules {
+        /// A synonym index that holds the rules that a `pdb.expand` subquery reads.
+        Index(pg_sys::Oid),
+        /// The rules that a `pdb.expand` subquery read.
+        Rules(Vec<String>),
+    }
+
     #[derive(Debug, PostgresType, Deserialize, Serialize, Clone, PartialEq)]
     #[inoutfuncs]
     #[serde(rename_all = "snake_case")]
@@ -187,6 +213,9 @@ pub mod pdb {
             fuzzy_data: Option<FuzzyData>,
             #[serde(skip_serializing_if = "Option::is_none")]
             slop_data: Option<SlopData>,
+            /// The rules that a `pdb.expand` subquery gives to the query.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            synonyms: Option<SynonymRules>,
         },
         /// This is instantiated in places where a text array is used
         /// as the right-hand-side of one of our operators.  For example, in
@@ -198,8 +227,8 @@ pub mod pdb {
         /// This variant is constructed first, then the "SUPPORT" function for our various operators
         /// will rewrite it to the [`Query`] variant that is correct for its usage.
         ///
-        /// For example, the `===` operator will rewrite it to a [`Query::TermSet`] and `@@@` to
-        /// a [`Query::ParseWithField`].
+        /// For example, the `===` operator will rewrite it to a [`Query::TermSet`] and `|||` to
+        /// a [`Query::MatchArray`]. The `@@@` operator does not take an array.
         UnclassifiedArray {
             array: Vec<String>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -237,6 +266,9 @@ pub mod pdb {
             transposition_cost_one: Option<bool>,
             prefix: Option<bool>,
             conjunction_mode: Option<bool>,
+            /// The rules that expand the tokens of `value`.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            synonyms: Option<SynonymRules>,
         },
         MatchArray {
             tokens: Vec<String>,
@@ -256,6 +288,9 @@ pub mod pdb {
             conjunction_mode: Option<bool>,
             #[serde(skip_serializing_if = "Option::is_none")]
             fuzzy_data: Option<FuzzyData>,
+            /// The rules that expand the terms and phrases of `query_string`.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            synonyms: Option<SynonymRules>,
         },
         Phrase {
             phrases: Vec<String>,
@@ -277,6 +312,9 @@ pub mod pdb {
         TokenizedPhrase {
             phrase: String,
             slop: Option<u32>,
+            /// The rules that expand the tokens of `phrase`.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            synonyms: Option<SynonymRules>,
         },
         Range {
             #[serde(
@@ -366,6 +404,7 @@ impl pdb::Query {
             string: s.to_string(),
             fuzzy_data: None,
             slop_data: None,
+            synonyms: None,
         }
     }
 
@@ -374,6 +413,7 @@ impl pdb::Query {
             string: s.to_string(),
             fuzzy_data: Some(fuzz),
             slop_data: None,
+            synonyms: None,
         }
     }
 
@@ -382,6 +422,7 @@ impl pdb::Query {
             string: s.to_string(),
             fuzzy_data: None,
             slop_data: Some(slop),
+            synonyms: None,
         }
     }
 
@@ -570,6 +611,7 @@ impl pdb::Query {
                 transposition_cost_one,
                 prefix,
                 conjunction_mode,
+                synonyms,
             } => match_query(
                 &field,
                 schema,
@@ -581,6 +623,7 @@ impl pdb::Query {
                 transposition_cost_one,
                 prefix,
                 conjunction_mode,
+                synonyms,
             )?,
             pdb::Query::MatchArray {
                 tokens: value,
@@ -615,15 +658,18 @@ impl pdb::Query {
                 lenient,
                 conjunction_mode,
                 fuzzy_data,
+                synonyms,
             } => parse_with_field(
                 &field,
                 parser,
                 schema,
                 index_created_by_version,
+                searcher,
                 query_string,
                 lenient,
                 conjunction_mode,
                 fuzzy_data,
+                synonyms,
             )?,
 
             pdb::Query::Phrase { phrases, slop } => Box::new(phrase(
@@ -653,13 +699,18 @@ impl pdb::Query {
                 distance,
                 right,
             } => proximity(&field, schema, left, distance, right)?,
-            pdb::Query::TokenizedPhrase { phrase, slop } => tokenized_phrase(
+            pdb::Query::TokenizedPhrase {
+                phrase,
+                slop,
+                synonyms,
+            } => tokenized_phrase(
                 &field,
                 schema,
                 index_created_by_version,
                 searcher,
                 &phrase,
                 slop,
+                synonyms,
             )?,
             pdb::Query::Range {
                 lower_bound,
@@ -749,7 +800,6 @@ impl pdb::Query {
     ) -> bool {
         match self {
             pdb::Query::Term { .. } => term_is_filter(field),
-            pdb::Query::ScoreAdjusted { .. } => false,
             _ => self.is_constant_score(),
         }
     }
@@ -839,20 +889,25 @@ impl pdb::Query {
     }
 
     /// Returns `true` if constructing a Tantivy Scorer for this query type is expensive.
-    /// Fuzzy term and regex queries require building DFAs/automata and scanning the term
+    /// Fuzzy and regex queries require building DFAs/automata and scanning the term
     /// dictionary during scorer construction, which can be too costly for planner selectivity
     /// estimation.
     ///
-    /// Range queries and Match-with-distance are intentionally excluded: range queries on
-    /// numeric fast fields are cheap to score, and their selectivity is highly data-dependent
-    /// making heuristics unreliable. Inaccurate heuristics for these types cause plan
-    /// regressions (e.g. wrong join strategies, wrong append methods).
+    /// Range queries are intentionally excluded: range queries on numeric fast fields are
+    /// cheap to score, and their selectivity is highly data-dependent making heuristics
+    /// unreliable. Inaccurate heuristics for them cause plan regressions (e.g. wrong join
+    /// strategies, wrong append methods).
     pub fn is_expensive_to_estimate(&self) -> bool {
         match self {
             pdb::Query::FuzzyTerm { .. }
             | pdb::Query::Regex { .. }
             | pdb::Query::MoreLikeThis { .. }
             | pdb::Query::RegexPhrase { .. } => true,
+
+            // A match builds one fuzzy automaton per token, but only for a non-zero distance.
+            pdb::Query::Match { distance, .. } | pdb::Query::MatchArray { distance, .. } => {
+                distance.is_some_and(|distance| distance > 0)
+            }
 
             pdb::Query::ParseWithField { fuzzy_data, .. } => fuzzy_data.is_some(),
 
@@ -873,16 +928,28 @@ impl pdb::Query {
     pub fn estimated_selectivity(&self) -> Option<f64> {
         use crate::{FUZZY_HIGH_SELECTIVITY, FUZZY_LOW_SELECTIVITY, REGEX_SELECTIVITY};
 
+        let fuzzy_selectivity = |distance: u8| {
+            if distance <= 1 {
+                FUZZY_LOW_SELECTIVITY
+            } else {
+                FUZZY_HIGH_SELECTIVITY
+            }
+        };
+
         match self {
             pdb::Query::MoreLikeThis { .. } => Some(crate::MORE_LIKE_THIS_SELECTIVITY),
             pdb::Query::FuzzyTerm { distance, .. } => {
-                let dist = distance.unwrap_or(1);
-                if dist <= 1 {
-                    Some(FUZZY_LOW_SELECTIVITY)
-                } else {
-                    Some(FUZZY_HIGH_SELECTIVITY)
-                }
+                Some(fuzzy_selectivity(distance.unwrap_or(1)))
             }
+
+            pdb::Query::Match {
+                distance: Some(distance),
+                ..
+            }
+            | pdb::Query::MatchArray {
+                distance: Some(distance),
+                ..
+            } if *distance > 0 => Some(fuzzy_selectivity(*distance)),
 
             pdb::Query::ParseWithField { .. } => Some(FUZZY_LOW_SELECTIVITY),
 
@@ -911,6 +978,7 @@ impl InOutFuncs for pdb::Query {
                     .to_string(),
                 fuzzy_data: None,
                 slop_data: None,
+                synonyms: None,
             }
         }
     }
@@ -946,6 +1014,7 @@ fn term_set(
     index_created_by_version: Option<Version>,
     terms: Vec<PdbOwnedValue>,
 ) -> anyhow::Result<TermSetQuery> {
+    crate::query::check_term_set_size(terms.len());
     let search_field = schema
         .search_field(&field)
         .expect("field should exist in schema");
@@ -1717,6 +1786,24 @@ pub fn canonicalize_range_bounds_for_field(
     Ok(bounds)
 }
 
+/// Converts raw `I64` bounds on datetime fields into [`PdbOwnedValue::Date`] so range estimation
+/// can compare them against `.stats` (`EmpiricalStats`) and `pg_statistic` datums, both of which
+/// decode datetime values into `PdbOwnedValue::Date`.
+fn lift_datetime_bound_for_estimate(
+    search_field: &SearchField,
+    bound: Bound<PdbOwnedValue>,
+) -> Bound<PdbOwnedValue> {
+    if !matches!(search_field.field_type(), SearchFieldType::I64(oid) if is_datetime_type(oid)) {
+        return bound;
+    }
+    bound.map(|v| match v {
+        PdbOwnedValue::I64(raw) => PostgresDateTime::try_from_raw(raw)
+            .map(PdbOwnedValue::Date)
+            .unwrap_or(PdbOwnedValue::I64(raw)),
+        other => other,
+    })
+}
+
 /// The bounds must already be in the field's stored form.
 fn range_query_from_bounds(
     search_field: &SearchField,
@@ -1724,7 +1811,12 @@ fn range_query_from_bounds(
     index_created_by_version: Option<Version>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<RangeQuery> {
+) -> anyhow::Result<RangeQueryWithEstimate> {
+    let bounds = (
+        lift_datetime_bound_for_estimate(search_field, lower_bound.clone()),
+        lift_datetime_bound_for_estimate(search_field, upper_bound.clone()),
+    );
+    let field_path = field.path();
     let field_type = search_field.field_entry().field_type();
     let lower_bound = match lower_bound {
         Bound::Included(value) => Bound::Included(value_to_term(
@@ -1762,7 +1854,12 @@ fn range_query_from_bounds(
         Bound::Unbounded => Bound::Unbounded,
     };
 
-    Ok(RangeQuery::new(lower_bound, upper_bound))
+    Ok(RangeQueryWithEstimate::new(
+        RangeQuery::new(lower_bound, upper_bound),
+        search_field.clone(),
+        field_path,
+        bounds,
+    ))
 }
 
 /// Creates a range query for the given field and bounds.
@@ -1787,7 +1884,7 @@ fn range(
     index_created_by_version: Option<Version>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<RangeQuery> {
+) -> anyhow::Result<RangeQueryWithEstimate> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
@@ -1816,7 +1913,7 @@ fn stored_range(
     index_created_by_version: Option<Version>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<RangeQuery> {
+) -> anyhow::Result<RangeQueryWithEstimate> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
@@ -1830,20 +1927,27 @@ fn stored_range(
     )
 }
 
+/// The `search_tokenizer` of the field, or else of the index.
+fn search_tokenizer_option(
+    search_field: &SearchField,
+    schema: &SearchIndexSchema,
+) -> Option<SearchTokenizer> {
+    search_field
+        .field_config()
+        .search_tokenizer()
+        .cloned()
+        .or_else(|| schema.index_search_tokenizer())
+}
+
 fn resolve_search_tokenizer(
     search_field: &SearchField,
     schema: &SearchIndexSchema,
     searcher: &Searcher,
 ) -> anyhow::Result<tantivy::tokenizer::TextAnalyzer> {
-    if let Some(st) = search_field.field_config().search_tokenizer() {
+    if let Some(st) = search_tokenizer_option(search_field, schema) {
         return Ok(st
             .to_tantivy_tokenizer()
-            .expect("field-level search_tokenizer should be a valid tantivy tokenizer"));
-    }
-    if let Some(ref st) = schema.index_search_tokenizer() {
-        return Ok(st
-            .to_tantivy_tokenizer()
-            .expect("index-level search_tokenizer should be a valid tantivy tokenizer"));
+            .expect("search_tokenizer should be a valid tantivy tokenizer"));
     }
     Ok(searcher.index().tokenizer_for_field(search_field.field())?)
 }
@@ -1855,6 +1959,7 @@ fn tokenized_phrase(
     searcher: &Searcher,
     phrase: &str,
     slop: Option<u32>,
+    synonyms: Option<pdb::SynonymRules>,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
         .search_field(field.root())
@@ -1862,34 +1967,135 @@ fn tokenized_phrase(
         .with_positions()?;
 
     let field_type = search_field.field_entry().field_type();
-    let mut tokenizer = resolve_search_tokenizer(&search_field, schema, searcher)?;
-    let mut stream = tokenizer.token_stream(phrase);
-    let path = field.path();
-
+    let mut analyzer = resolve_search_tokenizer(&search_field, schema, searcher)?;
     let mut tokens = Vec::new();
-    while let Some(token) = stream.next() {
-        let value = PdbOwnedValue::Str(token.text.clone());
-        let term = value_to_term(
+    // A token that the tokenizer removes, such as a stop word, leaves a gap in the positions.
+    let mut offsets = Vec::new();
+    {
+        let mut stream = analyzer.token_stream(phrase);
+        while stream.advance() {
+            offsets.push(stream.token().position);
+            tokens.push(stream.token().text.clone());
+        }
+    }
+    if tokens.is_empty() {
+        return Ok(Box::new(EmptyQuery));
+    }
+
+    let variants = match synonyms {
+        Some(rules) => {
+            let expansions =
+                expand_tokens(&rules, &search_field, schema, None, &mut analyzer, &tokens)?;
+            check_phrase_positions(
+                field,
+                &search_field,
+                || Ok(query_tokenizer(&search_field, schema)),
+                &expansions,
+            )?;
+            phrase_variants(&offsets, &expansions)
+        }
+        None => vec![offsets.into_iter().zip(tokens).collect()],
+    };
+    let path = field.path();
+    phrases_query(variants, slop.unwrap_or(0), |token| {
+        value_to_term(
             search_field.field(),
-            &value,
+            &PdbOwnedValue::Str(token),
             field_type,
             path.as_deref(),
             index_created_by_version,
-        )?;
-        tokens.push(term);
-    }
-    Ok(if tokens.is_empty() {
-        Box::new(EmptyQuery)
-    } else if tokens.len() == 1 {
-        Box::new(TermQuery::new(
-            tokens.remove(0),
-            IndexRecordOption::WithFreqs.into(),
-        ))
-    } else {
-        let mut query = PhraseQuery::new(tokens);
-        query.set_slop(slop.unwrap_or(0));
-        Box::new(query)
+        )
     })
+}
+
+/// The query that matches any of `variants`, the phrases that one typed phrase expands to.
+fn phrases_query(
+    variants: Vec<Vec<(usize, String)>>,
+    slop: u32,
+    term: impl Fn(String) -> anyhow::Result<Term>,
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
+    let mut variants = variants
+        .into_iter()
+        .map(|variant| {
+            variant
+                .into_iter()
+                .map(|(offset, token)| Ok((offset, term(token)?)))
+                .collect()
+        })
+        .collect::<anyhow::Result<Vec<Vec<(usize, Term)>>>>()?;
+    let variant_query = |mut terms: Vec<(usize, Term)>| -> Box<dyn TantivyQuery> {
+        if terms.len() == 1 {
+            return Box::new(TermQuery::new(
+                terms.remove(0).1,
+                IndexRecordOption::WithFreqs.into(),
+            ));
+        }
+        Box::new(PhraseQuery::new_with_offset_and_slop(terms, slop))
+    };
+    Ok(match variants.len() {
+        1 => variant_query(variants.remove(0)),
+        // A match scores the alternatives of one word as one term, and so does a phrase of one word.
+        _ if variants.iter().all(|terms| terms.len() == 1) => Box::new(SynonymQuery::new(
+            variants
+                .into_iter()
+                .flatten()
+                .map(|(_, term)| term)
+                .collect(),
+        )),
+        _ => Box::new(DisjunctionMaxQuery::new(
+            variants.into_iter().map(variant_query).collect(),
+        )),
+    })
+}
+
+/// One phrase for each choice of an alternative for every run, since a `PhraseQuery` has one term
+/// at a position. The choices multiply, so `synonyms_max_alternatives` caps the phrases too.
+fn phrase_variants(offsets: &[usize], expansions: &[Expansion]) -> Vec<Vec<(usize, String)>> {
+    let max_variants = gucs::synonyms_max_alternatives();
+    // An alternative can have more or fewer tokens than its run, so each phrase has its own shift
+    // of the offsets that come after.
+    let mut variants: Vec<(Vec<(usize, String)>, isize)> = vec![(Vec::new(), 0)];
+    let mut next_typed = 0;
+    for expansion in expansions {
+        let run = &offsets[next_typed..next_typed + expansion.tokens.len()];
+        next_typed += expansion.tokens.len();
+        let width = (run[run.len() - 1] - run[0] + 1) as isize;
+        let mut alternatives: Vec<&Vec<String>> = match &expansion.alternatives {
+            Some(alternatives) => alternatives.iter().collect(),
+            None => vec![&expansion.tokens],
+        };
+        // The typed tokens are the first choice of a run, so the cap never drops the typed phrase.
+        alternatives.sort_by_key(|alternative| **alternative != expansion.tokens);
+        let typed_first = alternatives
+            .first()
+            .is_some_and(|first| **first == expansion.tokens);
+        variants = variants
+            .iter()
+            .flat_map(|(phrase, shift)| {
+                alternatives
+                    .iter()
+                    .enumerate()
+                    .map(move |(choice, alternative)| {
+                        // The typed tokens keep their own offsets, which have a gap at a stop word.
+                        let typed = typed_first && choice == 0;
+                        let start = run[0] as isize + shift;
+                        let mut phrase = phrase.clone();
+                        phrase.extend(alternative.iter().enumerate().map(|(i, token)| {
+                            let offset = if typed { run[i] - run[0] } else { i };
+                            ((start + offset as isize) as usize, token.clone())
+                        }));
+                        let alternative_width = if typed {
+                            width
+                        } else {
+                            alternative.len() as isize
+                        };
+                        (phrase, shift + alternative_width - width)
+                    })
+            })
+            .take(max_variants)
+            .collect();
+    }
+    variants.into_iter().map(|(phrase, _)| phrase).collect()
 }
 
 fn phrase_prefix(
@@ -1943,12 +2149,17 @@ fn phrase(
     let mut terms = Vec::new();
     let mut analyzer = resolve_search_tokenizer(&search_field, schema, searcher)?;
     let mut should_warn = false;
+    let mut next_offset = 0;
 
     for phrase in phrases.into_iter() {
         let mut stream = analyzer.token_stream(&phrase);
         let len_before = terms.len();
+        // An element with no token, such as a stop word, keeps its place in the phrase.
+        let mut width = 1;
 
         while stream.advance() {
+            let position = stream.token().position;
+            width = width.max(position + 1);
             let token = stream.token().text.clone();
             let term = value_to_term(
                 search_field.field(),
@@ -1958,8 +2169,9 @@ fn phrase(
                 index_created_by_version,
             )?;
 
-            terms.push(term);
+            terms.push((next_offset + position, term));
         }
+        next_offset += width;
 
         if len_before + 1 < terms.len() {
             should_warn = true;
@@ -1976,11 +2188,10 @@ fn phrase(
         );
     }
 
-    let mut query = PhraseQuery::new(terms);
-    if let Some(slop) = slop {
-        query.set_slop(slop)
-    }
-    Ok(query)
+    Ok(PhraseQuery::new_with_offset_and_slop(
+        terms,
+        slop.unwrap_or(0),
+    ))
 }
 
 fn phrase_array(
@@ -2060,15 +2271,24 @@ fn parse_with_field<QueryParserCtor: Fn() -> QueryParser>(
     parser: &QueryParserCtor,
     schema: &SearchIndexSchema,
     index_created_by_version: Option<Version>,
+    searcher: &Searcher,
     query_string: String,
     lenient: Option<bool>,
     conjunction_mode: Option<bool>,
     fuzzy_data: Option<FuzzyData>,
+    synonyms: Option<pdb::SynonymRules>,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
         .search_field(field)
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
     let field_type = search_field.field_type();
+
+    // A rule holds words, so it applies only to a field that has a tokenizer.
+    if synonyms.is_some() && search_field.field_config().tokenizer().is_none() {
+        anyhow::bail!(
+            "`pdb.expand` needs a text field on the left side of `@@@`, and `{field}` is not one"
+        );
+    }
 
     // Handle Numeric64 and NumericBytes fields specially
     // Tantivy's QueryParser can't parse decimal strings directly for these types
@@ -2118,7 +2338,10 @@ fn parse_with_field<QueryParserCtor: Fn() -> QueryParser>(
     }
     let tantivy_field = search_field.field();
 
-    if let Some(fuzzy_data) = fuzzy_data {
+    // With rules, only a typed word is fuzzy, so `expand_parsed_query` makes the fuzzy terms.
+    if let Some(fuzzy_data) = &fuzzy_data
+        && synonyms.is_none()
+    {
         parser.set_field_fuzzy(
             tantivy_field,
             fuzzy_data.prefix,
@@ -2129,13 +2352,218 @@ fn parse_with_field<QueryParserCtor: Fn() -> QueryParser>(
 
     let query_string = format!("{field}:({query_string})");
     let lenient = lenient.unwrap_or(false);
-    parse_tantivy_query(
+    let query = parse_tantivy_query(
         &mut parser,
         &query_string,
         lenient,
         schema,
         index_created_by_version,
-    )
+    )?;
+    match synonyms {
+        Some(rules) => {
+            expand_parsed_query(query, field, &search_field, searcher, &rules, fuzzy_data)
+        }
+        None => Ok(query),
+    }
+}
+
+/// The tokens of a term or a phrase that the query parser built. `prefix` is the term of the
+/// empty text at their path.
+struct ParsedLeaf {
+    prefix: Term,
+    offsets: Vec<usize>,
+    tokens: Vec<String>,
+    slop: u32,
+}
+
+/// Where the text starts in the value bytes of a text term of `field`. A JSON field has text
+/// terms at each of its paths, and one tokenizer makes them all, so the rules apply to each path.
+fn text_start(field: Field, term: &Term) -> Option<usize> {
+    if term.field() != field {
+        return None;
+    }
+    match term.typ() {
+        Type::Str => Some(0),
+        // The type code of the value is the byte after the end of the path.
+        Type::Json if term.value().json_path_type() == Some(Type::Str) => {
+            let path_end = term
+                .serialized_value_bytes()
+                .iter()
+                .position(|byte| *byte == JSON_END_OF_PATH)?;
+            Some(path_end + 2)
+        }
+        _ => None,
+    }
+}
+
+/// Expands the terms and the phrases of `query`, which the query parser built for `field`. The
+/// parser analyzes the text, and a rule holds analyzed tokens, so the rules apply after it.
+fn expand_parsed_query(
+    query: Box<dyn TantivyQuery>,
+    field: &FieldName,
+    search_field: &SearchField,
+    searcher: &Searcher,
+    rules: &pdb::SynonymRules,
+    fuzzy_data: Option<FuzzyData>,
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
+    let tantivy_field = search_field.field();
+    let token_of = |term: &Term| -> Option<String> {
+        let text = &term.serialized_value_bytes()[text_start(tantivy_field, term)?..];
+        std::str::from_utf8(text).ok().map(str::to_owned)
+    };
+    let prefix_of = |term: &Term| -> Option<Term> {
+        let mut prefix = term.clone();
+        prefix.truncate_value_bytes(text_start(tantivy_field, term)?);
+        Some(prefix)
+    };
+
+    let mut leaves = Vec::new();
+    collect_leaves(query.as_ref(), &mut leaves);
+    let parsed: Vec<Option<ParsedLeaf>> = leaves
+        .iter()
+        .map(|leaf| {
+            if let Some(leaf) = leaf.downcast_ref::<TermQuery>() {
+                return Some(ParsedLeaf {
+                    prefix: prefix_of(leaf.term())?,
+                    offsets: vec![0],
+                    tokens: vec![token_of(leaf.term())?],
+                    slop: 0,
+                });
+            }
+            let phrase = leaf.downcast_ref::<PhraseQuery>()?;
+            let terms = phrase.phrase_terms_with_offsets();
+            let (offsets, tokens) = terms
+                .iter()
+                .map(|(offset, term)| Some((*offset, token_of(term)?)))
+                .collect::<Option<_>>()?;
+            Some(ParsedLeaf {
+                prefix: prefix_of(&terms.first()?.1)?,
+                offsets,
+                tokens,
+                slop: phrase.slop(),
+            })
+        })
+        .collect();
+
+    let mut analyzer = searcher.index().tokenizer_for_field(tantivy_field)?;
+    let token_lists: Vec<&[String]> = parsed
+        .iter()
+        .flatten()
+        .map(|leaf| leaf.tokens.as_slice())
+        .collect();
+    let mut expansions = expand_token_lists(
+        rules,
+        search_field,
+        || Ok(parser_tokenizer(search_field)),
+        &mut analyzer,
+        &token_lists,
+    )?
+    .into_iter();
+
+    let fuzzy = |term: Term, fuzzy_data: &FuzzyData| -> Box<dyn TantivyQuery> {
+        Box::new(fuzzy_term_query(
+            term,
+            fuzzy_data.distance,
+            fuzzy_data.transposition_cost_one,
+            fuzzy_data.prefix,
+        ))
+    };
+    let replacements = leaves
+        .iter()
+        .zip(&parsed)
+        .map(|(leaf, parsed)| {
+            let Some(parsed) = parsed else {
+                // The parser makes every term of a fuzzy field fuzzy, also one that is not text.
+                let term = leaf
+                    .downcast_ref::<TermQuery>()
+                    .filter(|leaf| leaf.term().field() == tantivy_field);
+                return Ok(term
+                    .zip(fuzzy_data.as_ref())
+                    .map(|(leaf, fuzzy_data)| fuzzy(leaf.term().clone(), fuzzy_data)));
+            };
+            let expansions = expansions
+                .next()
+                .expect("each parsed leaf should have its expansions");
+            check_phrase_positions(
+                field,
+                search_field,
+                || Ok(parser_tokenizer(search_field)),
+                &expansions,
+            )?;
+            let term_of = |token: &str| {
+                let mut term = parsed.prefix.clone();
+                term.append_bytes(token.as_bytes());
+                term
+            };
+            if leaf.is::<TermQuery>() {
+                let word = &expansions[0];
+                return Ok(match &fuzzy_data {
+                    Some(fuzzy_data) => {
+                        let typed = |token: &str| fuzzy(term_of(token), fuzzy_data);
+                        Some(fuzzy_expansion_query(word, typed, term_of)?)
+                    }
+                    None if word.alternatives.is_none() => None,
+                    // A word has the same query as a one-word match.
+                    None => Some(expansion_query(word, term_of)?),
+                });
+            }
+            if expansions
+                .iter()
+                .all(|expansion| expansion.alternatives.is_none())
+            {
+                return Ok(None);
+            }
+            let variants = phrase_variants(&parsed.offsets, &expansions);
+            phrases_query(variants, parsed.slop, |token| Ok(term_of(&token))).map(Some)
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    if replacements.iter().all(Option::is_none) {
+        return Ok(query);
+    }
+    Ok(replace_leaves(
+        query.as_ref(),
+        &mut replacements.into_iter(),
+    ))
+}
+
+/// The leaves of a parsed query, in the order of the query string. The parser joins its terms
+/// and phrases with `BooleanQuery` and `BoostQuery` only.
+fn collect_leaves<'a>(query: &'a dyn TantivyQuery, leaves: &mut Vec<&'a dyn TantivyQuery>) {
+    if let Some(boolean) = query.downcast_ref::<BooleanQuery>() {
+        for (_, clause) in boolean.clauses() {
+            collect_leaves(clause.as_ref(), leaves);
+        }
+    } else if let Some(boost) = query.downcast_ref::<BoostQuery>() {
+        collect_leaves(boost.query().as_ref(), leaves);
+    } else {
+        leaves.push(query);
+    }
+}
+
+/// `query` with its leaves replaced. `replacements` has one entry for each leaf, in the order of
+/// `collect_leaves`, and `None` keeps the leaf.
+fn replace_leaves(
+    query: &dyn TantivyQuery,
+    replacements: &mut impl Iterator<Item = Option<Box<dyn TantivyQuery>>>,
+) -> Box<dyn TantivyQuery> {
+    if let Some(boolean) = query.downcast_ref::<BooleanQuery>() {
+        let clauses = boolean
+            .clauses()
+            .iter()
+            .map(|(occur, clause)| (*occur, replace_leaves(clause.as_ref(), replacements)))
+            .collect();
+        let mut replaced = BooleanQuery::new(clauses);
+        replaced.set_minimum_number_should_match(boolean.get_minimum_number_should_match());
+        Box::new(replaced)
+    } else if let Some(boost) = query.downcast_ref::<BoostQuery>() {
+        let replaced = replace_leaves(boost.query().as_ref(), replacements);
+        Box::new(BoostQuery::new(replaced, boost.boost()))
+    } else {
+        replacements
+            .next()
+            .flatten()
+            .unwrap_or_else(|| query.box_clone())
+    }
 }
 
 /// Clauses destined for a [`BooleanQuery`].
@@ -2173,6 +2601,7 @@ fn match_query(
     transposition_cost_one: Option<bool>,
     prefix: Option<bool>,
     conjunction_mode: Option<bool>,
+    synonyms: Option<pdb::SynonymRules>,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let distance = distance.unwrap_or(0);
     let transposition_cost_one = transposition_cost_one.unwrap_or(true);
@@ -2189,26 +2618,60 @@ fn match_query(
             .expect("tantivy should support tokenizer {tokenizer:?}"),
         None => resolve_search_tokenizer(&search_field, schema, searcher)?,
     };
-    let mut stream = analyzer.token_stream(value);
-    let mut terms = Vec::new();
-
-    while stream.advance() {
-        let token = stream.token().text.clone();
-        terms.push(value_to_term(
-            search_field.field(),
-            &PdbOwnedValue::Str(token),
-            field_type,
-            field.path().as_deref(),
-            index_created_by_version,
-        )?);
+    let mut tokens = Vec::new();
+    {
+        let mut stream = analyzer.token_stream(value);
+        while stream.advance() {
+            tokens.push(stream.token().text.clone());
+        }
     }
+
+    let mut expansions = match &synonyms {
+        Some(rules) => expand_tokens(
+            rules,
+            &search_field,
+            schema,
+            tokenizer.as_ref(),
+            &mut analyzer,
+            &tokens,
+        )?,
+        None => no_expansion(&tokens),
+    };
 
     // For conjunction mode, duplicate terms produce redundant Must clauses.
     // This can happen with ngram tokenizers on strings with repeated substrings.
     if conjunction_mode {
         let mut seen = crate::api::HashSet::default();
-        terms.retain(|term| seen.insert(term.clone()));
+        expansions.retain(|expansion| {
+            let group = expansion
+                .alternatives
+                .clone()
+                .unwrap_or_else(|| vec![expansion.tokens.clone()]);
+            // Two fuzzy groups with the same alternatives differ in their typed tokens.
+            let typed = (distance > 0).then(|| expansion.tokens.clone());
+            seen.insert((typed, group))
+        });
     }
+
+    let mut terms = crate::api::HashMap::default();
+    for token in expansions.iter().flat_map(|expansion| {
+        expansion
+            .tokens
+            .iter()
+            .chain(expansion.alternatives.iter().flatten().flatten())
+    }) {
+        if !terms.contains_key(token) {
+            let term = value_to_term(
+                search_field.field(),
+                &PdbOwnedValue::Str(token.clone()),
+                field_type,
+                field.path().as_deref(),
+                index_created_by_version,
+            )?;
+            terms.insert(token.clone(), term);
+        }
+    }
+    let term = |token: &str| terms[token].clone();
 
     let occur = if conjunction_mode {
         Occur::Must
@@ -2216,20 +2679,308 @@ fn match_query(
         Occur::Should
     };
 
-    let clauses: BooleanClauses = terms
-        .into_iter()
-        .map(|term| {
-            let query: Box<dyn TantivyQuery> = match (distance, prefix) {
-                (0, _) => Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs.into())),
-                (d, true) => Box::new(FuzzyTermQuery::new_prefix(term, d, transposition_cost_one)),
-                (d, false) => Box::new(FuzzyTermQuery::new(term, d, transposition_cost_one)),
+    check_phrase_positions(
+        field,
+        &search_field,
+        || match_tokenizer(tokenizer.as_ref(), &search_field, schema),
+        &expansions,
+    )?;
+
+    let clauses = expansions
+        .iter()
+        .map(|expansion| {
+            let query = match (distance, prefix) {
+                (0, _) => expansion_query(expansion, term)?,
+                (d, prefix) => {
+                    let fuzzy = |token: &str| -> Box<dyn TantivyQuery> {
+                        Box::new(fuzzy_term_query(
+                            term(token),
+                            d,
+                            transposition_cost_one,
+                            prefix,
+                        ))
+                    };
+                    fuzzy_expansion_query(expansion, fuzzy, term)?
+                }
             };
-            (occur, query)
+            Ok((occur, query))
         })
-        .collect();
+        .collect::<anyhow::Result<BooleanClauses>>()?;
 
     Ok(clauses.into_query())
 }
+
+fn no_expansion(tokens: &[String]) -> Vec<Expansion> {
+    tokens
+        .iter()
+        .map(|token| Expansion {
+            tokens: vec![token.clone()],
+            alternatives: None,
+        })
+        .collect()
+}
+
+/// Whether `rules` turn `value` into a group of alternatives. The planner has no searcher, so the
+/// tokens come from the tokenizer in the index options. `parsed` is for a query parser string.
+pub(crate) fn expands_with_synonyms(
+    search_field: &SearchField,
+    schema: &SearchIndexSchema,
+    value: &str,
+    rules: &pdb::SynonymRules,
+    parsed: bool,
+) -> bool {
+    let query_tokenizer = if parsed {
+        parser_tokenizer(search_field)
+    } else {
+        query_tokenizer(search_field, schema)
+    };
+    let Some(mut analyzer) = query_tokenizer
+        .as_ref()
+        .and_then(SearchTokenizer::to_tantivy_tokenizer)
+    else {
+        return false;
+    };
+    let mut tokens = Vec::new();
+    {
+        let mut stream = analyzer.token_stream(value);
+        while stream.advance() {
+            tokens.push(stream.token().text.clone());
+        }
+    }
+    // The selectivity estimate builds the same query first, so it has already raised any error.
+    let expansions = expand_token_lists(
+        rules,
+        search_field,
+        || Ok(query_tokenizer),
+        &mut analyzer,
+        &[&tokens],
+    );
+    expansions.is_ok_and(|expansions| {
+        expansions
+            .iter()
+            .flatten()
+            .any(|expansion| !expansion.is_single_term())
+    })
+}
+
+/// The runs of `tokens` with the alternatives that `rules` give them. `analyzer` is the one that
+/// made `tokens`, and `tokenizer` is the one that the query names, if any.
+fn expand_tokens(
+    rules: &pdb::SynonymRules,
+    search_field: &SearchField,
+    schema: &SearchIndexSchema,
+    tokenizer: Option<&Value>,
+    analyzer: &mut TextAnalyzer,
+    tokens: &[String],
+) -> anyhow::Result<Vec<Expansion>> {
+    let mut expansions = expand_token_lists(
+        rules,
+        search_field,
+        || match_tokenizer(tokenizer, search_field, schema),
+        analyzer,
+        &[tokens],
+    )?;
+    Ok(expansions.remove(0))
+}
+
+/// The tokenizer that a match on `search_field` gives, or else the one from the index options.
+fn match_tokenizer(
+    tokenizer: Option<&Value>,
+    search_field: &SearchField,
+    schema: &SearchIndexSchema,
+) -> anyhow::Result<Option<SearchTokenizer>> {
+    match tokenizer {
+        Some(tokenizer) => Ok(Some(SearchTokenizer::from_json_value(tokenizer)?)),
+        None => Ok(query_tokenizer(search_field, schema)),
+    }
+}
+
+/// The expansions of each list of tokens. `analyzer` is the one that made the tokens, and
+/// `query_tokenizer` gives the tokenizer of `analyzer`, which only a synonym index needs.
+fn expand_token_lists(
+    rules: &pdb::SynonymRules,
+    search_field: &SearchField,
+    query_tokenizer: impl FnOnce() -> anyhow::Result<Option<SearchTokenizer>>,
+    analyzer: &mut TextAnalyzer,
+    token_lists: &[&[String]],
+) -> anyhow::Result<Vec<Vec<Expansion>>> {
+    match rules {
+        pdb::SynonymRules::Index(index) => {
+            expand_match(*index, search_field, query_tokenizer()?, token_lists)
+        }
+        // The analyzer of the query tokens compiles the rules, so a key matches the same tokens.
+        pdb::SynonymRules::Rules(rules) => expand_each_with_rules(rules, analyzer, token_lists),
+    }
+}
+
+/// The tokenizer of a match or a phrase query on `search_field`, from the index options.
+fn query_tokenizer(
+    search_field: &SearchField,
+    schema: &SearchIndexSchema,
+) -> Option<SearchTokenizer> {
+    search_tokenizer_option(search_field, schema).or_else(|| parser_tokenizer(search_field))
+}
+
+/// The query parser reads the tokenizer of a field from the Tantivy schema, which has no
+/// `search_tokenizer`.
+fn parser_tokenizer(search_field: &SearchField) -> Option<SearchTokenizer> {
+    search_field.field_config().tokenizer().cloned()
+}
+
+/// A key of a synonym index matches only the tokens of the tokenizer that analyzed it, so a query
+/// with another tokenizer is an error.
+fn expand_match(
+    index: pg_sys::Oid,
+    search_field: &SearchField,
+    query_tokenizer: Option<SearchTokenizer>,
+    token_lists: &[&[String]],
+) -> anyhow::Result<Vec<Vec<Expansion>>> {
+    if token_lists.iter().all(|tokens| tokens.is_empty()) {
+        return Ok(vec![Vec::new(); token_lists.len()]);
+    }
+    let index = open_synonym_index(index)?;
+    let rule_tokenizer = rule_tokenizer(&index);
+    let same_tokens = match (&query_tokenizer, &rule_tokenizer) {
+        (Some(query), Some(rule)) => query.produces_same_tokens_as(rule),
+        (query, rule) => query.is_none() && rule.is_none(),
+    };
+    if !same_tokens {
+        let name_of = |tokenizer: Option<SearchTokenizer>| {
+            tokenizer.map_or_else(|| "none".to_string(), |tokenizer| tokenizer.name())
+        };
+        return Err(anyhow::anyhow!(
+            "field `{}` tokenizes queries with `{}`, but synonym index \"{}\" uses `{}`",
+            search_field.field_name(),
+            name_of(query_tokenizer),
+            index.name(),
+            name_of(rule_tokenizer),
+        ));
+    }
+    expand_each_with_index(&index, token_lists)
+}
+
+/// The synonym index on the column at `column_index` (from zero) of `table` that `holds_rules`
+/// accepts, and that `expand_match` accepts for a query on `field` of the text index `index`.
+/// `parsed` is for a query parser string.
+pub fn synonym_index_of_column(
+    table: &PgSearchRelation,
+    column_index: usize,
+    holds_rules: impl Fn(&PgSearchRelation) -> bool,
+    index: &PgSearchRelation,
+    field: &FieldName,
+    parsed: bool,
+) -> Option<pg_sys::Oid> {
+    // The index of a partitioned table has no storage to read a schema from. Each of its leaves
+    // has its definition.
+    let leaf;
+    let index = if is_partitioned_index(index.oid()) {
+        leaf = leaf_partition_indexes(index).next()?;
+        &leaf
+    } else {
+        index
+    };
+    let schema = index.schema().ok()?;
+    let search_field = schema.search_field(field.root())?;
+    let query_tokenizer = if parsed {
+        parser_tokenizer(&search_field)
+    } else {
+        query_tokenizer(&search_field, &schema)
+    }?;
+    table
+        .indices(pg_sys::AccessShareLock as _)
+        .filter(|candidate| unsafe {
+            (*candidate.rd_rel).relam.is_paradedb_am()
+                && pg_sys::get_rel_relkind(candidate.oid()) as u8
+                    != pg_sys::RELKIND_PARTITIONED_INDEX
+                && pg_sys::get_index_isvalid(candidate.oid())
+        })
+        .find(|candidate| {
+            let options = candidate.options();
+            let reads_column = options.synonym_rule_field().is_some_and(|rule_field| {
+                options
+                    .attributes()
+                    .get(&rule_field)
+                    .and_then(|attribute| attribute.source.heap_attno())
+                    == Some(column_index)
+            });
+            reads_column
+                && rule_tokenizer(candidate).is_some_and(|rule_tokenizer| {
+                    rule_tokenizer.produces_same_tokens_as(&query_tokenizer)
+                })
+                && holds_rules(candidate)
+        })
+        .map(|candidate| candidate.oid())
+}
+
+/// A multi-token alternative is a phrase with its tokens at consecutive positions. So the field
+/// needs positions, and the tokenizer of the query must give each token its own position.
+fn check_phrase_positions(
+    field: &FieldName,
+    search_field: &SearchField,
+    query_tokenizer: impl FnOnce() -> anyhow::Result<Option<SearchTokenizer>>,
+    expansions: &[Expansion],
+) -> anyhow::Result<()> {
+    let Some((expansion, phrase)) = expansions.iter().find_map(|expansion| {
+        let mut alternatives = expansion.alternatives.iter().flatten();
+        let phrase = alternatives.find(|alternative| alternative.len() > 1)?;
+        Some((expansion, phrase))
+    }) else {
+        return Ok(());
+    };
+    let reason = if !search_field.supports_positions() {
+        format!("field `{field}` is not indexed with positions")
+    } else if matches!(query_tokenizer()?, Some(SearchTokenizer::EdgeNgram { .. })) {
+        "the `edge_ngram` tokenizer of the query gives the grams of a word one position".to_string()
+    } else {
+        return Ok(());
+    };
+    Err(anyhow::anyhow!(
+        "the synonym `{}` of `{}` is a phrase, and {reason}",
+        phrase.join(" "),
+        expansion.tokens.join(" "),
+    ))
+}
+
+/// Only the typed tokens are fuzzy. An alternative comes from a rule, so the query matches it
+/// exactly.
+fn fuzzy_expansion_query(
+    expansion: &Expansion,
+    fuzzy: impl Fn(&str) -> Box<dyn TantivyQuery>,
+    term: impl Fn(&str) -> Term,
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
+    let typed = || -> Box<dyn TantivyQuery> {
+        match expansion.tokens.as_slice() {
+            [token] => fuzzy(token),
+            tokens => Box::new(BooleanQuery::new(
+                tokens
+                    .iter()
+                    .map(|token| (Occur::Must, fuzzy(token)))
+                    .collect(),
+            )),
+        }
+    };
+    let Some(alternatives) = &expansion.alternatives else {
+        return Ok(typed());
+    };
+    let mut disjuncts = alternatives
+        .iter()
+        .map(|alternative| {
+            if *alternative == expansion.tokens {
+                return Ok(typed());
+            }
+            let exact = Expansion {
+                tokens: alternative.clone(),
+                alternatives: None,
+            };
+            expansion_query(&exact, &term)
+        })
+        .collect::<tantivy::Result<Vec<_>>>()?;
+    Ok(match disjuncts.len() {
+        1 => disjuncts.remove(0),
+        _ => Box::new(DisjunctionMaxQuery::new(disjuncts)),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn match_array_query(
     field: &FieldName,
@@ -2260,16 +3011,14 @@ fn match_array_query(
             field.path().as_deref(),
             index_created_by_version,
         )?;
-        let term_query: Box<dyn TantivyQuery> = match (distance, prefix) {
-            (0, _) => Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs.into())),
-            (distance, true) => Box::new(FuzzyTermQuery::new_prefix(
+        let term_query: Box<dyn TantivyQuery> = match distance {
+            0 => Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs.into())),
+            distance => Box::new(fuzzy_term_query(
                 term,
                 distance,
                 transposition_cost_one,
+                prefix,
             )),
-            (distance, false) => {
-                Box::new(FuzzyTermQuery::new(term, distance, transposition_cost_one))
-            }
         };
 
         let occur = if conjunction_mode {
@@ -2304,14 +3053,25 @@ fn fuzzy_term(
         field.path().as_deref(),
         index_created_by_version,
     )?;
-    let distance = distance.unwrap_or(2);
-    let transposition_cost_one = transposition_cost_one.unwrap_or(true);
-    let query = match prefix {
-        Some(true) => FuzzyTermQuery::new_prefix(term, distance, transposition_cost_one),
-        Some(false) | None => FuzzyTermQuery::new(term, distance, transposition_cost_one),
-    };
+    Ok(fuzzy_term_query(
+        term,
+        distance.unwrap_or(2),
+        transposition_cost_one.unwrap_or(true),
+        prefix.unwrap_or(false),
+    ))
+}
 
-    Ok(query)
+fn fuzzy_term_query(
+    term: Term,
+    distance: u8,
+    transposition_cost_one: bool,
+    prefix: bool,
+) -> FuzzyTermQuery {
+    if prefix {
+        FuzzyTermQuery::new_prefix(term, distance, transposition_cost_one)
+    } else {
+        FuzzyTermQuery::new(term, distance, transposition_cost_one)
+    }
 }
 
 fn fast_field_range_weight(
@@ -2830,6 +3590,7 @@ mod tests {
             transposition_cost_one: None,
             prefix: None,
             conjunction_mode: None,
+            synonyms: None,
         }
     }
 
@@ -2841,6 +3602,30 @@ mod tests {
             field: crate::api::FieldName::from("field"),
             query,
         }
+    }
+
+    #[pg_test]
+    fn to_search_query_input_hoists_score_adjustment() {
+        use super::pdb::ScoreAdjustStyle;
+        use crate::query::SearchQueryInput;
+
+        let nested = Query::ScoreAdjusted {
+            query: Box::new(Query::ScoreAdjusted {
+                query: Box::new(match_query("x")),
+                score: Some(ScoreAdjustStyle::Boost(2.0)),
+            }),
+            score: Some(ScoreAdjustStyle::Const(0.0)),
+        };
+        assert_eq!(
+            super::to_search_query_input(crate::api::FieldName::from("field"), nested),
+            SearchQueryInput::ConstScore {
+                query: Box::new(SearchQueryInput::Boost {
+                    query: Box::new(fielded(match_query("x"))),
+                    factor: 2.0,
+                }),
+                score: 0.0,
+            }
+        );
     }
 
     #[pg_test]
@@ -2856,7 +3641,7 @@ mod tests {
 
         Spi::run(
             "CREATE TABLE term_positions (id BIGINT, title TEXT);
-             CREATE INDEX term_positions_idx ON term_positions USING bm25 (id, title);",
+             CREATE INDEX term_positions_idx ON term_positions USING paradedb (id, title);",
         )
         .unwrap();
         let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'term_positions_idx'::regclass::oid")
@@ -2913,6 +3698,7 @@ mod tests {
             Query::TokenizedPhrase {
                 phrase: "database".into(),
                 slop: None,
+                synonyms: None,
             },
         ];
         for query in queries {
@@ -3007,9 +3793,16 @@ mod tests {
     #[pg_test]
     fn topk_prunable_searchqueryinput_top_level_variants() {
         use crate::query::SearchQueryInput;
+        use std::collections::BTreeMap;
+        use std::sync::Arc;
         // Top-level (non-fielded) variants have no reliably-pruning weight.
         assert!(!SearchQueryInput::All.is_topk_prunable());
-        assert!(!SearchQueryInput::TermSet { terms: vec![] }.is_topk_prunable());
+        assert!(
+            !SearchQueryInput::TermSet {
+                termset: Arc::new(BTreeMap::new())
+            }
+            .is_topk_prunable()
+        );
         // A top-level plain parser term prunes; a metacharacter / operator does not.
         let parse = |s: &str| SearchQueryInput::Parse {
             query_string: s.to_string(),

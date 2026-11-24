@@ -21,8 +21,13 @@ use crate::api::{CTID_FIELD_NAME, HashSet};
 use crate::index::directory::utils::load_index_settings;
 use crate::index::set_ivf_clusterer;
 use crate::index::setup_tokenizers;
+use crate::index::synonym_index::{
+    is_synonym_index_relation, refuse_synonym_rule_columns, register_rule_tokenizer,
+    validate_synonym_index,
+};
 use crate::postgres::catalog::OidExt;
-use crate::postgres::options::{BM25IndexOptions, IndexType};
+use crate::postgres::index::is_partitioned_index;
+use crate::postgres::options::BM25IndexOptions;
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::FieldSource;
 use crate::schema::SearchIndexSchema;
@@ -30,13 +35,68 @@ use pgrx::pg_sys::WalLevel::WAL_LEVEL_REPLICA;
 use pgrx::{PgList, PgTupleDesc, name_data_to_str, pg_sys};
 use std::error::Error;
 use std::fmt::{Debug, Display, Formatter};
+use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::ptr::NonNull;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock};
 use tantivy::TantivyError;
 use tantivy::directory::RamDirectory;
 use tantivy::index::{Index, IndexSettings, Order};
+use tantivy::tokenizer::TokenizerManager;
+
+/// What a `paradedb` index is for. A synonym index holds the rules that expand the queries on
+/// other indexes, so no scan reads it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum IndexType {
+    Search,
+    Synonym,
+}
+
+/// High enough that the planner picks any other path for a query on a synonym index's table.
+const SYNONYM_INDEX_SCAN_COST: f64 = 1.0e10;
+
+/// Whether an index may serve after a promotion, as cached in [`AmCache`]. `Unknown` is zero
+/// because the cache is allocated zeroed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PromotionState {
+    Unknown = 0,
+    Serving,
+    Blocked,
+}
+
+/// `amcanreturn`'s answer per index attribute, as cached in [`AmCache`]. `Unknown` is zero
+/// because the cache is allocated zeroed.
+#[derive(Debug, Clone, Copy)]
+#[repr(C, u8)]
+pub enum Returnable {
+    Unknown = 0,
+    Known([bool; pg_sys::INDEX_MAX_KEYS as usize]),
+}
+
+/// Per-relation cache behind `rd_amcache`, which PostgreSQL frees on any relcache reset, so a
+/// `REINDEX` starts it over. Created only by [`AmCache::get`], zeroed.
+#[repr(C)]
+pub struct AmCache {
+    pub promotion: PromotionState,
+    pub returnable: Returnable,
+}
+
+impl AmCache {
+    /// The index's cache, allocated zeroed in `rd_indexcxt` on first use. A relcache reset
+    /// frees it, so callers read or write through the pointer at once and never hold it across
+    /// a call that could process invalidations.
+    pub unsafe fn get(indexrel: pg_sys::Relation) -> *mut Self {
+        if (*indexrel).rd_amcache.is_null() {
+            (*indexrel).rd_amcache = pg_sys::MemoryContextAllocZero(
+                (*indexrel).rd_indexcxt,
+                std::mem::size_of::<Self>(),
+            );
+        }
+        (*indexrel).rd_amcache.cast::<Self>()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum SchemaError {
@@ -61,6 +121,7 @@ struct PgSearchRelationInner {
     lockmode: Option<pg_sys::LOCKMODE>,
     schema: parking_lot::Mutex<Option<Result<SearchIndexSchema, SchemaError>>>,
     options: BM25IndexOptions,
+    index_type: OnceLock<IndexType>,
     is_create_index: AtomicBool,
     fork_number: AtomicI32,
     need_wal: parking_lot::Mutex<Option<bool>>,
@@ -83,6 +144,7 @@ impl PgSearchRelationInner {
             lockmode,
             schema: parking_lot::Mutex::new(None),
             options: unsafe { BM25IndexOptions::from_relation(relation.as_ptr()) },
+            index_type: OnceLock::new(),
             is_create_index: AtomicBool::new(false),
             fork_number: AtomicI32::new(pg_sys::ForkNumber::MAIN_FORKNUM),
             need_wal: parking_lot::Mutex::new(None),
@@ -406,6 +468,47 @@ impl PgSearchRelation {
             .into_iter()
     }
 
+    /// True when this index must not serve queries: its taint page carries the flag that a
+    /// standby's WAL replay set when the primary named the index in its rmgr record. Only
+    /// `REINDEX` clears it, by starting a fresh file. Always false while the server is in
+    /// recovery, where the standby read gate applies instead, and for a partitioned index, which
+    /// has no pages; each leaf answers for itself when it is scanned.
+    pub fn blocked_after_promotion(&self) -> bool {
+        if unsafe { pg_sys::RecoveryInProgress() } || is_partitioned_index(self.oid()) {
+            return false;
+        }
+        // Recovery is over, so the answer cannot change for this index file.
+        match unsafe { (*AmCache::get(self.as_ptr())).promotion } {
+            PromotionState::Serving => false,
+            PromotionState::Blocked => true,
+            PromotionState::Unknown => {
+                let blocked = MetaPage::open(self).standby_tainted();
+                unsafe {
+                    (*AmCache::get(self.as_ptr())).promotion = if blocked {
+                        PromotionState::Blocked
+                    } else {
+                        PromotionState::Serving
+                    };
+                }
+                blocked
+            }
+        }
+    }
+
+    /// The error a blocked index raises, with the `REINDEX` hint.
+    pub fn report_blocked_after_promotion(&self) -> ! {
+        crate::postgres::utils::report_community_limit(
+            format!(
+                "index \"{}\" was replicated from another server and this server has since been promoted; failover is supported on ParadeDB Enterprise, not ParadeDB Community",
+                self.name()
+            ),
+            Some(format!(
+                "Run `REINDEX INDEX {}` to rebuild the index on this server.",
+                pgrx::spi::quote_qualified_identifier(self.namespace(), self.name())
+            )),
+        )
+    }
+
     /// Zero-based heap attributes that a single-column unique index proves unique. The
     /// filter is the one `relation_has_unique_index_for` applies, minus partial indexes,
     /// whose predicate the query would have to imply. A deferrable constraint allows
@@ -463,8 +566,104 @@ impl PgSearchRelation {
         }
     }
 
-    pub fn index_type(&self) -> IndexType {
-        self.options().index_type()
+    fn index_type(&self) -> IndexType {
+        let inner = self.0.as_ref().unwrap();
+        *inner.index_type.get_or_init(|| {
+            // SAFETY: the relation is open, and the check runs only for an index.
+            if !self.rd_index.is_null() && unsafe { is_synonym_index_relation(self.as_ptr()) } {
+                IndexType::Synonym
+            } else {
+                IndexType::Search
+            }
+        })
+    }
+
+    /// The valid `USING paradedb` index of this table that scans read, or [`None`].
+    ///
+    /// Filters out indexes that aren't yet `indisvalid` (e.g. mid-`CREATE INDEX CONCURRENTLY`
+    /// or a failed `REINDEX`). When more than one valid ParadeDB index exists on the relation
+    /// (only possible via `CREATE INDEX CONCURRENTLY`, which bypasses the single-ParadeDB-index
+    /// check), the highest-OID one is chosen so that the index added most recently wins.
+    pub fn bm25_index(&self) -> Option<PgSearchRelation> {
+        self.indices(pg_sys::AccessShareLock as _)
+            .filter(|index| unsafe {
+                pg_sys::get_index_isvalid(index.oid())
+                    && (*index.rd_rel).relam.is_paradedb_am()
+                    && index.index_type() == IndexType::Search
+            })
+            .max_by_key(|index| index.oid().to_u32())
+    }
+
+    /// Raises an ERROR when `heap` already has a ParadeDB index and this index is a second one.
+    /// A synonym index serves no query on its table, so a table can hold several of them, such as
+    /// a partial index per set or one per tokenizer.
+    pub fn refuse_second_index(&self, heap: &PgSearchRelation) {
+        if self.index_type() != IndexType::Search {
+            return;
+        }
+        for existing_index in heap.indices(pg_sys::AccessShareLock as _) {
+            if existing_index.oid() == self.oid() {
+                // the index we're about to build already exists on the table.
+                continue;
+            }
+
+            let rd_rel = unsafe { &*existing_index.rd_rel };
+            if rd_rel.relam.is_paradedb_am() && existing_index.index_type() == IndexType::Search {
+                panic!("a relation may only have one ParadeDB index");
+            }
+        }
+    }
+
+    /// The cost of a scan of an index that no scan can read, or `None` for any other index. The
+    /// rule field of a synonym index holds the keys of rules, so it can't answer a query on its
+    /// own table, and hot-standby or post-promotion blocked indexes cannot serve queries either.
+    pub fn unusable_scan_cost(&self) -> Option<f64> {
+        if crate::postgres::utils::in_hot_standby() || self.blocked_after_promotion() {
+            return Some(SYNONYM_INDEX_SCAN_COST);
+        }
+        match self.index_type() {
+            IndexType::Search => None,
+            IndexType::Synonym => Some(SYNONYM_INDEX_SCAN_COST),
+        }
+    }
+
+    /// Registers the tokenizers that the kind of this index adds to those of its fields.
+    pub fn register_type_tokenizers(&self, manager: &TokenizerManager) {
+        match self.index_type() {
+            IndexType::Search => {}
+            IndexType::Synonym => register_rule_tokenizer(self.options(), manager),
+        }
+    }
+
+    /// Raises an ERROR when the columns or the options do not fit the kind of this index.
+    pub fn validate_index_type(&self) {
+        match self.index_type() {
+            IndexType::Search => refuse_synonym_rule_columns(self.options()),
+            IndexType::Synonym => validate_synonym_index(self.options()),
+        }
+    }
+
+    pub fn target_segment_count(&self) -> usize {
+        self.explicit_target_segment_count()
+            .unwrap_or_else(|| self.options().default_target_segment_count())
+    }
+
+    /// The target the user asked for, by GUC or reloption, or `None` when the default applies.
+    pub fn explicit_target_segment_count(&self) -> Option<usize> {
+        match self.index_type() {
+            IndexType::Search => self.options().explicit_target_segment_count(),
+            // An expansion looks a token up in every segment of a synonym index, so its merges
+            // fold it back to one.
+            IndexType::Synonym => Some(1),
+        }
+    }
+
+    pub fn mutable_segment_rows(&self) -> Option<NonZeroUsize> {
+        match self.index_type() {
+            IndexType::Search => self.options().mutable_segment_rows(),
+            // A lookup reads the terms of the rule field, and a mutable segment holds only ctids.
+            IndexType::Synonym => None,
+        }
     }
 
     pub fn schema(&self) -> Result<SearchIndexSchema, SchemaError> {
@@ -496,7 +695,8 @@ impl PgSearchRelation {
         })?;
         // Throwaway materializations do not need the stats plugin.
         let mut index = Index::create(directory, tantivy_schema, settings)?;
-        set_ivf_clusterer(&mut index, self.options());
+        let memory_limit = (unsafe { pg_sys::maintenance_work_mem as usize }).saturating_mul(1024);
+        set_ivf_clusterer(&mut index, self.options(), memory_limit);
         setup_tokenizers(self, &mut index)?;
         Ok(index)
     }
@@ -536,6 +736,25 @@ impl PgSearchRelation {
     /// or an error if the schema cannot be loaded.
     pub fn supports_tantivy_aggregate(&self, field: &str) -> Result<bool, SchemaError> {
         self.schema().map(|s| s.supports_tantivy_aggregate(field))
+    }
+
+    /// Return the heap relation's `parallel_workers` reloption (`ALTER TABLE ... SET
+    /// (parallel_workers = N)`), or `None` when unset (`-1`) or non-heap. Mirrors PostgreSQL's
+    /// `RelationGetParallelWorkers(relation, -1)`.
+    pub fn parallel_workers(&self) -> Option<u32> {
+        unsafe {
+            let relkind = (*self.rd_rel).relkind;
+            if relkind != pg_sys::RELKIND_RELATION as core::ffi::c_char
+                && relkind != pg_sys::RELKIND_MATVIEW as core::ffi::c_char
+            {
+                return None;
+            }
+            if self.rd_options.is_null() {
+                return None;
+            }
+            let opts = &*(self.rd_options as *const pg_sys::StdRdOptions);
+            u32::try_from(opts.parallel_workers).ok()
+        }
     }
 }
 

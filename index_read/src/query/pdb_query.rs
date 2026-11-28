@@ -2620,11 +2620,29 @@ fn match_query(
         None => resolve_search_tokenizer(&search_field, schema, searcher)?,
     };
     let mut tokens = Vec::new();
+    let mut spans = Vec::new();
     {
         let mut stream = analyzer.token_stream(value);
         while stream.advance() {
-            tokens.push(stream.token().text.clone());
+            let token = stream.token();
+            tokens.push(token.text.clone());
+            spans.push((token.offset_from, token.offset_to));
         }
+    }
+
+    // When every gram is required, a gram contained in a longer gram of the same query text is
+    // implied by it, so only the longest grams need a clause.
+    if conjunction_mode
+        && distance == 0
+        && !prefix
+        && synonyms.is_none()
+        && match_tokenizer(tokenizer.as_ref(), &search_field, schema)?
+            .as_ref()
+            .is_some_and(is_gram_tokenizer_without_stemming)
+    {
+        let keep = maximal_spans(&spans);
+        let mut keep = keep.into_iter();
+        tokens.retain(|_| keep.next().unwrap_or(true));
     }
 
     let mut expansions = match &synonyms {
@@ -2709,6 +2727,35 @@ fn match_query(
         .collect::<anyhow::Result<BooleanClauses>>()?;
 
     Ok(clauses.into_query())
+}
+
+/// Whether `tokenizer` emits plain substrings of the text (`ngram`, `edge_ngram`), so that a gram
+/// inside the byte range of a longer gram is a substring of it. A stemmer breaks that.
+fn is_gram_tokenizer_without_stemming(tokenizer: &SearchTokenizer) -> bool {
+    matches!(
+        tokenizer,
+        SearchTokenizer::Ngram { .. } | SearchTokenizer::EdgeNgram { .. }
+    ) && tokenizer.filters().stemmer.is_none()
+}
+
+/// For each `(offset_from, offset_to)` span, whether no other span contains it. Equal spans keep
+/// only the first.
+fn maximal_spans(spans: &[(usize, usize)]) -> Vec<bool> {
+    spans
+        .iter()
+        .enumerate()
+        .map(|(i, &(from, to))| {
+            !spans
+                .iter()
+                .enumerate()
+                .any(|(j, &(other_from, other_to))| {
+                    j != i
+                        && other_from <= from
+                        && to <= other_to
+                        && ((other_from, other_to) != (from, to) || j < i)
+                })
+        })
+        .collect()
 }
 
 fn no_expansion(tokens: &[String]) -> Vec<Expansion> {
@@ -3562,6 +3609,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[pg_test]
+    fn maximal_spans_keeps_only_longest_grams() {
+        // ngram(2, 3) of "abcd": ab bc cd abc bcd
+        let spans = [(0, 2), (1, 3), (2, 4), (0, 3), (1, 4)];
+        assert_eq!(maximal_spans(&spans), vec![false, false, false, true, true]);
+        // edge_ngram(2, 4) of "nicolas": ni nic nico
+        let spans = [(0, 2), (0, 3), (0, 4)];
+        assert_eq!(maximal_spans(&spans), vec![false, false, true]);
+        // Equal spans keep the first, and separate words stay separate.
+        let spans = [(0, 3), (0, 3), (4, 7)];
+        assert_eq!(maximal_spans(&spans), vec![true, false, true]);
+        assert!(maximal_spans(&[]).is_empty());
     }
 
     #[pg_test]

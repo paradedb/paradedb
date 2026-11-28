@@ -800,7 +800,7 @@ impl SearchTokenizer {
         Some(analyzer)
     }
 
-    fn filters(&self) -> &SearchTokenizerFilters {
+    pub fn filters(&self) -> &SearchTokenizerFilters {
         match self {
             SearchTokenizer::Simple(filters) => filters,
             SearchTokenizer::Keyword => SearchTokenizerFilters::keyword(),

@@ -37,6 +37,9 @@ use crate::postgres::storage::mutable_cache::{self, MutableCacheKey};
 use crate::postgres::utils::ActiveSnapshotGuard;
 use common::dst;
 use parking_lot::Mutex;
+
+use super::open_stats::OpenStats;
+use crate::index::reader::io_stats::MUTABLE_REBUILD_BUFFERS;
 use pgrx::pg_sys;
 use std::any::Any;
 use std::borrow::Cow;
@@ -49,6 +52,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 use std::{io, result};
 use tantivy::directory::error::{
     DeleteError, LockError, OpenDirectoryError, OpenReadError, OpenWriteError,
@@ -406,6 +410,7 @@ pub struct MVCCDirectory {
     total_docs: Arc<AtomicUsize>,
     heap_fetch_state: Arc<OnceLock<HeapFetchState>>,
     expression_state: Arc<OnceLock<ExpressionState>>,
+    open_stats: Arc<Mutex<OpenStats>>,
 }
 
 unsafe impl Send for MVCCDirectory {}
@@ -435,6 +440,21 @@ impl MVCCDirectory {
             total_docs: Default::default(),
             heap_fetch_state: Default::default(),
             expression_state: Default::default(),
+            open_stats: Default::default(),
+        }
+    }
+
+    /// What opening the index and materializing its mutable segments has cost so far.
+    pub fn open_stats(&self) -> OpenStats {
+        *self.open_stats.lock()
+    }
+
+    /// Times an open of the index's reader until the returned guard drops.
+    pub fn time_open(&self) -> OpenTimer {
+        OpenTimer {
+            rebuild_before: self.open_stats.lock().rebuild_ns,
+            start: Instant::now(),
+            stats: Arc::clone(&self.open_stats),
         }
     }
 
@@ -546,10 +566,18 @@ impl MVCCDirectory {
                         OpenDirectoryError::DoesNotExist(path.to_path_buf()),
                     ));
                 }
+                let rebuild_start = Instant::now();
+                let heap_fetches = std::cell::Cell::new(None);
+                let mut materialized = false;
                 let dir = directory.get_or_init(|| {
+                    materialized = true;
                     run_on_main_thread(|_| {
                         let build = || {
                             let _snapshot_guard = ActiveSnapshotGuard::ensure();
+                            let _rebuild_buffers = self
+                                .io_stats
+                                .as_ref()
+                                .map(|stats| stats.external(MUTABLE_REBUILD_BUFFERS));
                             let heap_fetch_state = self.heap_fetch_state.get_or_init(|| {
                                 let heaprel = self
                                     .indexrel
@@ -560,14 +588,16 @@ impl MVCCDirectory {
                             let expression_state = self
                                 .expression_state
                                 .get_or_init(|| ExpressionState::new(&self.indexrel));
-                            index_memory_segment(
+                            let segment = index_memory_segment(
                                 &self.indexrel,
                                 &tantivy_meta,
                                 &meta,
                                 heap_fetch_state,
                                 expression_state,
                                 &self.mvcc_style,
-                            )
+                            )?;
+                            heap_fetches.set(Some(segment.heap_fetches));
+                            Ok((segment.directory, segment.conflict_horizon))
                         };
                         let key = MutableCacheKey::for_segment(&self.indexrel, &meta).expect(
                             "LoadedSegmentMetaEntry::Memory should have a mutable SegmentMetaEntry",
@@ -589,6 +619,11 @@ impl MVCCDirectory {
                         .expect("Failed to index mutable segment.")
                     })
                 });
+                if materialized {
+                    self.open_stats
+                        .lock()
+                        .record_materialization(heap_fetches.get(), rebuild_start.elapsed());
+                }
                 let file_handle = dir.0.get_file_handle(path).map_err(|err| match err {
                     OpenReadError::FileDoesNotExist(missing) => {
                         TantivyError::OpenDirectoryError(OpenDirectoryError::DoesNotExist(missing))
@@ -1145,12 +1180,37 @@ impl PinCushion {
     }
 }
 
+/// Records a reader open's time into its directory's [`OpenStats`] when dropped.
+pub struct OpenTimer {
+    rebuild_before: u64,
+    start: Instant,
+    stats: Arc<Mutex<OpenStats>>,
+}
+
+// NOTE: We intentionally do NOT use `impl_safe_drop!` here because the body only adds two
+// durations under a `parking_lot` lock and calls no Postgres function, so it cannot raise.
+impl Drop for OpenTimer {
+    fn drop(&mut self) {
+        self.stats
+            .lock()
+            .record_open(self.start.elapsed(), self.rebuild_before);
+    }
+}
+
+/// A mutable segment indexed in memory from its heap tuples.
+pub struct MemorySegment {
+    pub directory: RamDirectory,
+    /// The conflict horizon to log only if this segment is retired.
+    pub conflict_horizon: pg_sys::TransactionId,
+    /// Heap tuples fetched to index it, one per ctid.
+    pub heap_fetches: u64,
+}
+
 /// Index the mutable segment to create a RamDirectory with contents corresponding to the given
 /// SegmentMeta entry.
 ///
 /// Note that between `prepare` and `index`, additional documents may have been added. We limit the
 /// number of contained docs to the `max_doc` value and ignore trailing values.
-/// Returns the directory and the conflict horizon to log only if this segment is retired.
 pub fn index_memory_segment(
     indexrel: &PgSearchRelation,
     segment_meta: &SegmentMeta,
@@ -1158,7 +1218,7 @@ pub fn index_memory_segment(
     heap_fetch_state: &HeapFetchState,
     expression_state: &ExpressionState,
     mvcc_style: &MvccSatisfies,
-) -> anyhow::Result<(RamDirectory, pg_sys::TransactionId)> {
+) -> anyhow::Result<MemorySegment> {
     use crate::index::writer::index::SerialIndexWriter;
     use crate::postgres::heap::HeapDocFetcher;
     use pgrx::PgTupleDesc;
@@ -1233,7 +1293,11 @@ pub fn index_memory_segment(
         "Segment should be non-empty because we created a `SegmentMeta` for it in the first place.",
     );
 
-    Ok((directory, fetcher.snapshot_conflict_horizon()))
+    Ok(MemorySegment {
+        directory,
+        conflict_horizon: fetcher.snapshot_conflict_horizon(),
+        heap_fetches: ctids.len() as u64,
+    })
 }
 
 #[cfg(any(test, feature = "pg_test"))]

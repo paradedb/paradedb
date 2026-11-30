@@ -65,3 +65,25 @@ LIMIT 10;
 | `Access`       | IVF segments whose clusters came from the router (`routed`) or from the filter's own matches (`located`).                                         |
 | `Work`         | Probe work charged, and the budget it ran against, in units of an average cluster's search cost.                                                  |
 | `Time`         | Milliseconds spent evaluating the filter, routing, scanning each quantized layer, fetching and scoring rows at full precision, and in flat scans. |
+
+### Mutable segments
+
+Rows inserted since the last merge sit in mutable segments. A query rebuilds a mutable segment from the table the first time it reads it, and other backends load the rebuilt segment from a shared cache. `EXPLAIN ANALYZE` of a vector search shows that cost in the `Segments` group:
+
+| Line              | Meaning                                                                                                                                                                                                                              |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Mutable Rebuild` | Mutable segments rebuilt from the table (`rebuilt`) or loaded from the shared cache (`cached`), the heap tuples the rebuilds fetched (`heap_fetches`), and with timing on the time spent. Shown when the index has mutable segments. |
+| `Open`            | With timing on, the time spent opening the index's segment readers.                                                                                                                                                                  |
+
+With `BUFFERS`, `Buffer Hits` counts the buffers that rebuilds read under `Mutable Rebuild`. The first read of a 5,000-row mutable segment:
+
+```csv
+         Buffer Hits:
+           Total: 231
+           Heap: 5
+           Metadata: 11
+           Mutable Rebuild: 212
+           Other: 3
+```
+
+`EXPLAIN` of a vector search warns when the index's mutable segments are waiting to be merged: under `ANALYZE` with timing on, when opening and rebuilding them took at least 100 ms and a fifth of the scan, and under plain `EXPLAIN` when the index has at least 20.

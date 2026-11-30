@@ -17,4 +17,5 @@
 
 pub mod build;
 pub mod mvcc;
+pub mod open_stats;
 pub mod utils;

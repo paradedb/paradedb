@@ -21,6 +21,7 @@ use std::ptr::NonNull;
 use pgrx::pg_sys;
 use pgrx::pg_sys::AsPgCStr;
 
+use crate::index::directory::open_stats::OpenStats;
 use crate::index::reader::index::SegmentPruningEstimate;
 use crate::index::reader::vector_scan_stats::{KindCount, SegmentKinds, VectorScanSummary};
 use crate::postgres::customscan::explain;
@@ -366,10 +367,54 @@ impl Explainer {
         }
     }
 
-    /// Adds immutable and mutable segment counts inside an open `Segments` group.
-    pub fn add_segment_kinds(&mut self, kinds: &SegmentKinds) {
+    /// Adds immutable and mutable segment counts inside an open `Segments` group, and with `open`
+    /// the cost of rebuilding mutable segments and of opening the reader; times only when timing
+    /// is on.
+    pub fn add_segment_kinds(&mut self, kinds: &SegmentKinds, open: Option<&OpenStats>) {
         self.add_kind_count("Immutable", &kinds.immutable);
         self.add_kind_count("Mutable", &kinds.mutable);
+        let Some(open) = open else {
+            return;
+        };
+        let timing = self.is_timing();
+        if kinds.mutable.count > 0 || open.mutable_rebuilt + open.mutable_cached > 0 {
+            let counts = [
+                ("rebuilt", open.mutable_rebuilt),
+                ("cached", open.mutable_cached),
+                ("heap_fetches", open.rebuild_heap_fetches),
+            ];
+            self.add_counts_and_time(
+                "Mutable Rebuild",
+                &counts,
+                timing.then_some(open.rebuild_ns),
+            );
+        }
+        if timing {
+            self.add_counts_and_time("Open", &[], Some(open.open_ns));
+        }
+    }
+
+    /// One line of `name=value` counts and an optional time in text format, one property per
+    /// value otherwise.
+    fn add_counts_and_time(&mut self, key: &str, counts: &[(&str, u64)], nanos: Option<u64>) {
+        let millis = nanos.map(|nanos| nanos as f64 / 1e6);
+        if self.is_text() {
+            let mut parts: Vec<String> = counts
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            if let Some(millis) = millis {
+                parts.push(format!("time={millis:.1} ms"));
+            }
+            self.add_text(key, parts.join(" "));
+            return;
+        }
+        for (name, value) in counts {
+            self.add_unsigned_integer(&format!("{key} {}", title_case(name)), *value, None);
+        }
+        if let Some(millis) = millis {
+            self.add_float(&format!("{key} Time"), millis, 1, Some("ms"));
+        }
     }
 
     fn add_kind_count(&mut self, kind: &str, count: &KindCount) {

@@ -1,0 +1,5 @@
+---
+header: feature
+---
+
+`EXPLAIN ANALYZE` of a vector search reports what its mutable segments cost: a `Mutable Rebuild` line in the `Segments` group counts segments rebuilt from the table and loaded from the shared cache, the heap tuples fetched and the time spent, and an `Open` line gives the time to open the index. `Buffer Hits` has a `Mutable Rebuild` entry for the buffers those rebuilds read. `EXPLAIN` warns when an index's mutable segments are waiting to be merged: under `ANALYZE` when rebuilding them took at least 100 ms and a fifth of the scan, otherwise when there are at least 20.

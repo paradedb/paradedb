@@ -1,322 +1,146 @@
-# Benchmark pg_search (Benchmarker)
-#
-# Runs the benchmarker suite on hackernews, stackexchange, and wikipedia, indexing
-# with a pg_search compiled from this repo's source and overlaid onto a
-# released ParadeDB image. StackExchange and Wikipedia use their native
-# workloads from benchmarker dataset prefixes in S3. Heap-backed runs exclude
-# the compressed source CSV and download only their small configuration files.
-
 name: Benchmark pg_search (Benchmarker)
+run-name: "Mutable cache blog — ${{ inputs.variant }}"
 
 on:
-  schedule:
-    - cron: "30 11 * * *" # Daily at 11:30 UTC. Space nightly benchmarks two hours apart.
-  pull_request:
-    types: [labeled] # Opt in with `benchmarks`, `benchmark-benchmarker` (all), or `benchmark-benchmarker-{hackernews,stackexchange,wikipedia}`.
   workflow_dispatch:
     inputs:
-      runner_type:
-        description: "Runner availability"
+      variant:
+        description: Comparison case
         type: choice
-        options: [spot, on-demand]
-        default: spot
-      dataset:
-        description: "Which dataset(s) to benchmark: 'all', 'hackernews', 'stackexchange', or 'wikipedia'."
-        required: false
-        type: string
-        default: "all"
-      commit:
-        description: "pg_search commit/ref to benchmark. Defaults to the triggering ref (main on a manual run)."
-        required: false
-        default: ""
-      benchmarker_hackernews_ref:
-        description: "benchmarker repo ref for hackernews (branch/tag/SHA)."
-        required: false
-        default: "main"
-      benchmarker_stackexchange_ref:
-        description: "benchmarker repo ref for stackexchange (branch/tag/SHA)."
-        required: false
-        default: "main"
-      benchmarker_wikipedia_ref:
-        description: "benchmarker repo ref for wikipedia (branch/tag/SHA)."
-        required: false
-        default: "main"
-      base_paradedb_image:
-        description: "Released ParadeDB image whose pg_search is overwritten with the source build. Defaults to the rolling latest-pg18 tag."
-        required: false
-        default: "paradedb/paradedb:latest-pg18"
+        required: true
+        options: [v0252-mutable-off, v0252-mutable-on, v027x-cached]
 
 permissions:
-  actions: read # discover result artifacts for the queued publisher
-  contents: write # github-action-benchmark pushes to the gh-pages branch
-  pull-requests: write # comment benchmark alerts on PRs
-
-# Benchmark jobs run in parallel. Publication jobs use the shared gh-pages queue.
+  contents: read
 
 jobs:
-  benchmark-hackernews:
-    name: Benchmarker (hackernews)
+  benchmark:
+    name: "StackExchange updates (${{ inputs.variant }})"
+    timeout-minutes: 240
     runs-on:
       - runs-on=${{ github.run_id }}
-      - spot=${{ (github.event_name == 'workflow_dispatch' && inputs.runner_type == 'spot') || (github.event_name != 'workflow_dispatch' && !contains(github.event.pull_request.labels.*.name, 'benchmark-nonspot')) }}
-      - retry=when-interrupted
-      - family=c8gd.metal-24xl # We use metal instances for benchmarks to keep variance low
+      - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
-      # No EBS volume: on-machine NVMe avoids run-to-run variance.
-    if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'hackernews' || inputs.dataset == '')) ||
-      (github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews'))
+      - extras=s3-cache+git-cache+apt-cache
     env:
-      DATASET: hackernews
-      DATASET_S3: s3://paradedb-benchmark/benchmarker/hn_cutdown/
+      VARIANT: ${{ inputs.variant }}
+      SOURCE_REF: ${{ inputs.variant == 'v027x-cached' && 'ae1825e18689787ad8d93c05b6eed12cd360631b' || '99886a0237239459a13751a0bf4cf4162580fba4' }}
+      BENCHMARKER_REF: 72f0adffaf2b4c6dd991991746966b314c21d26d
+      BASE_IMAGE: paradedb/paradedb:0.27.1-pg18@sha256:5b4acb9de782433c2c990d2285dcc66db7bf85a1f3b2bc2025ac4660408193e3
       IMAGE_TAG: paradedb-source:ci
+      MUTABLE_SEGMENT_ROWS: ${{ inputs.variant == 'v0252-mutable-off' && '0' || '1000' }}
+      INDEX_SEGMENT_COUNT: 8
+      READER_VUS: 8
+      DRIVER_CPUSET: 8-11
+      WARMUP_SECONDS: 60
+      DURATION_SECONDS: 300
+      UPDATES_PER_SECOND: 1000
+      STARTUP_TIMEOUT_SECONDS: 300
+      QUERY_MEMORY: 32g
+      QUERY_EFFECTIVE_CACHE_SIZE: 24GB
 
     steps:
-      # Remove the label so it can be applied again to start another run.
-      - name: Maybe Remove Label
-        if: github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "${PR_NUMBER}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --remove-label benchmarks \
-            --remove-label benchmark-benchmarker \
-            --remove-label benchmark-benchmarker-hackernews || true
-
-      - name: Determine Ref to Benchmark
-        id: determine-ref
-        env:
-          INPUTS_COMMIT: ${{ inputs.commit }}
-        run: |
-          # Use workflow_dispatch `commit` when set. Otherwise use github.sha (the PR merge
-          # commit, or the commit pushed to main).
-          if [ -n "${INPUTS_COMMIT}" ]; then
-            echo "ref=${INPUTS_COMMIT}" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout Workflow
+      - name: Checkout benchmark workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
 
-      # With extras=s3-cache, configure RunsOn before cache or artifact operations.
-      - name: Configure RunsOn Caching
+      - name: Configure RunsOn caching
         uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
 
-      - name: Build ParadeDB Image
-        id: build_image
-        uses: ./.github/actions/build-paradedb-image
-        with:
-          ref: ${{ steps.determine-ref.outputs.ref }}
-          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
-          image_tag: ${{ env.IMAGE_TAG }}
-
-      - name: Set Up Benchmarker
+      - name: Set up pinned benchmarker
         uses: ./.github/actions/setup-benchmarker
         with:
-          ref: ${{ inputs.benchmarker_hackernews_ref || 'main' }}
+          ref: ${{ env.BENCHMARKER_REF }}
 
-      - name: Pull ${{ env.DATASET }} Dataset
-        working-directory: benchmarker
-        run: ./bin/loader pull --dataset "${DATASET}" --anonymous --source "${DATASET_S3}"
-
-      - name: Start Database
-        working-directory: benchmarker/datasets/${{ env.DATASET }}
-        env:
-          PARADEDB_IMAGE: ${{ env.IMAGE_TAG }}
-          COMPOSE_PROFILES: paradedb
-        run: docker compose up -d --wait
-
-      - name: Load Data (paradedb)
-        working-directory: benchmarker
-        run: ./bin/loader load --backend paradedb "./datasets/${DATASET}"
-
-      - name: Restart Database for a Clean Start
-        working-directory: benchmarker/datasets/${{ env.DATASET }}
-        env:
-          PARADEDB_IMAGE: ${{ env.IMAGE_TAG }}
-          COMPOSE_PROFILES: paradedb
-        run: |
-          docker restart paradedb
-          docker compose up -d --wait
-
-      - name: Run k6 Scripts
-        working-directory: benchmarker
-        env:
-          BENCHMARKER_META: >-
-            {"commit":"${{ steps.build_image.outputs.commit_sha }}","ref":"${{ steps.determine-ref.outputs.ref }}","image":"${{ env.IMAGE_TAG }}"}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          root="$PWD"
-          mkdir -p results
-          scripts=("$root/datasets/${DATASET}/k6/"*.js)
-          if [ ${#scripts[@]} -eq 0 ]; then
-            echo "No k6 scripts found under datasets/${DATASET}/k6/" >&2
-            exit 1
-          fi
-          for script in "${scripts[@]}"; do
-            name="$(basename "$script" .js)"
-            # The warm-up pass fills the page cache and shared_buffers. The
-            # second pass is the measured, exported one.
-            echo "== warming ${name} (discarded) =="
-            ( cd "$root/results" && taskset -c 5-7 "$root/k6" run "$script" >/dev/null )
-            echo "== measuring ${name} =="
-            ( cd "$root/results" && taskset -c 5-7 "$root/k6" run --out dashboard=json,html "$script" )
-            dashboard_json=("$root"/results/dashboard_*.json)
-            dashboard_html=("$root"/results/dashboard_*.html)
-            if [ ${#dashboard_json[@]} -ne 1 ] || [ ${#dashboard_html[@]} -ne 1 ]; then
-              echo "Expected one JSON and HTML dashboard for ${name}" >&2
-              exit 1
-            fi
-            mv "${dashboard_json[0]}" "$root/results/${name}.json"
-            mv "${dashboard_html[0]}" "$root/results/${name}.html"
-          done
-
-      - name: Dump Database Logs on Failure
-        if: failure() || cancelled()
-        run: |
-          echo "== Docker containers =="
-          docker ps -a || true
-          echo "== ParadeDB container logs =="
-          docker logs --tail 200 "$(docker ps -aq --filter "name=paradedb" | head -1)" || true
-          echo "== Kernel dmesg (OOM / Segfault) =="
-          sudo dmesg -T | grep -i -E 'killed process|oom|segfault|out of memory' | tail -n 50 || true
-
-      - name: Stage Benchmarker Results
-        if: success()
-        uses: ./.github/actions/stage-benchmark-results
-        with:
-          benchmark_type: benchmarker
-          metadata: >-
-            {"dataset":"${{ env.DATASET }}",
-             "ref":"${{ steps.build_image.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' }}"}
-
-  benchmark-datasets:
-    name: Benchmarker (${{ matrix.dataset }})
-    runs-on:
-      - runs-on=${{ github.run_id }}
-      - spot=${{ (github.event_name == 'workflow_dispatch' && inputs.runner_type == 'spot') || (github.event_name != 'workflow_dispatch' && !contains(github.event.pull_request.labels.*.name, 'benchmark-nonspot')) }}
-      - retry=when-interrupted
-      - family=c8gd.metal-24xl # We use metal instances for benchmarks to keep variance low
-      - image=ubuntu26-full-arm64
-      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
-      # No EBS volume: on-machine NVMe avoids run-to-run variance.
-    if: >-
-      github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'stackexchange' || inputs.dataset == 'wikipedia' || inputs.dataset == '')) ||
-      (github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-stackexchange' || github.event.label.name == 'benchmark-benchmarker-wikipedia'))
-    strategy:
-      fail-fast: false
-      matrix:
-        dataset: >-
-          ${{ fromJSON(
-            (inputs.dataset == 'stackexchange' || github.event.label.name == 'benchmark-benchmarker-stackexchange') && '["stackexchange"]' ||
-            (inputs.dataset == 'wikipedia' || github.event.label.name == 'benchmark-benchmarker-wikipedia') && '["wikipedia"]' ||
-            '["stackexchange", "wikipedia"]'
-          ) }}
-    env:
-      DATASET: ${{ matrix.dataset }}
-      DATASET_CONFIG_S3: s3://paradedb-benchmark/benchmarker/${{ matrix.dataset }}/
-      IMAGE_TAG: paradedb-source:ci
-
-    steps:
-      # Remove the label so it can be applied again to start another run.
-      - name: Maybe Remove Label
-        if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "${PR_NUMBER}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --remove-label benchmarks \
-            --remove-label benchmark-benchmarker \
-            --remove-label "benchmark-benchmarker-${DATASET}" || true
-
-      - name: Determine Ref to Benchmark
-        id: determine-ref
-        env:
-          INPUTS_COMMIT: ${{ inputs.commit }}
-        run: |
-          # Use workflow_dispatch `commit` when set. Otherwise use github.sha (the PR merge
-          # commit, or the commit pushed to main).
-          if [ -n "${INPUTS_COMMIT}" ]; then
-            echo "ref=${INPUTS_COMMIT}" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout Workflow
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      # With extras=s3-cache, configure RunsOn before cache or artifact operations.
-      - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
-
-      - name: Set Up Benchmarker
-        uses: ./.github/actions/setup-benchmarker
-        with:
-          ref: ${{ inputs[format('benchmarker_{0}_ref', env.DATASET)] || 'main' }}
-
-      - name: Pull ${{ env.DATASET }} Benchmark Config
+      - name: Download and record StackExchange configuration
         working-directory: benchmarker
         run: |
           set -euo pipefail
-          dataset_dir="datasets/_ci_config"
-          mkdir -p "$dataset_dir"
-          # Restore the heap below; do not download the corpus through download.yaml.
-          aws s3 sync "${DATASET_CONFIG_S3}" "$dataset_dir" --exclude download.yaml --no-sign-request
-          test -f "${dataset_dir}/k6/search.js"
+          mkdir -p datasets/_ci_config ../benchmark-artifacts
+          aws s3 sync s3://paradedb-benchmark/benchmarker/stackexchange/ datasets/_ci_config \
+            --exclude download.yaml --no-sign-request
+          test -f datasets/_ci_config/k6/search.js
+          find datasets/_ci_config -type f -print0 | sort -z | xargs -0 sha256sum \
+            > ../benchmark-artifacts/dataset-config.sha256
+          cp -a datasets/_ci_config ../benchmark-artifacts/dataset-config
 
-      - name: Set Up Docker Benchmark Cluster
-        id: build_image
+      - name: Build source and restore shared 150M-document heap
+        id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          ref: ${{ steps.determine-ref.outputs.ref }}
-          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+          ref: ${{ env.SOURCE_REF }}
+          base_image: ${{ env.BASE_IMAGE }}
           image_tag: ${{ env.IMAGE_TAG }}
-          dataset: ${{ env.DATASET }}
-          size: ${{ env.DATASET == 'stackexchange' && '150m' || '5m' }}
+          dataset: stackexchange
+          size: 150m
           snapshot_format: zst
 
-      - name: Build ${{ env.DATASET }} Index with ${{ env.IMAGE_TAG }}
-        working-directory: benchmarker/datasets/_ci_config
+      - name: Build compatible index and configure mutable segments
         run: |
           set -euo pipefail
-          docker compose exec -T paradedb \
-            psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
-            -c "DROP EXTENSION IF EXISTS pg_search CASCADE; CREATE EXTENSION pg_search CASCADE;"
-          docker compose exec -T paradedb \
-            psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
-            < paradedb/post.sql
-          docker restart paradedb
-          docker compose up -d --wait --wait-timeout 300 paradedb
+          cat > benchmark-artifacts/index.sql <<'SQL'
+          DROP EXTENSION IF EXISTS pg_search CASCADE;
+          CREATE EXTENSION pg_search CASCADE;
+          DROP INDEX IF EXISTS documents_body_bm25_idx;
+          \timing on
+          CREATE INDEX documents_body_bm25_idx ON documents
+          USING bm25 (id, (body::pdb.unicode_words))
+          WITH (key_field='id', target_segment_count=:segment_count,
+                mutable_segment_rows=:mutable_rows);
+          \timing off
+          SELECT pg_relation_size('documents_body_bm25_idx') AS index_bytes;
+          VACUUM (ANALYZE) documents;
+          CHECKPOINT;
+          SQL
+          docker compose exec -T paradedb psql -X -U postgres -d benchmark \
+            -v ON_ERROR_STOP=1 -v mutable_rows="$MUTABLE_SEGMENT_ROWS" \
+            -v segment_count="$INDEX_SEGMENT_COUNT" < benchmark-artifacts/index.sql \
+            | tee benchmark-artifacts/index-build.log
+          docker compose exec -T paradedb psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET paradedb.global_mutable_segment_rows = '$MUTABLE_SEGMENT_ROWS';"
+          docker compose stop paradedb
+          export MEMORY="$QUERY_MEMORY" EFFECTIVE_CACHE_SIZE="$QUERY_EFFECTIVE_CACHE_SIZE"
+          docker compose up -d --wait --wait-timeout "$STARTUP_TIMEOUT_SECONDS" paradedb
+          printf 'MEMORY=%s\nEFFECTIVE_CACHE_SIZE=%s\n' "$MEMORY" "$EFFECTIVE_CACHE_SIZE" >> "$GITHUB_ENV"
+          docker compose config > benchmark-artifacts/runtime-compose.yml
+          docker compose exec -T paradedb psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
+            -c "SELECT version(); SELECT extversion FROM pg_extension WHERE extname='pg_search';
+                SHOW paradedb.global_mutable_segment_rows;
+                SELECT current_setting('paradedb.enable_mutable_segment_cache', true) AS cache_enabled;
+                SELECT reloptions FROM pg_class WHERE oid='documents_body_bm25_idx'::regclass;" \
+            | tee benchmark-artifacts/database-settings.log
+          docker compose exec -T paradedb psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
+            -c "EXPLAIN (COSTS OFF) SELECT id, body, pdb.score(id) AS score FROM documents
+                WHERE body ||| 'database' ORDER BY score DESC LIMIT 10;" \
+            | tee benchmark-artifacts/search-plan.log
+          grep -q 'Custom Scan' benchmark-artifacts/search-plan.log
+          actual=$(docker compose exec -T paradedb psql -XAt -U postgres -d benchmark \
+            -c 'SHOW paradedb.global_mutable_segment_rows')
+          test "$actual" = "$MUTABLE_SEGMENT_ROWS"
+          if [ "$VARIANT" = v027x-cached ]; then
+            actual=$(docker compose exec -T paradedb psql -XAt -U postgres -d benchmark \
+              -c 'SHOW paradedb.enable_mutable_segment_cache')
+            test "$actual" = on
+          fi
+          jq -n --arg variant "$VARIANT" --arg source "$SOURCE_REF" \
+            --arg harness "$BENCHMARKER_REF" --arg base_image "$BASE_IMAGE" \
+            --argjson mutable_rows "$MUTABLE_SEGMENT_ROWS" --argjson readers "$READER_VUS" \
+            --argjson warmup "$WARMUP_SECONDS" --argjson duration "$DURATION_SECONDS" \
+            --argjson updates "$UPDATES_PER_SECOND" \
+            '{variant:$variant,source:$source,harness:$harness,base_image:$base_image,
+              mutable_segment_rows:$mutable_rows,readers:$readers,warmup_seconds:$warmup,
+              measurement_seconds:$duration,target_updates_per_second:$updates}' \
+            > benchmark-artifacts/comparison.json
 
-      - name: Run ${{ env.DATASET }} Benchmark
+      - name: Run paired static and concurrent-update workloads
         working-directory: benchmarker
         env:
-          WARMUP_SECONDS: 5
-          DURATION_SECONDS: 25
-          UPDATES_PER_SECOND: 1000
-          STARTUP_TIMEOUT_SECONDS: 300
           BENCHMARKER_META: >-
-            {"commit":"${{ steps.build_image.outputs.commit_sha }}","ref":"${{ steps.determine-ref.outputs.ref }}","image":"${{ env.IMAGE_TAG }}"}
+            {"commit":"${{ env.SOURCE_REF }}","variant":"${{ inputs.variant }}","measurement_seconds":${{ env.DURATION_SECONDS }}}
         run: |
           set -euo pipefail
           shopt -s nullglob
           root="$PWD"
           mkdir -p results
-
           run_benchmark() {
             workload="$1"
             style="$2"
@@ -327,12 +151,12 @@ jobs:
             echo "== Running workload=${workload} query_style=${style} =="
             (
               cd "$root/results"
-              taskset -c 8-11 "$root/k6" run --out dashboard=json,html \
+              taskset -c "$DRIVER_CPUSET" "$root/k6" run --out dashboard=json,html \
                 -e PARADEDB_URL=postgres://postgres:postgres@127.0.0.1:5432/benchmark \
                 -e PARADEDB_CONTAINER=paradedb \
                 -e WORKLOAD="${workload}" \
                 -e QUERY_STYLE="${style}" \
-                -e VUS=1 \
+                -e VUS="${READER_VUS}" \
                 -e UPDATES_PER_SECOND="${3:-0}" \
                 -e WARMUP_SECONDS="${WARMUP_SECONDS}" \
                 -e DURATION_SECONDS="${DURATION_SECONDS}" \
@@ -352,67 +176,34 @@ jobs:
             mv "${dashboard_html[0]}" "$root/results/${name}.html"
           }
 
-          BENCHMARKER_META="$(jq -c --argjson seconds "$DURATION_SECONDS" '. + {measurement_seconds: $seconds}' <<< "$BENCHMARKER_META")"
-          export BENCHMARKER_META
+          test "$PARADEDB_DATA_DIR" = "$RUNNER_TEMP/benchmark-pgdata"
+          pristine="$(mktemp -d "$RUNNER_TEMP/stackexchange-pristine.XXXXXX")"
+          docker compose stop paradedb
+          sudo cp -a --reflink=auto "$PARADEDB_DATA_DIR/." "$pristine/"
           for style in conjunction disjunction phrase mixed; do
-            run_benchmark topk "${style}"
-          done
-          run_benchmark count mixed
-
-          if [ "${DATASET}" = stackexchange ]; then
-            test "$PARADEDB_DATA_DIR" = "$RUNNER_TEMP/benchmark-pgdata"
-            pristine="$(mktemp -d "$RUNNER_TEMP/stackexchange-pristine.XXXXXX")"
-            docker compose stop paradedb
-            sudo cp -a --reflink=auto "$PARADEDB_DATA_DIR/." "$pristine/"
-            for style in conjunction disjunction phrase mixed; do
+            for updates in 0 "$UPDATES_PER_SECOND"; do
               docker compose stop paradedb
               sudo rsync -a --checksum --delete "$pristine/" "$PARADEDB_DATA_DIR/"
               docker compose up -d --wait --wait-timeout "$STARTUP_TIMEOUT_SECONDS" paradedb
-              run_benchmark topk "${style}" "$UPDATES_PER_SECOND"
+              run_benchmark topk "$style" "$updates"
             done
-          fi
+          done
 
-      - name: Dump Database Logs on Failure
-        if: failure() || cancelled()
+      - name: Record database and kernel logs
+        if: always()
         run: |
-          echo "== Docker containers =="
-          docker ps -a || true
-          echo "== ParadeDB container logs =="
-          docker logs --tail 200 "$(docker ps -aq --filter "name=paradedb" | head -1)" || true
-          echo "== Kernel dmesg (OOM / Segfault) =="
-          sudo dmesg -T | grep -i -E 'killed process|oom|segfault|out of memory' | tail -n 50 || true
+          mkdir -p benchmark-artifacts
+          docker logs --tail 2000 paradedb > benchmark-artifacts/postgres.log 2>&1 || true
+          sudo dmesg -T | tail -n 200 > benchmark-artifacts/kernel.log || true
+          cat benchmark-artifacts/database-settings.log >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
 
-      - name: Stage Benchmarker Results
-        if: success()
-        uses: ./.github/actions/stage-benchmark-results
+      - name: Upload comparison results and configuration
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          benchmark_type: benchmarker
-          metadata: >-
-            {"dataset":"${{ env.DATASET }}",
-             "ref":"${{ steps.build_image.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' }}"}
-
-  publish-results:
-    name: Publish Benchmark Results
-    needs: [benchmark-hackernews, benchmark-datasets]
-    if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
-    uses: ./.github/workflows/publish-benchmark-results.yml
-    secrets: inherit
-
-  notify-slack-on-failure:
-    name: Notify Slack on Failure
-    needs: [benchmark-hackernews, benchmark-datasets, publish-results]
-    if: always() && (needs.benchmark-hackernews.result == 'failure' || needs.benchmark-datasets.result == 'failure' || needs.publish-results.result == 'failure') && github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      checks: read
-    steps:
-      - name: Notify Slack on Failure (Push only)
-        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
-        with:
-          suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions
-          job_results: ${{ toJSON(needs) }}
-          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
-          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
-          title: "${{ github.workflow }} Failed"
+          name: stackexchange-${{ inputs.variant }}-${{ github.run_id }}
+          path: |
+            benchmarker/results/
+            benchmark-artifacts/
+          retention-days: 30
+          if-no-files-found: error

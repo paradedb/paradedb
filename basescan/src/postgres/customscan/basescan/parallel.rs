@@ -73,11 +73,11 @@ impl ParallelScanHandle {
         self.dsm.as_ptr()
     }
 
-    /// Worker Shutdown: flush local segment_info into DSM.
+    /// Worker Shutdown: publish local vector statistics into DSM.
     pub fn publish_telemetry(&self, local: &ScanTelemetry, trace: Option<&Trace>) {
         debug_assert_eq!(self.role, ParallelRole::Worker);
         let dsm = unsafe { &mut *self.dsm.as_ptr() };
-        dsm.publish_segment_info(local.segment_info());
+        dsm.publish_segment_info(&local.vector_stats().published_entries());
         if let Some(trace) = trace {
             let hits = trace.shared_hits();
             let _lock = dsm.acquire_mutex();
@@ -85,13 +85,13 @@ impl ParallelScanHandle {
         }
     }
 
-    /// Leader Shutdown: snapshot explain metadata + worker segment_info, merge
-    /// segment_info into local.
+    /// Leader Shutdown: snapshot explain metadata and add the workers' vector statistics to
+    /// local.
     pub fn finalize_explain(&self, local: &mut ScanTelemetry) {
         debug_assert_eq!(self.role, ParallelRole::Leader);
         let dsm = unsafe { &mut *self.dsm.as_ptr() };
         let explain_data = dsm.explain_data();
-        local.accumulate_segment_info(dsm.take_segment_info());
+        local.add_published_vector_stats(dsm.take_segment_info());
         local.set_parallel_explain(explain_data);
     }
 

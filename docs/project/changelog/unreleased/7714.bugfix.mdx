@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed a backend crash while planning a query without `ORDER BY` or aggregates, such as one with a correlated scalar subquery in the target list, when the Join Scan read a planner path that PostgreSQL had already freed.

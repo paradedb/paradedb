@@ -175,7 +175,7 @@ pub extern "C-unwind" fn ambuild(
     // `emit_init_record` checks `need_wal`; restore the flag suppressed above.
     index_relation.set_need_wal(needs_wal);
     custom_rmgr::emit_init_record(&index_relation);
-    build.leader.finish();
+    build.finish(index_relation.name()).report();
 
     let mut result = unsafe { PgBox::<pg_sys::IndexBuildResult>::alloc0() };
     result.heap_tuples = heap_tuples;

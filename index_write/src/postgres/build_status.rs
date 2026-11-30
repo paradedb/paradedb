@@ -22,12 +22,16 @@
 //! worker's lives through its share of the build. [`BuildStatus::enter`] is the only writer of the
 //! process title, of the leader's `pg_stat_progress_create_index` subphase and of a worker's
 //! `pg_stat_activity.query` during a build, so the three always name the same phase. A worker's
-//! record ends as a [`ParticipantReport`] in its response message to the leader.
+//! record ends as a [`ParticipantReport`] in its response message, and the leader renders every
+//! report into one [`BuildSummary`] NOTICE.
 
+use crate::gucs;
 use crate::index::writer::index::BuiltSegment;
 use crate::postgres::build::BuildPhase;
 use crate::postgres::ps_status::{set_ps_display_remove_suffix, set_ps_display_suffix};
-use pgrx::pg_sys;
+use crate::postgres::utils::format_bytes;
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::fmt;
@@ -112,6 +116,7 @@ struct Partition {
 /// The record of one build process.
 pub(super) struct BuildStatus {
     role: Role,
+    started: Instant,
     clock: PhaseClock,
     scanned: u64,
     indexed: u64,
@@ -152,6 +157,7 @@ impl BuildStatus {
         };
         Self {
             role,
+            started: Instant::now(),
             clock: PhaseClock::new(),
             scanned: 0,
             indexed: 0,
@@ -169,6 +175,11 @@ impl BuildStatus {
 
     pub fn is_leader(&self) -> bool {
         self.role == Role::Leader
+    }
+
+    /// The time since the record was created.
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
     }
 
     /// Leaves the current phase and starts `phase`. The only place that sets the process title,
@@ -355,6 +366,12 @@ pub(super) struct ParticipantReport {
     pub nmerges: usize,
 }
 
+impl ParticipantReport {
+    fn time_in(&self, phase: BuildPhase) -> Duration {
+        self.phases[phase.index()]
+    }
+}
+
 /// One final segment a process made.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct SegmentRow {
@@ -406,6 +423,205 @@ impl IndexBuild {
     pub fn nmerges(&self) -> usize {
         self.leader.nmerges + self.workers.iter().map(|w| w.nmerges).sum::<usize>()
     }
+
+    /// Ends the leader's record and gathers every report into the build's summary.
+    pub fn finish(self, index: &str) -> BuildSummary {
+        let elapsed = self.leader.elapsed();
+        BuildSummary {
+            index: index.to_owned(),
+            elapsed,
+            leader: self.leader.finish(),
+            workers: self.workers,
+        }
+    }
+}
+
+/// The NOTICE that ends a long build: time per phase for each process, and each final segment.
+pub(super) struct BuildSummary {
+    pub index: String,
+    pub elapsed: Duration,
+    pub leader: ParticipantReport,
+    pub workers: Vec<ParticipantReport>,
+}
+
+impl BuildSummary {
+    /// Prints the summary as one NOTICE when the build took at least
+    /// `paradedb.index_build_summary_min_duration`.
+    pub fn report(&self) {
+        let Some(min_duration) = gucs::index_build_summary_min_duration() else {
+            return;
+        };
+        if self.elapsed < min_duration {
+            return;
+        }
+        let (message, detail) = self.render();
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_SUCCESSFUL_COMPLETION,
+            message,
+            function_name!(),
+        )
+        .set_detail(detail)
+        .report(PgLogLevel::NOTICE);
+    }
+
+    /// The NOTICE's message and detail.
+    pub fn render(&self) -> (String, String) {
+        let mut participants: Vec<&ParticipantReport> = self.workers.iter().collect();
+        participants.sort_by_key(|report| match report.role {
+            Role::Worker { number, .. } => number,
+            Role::Leader => usize::MAX,
+        });
+        participants.push(&self.leader);
+        let segments: Vec<(&ParticipantReport, &SegmentRow)> = participants
+            .iter()
+            .flat_map(|report| {
+                report
+                    .segments
+                    .iter()
+                    .map(move |segment| (*report, segment))
+            })
+            .collect();
+
+        let rows = participants
+            .iter()
+            .map(|report| report.indexed)
+            .sum::<u64>();
+        let bytes = segments
+            .iter()
+            .map(|(_, segment)| segment.bytes)
+            .sum::<u64>();
+        let message = format!(
+            "pg_search index build \"{}\": {} rows into {} segment{} ({}) in {}",
+            self.index,
+            format_count(rows),
+            segments.len(),
+            if segments.len() == 1 { "" } else { "s" },
+            format_bytes(bytes),
+            format_duration(self.elapsed),
+        );
+
+        let leader_phases = [
+            BuildPhase::Sampling,
+            BuildPhase::Training,
+            BuildPhase::Finalizing,
+        ]
+        .into_iter()
+        .filter(|phase| *phase == BuildPhase::Finalizing || !self.leader.time_in(*phase).is_zero())
+        .map(|phase| {
+            format!(
+                "{} {}",
+                phase.label().to_string_lossy(),
+                format_duration(self.leader.time_in(phase))
+            )
+        })
+        .collect::<Vec<_>>();
+        let mut detail = vec![format!("leader: {}", leader_phases.join(", "))];
+
+        detail.extend(table(
+            &[
+                ("participant", Align::Left),
+                ("scanned", Align::Right),
+                ("indexed", Align::Right),
+                ("scan", Align::Right),
+                ("wait", Align::Right),
+                ("index", Align::Right),
+                ("commit", Align::Right),
+                ("segments", Align::Right),
+            ],
+            participants.iter().map(|report| {
+                vec![
+                    report.role.to_string(),
+                    format_count(report.scanned),
+                    format_count(report.indexed),
+                    format_duration(report.time_in(BuildPhase::Scanning)),
+                    format_duration(report.time_in(BuildPhase::Waiting)),
+                    format_duration(report.time_in(BuildPhase::Indexing)),
+                    format_duration(report.time_in(BuildPhase::Committing)),
+                    format_duration(
+                        report.time_in(BuildPhase::Clustering)
+                            + report.time_in(BuildPhase::Merging),
+                    ),
+                ]
+            }),
+        ));
+
+        if !segments.is_empty() {
+            let vector = |segment: &SegmentRow, value: fn(&VectorRow) -> String| {
+                segment
+                    .vector
+                    .as_ref()
+                    .map_or_else(|| "-".to_owned(), value)
+            };
+            detail.extend(table(
+                &[
+                    ("segment", Align::Left),
+                    ("participant", Align::Left),
+                    ("partition", Align::Left),
+                    ("rows", Align::Right),
+                    ("lists", Align::Right),
+                    ("train", Align::Right),
+                    ("cluster", Align::Right),
+                    ("write", Align::Right),
+                    ("total", Align::Right),
+                    ("bytes", Align::Right),
+                ],
+                segments.iter().map(|(report, segment)| {
+                    vec![
+                        segment.id.short_uuid_string(),
+                        report.role.to_string(),
+                        segment.partition.map_or_else(
+                            || "-".to_owned(),
+                            |(index, count)| format!("{}/{count}", index + 1),
+                        ),
+                        format_count(segment.rows),
+                        vector(segment, |v| v.lists.to_string()),
+                        vector(segment, |v| format_duration(v.train)),
+                        vector(segment, |v| format_duration(v.cluster)),
+                        vector(segment, |v| format_duration(v.write)),
+                        format_duration(segment.total),
+                        format_bytes(segment.bytes),
+                    ]
+                }),
+            ));
+        }
+        (message, detail.join("\n"))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Align {
+    Left,
+    Right,
+}
+
+/// `rows` under `header`, each column as wide as its widest cell, two spaces apart.
+fn table(header: &[(&str, Align)], rows: impl Iterator<Item = Vec<String>>) -> Vec<String> {
+    let mut cells = vec![
+        header
+            .iter()
+            .map(|(name, _)| name.to_string())
+            .collect::<Vec<_>>(),
+    ];
+    cells.extend(rows);
+    let widths = (0..header.len())
+        .map(|column| cells.iter().map(|row| row[column].len()).max().unwrap_or(0))
+        .collect::<Vec<_>>();
+    cells
+        .iter()
+        .map(|row| {
+            let line = row
+                .iter()
+                .zip(header)
+                .zip(&widths)
+                .map(|((cell, (_, align)), width)| match align {
+                    Align::Left => format!("{cell:<width$}"),
+                    Align::Right => format!("{cell:>width$}"),
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            line.trim_end().to_owned()
+        })
+        .collect()
 }
 
 /// `n` with one decimal in thousands (K), millions (M) or billions (B); exact below a thousand.
@@ -416,6 +632,11 @@ fn format_count(n: u64) -> String {
         }
     }
     n.to_string()
+}
+
+/// `duration` in seconds, with one decimal.
+fn format_duration(duration: Duration) -> String {
+    format!("{:.1} s", duration.as_secs_f64())
 }
 
 #[cfg(test)]
@@ -588,5 +809,153 @@ mod unit_tests {
             status.segment_rows = shape.segment_rows;
             assert_eq!(status.activity_line(), shape.line);
         }
+    }
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    use super::*;
+    use pgrx::pg_test;
+
+    fn phases(times: &[(BuildPhase, f64)]) -> [Duration; BuildPhase::COUNT] {
+        let mut phases = [Duration::ZERO; BuildPhase::COUNT];
+        for (phase, seconds) in times {
+            phases[phase.index()] = Duration::from_secs_f64(*seconds);
+        }
+        phases
+    }
+
+    fn segment(
+        id: &str,
+        partition: (usize, usize),
+        rows: u64,
+        vector: Option<VectorRow>,
+        total: f64,
+        bytes: u64,
+    ) -> SegmentRow {
+        SegmentRow {
+            id: SegmentId::from_uuid_string(id).unwrap(),
+            partition: Some(partition),
+            rows,
+            vector,
+            total: Duration::from_secs_f64(total),
+            bytes,
+        }
+    }
+
+    fn vector(lists: u64, train: f64, cluster: f64, write: f64) -> Option<VectorRow> {
+        Some(VectorRow {
+            lists,
+            train: Duration::from_secs_f64(train),
+            cluster: Duration::from_secs_f64(cluster),
+            write: Duration::from_secs_f64(write),
+        })
+    }
+
+    /// Two workers and a leader with three segments, one of them without an IVF build: workers
+    /// in number order and the leader last, a `-` where a segment has no vector numbers.
+    #[pg_test]
+    fn summary_renders_participants_and_segments() {
+        use BuildPhase::*;
+        let worker =
+            |number, scanned, indexed, times: &[(BuildPhase, f64)], segments| ParticipantReport {
+                role: Role::Worker { number, of: 2 },
+                scanned,
+                indexed,
+                phases: phases(times),
+                segments,
+                reltuples: indexed as f64,
+                nmerges: 0,
+            };
+        let summary = BuildSummary {
+            index: "items_idx".to_owned(),
+            elapsed: Duration::from_secs_f64(80_751.7),
+            workers: vec![
+                worker(
+                    2,
+                    140_200_000,
+                    140_800_000,
+                    &[
+                        (Scanning, 30_655.0),
+                        (Waiting, 19.5),
+                        (Indexing, 40_811.9),
+                        (Committing, 1_162.7),
+                        (Clustering, 6_012.8),
+                    ],
+                    vec![segment(
+                        "90c2e7f1aabbccddeeff001122334455",
+                        (1, 3),
+                        140_800_000,
+                        vector(110_016, 409.8, 4_301.2, 1_190.4),
+                        6_012.8,
+                        546 << 30,
+                    )],
+                ),
+                worker(
+                    1,
+                    141_900_000,
+                    141_200_000,
+                    &[
+                        (Scanning, 30_662.1),
+                        (Waiting, 12.4),
+                        (Indexing, 41_020.7),
+                        (Committing, 1_180.2),
+                        (Clustering, 6_100.3),
+                    ],
+                    vec![segment(
+                        "3f9a1c2e5b6d4e7f8a9b0c1d2e3f4a5b",
+                        (0, 3),
+                        141_200_000,
+                        vector(110_336, 412.3, 4_364.0, 1_210.9),
+                        6_100.3,
+                        548 << 30,
+                    )],
+                ),
+            ],
+            leader: ParticipantReport {
+                role: Role::Leader,
+                scanned: 141_300_000,
+                indexed: 450,
+                phases: phases(&[
+                    (Sampling, 41.2),
+                    (Training, 388.0),
+                    (Scanning, 30_610.8),
+                    (Waiting, 1_268.2),
+                    (Indexing, 0.4),
+                    (Committing, 0.1),
+                    (Merging, 0.2),
+                    (Finalizing, 96.3),
+                ]),
+                segments: vec![segment(
+                    "b71d04aa00112233445566778899aabb",
+                    (2, 3),
+                    450,
+                    None,
+                    0.2,
+                    3 << 20,
+                )],
+                reltuples: 450.0,
+                nmerges: 0,
+            },
+        };
+        let (message, detail) = summary.render();
+        assert_eq!(
+            message,
+            "pg_search index build \"items_idx\": 282.0M rows into 3 segments (1094 GB) in 80751.7 s"
+        );
+        assert_eq!(
+            detail,
+            "\
+leader: sampling 41.2 s, training 388.0 s, finalizing 96.3 s
+participant  scanned  indexed       scan      wait      index    commit  segments
+worker 1/2    141.9M   141.2M  30662.1 s    12.4 s  41020.7 s  1180.2 s  6100.3 s
+worker 2/2    140.2M   140.8M  30655.0 s    19.5 s  40811.9 s  1162.7 s  6012.8 s
+leader        141.3M      450  30610.8 s  1268.2 s      0.4 s     0.1 s     0.2 s
+segment   participant  partition    rows   lists    train   cluster     write     total    bytes
+3f9a1c2e  worker 1/2   1/3        141.2M  110336  412.3 s  4364.0 s  1210.9 s  6100.3 s   548 GB
+90c2e7f1  worker 2/2   2/3        140.8M  110016  409.8 s  4301.2 s  1190.4 s  6012.8 s   546 GB
+b71d04aa  leader       3/3           450       -        -         -         -     0.2 s  3072 kB"
+        );
     }
 }

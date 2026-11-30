@@ -43,10 +43,10 @@ use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
 use crate::postgres::storage::metadata::MetaPage;
-use crate::postgres::utils::format_u64_ctid;
+use crate::postgres::utils::{format_bytes, format_u64_ctid};
 use crate::schema::SearchIndexSchema;
 use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{IntoDatum, PgLogLevel, PgSqlErrorCode, direct_function_call, function_name};
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
 use std::io::Write;
 
 struct PendingSegment {
@@ -232,14 +232,6 @@ impl DiskSpaceGuard {
         }
 
         Ok(())
-    }
-}
-
-fn format_bytes(bytes: u64) -> String {
-    let bytes = bytes.min(i64::MAX as u64) as i64;
-    unsafe {
-        direct_function_call::<String>(pg_sys::pg_size_pretty, &[bytes.into_datum()])
-            .expect("pg_size_pretty should not return NULL")
     }
 }
 

@@ -311,7 +311,7 @@ mod pushdown_is_not_null {
             SELECT count(*)
             FROM test
             WHERE col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(2,)]);
@@ -320,7 +320,7 @@ mod pushdown_is_not_null {
             SELECT count(*)
             FROM test
             WHERE col_int8 IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(2,)]);
@@ -330,7 +330,7 @@ mod pushdown_is_not_null {
             FROM test
             WHERE col_int8 IS NOT NULL
             AND col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(1,)]);
@@ -342,7 +342,7 @@ mod pushdown_is_not_null {
             SELECT *
             FROM test
             WHERE col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range)
+            AND id @@@ pdb.range('[1, 5]'::int8range)
             ORDER BY id;
         "#
         .fetch::<(i64, bool, Option<String>, Option<i64>)>(&mut conn);
@@ -359,7 +359,7 @@ mod pushdown_is_not_null {
             FROM test
             WHERE col_int8 IS NOT NULL
             AND col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64, bool, Option<String>, Option<i64>)>(&mut conn);
         assert_eq!(res, vec![(3, false, Some(String::from("bar")), Some(333))]);
@@ -394,7 +394,7 @@ mod pushdown_is_not_null {
             SELECT id
             FROM test
             WHERE col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            AND id @@@ pdb.range('[1, 5)'::int8range)
             ORDER BY id DESC;
         "#
         .fetch::<(i64,)>(&mut conn);
@@ -408,7 +408,7 @@ mod pushdown_is_not_null {
             SELECT col_text, count(*)
             FROM test
             WHERE col_text IS NOT NULL
-            and id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            and id @@@ pdb.range('[1, 5)'::int8range)
             GROUP BY col_text
             ORDER BY col_text;
         "#
@@ -426,7 +426,7 @@ mod pushdown_is_not_null {
             SELECT COUNT(DISTINCT col_text)
             FROM test
             WHERE col_text IS NOT NULL
-            and id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range);
+            and id @@@ pdb.range('[1, 5)'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(2,)]);
@@ -435,7 +435,7 @@ mod pushdown_is_not_null {
             SELECT DISTINCT col_text
             FROM test
             WHERE col_text IS NOT NULL
-            and id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            and id @@@ pdb.range('[1, 5)'::int8range)
             ORDER BY col_text;
         "#
         .fetch::<(Option<String>,)>(&mut conn);
@@ -463,7 +463,7 @@ mod pushdown_is_not_null {
             FROM test
             INNER JOIN test2 ON test.id = test2.ref_id
             WHERE test.col_text IS NOT NULL
-            AND test.id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            AND test.id @@@ pdb.range('[1, 5)'::int8range)
             ORDER BY test.id;
         "#
         .fetch_one::<(i64, String, String)>(&mut conn);
@@ -478,7 +478,7 @@ mod pushdown_is_not_null {
             SELECT count(*)
             FROM test
             WHERE col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range);
+            AND id @@@ pdb.range('[1, 5)'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(0,)]);
@@ -487,7 +487,7 @@ mod pushdown_is_not_null {
             SELECT *
             FROM test
             WHERE col_text IS NOT NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range);
+            AND id @@@ pdb.range('[1, 5)'::int8range);
         "#
         .fetch::<(i64, bool, Option<String>, Option<i64>)>(&mut conn);
         assert_eq!(res, vec![]);
@@ -524,7 +524,7 @@ mod pushdown_is_null {
             SELECT count(*)
             FROM test
             WHERE col_text IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(2,)]);
@@ -533,7 +533,7 @@ mod pushdown_is_null {
             SELECT count(*)
             FROM test
             WHERE col_int8 IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(2,)]);
@@ -543,7 +543,7 @@ mod pushdown_is_null {
             FROM test
             WHERE col_int8 IS NULL
             AND col_text IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range);
+            AND id @@@ pdb.range('[1, 5]'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(1,)]);
@@ -555,7 +555,7 @@ mod pushdown_is_null {
             SELECT id, col_boolean, col_int8
             FROM test
             WHERE col_text IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5]'::int8range)
+            AND id @@@ pdb.range('[1, 5]'::int8range)
             ORDER BY id;
         "#
         .fetch::<(i64, bool, Option<i64>)>(&mut conn);
@@ -610,7 +610,7 @@ mod pushdown_is_null {
             SELECT id
             FROM test
             WHERE col_text IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            AND id @@@ pdb.range('[1, 5)'::int8range)
             ORDER BY id DESC;
         "#
         .fetch::<(i64,)>(&mut conn);
@@ -624,7 +624,7 @@ mod pushdown_is_null {
             SELECT col_int8, count(*)
             FROM test
             WHERE col_text IS NULL
-            and id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            and id @@@ pdb.range('[1, 5)'::int8range)
             GROUP BY col_int8
             ORDER BY col_int8;
         "#
@@ -639,7 +639,7 @@ mod pushdown_is_null {
             SELECT COUNT(DISTINCT col_int8)
             FROM test
             WHERE col_text IS NULL
-            and id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range);
+            and id @@@ pdb.range('[1, 5)'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(result, vec![(1,)]);
@@ -663,7 +663,7 @@ mod pushdown_is_null {
             FROM test
             INNER JOIN test2 ON test.id = test2.ref_id
             WHERE test.col_int8 IS NULL
-            AND test.id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            AND test.id @@@ pdb.range('[1, 5)'::int8range)
             ORDER BY test.id;
         "#
         .fetch_one::<(i64, String, String)>(&mut conn);
@@ -678,7 +678,7 @@ mod pushdown_is_null {
             SELECT count(*)
             FROM test
             WHERE col_text IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range);
+            AND id @@@ pdb.range('[1, 5)'::int8range);
         "#
         .fetch::<(i64,)>(&mut conn);
         assert_eq!(count, vec![(4,)]);
@@ -687,7 +687,7 @@ mod pushdown_is_null {
             SELECT id, col_int8, col_boolean
             FROM test
             WHERE col_text IS NULL
-            AND id @@@ paradedb.range(field=> 'id', range=> '[1, 5)'::int8range)
+            AND id @@@ pdb.range('[1, 5)'::int8range)
             ORDER BY id;
         "#
         .fetch::<(i64, Option<i64>, bool)>(&mut conn);

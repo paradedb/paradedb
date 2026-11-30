@@ -368,8 +368,8 @@ async fn mpp_aggregate_scan_insert_between_begin_and_exec(database: Db) {
          CREATE TABLE authors (id int PRIMARY KEY, name text);
          CREATE TABLE posts (id int PRIMARY KEY, author_id int, title text);
          CREATE TABLE flags (id int PRIMARY KEY, v int);
-         CREATE INDEX authors_idx ON authors USING bm25 (id, name);
-         CREATE INDEX posts_idx ON posts USING bm25 (id, author_id, title);
+         CREATE INDEX authors_idx ON authors USING paradedb (id, name);
+         CREATE INDEX posts_idx ON posts USING paradedb (id, author_id, title);
          -- Two segments per index, so MPP has something to distribute.
          SET paradedb.global_mutable_segment_rows = 0;
          INSERT INTO authors VALUES (1, 'a1'), (2, 'a2');

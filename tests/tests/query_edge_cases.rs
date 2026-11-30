@@ -324,14 +324,14 @@ fn negated_exists_returns_missing_rows_issue_5264(mut conn: PgConnection) {
     // drop out of the negation.
     let negated_boosted_exists: Vec<(i32,)> = r#"
     SELECT id FROM exists_repro
-    WHERE NOT (id @@@ paradedb.boost(2.0, paradedb.exists('color'))) ORDER BY id;
+    WHERE NOT (color @@@ pdb.exists()::pdb.boost(2)) ORDER BY id;
     "#
     .fetch(&mut conn);
     assert_eq!(negated_boosted_exists, missing_rows);
 
     let negated_const_score_exists: Vec<(i32,)> = r#"
     SELECT id FROM exists_repro
-    WHERE NOT (id @@@ paradedb.const_score(1.0, paradedb.exists('color'))) ORDER BY id;
+    WHERE NOT (color @@@ pdb.exists()::pdb.const(1)) ORDER BY id;
     "#
     .fetch(&mut conn);
     assert_eq!(negated_const_score_exists, missing_rows);

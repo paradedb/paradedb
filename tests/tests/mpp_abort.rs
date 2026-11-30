@@ -110,7 +110,7 @@ CREATE TABLE abort_events (
 );
 
 CREATE INDEX abort_categories_idx ON abort_categories
-USING bm25 (id, (tag::pdb.literal), label)
+USING paradedb (id, (tag::pdb.literal), label)
 WITH (
     target_segment_count = 3,
     layer_sizes = '0',
@@ -118,7 +118,7 @@ WITH (
 );
 
 CREATE INDEX abort_events_idx ON abort_events
-USING bm25 (id, category_id, (category_key::pdb.literal), (group_key::pdb.literal), (payload::pdb.literal), content)
+USING paradedb (id, category_id, (category_key::pdb.literal), (group_key::pdb.literal), (payload::pdb.literal), content)
 WITH (
     target_segment_count = 3,
     layer_sizes = '0',

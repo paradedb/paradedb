@@ -46,6 +46,7 @@ BEGIN
         END LOOP;
     END LOOP;
 END $$;
+NOTICE:  setting vacuum_index_cleanup = on for table public.parallel_build_small
 INFO:  Config: workers=8, leader_participation=t, segments=4, work_mem=2GB -> Count: 0
 INFO:  Config: workers=8, leader_participation=t, segments=4, work_mem=64MB -> Count: 0
 INFO:  Config: workers=8, leader_participation=t, segments=1, work_mem=2GB -> Count: 0

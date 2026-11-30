@@ -419,6 +419,7 @@ NOTICE:  table "progress_test" does not exist, skipping
 CREATE TABLE progress_test (id serial PRIMARY KEY, content text);
 CREATE INDEX progress_idx ON progress_test USING paradedb (id, content) 
     WITH (mutable_segment_rows = 20);
+NOTICE:  setting vacuum_index_cleanup = on for table public.progress_test
 INSERT INTO progress_test (content) SELECT 'content ' || i FROM generate_series(1, 50) i;
 INSERT INTO progress_test (content) SELECT 'more content ' || i FROM generate_series(1, 50) i;
 -- Should complete without error and emit progress warnings
@@ -450,6 +451,7 @@ NOTICE:  table "verbose_test" does not exist, skipping
 CREATE TABLE verbose_test (id serial PRIMARY KEY, content text);
 CREATE INDEX verbose_idx ON verbose_test USING paradedb (id, content) 
     WITH (mutable_segment_rows = 10);
+NOTICE:  setting vacuum_index_cleanup = on for table public.verbose_test
 INSERT INTO verbose_test (content) SELECT 'content ' || i FROM generate_series(1, 25) i;
 INSERT INTO verbose_test (content) SELECT 'more content ' || i FROM generate_series(1, 25) i;
 -- Suppress WARNINGs to avoid random segment IDs in output
@@ -706,6 +708,7 @@ CREATE TABLE basic_progress_test (id serial PRIMARY KEY, content text);
 CREATE INDEX basic_progress_idx ON basic_progress_test 
     USING paradedb (id, content) 
     WITH (mutable_segment_rows = 10);
+NOTICE:  setting vacuum_index_cleanup = on for table public.basic_progress_test
 INSERT INTO basic_progress_test (content) SELECT 'content ' || i FROM generate_series(1, 100) i;
 -- report_progress without verbose should show simpler messages
 SELECT check_name, passed

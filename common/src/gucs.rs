@@ -185,6 +185,8 @@ static GLOBAL_TARGET_SEGMENT_COUNT: GucSetting<i32> = GucSetting::<i32>::new(0);
 /// The shortest index build, in milliseconds, that ends with a summary; `-1` for none.
 static INDEX_BUILD_SUMMARY_MIN_DURATION: GucSetting<i32> = GucSetting::<i32>::new(60_000);
 static GLOBAL_ENABLE_BACKGROUND_MERGING: GucSetting<bool> = GucSetting::<bool>::new(true);
+/// Allows the user to stop `CREATE INDEX` from setting `vacuum_index_cleanup = on` on the table.
+static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new(true);
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
@@ -816,6 +818,15 @@ pub fn init() {
     );
 
     GucRegistry::define_bool_guc(
+        c"paradedb.auto_set_vacuum_index_cleanup",
+        c"Set vacuum_index_cleanup = on for a table that gets a ParadeDB index",
+        c"Applies to tables that do not set vacuum_index_cleanup themselves. Turning it off does not reset tables that already have the option.",
+        &AUTO_SET_VACUUM_INDEX_CLEANUP,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
         c"paradedb.explain_recursive_estimates",
         c"Enable recursive estimates in EXPLAIN VERBOSE",
         c"Shows estimated document counts for nested query components. Expensive operation, use for debugging only.",
@@ -1395,6 +1406,10 @@ pub fn index_build_summary_min_duration() -> Option<std::time::Duration> {
     u64::try_from(INDEX_BUILD_SUMMARY_MIN_DURATION.get())
         .ok()
         .map(std::time::Duration::from_millis)
+}
+
+pub fn auto_set_vacuum_index_cleanup() -> bool {
+    AUTO_SET_VACUUM_INDEX_CLEANUP.get()
 }
 
 // NB:  MEMORY_BUDGET_NUM_BYTES_MIN comes from [`tantivy::index_writer::MEMORY_BUDGET_NUM_BYTES_MIN`], which is not publicly exposed

@@ -582,7 +582,11 @@ impl BaseScanState {
             });
         Some(VectorScanSummary {
             probe: self.telemetry.vector_stats().summary(),
-            filtering: (!self.base_search_query_input().is_match_all()).then_some(filtering),
+            filtering: if self.base_search_query_input().is_match_all() {
+                Vec::new()
+            } else {
+                vec![(filtering.label(), 1)]
+            },
             layers,
         })
     }

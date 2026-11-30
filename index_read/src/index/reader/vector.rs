@@ -41,25 +41,35 @@ pub enum VectorFilterPlan {
 }
 
 impl VectorFilterPlan {
+    /// Every name [`VectorFilterPlan::label`] returns.
+    pub const LABELS: [&'static str; 5] = [
+        "Pre (postings)",
+        "Pre (fast fields)",
+        "Post (before quantized scoring)",
+        "Post (after quantized scoring)",
+        "Deferred until execution",
+    ];
+
     /// The plan's name in EXPLAIN.
     pub fn label(self) -> &'static str {
-        match self {
+        let index = match self {
             VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
                 uses_fast_fields: false,
-            }) => "Pre (postings)",
+            }) => 0,
             VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
                 uses_fast_fields: true,
-            }) => "Pre (fast fields)",
+            }) => 1,
             VectorFilterPlan::Planned(VectorFilterStrategy::Post {
                 stage: PostFilterStage::BeforeQuantizedScoring,
                 ..
-            }) => "Post (before quantized scoring)",
+            }) => 2,
             VectorFilterPlan::Planned(VectorFilterStrategy::Post {
                 stage: PostFilterStage::AfterQuantizedScoring,
                 ..
-            }) => "Post (after quantized scoring)",
-            VectorFilterPlan::Deferred => "Deferred until execution",
-        }
+            }) => 3,
+            VectorFilterPlan::Deferred => 4,
+        };
+        Self::LABELS[index]
     }
 }
 

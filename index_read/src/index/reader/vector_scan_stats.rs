@@ -172,12 +172,6 @@ impl VectorScanStats {
         self.published_summary.merge(&published_summary);
     }
 
-    /// Replaces the statistics of each segment in `later` with `later`'s.
-    pub fn replace_segments(&mut self, later: VectorScanStats) {
-        debug_assert!(later.published.is_empty(), "a pull publishes no segments");
-        self.segments.extend(later.segments);
-    }
-
     fn absorb_segment(&mut self, segment: SegmentId, stats: SegmentScanStats) {
         match self.segments.get_mut(&segment) {
             Some(earlier) => earlier.absorb(stats),

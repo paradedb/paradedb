@@ -59,7 +59,7 @@ mod tests {
         ));
         let directory = get_or_build(&key, || {
             if pause_build {
-                Spi::run("SELECT pg_sleep(60)").unwrap();
+                Spi::run(&format!("SELECT pg_advisory_xact_lock({id}::bigint)")).unwrap();
             }
             let directory = RamDirectory::default();
             directory.atomic_write(&path, &[1, 2, 3])?;
@@ -237,6 +237,68 @@ mod tests {
         .unwrap();
         assert_eq!(replacement.atomic_read(&path).unwrap(), [4, 5, 6]);
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
+    }
+
+    #[pg_test]
+    fn test_pinned_cache_falls_back_and_retries_after_release() {
+        let cache = load_cache().unwrap();
+        let key = lifecycle_key(72130);
+        let path = PathBuf::from(format!(
+            "{}.fast",
+            SegmentId::from_bytes(key.segment_id).uuid_string()
+        ));
+        let pinned = get_or_build(&key, || {
+            let directory = RamDirectory::default();
+            // The packed header takes a half-arena payload into the full-arena slab.
+            directory.atomic_write(&path, &vec![1; cache.arena_capacity as usize / 2])?;
+            Ok(directory)
+        })
+        .unwrap();
+        assert_eq!(test_mutable_cache_readers(72130, false), 1);
+        assert!(test_mutable_cache_access(72131, false, false));
+        assert_eq!(test_mutable_cache_readers(72131, false), -1);
+        {
+            let _guard = cache.lock.acquire_exclusive();
+            assert!(
+                unsafe { cache.inflight_builds() }
+                    .iter()
+                    .all(|b| b.key != lifecycle_key(72131))
+            );
+        }
+        drop(pinned);
+        assert!(test_mutable_cache_access(72131, false, false));
+        assert_eq!(test_mutable_cache_readers(72131, false), 0);
+        assert_eq!(test_mutable_cache_readers(72131, true), -1);
+        invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
+    }
+
+    #[pg_test]
+    fn test_replaced_build_claim_is_preserved() {
+        let cache = load_cache().unwrap();
+        let guard = cache.lock.acquire_exclusive();
+        let builds = unsafe { cache.inflight_builds_mut(&guard) };
+        let index = builds.iter().position(InflightBuild::is_empty).unwrap();
+        let build = InflightBuild {
+            key: lifecycle_key(72132),
+            builder_pid: unsafe { pg_sys::MyProcPid },
+            attempt: cache.next_build_attempt.fetch_add(1, Ordering::Relaxed),
+        };
+        let old_guard = InflightBuildGuard {
+            inflight_index: index,
+            build,
+            completed: false,
+        };
+        let replacement = InflightBuild {
+            attempt: cache.next_build_attempt.fetch_add(1, Ordering::Relaxed),
+            ..build
+        };
+        builds[index] = replacement;
+        drop(guard);
+        drop(old_guard);
+        let guard = cache.lock.acquire_exclusive();
+        let builds = unsafe { cache.inflight_builds_mut(&guard) };
+        assert_eq!(builds[index], replacement);
+        builds[index] = InflightBuild::empty();
     }
 
     #[pg_test]
@@ -919,6 +981,159 @@ mod backend {
         }
     }
 
+    fn wait_for_event(control: &mut Client, pid: i32, event: &str) {
+        wait_until(event, || {
+            control
+                .query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND wait_event=$2)",
+                    &[&pid, &event],
+                )
+                .unwrap()
+                .get(0)
+        });
+    }
+
+    #[test]
+    fn concurrent_readers_share_published_build() {
+        const WAITERS: usize = 3;
+        const KEY: i32 = 72133;
+        let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+        let mut control = connect();
+        control
+            .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[&KEY])
+            .unwrap();
+        let mut builder = connect();
+        let builder_pid: i32 = builder
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let builder = spawn(move || {
+            builder.query_one(
+                "SELECT tests.test_mutable_cache_access($1, true, false)",
+                &[&KEY],
+            )
+        });
+        wait_for_event(&mut control, builder_pid, "advisory");
+        let mut waiters = Vec::new();
+        for _ in 0..WAITERS {
+            let mut waiter = connect();
+            let pid: i32 = waiter
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            let handle = spawn(move || {
+                waiter.query_one(
+                    "SELECT tests.test_mutable_cache_access($1, true, false)",
+                    &[&KEY],
+                )
+            });
+            wait_for_event(&mut control, pid, "Extension");
+            waiters.push((pid, handle));
+        }
+        assert!(
+            control
+                .query_one(
+                    "SELECT tests.test_mutable_cache_access($1, false, false)",
+                    &[&(KEY + 1)]
+                )
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        for (pid, handle) in &waiters {
+            wait_for_event(&mut control, *pid, "Extension");
+            assert!(!handle.is_finished());
+        }
+        control
+            .query_one("SELECT pg_advisory_unlock($1::int::bigint)", &[&KEY])
+            .unwrap();
+        assert!(builder.join().unwrap().unwrap().get::<_, bool>(0));
+        for (_, waiter) in waiters {
+            assert!(waiter.join().unwrap().unwrap().get::<_, bool>(0));
+        }
+        assert_eq!(
+            control
+                .query_one("SELECT tests.test_mutable_cache_readers($1, true)", &[&KEY])
+                .unwrap()
+                .get::<_, i64>(0),
+            -1
+        );
+    }
+
+    #[rstest]
+    #[case::cancel(false, 72135)]
+    #[case::terminate(true, 72136)]
+    fn interrupted_waiter_does_not_cancel_builder(#[case] terminate: bool, #[case] id: i32) {
+        let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+        let mut control = connect();
+        control
+            .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[&id])
+            .unwrap();
+        let mut builder = connect();
+        let builder_pid: i32 = builder
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let builder = spawn(move || {
+            builder.query_one(
+                "SELECT tests.test_mutable_cache_access($1, true, false)",
+                &[&id],
+            )
+        });
+        wait_for_event(&mut control, builder_pid, "advisory");
+        let mut waiter = connect();
+        let pid: i32 = waiter
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let waiter = spawn(move || {
+            let result = waiter.query_one(
+                "SELECT tests.test_mutable_cache_access($1, false, false)",
+                &[&id],
+            );
+            (waiter, result)
+        });
+        wait_for_event(&mut control, pid, "Extension");
+        let signal = if terminate {
+            "pg_terminate_backend"
+        } else {
+            "pg_cancel_backend"
+        };
+        assert!(
+            control
+                .query_one(&format!("SELECT {signal}($1)"), &[&pid])
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        let (mut waiter, result) = waiter.join().unwrap();
+        let error = result.unwrap_err();
+        if !terminate {
+            assert_eq!(error.code(), Some(&SqlState::QUERY_CANCELED));
+        }
+        wait_for_event(&mut control, builder_pid, "advisory");
+        control
+            .query_one("SELECT pg_advisory_unlock($1::int::bigint)", &[&id])
+            .unwrap();
+        assert!(builder.join().unwrap().unwrap().get::<_, bool>(0));
+        if !terminate {
+            assert!(
+                waiter
+                    .query_one(
+                        "SELECT tests.test_mutable_cache_access($1, false, false)",
+                        &[&id]
+                    )
+                    .unwrap()
+                    .get::<_, bool>(0)
+            );
+        }
+        assert_eq!(
+            control
+                .query_one("SELECT tests.test_mutable_cache_readers($1, true)", &[&id])
+                .unwrap()
+                .get::<_, i64>(0),
+            -1
+        );
+    }
+
     #[rstest]
     #[case::cancel_reader(false, false, 65251)]
     #[case::terminate_reader(true, false, 65252)]
@@ -931,6 +1146,11 @@ mod backend {
     ) {
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
         let mut control = connect();
+        if building {
+            control
+                .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[&id])
+                .unwrap();
+        }
         let mut victim = connect();
         let pid: i32 = victim
             .query_one("SELECT pg_backend_pid()", &[])
@@ -942,27 +1162,27 @@ mod backend {
                 &[&id, &building, &!building],
             )
         });
-        wait_until("cache holder parking", || {
-            control
-                .query_one(
-                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND wait_event='PgSleep')",
-                    &[&pid],
-                )
-                .unwrap()
-                .get(0)
-        });
+        wait_for_event(
+            &mut control,
+            pid,
+            if building { "advisory" } else { "PgSleep" },
+        );
+        let mut build_waiter = None;
         let keeper = if building {
             let mut waiter = connect();
+            let waiter_pid: i32 = waiter
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
             let handle = spawn(move || {
                 waiter.query_one(
                     "SELECT tests.test_mutable_cache_access($1, false, false)",
                     &[&id],
                 )
             });
-            wait_until("reader finishing while the cache builder is parked", || {
-                handle.is_finished()
-            });
-            assert!(handle.join().unwrap().unwrap().get::<_, bool>(0));
+            wait_for_event(&mut control, waiter_pid, "Extension");
+            assert!(!handle.is_finished());
+            build_waiter = Some(handle);
             None
         } else {
             let mut keeper = connect();
@@ -1001,6 +1221,19 @@ mod backend {
                 .get::<_, bool>(0)
         );
         assert!(victim.join().unwrap().is_err());
+        if let Some(waiter) = build_waiter {
+            assert!(waiter.join().unwrap().unwrap().get::<_, bool>(0));
+            assert_eq!(
+                control
+                    .query_one("SELECT tests.test_mutable_cache_readers($1, false)", &[&id])
+                    .unwrap()
+                    .get::<_, i64>(0),
+                0
+            );
+            control
+                .query_one("SELECT pg_advisory_unlock($1::int::bigint)", &[&id])
+                .unwrap();
+        }
         if let Some((pid, keeper)) = keeper {
             wait_until("only the surviving reader's pin remaining", || {
                 control

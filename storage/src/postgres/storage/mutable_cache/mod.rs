@@ -50,9 +50,9 @@
 //! ### Concurrency Control
 //!
 //! Slot access is synchronized via a dedicated named `LWLock` tranche (`pg_search_mutable_cache`).
-//! One backend claims publication of each missing range. Other readers build that range
-//! privately rather than wait for the publisher. Range planning reads only slot metadata;
-//! file access acquires pins and materializes missing ranges lazily.
+//! One backend builds each missing range while other readers wait for its publication.
+//! Readers fall back to private builds when shared resources are unavailable. Range planning reads only
+//! slot metadata; file access acquires pins and materializes missing ranges lazily.
 //!
 //! ### Implicit Binary Tree Slab Allocation
 //!
@@ -388,7 +388,6 @@ unsafe extern "C-unwind" fn release_backend_resources(_code: i32, _arg: pg_sys::
         if previous == count && slot.state() == SlotState::Superseded {
             slab_pool.free(slot.span.offset, slot.span.order);
             *slot = CacheSlot::empty();
-            cache.generation.fetch_add(1, Ordering::Release);
         }
     }
     for build in unsafe { cache.inflight_builds_mut(&guard) } {
@@ -410,7 +409,6 @@ unsafe extern "C-unwind" fn release_backend_resources(_code: i32, _arg: pg_sys::
 /// - The [`SlabPool`] implicit binary tree buddy allocator.
 /// - Fixed-size arrays for `slots` ([`MAX_SLOTS`]) and `inflight_builds` ([`MAX_INFLIGHT_BUILDS`]).
 /// - An atomic `clock_hand` for clock-sweep cache eviction.
-/// - An atomic `generation` counter incremented on slot invalidation or deallocation.
 #[repr(C)]
 pub struct MutableCacheHeader {
     /// LWLock protecting the slot table and slab pool.
@@ -419,8 +417,6 @@ pub struct MutableCacheHeader {
     pub cv: ConditionVariable,
     /// Total usable capacity of the data arena in bytes.
     pub arena_capacity: u32,
-    /// Invalidation generation counter.
-    pub generation: AtomicU64,
     /// Clock hand for eviction sweep across slots.
     pub clock_hand: AtomicU32,
     next_build_attempt: AtomicU64,
@@ -447,7 +443,6 @@ impl MutableCacheHeader {
         std::ptr::addr_of_mut!((*ptr).lock).write(lock);
         std::ptr::addr_of_mut!((*ptr).arena_capacity).write(arena_capacity);
         (*ptr).cv.init();
-        (*ptr).generation.store(0, Ordering::Relaxed);
         (*ptr).clock_hand.store(0, Ordering::Relaxed);
         (*ptr).next_build_attempt.store(0, Ordering::Relaxed);
         (*(*ptr).slab_pool.get()).init(arena_capacity as usize);
@@ -554,7 +549,6 @@ impl MutableCacheHeader {
                     if slot.active_readers.load(Ordering::Acquire) == 0 {
                         slab_pool.free(slot.span.offset, slot.span.order);
                         *slot = CacheSlot::empty();
-                        self.generation.fetch_add(1, Ordering::Release);
                         if let Some(span) = slab_pool.allocate(needed_bytes) {
                             return Some(span);
                         }
@@ -570,7 +564,6 @@ impl MutableCacheHeader {
                     } else {
                         slab_pool.free(slot.span.offset, slot.span.order);
                         *slot = CacheSlot::empty();
-                        self.generation.fetch_add(1, Ordering::Release);
                         if let Some(span) = slab_pool.allocate(needed_bytes) {
                             return Some(span);
                         }
@@ -600,7 +593,6 @@ impl MutableCacheHeader {
                     if slot.active_readers.load(Ordering::Acquire) == 0 {
                         slab_pool.free(slot.span.offset, slot.span.order);
                         *slot = CacheSlot::empty();
-                        self.generation.fetch_add(1, Ordering::Release);
                         return Some(idx);
                     }
                 }
@@ -614,7 +606,6 @@ impl MutableCacheHeader {
                     } else {
                         slab_pool.free(slot.span.offset, slot.span.order);
                         *slot = CacheSlot::empty();
-                        self.generation.fetch_add(1, Ordering::Release);
                         return Some(idx);
                     }
                 }
@@ -639,7 +630,6 @@ impl MutableCacheHeader {
                 *slot = CacheSlot::empty();
                 let slab_pool = unsafe { self.slab_pool_mut(&guard) };
                 slab_pool.free(span.offset, span.order);
-                self.generation.fetch_add(1, Ordering::Release);
             }
         }
     }
@@ -687,7 +677,6 @@ impl MutableCacheHeader {
         if cancelled_any {
             self.cv.broadcast();
         }
-        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// Transition all cache slots for `index_oid` to [`SlotState::Superseded`].
@@ -726,7 +715,6 @@ impl MutableCacheHeader {
         if cancelled_any {
             self.cv.broadcast();
         }
-        self.generation.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -751,8 +739,7 @@ unsafe fn is_pid_alive(pid: pg_sys::pid_t) -> bool {
 
 struct InflightBuildGuard {
     inflight_index: usize,
-    key: MutableCacheKey,
-    builder_pid: pg_sys::pid_t,
+    build: InflightBuild,
     completed: bool,
 }
 
@@ -770,7 +757,7 @@ impl Drop for InflightBuildGuard {
         let inflights = unsafe { cache.inflight_builds_mut(&guard) };
         if self.inflight_index < inflights.len() {
             let entry = &mut inflights[self.inflight_index];
-            if entry.builder_pid == self.builder_pid && entry.key == self.key {
+            if *entry == self.build {
                 *entry = InflightBuild::empty();
                 cache.cv.broadcast();
             }
@@ -883,7 +870,7 @@ pub fn plan_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
     chunks
 }
 
-/// Reuse an exact range or build it, publishing unless another backend already owns the build.
+/// Reuse an exact range, waiting for an existing builder or claiming the build when absent.
 pub fn get_or_build(
     key: &MutableCacheKey,
     build_fn: impl FnOnce() -> anyhow::Result<RamDirectory>,
@@ -899,7 +886,7 @@ pub fn get_or_build(
 
     register_backend_exit();
 
-    {
+    loop {
         let mut guard = cache.lock.acquire_exclusive();
         let slots = unsafe { cache.slots_mut(&guard) };
 
@@ -919,6 +906,10 @@ pub fn get_or_build(
         let mut in_flight_building = false;
         for build in inflights.iter_mut() {
             if !build.is_empty() && build.key == *key {
+                if build.builder_pid == unsafe { pg_sys::MyProcPid } {
+                    drop(guard);
+                    return Ok(Arc::new(build_fn()?));
+                }
                 if unsafe { is_pid_alive(build.builder_pid) } {
                     in_flight_building = true;
                     break;
@@ -932,8 +923,11 @@ pub fn get_or_build(
         }
 
         if in_flight_building {
+            cache.cv.prepare_to_sleep();
             drop(guard);
-            return Ok(Arc::new(build_fn()?));
+            cache.cv.sleep();
+            ConditionVariable::cancel_sleep();
+            continue;
         }
 
         // 3. Find an empty inflight slot to claim build (reaping any dead builder PIDs)
@@ -961,14 +955,14 @@ pub fn get_or_build(
         inflights[build_idx].key = *key;
         inflights[build_idx].builder_pid = my_pid;
         inflights[build_idx].attempt = cache.next_build_attempt.fetch_add(1, Ordering::Relaxed);
+        let build = inflights[build_idx];
 
         drop(guard);
 
         // We are now the designated builder
         let mut build_guard = InflightBuildGuard {
             inflight_index: build_idx,
-            key: *key,
-            builder_pid: my_pid,
+            build,
             completed: false,
         };
 
@@ -989,7 +983,7 @@ pub fn get_or_build(
 
         // Verify that our inflight build was not cancelled while indexing
         let inflights = unsafe { cache.inflight_builds_mut(&guard) };
-        if inflights[build_idx].key != *key || inflights[build_idx].builder_pid != my_pid {
+        if inflights[build_idx] != build {
             build_guard.completed = true;
             drop(guard);
             return Ok(Arc::new(ram_dir));
@@ -1084,12 +1078,12 @@ pub fn get_or_build(
         drop(guard);
         let toc = pack::unpack_toc(slice).expect("packed segment must unpack valid TOC");
 
-        Ok(Arc::new(SharedMemoryDirectory::new(
+        return Ok(Arc::new(SharedMemoryDirectory::new(
             slice_ptr,
             slice_len,
             reader_guard,
             toc,
-        )))
+        )));
     }
 }
 

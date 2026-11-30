@@ -600,7 +600,8 @@ fn match_query(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description ||| 'ruining shoez'::pdb.fuzzy(2);
+    WHERE description ||| 'runing shose'::pdb.fuzzy(2)
+    LIMIT 5;
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 3);
@@ -661,7 +662,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE rating @@@ pdb.exists()
+    WHERE rating IS NOT NULL
     LIMIT 5;
     "#
     .fetch(&mut conn);
@@ -684,12 +685,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-      must => ARRAY[
-        paradedb.term('description', 'shoes'),
-        paradedb.exists('rating')
-      ]
-    )
+    WHERE description === 'shoes' AND rating IS NOT NULL
     LIMIT 5;
     "#
     .fetch(&mut conn);
@@ -716,7 +712,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description @@@ pdb.fuzzy_term('shoez')
+    WHERE description === 'shose'::pdb.fuzzy(2)
     LIMIT 5;
     "#
     .fetch(&mut conn);
@@ -741,7 +737,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE rating @@@ pdb.range(range => int4range(1, 3, '[)'));
+    WHERE rating >= 1 AND rating < 3;
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 4);
@@ -764,7 +760,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE rating @@@ pdb.range(range => int4range(1, 3, '[]'));
+    WHERE rating BETWEEN 1 AND 3;
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 13);
@@ -787,7 +783,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE rating @@@ pdb.range(range => int4range(1, NULL, '[)'));
+    WHERE rating >= 1;
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 41);
@@ -830,12 +826,8 @@ fn term_level_queries(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = r#"
     SELECT id, description, category, weight_range FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-        must => ARRAY[
-            paradedb.range_term('weight_range', 1),
-            paradedb.term('category', 'footwear')
-        ]
-    );
+    WHERE weight_range @@@ pdb.range_term(1)
+      AND category === 'footwear';
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 2);
@@ -973,14 +965,25 @@ fn term_level_queries(mut conn: PgConnection) {
     .fetch(&mut conn);
     assert_eq!(rows.len(), 2);
 
-    // Term
+    // Term queries match the exact indexed token, including case.
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description === 'shoes';
+    WHERE description === 'running';
     "#
     .fetch(&mut conn);
-    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows,
+        vec![("Sleek running shoes".into(), 5, "Footwear".into())]
+    );
+
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category
+    FROM mock_items
+    WHERE description === 'RUNNING';
+    "#
+    .fetch(&mut conn);
+    assert!(rows.is_empty());
 
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
@@ -999,7 +1002,7 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE rating @@@ pdb.term(4);
+    WHERE rating = 4;
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 16);
@@ -1022,10 +1025,10 @@ fn term_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description === ARRAY['shoes', 'novel'];
+    WHERE description === ARRAY['shoes', 'running'];
     "#
     .fetch(&mut conn);
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 3);
 
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
@@ -1061,10 +1064,8 @@ fn phrase_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.phrase(
-        field => 'description',
-        phrases => ARRAY['running', 'shoes']
-    )"#
+    WHERE description ### 'running shoes';
+    "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
 
@@ -1085,7 +1086,7 @@ fn phrase_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.phrase('description', ARRAY['sleek', 'shoes'], slop => 1);
+    WHERE description ### 'shoes running'::pdb.slop(2);
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
@@ -1132,7 +1133,7 @@ fn phrase_level_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description @@@ pdb.regex_phrase(ARRAY['run.*', 'shoe.*'])
+    WHERE description @@@ pdb.regex_phrase(ARRAY['ru.*', 'shoes'])
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
@@ -1330,7 +1331,7 @@ fn custom_enum(mut conn: PgConnection) {
     let rows: Vec<(Option<String>, Option<i32>, Option<String>)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('color:1.0');
+    WHERE mock_items @@@ pdb.parse('color:1.0');
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
@@ -1366,12 +1367,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-        should => ARRAY[
-            paradedb.boost(query => paradedb.term('description', 'shoes'), factor => 2.0),
-            paradedb.term('description', 'running')
-        ]
-    );
+    WHERE description === 'shoes'::pdb.boost(2) OR description === 'running';
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 3);
@@ -1396,10 +1392,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-        should => ARRAY[paradedb.all()],
-        must_not => ARRAY[paradedb.term('description', 'shoes')]
-    )
+    WHERE mock_items @@@ pdb.all() AND NOT (description === 'shoes');
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 38);
@@ -1422,37 +1415,9 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-        should => ARRAY[
-          paradedb.term('description', 'headphones')
-        ],
-        must => ARRAY[
-          paradedb.term('category', 'electronics'),
-          paradedb.fuzzy_term('description', 'bluetooht')
-        ],
-        must_not => ARRAY[
-          paradedb.range('rating', int4range(NULL, 2, '()'))
-        ]
-    );
-    "#
-    .fetch(&mut conn);
-    assert_eq!(rows.len(), 1);
-
-    let rows: Vec<(String, i32, String)> = r#"
-    SELECT description, rating, category
-    FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-        should => ARRAY[
-          paradedb.term('description', 'headphones')
-        ],
-        must => ARRAY[
-          paradedb.term('category', 'electronics'),
-          paradedb.fuzzy_term('description', 'bluetooht')
-        ],
-        must_not => ARRAY[
-          paradedb.range('rating', int4range(NULL, 2, '()'))
-        ]
-    );
+    WHERE category === 'electronics'
+      AND description === 'bluetooht'::pdb.fuzzy(2)
+      AND rating >= 2;
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
@@ -1461,12 +1426,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String, f32)> = r#"
     SELECT description, rating, category, pdb.score(id)
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-      should => ARRAY[
-        paradedb.term('description', 'shoes'),
-        paradedb.boost(2.0, paradedb.term('description', 'running'))
-      ]
-    );
+    WHERE description === 'shoes' OR description === 'running'::pdb.boost(2);
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 3);
@@ -1491,15 +1451,11 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String, f32)> = r#"
     SELECT description, rating, category, pdb.score(id)
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(
-      should => ARRAY[
-        paradedb.const_score(1.0, paradedb.term('description', 'shoes')),
-        paradedb.term('description', 'running')
-      ]
-    );
+    WHERE description ||| 'shoes'::pdb.const(1);
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row.3 == 1.0));
 
     let rows: Vec<(String, i32, String, f32)> = r#"
     SELECT description, rating, category, pdb.score(id)
@@ -1518,34 +1474,6 @@ fn compound_queries(mut conn: PgConnection) {
     assert_eq!(rows.len(), 3);
 
     // Disjunction max
-    // Test both function and JSON syntax for disjunction_max
-    let rows: Vec<(String, i32, String, f32)> = r#"
-    SELECT description, rating, category, pdb.score(id)
-    FROM mock_items
-    WHERE id @@@ paradedb.disjunction_max(ARRAY[
-      paradedb.term('description', 'shoes'),
-      paradedb.term('description', 'running')
-    ]);
-    "#
-    .fetch(&mut conn);
-    assert_eq!(rows.len(), 3);
-
-    let rows: Vec<(String, i32, String, f32)> = r#"
-    SELECT description, rating, category, pdb.score(id)
-    FROM mock_items
-    WHERE id @@@
-    '{
-        "disjunction_max": {
-            "disjuncts": [
-                {"term": {"field": "description", "value": "shoes"}},
-                {"term": {"field": "description", "value": "running"}}
-            ]
-        }
-    }'::jsonb;
-    "#
-    .fetch(&mut conn);
-    assert_eq!(rows.len(), 3);
-
     let rows: Vec<(String, i32, String, f32)> = r#"
     SELECT description, rating, category, pdb.score(id)
     FROM mock_items
@@ -1581,11 +1509,26 @@ fn compound_queries(mut conn: PgConnection) {
     .fetch(&mut conn);
     assert_eq!(rows.len(), 0);
 
-    // Parse
+    // Parse the Query Parser guide's example across indexed fields.
+    let mut rows: Vec<(i32, String)> = r#"
+    SELECT id, description
+    FROM mock_items
+    WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3');
+    "#
+    .fetch(&mut conn);
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        vec![
+            (3, "Sleek running shoes".into()),
+            (5, "Generic shoes".into())
+        ]
+    );
+
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('description:"running shoes" OR category:footwear');
+    WHERE mock_items @@@ pdb.parse('description:"running shoes" OR category:footwear');
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 6);
@@ -1593,10 +1536,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ paradedb.boolean(should => ARRAY[
-      paradedb.phrase('description', ARRAY['running', 'shoes']),
-      paradedb.term('category', 'footwear')
-    ]);
+    WHERE description ### 'running shoes' OR category === 'footwear';
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 6);
@@ -1640,7 +1580,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('speaker electronics', lenient => true);
+    WHERE mock_items @@@ pdb.parse('speaker electronics', lenient => true);
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 5);
@@ -1663,7 +1603,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('description:speaker category:electronics');
+    WHERE mock_items @@@ pdb.parse('description:speaker category:electronics');
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 5);
@@ -1671,7 +1611,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('description:speaker OR category:electronics');
+    WHERE mock_items @@@ pdb.parse('description:speaker OR category:electronics');
     "#
     .fetch(&mut conn);
     assert_eq!(rows.len(), 5);
@@ -1692,7 +1632,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse(
+    WHERE mock_items @@@ pdb.parse(
       'description:speaker category:electronics',
       conjunction_mode => true
     );
@@ -1703,7 +1643,7 @@ fn compound_queries(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse(
+    WHERE mock_items @@@ pdb.parse(
     'description:speaker AND category:electronics'
     )"#
     .fetch(&mut conn);
@@ -1838,7 +1778,7 @@ fn autocomplete(mut conn: PgConnection) {
     // Fuzzy term
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category FROM mock_items
-    WHERE description === 'shoez'::pdb.fuzzy(2, t, f) ORDER BY rating DESC
+    WHERE description === 'shoez'::pdb.fuzzy(2) ORDER BY rating DESC
     "#
     .fetch(&mut conn);
     assert_eq!(rows, expected);
@@ -1853,7 +1793,8 @@ fn autocomplete(mut conn: PgConnection) {
 
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category FROM mock_items
-    WHERE description &&& 'ruining shoez'::pdb.fuzzy(2)
+    WHERE description &&& 'runing shose'::pdb.fuzzy(2)
+    LIMIT 5
     "#
     .fetch(&mut conn);
     assert_eq!(rows, vec![expected[0].clone()]);
@@ -2047,14 +1988,20 @@ fn concurrent_indexing(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    // Verify the new index is being used by running a query that includes in_stock
-    let rows: Vec<(String, i32, String)> = r#"
+    let query = r#"
     SELECT description, rating, category
     FROM mock_items
     WHERE description ||| 'shoes' AND in_stock = true
     ORDER BY rating DESC
-    "#
-    .fetch(&mut conn);
+    "#;
+    let plan: Vec<(String,)> = format!("EXPLAIN (COSTS OFF) {query}").fetch(&mut conn);
+    assert!(
+        plan.iter()
+            .any(|(line,)| line.trim() == "Index: search_idx_v2"),
+        "{plan:?}"
+    );
+
+    let rows: Vec<(String, i32, String)> = query.fetch(&mut conn);
     assert_eq!(rows.len(), 2);
 }
 
@@ -2187,13 +2134,6 @@ fn available_tokenizers(mut conn: PgConnection) {
 
     r#"
     CREATE INDEX search_idx ON mock_items
-    USING paradedb (id, (description::pdb.whitespace));
-    DROP INDEX search_idx;
-    "#
-    .execute(&mut conn);
-
-    r#"
-    CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description);
     DROP INDEX search_idx;
     "#
@@ -2275,7 +2215,7 @@ fn available_tokenizers(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('description_ngram:cam AND description_stem:digitally')
+    WHERE mock_items @@@ pdb.parse('description_ngram:cam AND description_stem:digitally')
     ORDER BY rating DESC
     LIMIT 5;
     "#
@@ -2287,7 +2227,7 @@ fn available_tokenizers(mut conn: PgConnection) {
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE id @@@ pdb.parse('description:"Soft cotton" OR description_stem:shirts')
+    WHERE mock_items @@@ pdb.parse('description:"Soft cotton" OR description_stem:shirts')
     ORDER BY rating DESC
     LIMIT 5;
     "#

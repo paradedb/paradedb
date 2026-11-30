@@ -31,6 +31,7 @@ use crate::postgres::types::{TantivyValue, TantivyValueError};
 use crate::schema::{CategorizedFieldData, SearchFieldType};
 use anyhow::Result;
 use pgrx::itemptr::item_pointer_get_both;
+use pgrx::pg_sys::PgNode;
 use pgrx::*;
 
 use std::collections::BTreeMap;
@@ -693,6 +694,20 @@ pub fn heap_attno_read_by(node: *mut pg_sys::Node) -> Option<pg_sys::AttrNumber>
 pub unsafe fn strip_relabel(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     while !node.is_null() && (*node).type_ == pg_sys::NodeTag::T_RelabelType {
         node = (*node.cast::<pg_sys::RelabelType>()).arg.cast();
+    }
+    node
+}
+
+/// Strips the `RelabelType` and `CoerceViaIO` wrappers from an expression.
+///
+/// A field lookup needs the column under a cast, so a cast that changes the value is safe to strip.
+///
+/// # Safety
+/// `node` must be null or point to a valid node.
+pub unsafe fn strip_field_casts(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+    let mut node = strip_relabel(node);
+    while let Some(cast) = node.as_ref().and_then(pg_sys::CoerceViaIO::try_cast) {
+        node = strip_relabel(cast.arg.cast());
     }
     node
 }

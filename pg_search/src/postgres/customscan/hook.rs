@@ -545,6 +545,8 @@ unsafe fn replace_windowfuncs_in_query(
 fn replace_in_node(node: *mut pg_sys::Node, window_tl: &TargetList) -> *mut pg_sys::Node {
     unsafe {
         node.mutate(|node| match (*node).type_ {
+            // A copy of the wrapping call keeps fields such as `funcvariadic`, which
+            // `makeFuncExpr` resets.
             pg_sys::NodeTag::T_FuncExpr | pg_sys::NodeTag::T_List => MutateControl::Continue,
             pg_sys::NodeTag::T_WindowFunc => {
                 let json = serde_json::to_string(window_tl)

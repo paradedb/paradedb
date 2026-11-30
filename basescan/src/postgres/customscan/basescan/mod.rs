@@ -95,6 +95,7 @@ use crate::postgres::customscan::{
 use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
+use crate::postgres::planner_warnings::{MutableSegmentCost, warn_mutable_segments};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_bm25_index;
 use crate::postgres::search_operator_relations;
@@ -863,6 +864,38 @@ unsafe fn is_limit_pushdown_safe(
     (rel_is_single_or_partitioned || is_left_driven_lateral)
         && has_non_pushable_predicates(rel, quals, has_deferred_quals).is_ok()
         && !classify_target_list_srf(root).is_unsafe()
+}
+
+/// Warns, during `EXPLAIN` of a vector scan, that the index's mutable segments are waiting to be
+/// merged: under `ANALYZE` from what opening and rebuilding them cost this scan, under plain
+/// `EXPLAIN` from the index's metadata, which does not rebuild them.
+fn warn_mutable_vector_segments(state: &CustomScanStateWrapper<BaseScan>, explainer: &Explainer) {
+    let index = state.custom_state().indexrelname();
+    if !explainer.is_analyze() {
+        let segments = SearchIndexReader::visible_mutable_segments(state.custom_state().indexrel());
+        warn_mutable_segments(index, segments, None);
+        return;
+    }
+    let instrument = state.csstate.ss.ps.instrument;
+    let Some(reader) = state.custom_state().search_reader.as_ref() else {
+        return;
+    };
+    if !explainer.is_timing() || instrument.is_null() {
+        return;
+    }
+    // SAFETY: `instrument` is non-null and is this node's `Instrumentation`, which the executor
+    // allocated for EXPLAIN ANALYZE and keeps alive until the plan is freed, after EXPLAIN.
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+    let scan_ns = (unsafe { (*instrument).total } * 1e9) as u64;
+    // SAFETY: `instrument` is non-null and is this node's `NodeInstrumentation`, alive as above.
+    // Its total is an `instr_time` in clock ticks, which `pg_ticks_to_ns` converts to nanoseconds.
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+    let scan_ns = unsafe { pg_sys::pg_ticks_to_ns((*instrument).instr.total.ticks) } as u64;
+    let cost = MutableSegmentCost {
+        opening_ns: reader.open_stats().opening_ns(),
+        scan_ns,
+    };
+    warn_mutable_segments(index, reader.segment_kinds().mutable.count, Some(cost));
 }
 
 fn finish_result_assembly_accounting(
@@ -1876,6 +1909,7 @@ impl CustomScan for BaseScan {
 
         if let Some(summary) = state.custom_state().vector_scan_summary() {
             explainer.add_vector_search(None, &summary);
+            warn_mutable_vector_segments(state, explainer);
         }
 
         if explainer.is_analyze() {
@@ -1883,12 +1917,13 @@ impl CustomScan for BaseScan {
             let kinds = reader
                 .filter(|_| state.custom_state().vector_filter_plan.is_some())
                 .map(SearchIndexReader::segment_kinds);
+            let open = reader.map(SearchIndexReader::open_stats);
             reader
                 .map(SearchIndexReader::segment_pruning_estimate)
                 .unwrap_or_default()
                 .explain_with(explainer, |explainer| {
                     if let Some(kinds) = &kinds {
-                        explainer.add_segment_kinds(kinds);
+                        explainer.add_segment_kinds(kinds, open.as_ref());
                     }
                 });
             explainer.add_unsigned_integer(

@@ -29,6 +29,7 @@ use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
 use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
 use crate::gucs;
+use crate::index::directory::open_stats::OpenStats;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, SegmentPins, SegmentView};
@@ -1174,6 +1175,7 @@ impl SearchIndexReader {
 
         let mut directory = mvcc_style.directory(index_relation);
         directory.io_stats = io_stats;
+        let _open = directory.time_open();
         let mut index = crate::index::open_index(directory.clone())?;
         index.settings_mut().bitmap_postings.use_for_queries = gucs::enable_bitmap_postings();
         let total_segment_count = directory
@@ -1410,6 +1412,23 @@ impl SearchIndexReader {
 
     pub fn add_scan_init_ns(&mut self, elapsed_ns: u64) {
         self.scan_init_ns = self.scan_init_ns.saturating_add(elapsed_ns);
+    }
+
+    /// Visible mutable segments of `index_relation`, counted from its metadata without opening a
+    /// reader, which would materialize them.
+    pub fn visible_mutable_segments(index_relation: &PgSearchRelation) -> u64 {
+        use crate::postgres::storage::block::MVCCEntry;
+
+        let entries = unsafe { MetaPage::open(index_relation).segment_metas().list(None) };
+        entries
+            .iter()
+            .filter(|entry| entry.is_mutable() && unsafe { entry.visible() })
+            .count() as u64
+    }
+
+    /// What opening this reader's index and materializing its mutable segments has cost so far.
+    pub fn open_stats(&self) -> OpenStats {
+        self.directory.open_stats()
     }
 
     /// This reader's segments, immutable and mutable, with their live document counts. A mutable

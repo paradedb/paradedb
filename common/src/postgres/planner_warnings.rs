@@ -468,6 +468,7 @@ thread_local! {
     static WARNED_STALE_VM_AT: Cell<StatementId> = const { Cell::new(NEVER) };
     static WARNED_LARGE_TERM_SET_AT: Cell<StatementId> = const { Cell::new(NEVER) };
     static WARNED_RANK_JOIN_AT: Cell<PlanningCycleKey> = const { Cell::new((0, NEVER)) };
+    static WARNED_MUTABLE_SEGMENTS_AT: Cell<PlanningCycleKey> = const { Cell::new((0, NEVER)) };
 }
 
 fn current_statement_id() -> StatementId {
@@ -602,21 +603,26 @@ fn warn_in_explain_once_per_cycle(
     warned_at: &'static LocalKey<Cell<PlanningCycleKey>>,
     message: &str,
 ) {
+    if explain_warning_due(warned_at) {
+        pgrx::warning!("{message}. To disable this warning: SET paradedb.planner_warnings = 'off'");
+    }
+}
+
+/// Whether an `EXPLAIN`-only warning tracked by `warned_at` should be raised now: during
+/// `EXPLAIN` with `paradedb.planner_warnings` on, on the leader, and once per planning/execution
+/// cycle.
+fn explain_warning_due(warned_at: &'static LocalKey<Cell<PlanningCycleKey>>) -> bool {
     if explain_mode() == ExplainMode::None
         || crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off
+        || unsafe { pg_sys::ParallelWorkerNumber } != -1
     {
-        return;
-    }
-    if unsafe { pg_sys::ParallelWorkerNumber } != -1 {
-        return;
+        return false;
     }
     let key = (
         PLANNING_CYCLE_ID.with(|id| id.get()),
         current_statement_id(),
     );
-    if warned_at.with(|last| last.replace(key)) != key {
-        pgrx::warning!("{message}. To disable this warning: SET paradedb.planner_warnings = 'off'");
-    }
+    warned_at.with(|last| last.replace(key)) != key
 }
 
 /// Emits a `WARNING` during `EXPLAIN` (once per query planning/execution cycle, on the leader
@@ -626,6 +632,138 @@ pub fn warn_rank_join_not_used(reason: &str) {
         &WARNED_RANK_JOIN_AT,
         &format!("RankJoinExec not used: {reason}"),
     );
+}
+
+// --- Mutable segments ---
+
+// Policy thresholds for the mutable-segments warning, chosen by judgment and not measured: an
+// `EXPLAIN ANALYZE` warns when opening and rebuilding mutable segments took at least
+// `MUTABLE_WARNING_MIN_NS` and `MUTABLE_WARNING_MIN_SHARE` of the scan; a plain `EXPLAIN` warns
+// from `MUTABLE_WARNING_MIN_SEGMENTS` segments.
+const MUTABLE_WARNING_MIN_NS: u64 = 100_000_000;
+const MUTABLE_WARNING_MIN_SHARE: f64 = 0.2;
+const MUTABLE_WARNING_MIN_SEGMENTS: u64 = 20;
+
+const MUTABLE_WARNING_HINT: &str = "Check that background merging is running: SELECT pid, \
+     backend_type, state FROM pg_stat_activity WHERE backend_type LIKE 'pg_search%';";
+
+/// What an `EXPLAIN ANALYZE` measured: nanoseconds opening the index and materializing mutable
+/// segments, and nanoseconds in the scan.
+#[derive(Debug, Clone, Copy)]
+pub struct MutableSegmentCost {
+    pub opening_ns: u64,
+    pub scan_ns: u64,
+}
+
+/// The `DETAIL` of the mutable-segments warning, or `None` when no trigger fires: `cost` under
+/// `EXPLAIN ANALYZE`, `None` under plain `EXPLAIN`.
+fn mutable_segments_detail(segments: u64, cost: Option<MutableSegmentCost>) -> Option<String> {
+    const REBUILT: &str = "Each is rebuilt from the table when a query first reads it";
+    if segments == 0 {
+        return None;
+    }
+    match cost {
+        Some(MutableSegmentCost {
+            opening_ns,
+            scan_ns,
+        }) => {
+            // The reader can open before the scan's clock starts.
+            let scan_ns = scan_ns.max(opening_ns);
+            (opening_ns >= MUTABLE_WARNING_MIN_NS
+                && opening_ns as f64 >= MUTABLE_WARNING_MIN_SHARE * scan_ns as f64)
+                .then(|| {
+                    format!(
+                        "{REBUILT}; this query spent {:.1} s of {:.1} s on that.",
+                        opening_ns as f64 / 1e9,
+                        scan_ns as f64 / 1e9
+                    )
+                })
+        }
+        None => (segments >= MUTABLE_WARNING_MIN_SEGMENTS).then(|| format!("{REBUILT}.")),
+    }
+}
+
+/// Emits an `EXPLAIN`-only `WARNING` (once per planning/execution cycle, on the leader only) that
+/// `index` has `segments` mutable segments waiting to be merged, when rebuilding them cost this
+/// `EXPLAIN ANALYZE` enough (`cost`) or, under plain `EXPLAIN`, when there are many.
+pub fn warn_mutable_segments(index: &str, segments: u64, cost: Option<MutableSegmentCost>) {
+    let Some(detail) = mutable_segments_detail(segments, cost) else {
+        return;
+    };
+    if !explain_warning_due(&WARNED_MUTABLE_SEGMENTS_AT) {
+        return;
+    }
+    pgrx::pg_sys::panic::ErrorReport::new(
+        pgrx::PgSqlErrorCode::ERRCODE_WARNING,
+        format!("index \"{index}\" has {segments} mutable segments waiting to be merged"),
+        pgrx::function_name!(),
+    )
+    .set_detail(detail)
+    .set_hint(MUTABLE_WARNING_HINT)
+    .report(pgrx::PgLogLevel::WARNING);
+}
+
+#[cfg(test)]
+mod mutable_segments_tests {
+    use super::{MutableSegmentCost, mutable_segments_detail};
+
+    fn cost(opening_ms: u64, scan_ms: u64) -> Option<MutableSegmentCost> {
+        Some(MutableSegmentCost {
+            opening_ns: opening_ms * 1_000_000,
+            scan_ns: scan_ms * 1_000_000,
+        })
+    }
+
+    /// Plain `EXPLAIN` warns from twenty mutable segments.
+    #[test]
+    fn plain_explain_segment_threshold() {
+        assert_eq!(mutable_segments_detail(19, None), None);
+        assert_eq!(
+            mutable_segments_detail(20, None).as_deref(),
+            Some("Each is rebuilt from the table when a query first reads it.")
+        );
+    }
+
+    /// `EXPLAIN ANALYZE` warns from one mutable segment.
+    #[test]
+    fn analyze_segment_threshold() {
+        assert_eq!(mutable_segments_detail(0, cost(100, 500)), None);
+        assert!(mutable_segments_detail(1, cost(100, 500)).is_some());
+    }
+
+    /// `EXPLAIN ANALYZE` warns once opening and rebuilding take 100 ms.
+    #[test]
+    fn analyze_time_threshold() {
+        assert_eq!(mutable_segments_detail(1, cost(99, 100)), None);
+        assert!(mutable_segments_detail(1, cost(100, 100)).is_some());
+    }
+
+    /// `EXPLAIN ANALYZE` warns once opening and rebuilding take a fifth of the scan.
+    #[test]
+    fn analyze_share_threshold() {
+        assert_eq!(mutable_segments_detail(1, cost(100, 501)), None);
+        assert!(mutable_segments_detail(1, cost(100, 500)).is_some());
+    }
+
+    /// The detail gives both times; a scan clock that started after the reader opened counts the
+    /// opening as the whole scan.
+    #[test]
+    fn analyze_detail_reports_times() {
+        assert_eq!(
+            mutable_segments_detail(37, cost(4400, 4900)).as_deref(),
+            Some(
+                "Each is rebuilt from the table when a query first reads it; this query spent \
+                 4.4 s of 4.9 s on that."
+            )
+        );
+        assert_eq!(
+            mutable_segments_detail(1, cost(300, 0)).as_deref(),
+            Some(
+                "Each is rebuilt from the table when a query first reads it; this query spent \
+                 0.3 s of 0.3 s on that."
+            )
+        );
+    }
 }
 
 #[cfg(any(test, feature = "pg_test"))]

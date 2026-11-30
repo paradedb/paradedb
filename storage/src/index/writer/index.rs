@@ -25,7 +25,7 @@ use tantivy::index::SegmentId;
 use tantivy::indexer::merger::IndexMerger;
 use tantivy::indexer::{AddOperation, IndexWriterOptions, SegmentWriter};
 use tantivy::schema::{Field, Value};
-use tantivy::vector::VectorRowsWriter;
+use tantivy::vector::{VectorBuildReport, VectorRowsWriter};
 use tantivy::{
     Directory, DocId, Index, IndexMeta, IndexSortByField, IndexWriter, Opstamp, Order, Segment,
     SegmentMeta, TantivyDocument,
@@ -42,6 +42,7 @@ use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartiti
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
+use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::format_u64_ctid;
 use crate::schema::SearchIndexSchema;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -242,6 +243,15 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// A final segment an index build wrote.
+pub struct BuiltSegment {
+    pub meta: SegmentMeta,
+    /// The segment's size, from its metadata entry.
+    pub bytes: u64,
+    /// The report of the segment's IVF build; `None` for a flat or non-vector segment.
+    pub vector: Option<VectorBuildReport>,
+}
+
 /// Unlike Tantivy's IndexWriter, the SerialIndexWriter does not spin up any threads.
 /// Everything happens in the foreground, making it ideal for Postgres.
 pub struct SerialIndexWriter {
@@ -394,7 +404,12 @@ impl SerialIndexWriter {
         });
     }
 
-    pub fn persist_build_segments(&mut self, metas: &[SegmentMeta]) -> Result<Option<SegmentMeta>> {
+    /// Makes `metas`, staged by this build, into one final segment of the index: copied when it is a
+    /// single segment that needs no clustering, merged otherwise. `None` when `metas` is empty.
+    pub fn persist_build_segments(
+        &mut self,
+        metas: &[SegmentMeta],
+    ) -> Result<Option<BuiltSegment>> {
         if metas.is_empty() {
             return Ok(None);
         }
@@ -405,7 +420,7 @@ impl SerialIndexWriter {
             // A streamed partition's rows are in the index relation already.
             disk_guard.check_written(streamed.as_ref().map_or(0, |s| s.bytes_written()))?;
         }
-        let segment = if let Some(StreamedPartition {
+        let (segment, vector) = if let Some(StreamedPartition {
             target: Some((target, rows)),
             next_doc,
             ..
@@ -432,7 +447,10 @@ impl SerialIndexWriter {
                 true,
             )?;
             let num_docs = merger.write_with_vector_rows(&target, rows)?;
-            target.with_max_doc(num_docs)
+            (
+                target.with_max_doc(num_docs),
+                merger.take_vector_build_report(),
+            )
         } else if let [meta] = metas
             && (!self.schema.has_vector_field()
                 || (meta.num_docs() as usize) < self.index.settings().vector_clustering_threshold())
@@ -452,7 +470,7 @@ impl SerialIndexWriter {
                 }
                 target.terminate()?;
             }
-            self.index.segment(meta.clone())
+            (self.index.segment(meta.clone()), None)
         } else {
             let segments: Vec<_> = metas
                 .iter()
@@ -468,7 +486,10 @@ impl SerialIndexWriter {
             )?;
             let target = self.index.new_segment();
             let num_docs = merger.write(&target)?;
-            target.with_max_doc(num_docs)
+            (
+                target.with_max_doc(num_docs),
+                merger.take_vector_build_report(),
+            )
         };
         let meta = self.commit_segment(segment)?;
         let build = self.build.as_ref().unwrap();
@@ -478,7 +499,23 @@ impl SerialIndexWriter {
         {
             build.directory.delete(&path)?;
         }
-        Ok(Some(meta))
+        let bytes = unsafe {
+            MetaPage::open(&self.indexrel)
+                .segment_metas()
+                .lookup(|entry| entry.segment_id() == meta.id())?
+                .byte_size()
+        };
+        Ok(Some(BuiltSegment {
+            meta,
+            bytes,
+            vector,
+        }))
+    }
+
+    /// The final segment a streamed partition is filling, from its first row on.
+    pub fn build_target(&self) -> Option<SegmentId> {
+        let (target, _) = self.build.as_ref()?.streamed.as_ref()?.target.as_ref()?;
+        Some(target.id())
     }
 
     /// Attach separate guards for temporary staging and final writes to the index tablespace.
@@ -1181,9 +1218,9 @@ mod tests {
         drop(before);
 
         let merged = writer.persist_build_segments(&metas[..2]).unwrap().unwrap();
-        assert_eq!(merged.num_docs(), 4);
+        assert_eq!(merged.meta.num_docs(), 4);
         let promoted = writer.persist_build_segments(&metas[2..]).unwrap().unwrap();
-        assert_eq!(promoted.id(), metas[2].id());
+        assert_eq!(promoted.meta.id(), metas[2].id());
         assert!(
             writer
                 .build

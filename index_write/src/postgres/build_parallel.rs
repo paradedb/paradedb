@@ -1012,19 +1012,19 @@ impl<'a> WorkerBuildState<'a> {
             BuildPhase::Merging
         };
         phase.report(self.is_leader);
-        let meta = match self
+        let built = match self
             .writer
             .as_mut()
             .expect("writer should be set")
             .persist_build_segments(segments)
         {
-            Ok(meta) => meta,
+            Ok(built) => built,
             Err(error) => {
                 check_for_interrupts();
                 return Err(error);
             }
         };
-        if meta.is_some() {
+        if built.is_some() {
             self.on_segment_flushed();
             self.nmerges += usize::from(segments.len() > 1);
         }
@@ -2262,8 +2262,12 @@ mod tests {
             .persist_build_segments(std::slice::from_ref(&staged))
             .unwrap()
             .unwrap();
-        assert_ne!(committed.id(), staged.id());
-        assert_eq!(committed.max_doc(), 20);
+        assert_ne!(committed.meta.id(), staged.id());
+        assert_eq!(committed.meta.max_doc(), 20);
+        assert!(
+            committed.vector.is_none(),
+            "a flat segment ran no IVF build"
+        );
         assert_eq!(
             Spi::get_one::<bool>(
                 "SELECT count(*) = 1 AND bool_and(vector_format = 'flat')

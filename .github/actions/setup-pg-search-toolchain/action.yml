@@ -51,6 +51,17 @@ runs:
         echo "Resolved rust=$rust cargo-pgrx=$pgrx"
 
     - name: Install Rust ${{ steps.versions.outputs.rust }}
+      id: install_rust
+      continue-on-error: true
+      uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2
+      with:
+        toolchain: ${{ steps.versions.outputs.rust }}
+        components: ${{ inputs.rust_components }}
+        cache: false
+        rustflags: "" # Respect .cargo/config.toml target-cpu flags.
+
+    - name: Retry Installing Rust ${{ steps.versions.outputs.rust }}
+      if: steps.install_rust.outcome == 'failure'
       uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2
       with:
         toolchain: ${{ steps.versions.outputs.rust }}

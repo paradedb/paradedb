@@ -159,7 +159,7 @@ BEGIN
     FOREACH upper_bound IN ARRAY ARRAY[3, 2, 3] LOOP
         EXECUTE format('EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) EXECUTE filtered_scan_runtime(%s)', upper_bound)
             INTO plan;
-        ASSERT jsonb_path_query_first(plan, '$.**."Vector Filtering"') #>> '{}' = 'Deferred until execution';
+        ASSERT jsonb_path_query_first(plan, '$.**."Vector Search"."Filtering"') #>> '{}' = 'Deferred until execution';
         EXECUTE format('EXECUTE filtered_scan_runtime(%s)', upper_bound) INTO actual;
         SELECT ARRAY(
             SELECT id FROM filtered_scan_oracle WHERE category >= 0 AND category < upper_bound
@@ -168,7 +168,7 @@ BEGIN
         ASSERT actual = expected;
         EXECUTE format('EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, FORMAT JSON) EXECUTE filtered_scan_runtime(%s)', upper_bound)
             INTO plan;
-        ASSERT jsonb_path_query_first(plan, '$.**."Vector Filtering"') #>> '{}' = 'Pre (fast fields)';
+        ASSERT jsonb_path_query_first(plan, '$.**."Vector Search"."Filtering"') #>> '{}' = 'Pre (fast fields)';
     END LOOP;
 END
 $$;

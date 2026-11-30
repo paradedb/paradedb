@@ -31,6 +31,38 @@ use crate::gucs;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::mpp::{MainThread, run_on_main_thread};
 
+// --- Filter plan ---
+
+/// How a vector scan applies its filter: planned, or deferred until the reader opens.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum VectorFilterPlan {
+    Planned(VectorFilterStrategy),
+    Deferred,
+}
+
+impl VectorFilterPlan {
+    /// The plan's name in EXPLAIN.
+    pub fn label(self) -> &'static str {
+        match self {
+            VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
+                uses_fast_fields: false,
+            }) => "Pre (postings)",
+            VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
+                uses_fast_fields: true,
+            }) => "Pre (fast fields)",
+            VectorFilterPlan::Planned(VectorFilterStrategy::Post {
+                stage: PostFilterStage::BeforeQuantizedScoring,
+                ..
+            }) => "Post (before quantized scoring)",
+            VectorFilterPlan::Planned(VectorFilterStrategy::Post {
+                stage: PostFilterStage::AfterQuantizedScoring,
+                ..
+            }) => "Post (after quantized scoring)",
+            VectorFilterPlan::Deferred => "Deferred until execution",
+        }
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct VectorRoutingResults {
     pub budget: VectorSearchBudget,

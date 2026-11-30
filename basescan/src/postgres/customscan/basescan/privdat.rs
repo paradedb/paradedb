@@ -29,13 +29,8 @@ use pgrx::pg_sys::AsPgCStr;
 use pgrx::{PgList, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tantivy::vector::VectorFilterStrategy;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub enum VectorFilterPlan {
-    Planned(VectorFilterStrategy),
-    Deferred,
-}
+pub use crate::index::reader::vector::VectorFilterPlan;
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 pub struct PrivateData {

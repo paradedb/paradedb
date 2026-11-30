@@ -303,12 +303,15 @@ LIMIT 5;
 
 <Accordion title="Expected Response">
 ```csv
-                               QUERY PLAN
-------------------------------------------------------------------------
- Limit
-   ->  Custom Scan (ParadeDB Base Scan) on mock_items
+                                            QUERY PLAN
+--------------------------------------------------------------------------------------------------
+ Limit  (cost=10.00..10.06 rows=5 width=44)
+   ->  Custom Scan (ParadeDB Base Scan) on mock_items  (cost=10.00..10.06 rows=5 width=44)
          Table: mock_items
          Index: search_idx
+         Segment Count: 1
+         Vector Search:
+           Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: embedding <=> vector asc

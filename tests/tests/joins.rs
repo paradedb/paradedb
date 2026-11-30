@@ -21,6 +21,85 @@ use sqlx::PgConnection;
 use tests::fixtures::*;
 
 #[rstest]
+fn semijoin_worker_deduplication(mut conn: PgConnection) {
+    if pg_major_version(&mut conn) < 19 {
+        return;
+    }
+
+    r#"
+    CREATE TABLE semi_worker_p (id int PRIMARY KEY, company_id int NOT NULL, description text);
+    CREATE TABLE semi_worker_c (id int PRIMARY KEY, name text);
+    CREATE TABLE semi_worker_d (id int PRIMARY KEY, company_id int NOT NULL, name text);
+    INSERT INTO semi_worker_p
+        SELECT i, i % 500, CASE WHEN i % 3 = 0 THEN 'widget' ELSE 'gadget' END
+        FROM generate_series(1, 20000) i;
+    INSERT INTO semi_worker_c SELECT i, 'company ' || i FROM generate_series(0, 499) i;
+    INSERT INTO semi_worker_d
+        SELECT i, i % 40, CASE WHEN i % 2 = 0 THEN 'Engineering' ELSE 'Sales' END
+        FROM generate_series(1, 20000) i;
+    CREATE INDEX semi_worker_p_company ON semi_worker_p (company_id);
+    CREATE INDEX semi_worker_p_idx ON semi_worker_p USING bm25 (id, company_id, description);
+    CREATE INDEX semi_worker_c_idx ON semi_worker_c USING bm25 (id, name);
+    CREATE INDEX semi_worker_d_idx ON semi_worker_d USING bm25 (id, company_id, name);
+    ANALYZE semi_worker_p;
+    ANALYZE semi_worker_c;
+    ANALYZE semi_worker_d;
+    SET max_parallel_workers_per_gather = 4;
+    SET min_parallel_table_scan_size = 0;
+    SET min_parallel_index_scan_size = 0;
+    SET parallel_setup_cost = 0;
+    SET parallel_tuple_cost = 0;
+    SET enable_sort = off;
+    SET enable_incremental_sort = off;
+    SET enable_hashjoin = off;
+    SET enable_mergejoin = off;
+    SET enable_memoize = off;
+    SET enable_material = off;
+    SET paradedb.enable_join_custom_scan = off;
+    "#
+    .execute(&mut conn);
+
+    let query = r#"
+        SELECT p.id
+        FROM semi_worker_p p
+        WHERE p.company_id IN (
+            SELECT c.id FROM semi_worker_c c
+            JOIN semi_worker_d d ON d.company_id = c.id
+            WHERE d.name ||| 'Engineering'
+        ) AND p.description ||| 'widget'
+        LIMIT 20000
+    "#;
+    let (plan,): (Value,) =
+        format!("EXPLAIN (FORMAT JSON, COSTS OFF) {query}").fetch_one(&mut conn);
+    let native_plan = plan.to_string();
+    // Both sides of Gather must deduplicate, or this misses the worker relation.
+    assert!(
+        native_plan.matches("\"Strategy\":\"Hashed\"").count() >= 2,
+        "{plan}"
+    );
+    assert!(native_plan.contains("\"Node Type\":\"Gather\""), "{plan}");
+
+    let mut expected: Vec<(i32,)> = query.fetch(&mut conn);
+    expected.sort_unstable();
+    let reference: Vec<_> = (1..=20000)
+        .filter(|id| id % 3 == 0 && id % 500 < 40 && (id % 500) % 2 == 0)
+        .map(|id| (id,))
+        .collect();
+    assert_eq!(expected, reference);
+
+    "SET paradedb.enable_join_custom_scan = on".execute(&mut conn);
+    let plan: Vec<(String,)> = format!("EXPLAIN (COSTS OFF) {query}").fetch(&mut conn);
+    assert!(
+        plan.iter()
+            .any(|(line,)| line.contains("ParadeDB Join Scan")),
+        "{plan:?}"
+    );
+    let mut actual: Vec<(i32,)> = query.fetch(&mut conn);
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[rstest]
 fn joins_return_correct_results(mut conn: PgConnection) -> Result<(), sqlx::Error> {
     r#"
     DROP TABLE IF EXISTS a;

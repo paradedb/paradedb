@@ -1726,12 +1726,9 @@ fn walk_path_restrictinfo(
     );
 }
 
-/// Returns the input of a path that makes a semijoin's right-hand side unique,
-/// so the planner can run the semijoin as an inner join.
-///
-/// The node carries no predicate, and the join type comes from the parse tree,
-/// so the inventory can continue below it. Any other deduplicating path over a
-/// join relation stays opaque.
+/// Skip semijoin RHS deduplication when inventorying join predicates.
+/// Deduplication adds no predicate; the parse tree supplies the semijoin type.
+/// Ordinary DISTINCT and aggregation must remain opaque.
 #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
 unsafe fn semijoin_unique_subpath(
     _root: *mut pg_sys::PlannerInfo,
@@ -1753,15 +1750,18 @@ unsafe fn semijoin_unique_subpath(
         pg_sys::NodeTag::T_AggPath => (*(path as *mut pg_sys::AggPath)).subpath,
         _ => return None,
     };
-    // `create_unique_paths` puts these paths on a copy of the join relation
-    // and caches the copy in `unique_rel`. DISTINCT and eager aggregation use
-    // the same path types on other relations.
     let parent = (*path).parent;
     if parent.is_null() || pg_sys::bms_num_members((*parent).relids) < 2 {
         return None;
     }
     let join_rel = pg_sys::find_join_rel(root, (*parent).relids);
-    (!join_rel.is_null() && (*join_rel).unique_rel == parent).then_some(subpath)
+    if join_rel.is_null() || (*join_rel).unique_rel.is_null() {
+        return None;
+    }
+    let unique_rel = (*join_rel).unique_rel;
+    // `create_partial_unique_paths` gives the worker relation the final unique
+    // relation's target. DISTINCT and eager aggregation have their own targets.
+    (parent == unique_rel || (*parent).reltarget == (*unique_rel).reltarget).then_some(subpath)
 }
 
 /// Validate that the selected lower path has complete, supported
@@ -2527,6 +2527,51 @@ pub(crate) fn nodes_equal_modulo_commutation(a: *mut pg_sys::Node, b: *mut pg_sy
 mod tests {
     use super::FilterExpr;
     use pgrx::pg_test;
+
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+    #[pg_test]
+    fn semijoin_unique_path_relation_identity() {
+        use pgrx::{PgList, pg_sys};
+
+        unsafe {
+            let root = pgrx::makeNode!(pg_sys::PlannerInfo).get();
+            let join_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*join_rel).relids = pg_sys::bms_add_member(pg_sys::bms_make_singleton(1), 2);
+            let mut join_rels = PgList::new();
+            join_rels.push(join_rel);
+            (*root).join_rel_list = join_rels.into_pg();
+
+            let unique_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*unique_rel).relids = (*join_rel).relids;
+            (*unique_rel).reltarget = pgrx::makeNode!(pg_sys::PathTarget).get();
+            (*join_rel).unique_rel = unique_rel;
+
+            let partial_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*partial_rel).relids = (*join_rel).relids;
+            (*partial_rel).reltarget = (*unique_rel).reltarget;
+            let other_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*other_rel).relids = (*join_rel).relids;
+            (*other_rel).reltarget = pgrx::makeNode!(pg_sys::PathTarget).get();
+
+            let subpath = pgrx::makeNode!(pg_sys::Path).get();
+            let agg = pgrx::makeNode!(pg_sys::AggPath).get();
+            (*agg).subpath = subpath;
+            let unique = pgrx::makeNode!(pg_sys::UniquePath).get();
+            (*unique).subpath = subpath;
+            for path in [agg.cast::<pg_sys::Path>(), unique.cast::<pg_sys::Path>()] {
+                for parent in [unique_rel, partial_rel] {
+                    (*path).parent = parent;
+                    assert_eq!(super::semijoin_unique_subpath(root, path), Some(subpath));
+                }
+                (*path).parent = other_rel;
+                assert!(super::semijoin_unique_subpath(root, path).is_none());
+                (*join_rel).unique_rel = std::ptr::null_mut();
+                (*path).parent = partial_rel;
+                assert!(super::semijoin_unique_subpath(root, path).is_none());
+                (*join_rel).unique_rel = unique_rel;
+            }
+        }
+    }
 
     #[pg_test]
     fn numeric_literals_preserve_precision_and_scale() {

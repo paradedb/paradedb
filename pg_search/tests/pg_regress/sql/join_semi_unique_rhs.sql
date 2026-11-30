@@ -1,5 +1,4 @@
--- A semijoin whose right-hand side is a join can be planned as an inner join over a
--- unique-ified right-hand side. JoinScan must still read the join predicates below that node.
+-- Semijoin RHS deduplication must not hide the underlying join predicates.
 
 CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
@@ -32,7 +31,6 @@ SET enable_mergejoin = off;
 SET enable_memoize = off;
 SET enable_material = off;
 
--- The plan Postgres picks: a HashAggregate makes the right-hand side unique.
 SET paradedb.enable_join_custom_scan = off;
 EXPLAIN (COSTS OFF)
 SELECT p.id
@@ -59,7 +57,21 @@ AND p.description ||| 'widget'
 ORDER BY p.company_id, p.id
 LIMIT 10;
 
--- JoinScan replaces it and returns the same rows.
+-- ORDER BY p.id exposes a lost inner join predicate; company_id ordering hides it.
+SET paradedb.planner_warnings = off;
+SELECT p.id
+FROM semi_uniq_p p
+WHERE p.company_id IN (
+    SELECT c.id
+    FROM semi_uniq_c c
+    JOIN semi_uniq_d d ON d.company_id = c.id
+    WHERE d.name ||| 'Engineering'
+)
+AND p.description ||| 'widget'
+ORDER BY p.id
+LIMIT 10;
+RESET paradedb.planner_warnings;
+
 SET paradedb.enable_join_custom_scan = on;
 EXPLAIN (COSTS OFF)
 SELECT p.id
@@ -84,6 +96,18 @@ WHERE p.company_id IN (
 )
 AND p.description ||| 'widget'
 ORDER BY p.company_id, p.id
+LIMIT 10;
+
+SELECT p.id
+FROM semi_uniq_p p
+WHERE p.company_id IN (
+    SELECT c.id
+    FROM semi_uniq_c c
+    JOIN semi_uniq_d d ON d.company_id = c.id
+    WHERE d.name ||| 'Engineering'
+)
+AND p.description ||| 'widget'
+ORDER BY p.id
 LIMIT 10;
 
 RESET enable_sort;

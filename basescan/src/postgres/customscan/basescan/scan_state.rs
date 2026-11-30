@@ -93,7 +93,7 @@ pub struct BaseScanState {
     pub runtime_context: Option<NonNull<pg_sys::ExprContext>>,
     pub visibility_checker: Option<VisibilityChecker>,
     pub doc_from_heap_state: Option<HeapFetchState>,
-    /// What `scan_rel_is_read_only` returned at scan start, for the fetch states a rescan rebuilds.
+    /// Preserve the scan's read-only hint when rescans recreate heap fetch states.
     pub rel_read_only: bool,
     pub search_reader: Option<SearchIndexReader>,
     /// Executor startup before `SearchIndexReader::open`; consumed into the

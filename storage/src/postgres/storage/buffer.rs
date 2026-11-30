@@ -735,6 +735,7 @@ pub struct PageMut<'a> {
 /// The item pointer `PageAddItemExtended` takes. PG19 removed the `Item` typedef.
 #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
 pub type Item = pg_sys::Item;
+/// The item pointer accepted by `PageAddItemExtended`.
 #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
 pub type Item = *const std::ffi::c_void;
 

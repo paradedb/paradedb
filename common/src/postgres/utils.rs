@@ -80,7 +80,7 @@ pub fn vacuum_delay_point() {
     }
 }
 
-/// `MakeTupleTableSlot` with no slot flags; PG19 added the flags argument.
+/// Create a tuple slot with PostgreSQL's default flags.
 ///
 /// # Safety
 ///
@@ -97,10 +97,9 @@ pub unsafe fn make_tuple_table_slot(
     }
 }
 
-/// `table_index_fetch_begin`; PG19 added the flags argument.
-///
-/// With `rel_read_only`, PG19 may set visibility map bits when it prunes a page it fetches
-/// from. Pass what [`scan_rel_is_read_only`] returns, or `false` outside a scan node.
+/// Begin heap fetching with the read-only hint from [`scan_rel_is_read_only`].
+/// Pass `false` outside a single-relation scan. PG19+ may use the hint to mark
+/// pruned pages all-visible.
 ///
 /// # Safety
 ///
@@ -127,11 +126,10 @@ pub unsafe fn table_index_fetch_begin(
     }
 }
 
-/// Whether the query leaves the scan node's relation unmodified, as `ScanRelIsReadOnly` reports
-/// it. Always `false` before PG19, which has no use for the answer.
+/// Read-only classification from `ScanRelIsReadOnly`; false before PG19.
 ///
-/// Only for a node that scans one relation. A join's custom scan has `scanrelid` 0, which
-/// `ScanRelIsReadOnly` would report as read-only whatever the query does.
+/// Only for single-relation scans: `scanrelid = 0` is reported read-only even
+/// when the query writes to a relation.
 ///
 /// # Safety
 ///

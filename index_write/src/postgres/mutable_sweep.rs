@@ -78,18 +78,7 @@ pub fn init() {
 }
 
 unsafe fn connect(database: Option<pg_sys::Oid>) {
-    unsafe extern "C-unwind" {
-        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
-        #[link_name = "die"]
-        fn worker_sigterm(signal: i32);
-        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
-        #[link_name = "die"]
-        fn worker_sigterm(signal: i32, info: *const pg_sys::pg_signal_info);
-    }
-    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
-    pg_sys::pqsignal(pg_sys::SIGTERM as i32, Some(worker_sigterm));
-    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
-    pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(worker_sigterm));
+    super::install_worker_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
     BackgroundWorker::connect_worker_to_spi_by_oid(database, None);
     if pg_sys::synchronous_commit > pg_sys::SyncCommitLevel::SYNCHRONOUS_COMMIT_LOCAL_FLUSH as i32 {

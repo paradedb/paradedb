@@ -162,7 +162,7 @@ jobs:
           pgrx_cache_hit: ${{ steps.cache-pgrx-pg.outputs.cache-hit == 'true' }}
 
       # Needed for Citus compatibility tests
-      # Citus 13 supports PG 15-17, Citus 14 supports PG 16-18. No Citus release supports PG 19 yet.
+      # Citus 13 supports PG 15-17, Citus 14 supports PG 16-18
       - name: Build & install Citus 13 (PG 15)
         if: matrix.pg_version == 15
         env:
@@ -295,6 +295,10 @@ jobs:
       - name: Run pg_search Integration Tests (pgrx-managed)
         if: matrix.pg_impl == 'pgrx'
         run: RUST_BACKTRACE=1 DATABASE_URL=postgresql://$(whoami)@localhost:288${{ matrix.pg_version }}/pg_search cargo test --jobs $(nproc) --no-default-features --package tests --package tokenizers -- --skip replication --skip ephemeral
+
+      - name: Run PG19 semijoin regression
+        if: matrix.pg_version == 19
+        run: cargo pgrx regress --package pg_search pg19 join_semi_unique_rhs
 
       - name: Run pg_search Regression Tests (pgrx-managed)
         if: matrix.pg_impl == 'pgrx'

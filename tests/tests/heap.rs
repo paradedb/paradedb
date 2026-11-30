@@ -87,20 +87,17 @@ fn mvcc_snippet(mut conn: PgConnection) {
     }
 }
 
-/// From PG19, a Base Scan whose query only reads the table lets on-access pruning set
-/// visibility map bits, as the core scans do. A scan that locks rows must not.
 #[rstest]
 fn read_only_scan_sets_visibility_map(mut conn: PgConnection) {
     if pg_major_version(&mut conn) < 19 {
         return;
     }
 
-    // Pruning a page clears its prune hint whether or not it set the bit, so each scan gets a
-    // table no scan has pruned yet.
+    // Pruning clears the hint even without setting all-visible, so each case needs a fresh table.
     fn all_visible_pages_after(conn: &mut PgConnection, table: &str, scan_suffix: &str) -> i32 {
         format!(
             r#"
-            CREATE TABLE {table} (id serial8 PRIMARY KEY, body text, pad text)
+            CREATE UNLOGGED TABLE {table} (id serial8 PRIMARY KEY, body text, pad text)
                 WITH (autovacuum_enabled = off);
             INSERT INTO {table} (body, pad)
                 SELECT 'apple', repeat('x', 200) FROM generate_series(1, 4000);

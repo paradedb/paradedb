@@ -20,16 +20,17 @@
 //! have dead items, unless the table has `vacuum_index_cleanup = on`. The skipped pages cannot
 //! become all-visible. This hook sets the option for a table that gets a ParadeDB index.
 
+use crate::postgres::catalog::{PARADEDB_ACCESS_METHODS, PgClassRow, lookup_pg_class};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
 use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, function_name, pg_guard, pg_sys};
-use std::ffi::{CStr, CString, c_char};
+use pgrx::spi::quote_qualified_identifier;
+use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, Spi, function_name, pg_guard, pg_sys};
+use std::ffi::{CStr, c_char};
 use std::ptr::null_mut;
 
-const OPTION: &CStr = c"vacuum_index_cleanup";
-const ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
+const OPTION: &str = "vacuum_index_cleanup";
 
 static mut PREV_PROCESS_UTILITY_HOOK: pg_sys::ProcessUtility_hook_type = None;
 
@@ -144,7 +145,7 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt) {
 /// `OidExt::is_paradedb_am` keeps the OIDs for the life of the backend. This hook also runs for
 /// the indexes that `CREATE EXTENSION` creates, so it compares names and leaves that cache empty.
 unsafe fn is_paradedb_am(name: *const c_char) -> bool {
-    !name.is_null() && ACCESS_METHODS.contains(&CStr::from_ptr(name))
+    !name.is_null() && PARADEDB_ACCESS_METHODS.contains(&CStr::from_ptr(name))
 }
 
 unsafe fn lookup(relation: *const pg_sys::RangeVar, lockmode: pg_sys::LOCKMODE) -> pg_sys::Oid {
@@ -170,68 +171,25 @@ unsafe fn index_exists(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
             != pg_sys::InvalidOid
 }
 
-struct Table {
-    relkind: u8,
-    owned: bool,
-    /// An explicit `on`, `off` or `auto` is the user's choice.
-    has_option: bool,
-    /// Schema-qualified and quoted, in the database encoding.
-    name: CString,
+unsafe fn owned(table: &PgClassRow) -> bool {
+    pg_sys::has_privs_of_role(pg_sys::GetUserId(), table.owner)
 }
 
-impl Table {
-    /// `None` when another session dropped the relation.
-    unsafe fn lookup(relid: pg_sys::Oid) -> Option<Self> {
-        let cache = pg_sys::SysCacheIdentifier::RELOID as i32;
-        let tuple = pg_sys::SearchSysCache1(cache, relid.into());
-        if tuple.is_null() {
-            return None;
-        }
-        let class = &*pgrx::GETSTRUCT!(tuple)
-            .get()
-            .cast::<pg_sys::FormData_pg_class>();
-
-        let mut is_null = false;
-        let reloptions = pg_sys::SysCacheGetAttr(
-            cache,
-            tuple,
-            pg_sys::Anum_pg_class_reloptions as _,
-            &mut is_null,
-        );
-        let has_option = !is_null
-            && PgList::<pg_sys::DefElem>::from_pg(pg_sys::untransformRelOptions(reloptions))
-                .iter_ptr()
-                .any(|option| CStr::from_ptr((*option).defname) == OPTION);
-
-        let schema = pg_sys::get_namespace_name(class.relnamespace);
-        let table = (!schema.is_null()).then(|| Self {
-            relkind: class.relkind as u8,
-            owned: pg_sys::has_privs_of_role(pg_sys::GetUserId(), class.relowner),
-            has_option,
-            name: CStr::from_ptr(pg_sys::quote_qualified_identifier(
-                schema,
-                class.relname.data.as_ptr(),
-            ))
-            .to_owned(),
-        });
-        pg_sys::ReleaseSysCache(tuple);
-        table
-    }
-
-    fn needs_option(&self) -> bool {
-        let has_storage =
-            self.relkind == pg_sys::RELKIND_RELATION || self.relkind == pg_sys::RELKIND_MATVIEW;
-        has_storage && self.owned && !self.has_option
-    }
+/// An explicit `on`, `off` or `auto` is the user's choice.
+unsafe fn needs_option(table: &PgClassRow) -> bool {
+    let has_storage =
+        table.relkind == pg_sys::RELKIND_RELATION || table.relkind == pg_sys::RELKIND_MATVIEW;
+    let has_option = |option: &String| option.split('=').next() == Some(OPTION);
+    has_storage && owned(table) && !table.reloptions.iter().any(has_option)
 }
 
 /// The tables that an index on `relid` covers and that need the option. Takes no lock.
 unsafe fn tables_to_set(relid: pg_sys::Oid, recurse: bool) -> Vec<pg_sys::Oid> {
-    let Some(root) = Table::lookup(relid) else {
+    let Some(root) = lookup_pg_class(relid) else {
         return Vec::new();
     };
     // `CREATE INDEX` fails for a table of another owner, so the hook must not wait on its lock.
-    if !root.owned {
+    if !owned(&root) {
         return Vec::new();
     }
     // A partitioned table has no storage options. Its leaf partitions hold the rows.
@@ -247,7 +205,7 @@ unsafe fn tables_to_set(relid: pg_sys::Oid, recurse: bool) -> Vec<pg_sys::Oid> {
     };
     tables
         .into_iter()
-        .filter(|&table| Table::lookup(table).is_some_and(|table| table.needs_option()))
+        .filter(|&table| lookup_pg_class(table).is_some_and(|table| needs_option(&table)))
         .collect()
 }
 
@@ -255,9 +213,9 @@ unsafe fn set_option(relid: pg_sys::Oid, recurse: bool, wanted: impl Fn(pg_sys::
     for table in tables_to_set(relid, recurse) {
         pg_sys::LockRelationOid(table, pg_sys::ShareUpdateExclusiveLock as _);
         // Another session can change or drop the table before the lock is granted.
-        let needs_option = Table::lookup(table).filter(Table::needs_option);
-        if let Some(found) = needs_option.filter(|_| wanted(table)) {
-            alter_table(&found.name);
+        let found = lookup_pg_class(table).filter(|found| needs_option(found));
+        if let Some(found) = found.filter(|_| wanted(table)) {
+            alter_table(&quote_qualified_identifier(&found.namespace, &found.name));
         }
     }
 }
@@ -268,33 +226,17 @@ fn has_paradedb_index(relid: pg_sys::Oid) -> bool {
         .any(|index| unsafe { is_paradedb_am(pg_sys::get_am_name((*index.rd_rel).relam)) })
 }
 
-unsafe fn alter_table(name: &CStr) {
+fn alter_table(name: &str) {
     ErrorReport::new(
         PgSqlErrorCode::ERRCODE_SUCCESSFUL_COMPLETION,
-        format!(
-            "setting vacuum_index_cleanup = on for table {}",
-            name.to_string_lossy()
-        ),
+        format!("setting vacuum_index_cleanup = on for table {name}"),
         function_name!(),
     )
     .set_hint("Set paradedb.auto_set_vacuum_index_cleanup = off to leave table options unchanged.")
     .report(PgLogLevel::NOTICE);
 
-    // `name` is not always valid UTF-8, so the statement is built from bytes.
-    let sql = [
-        b"ALTER TABLE ".as_slice(),
-        name.to_bytes(),
-        b" SET (vacuum_index_cleanup = on)",
-    ]
-    .concat();
-    let sql = CString::new(sql).expect("a quoted identifier should have no NUL byte");
-    if pg_sys::SPI_connect() != pg_sys::SPI_OK_CONNECT as i32
-        || pg_sys::SPI_execute(sql.as_ptr(), false, 0) != pg_sys::SPI_OK_UTILITY as i32
-    {
-        pgrx::error!(
-            "could not set vacuum_index_cleanup for table {}",
-            name.to_string_lossy()
-        );
-    }
-    pg_sys::SPI_finish();
+    Spi::run(&format!(
+        "ALTER TABLE {name} SET (vacuum_index_cleanup = on)"
+    ))
+    .unwrap_or_else(|e| pgrx::error!("could not set vacuum_index_cleanup for {name}: {e}"));
 }

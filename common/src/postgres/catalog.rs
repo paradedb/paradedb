@@ -20,6 +20,9 @@ use pgrx::{FromDatum, IntoDatum, pg_sys};
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
+/// The index access method of this extension and its backwards-compatible alias.
+pub const PARADEDB_ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
+
 pub trait OidExt {
     fn is_paradedb_am(&self) -> bool;
 }
@@ -29,11 +32,9 @@ impl OidExt for pg_sys::Oid {
         static AM_OIDS: OnceLock<[pg_sys::Oid; 2]> = OnceLock::new();
         *self != pg_sys::InvalidOid
             && AM_OIDS
-                .get_or_init(|| unsafe {
-                    [
-                        pg_sys::get_index_am_oid(c"bm25".as_ptr(), true),
-                        pg_sys::get_index_am_oid(c"paradedb".as_ptr(), true),
-                    ]
+                .get_or_init(|| {
+                    PARADEDB_ACCESS_METHODS
+                        .map(|name| unsafe { pg_sys::get_index_am_oid(name.as_ptr(), true) })
                 })
                 .contains(self)
     }
@@ -310,6 +311,36 @@ pub fn lookup_reltuples(relid: pg_sys::Oid) -> Option<f64> {
             SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
         let reltuples: f32 = entry.attr(pg_sys::Anum_pg_class_reltuples)?;
         (reltuples >= 0.0).then_some(reltuples as f64)
+    }
+}
+
+/// The `pg_class` columns that a caller reads before it opens or locks the relation.
+pub struct PgClassRow {
+    pub relkind: u8,
+    pub owner: pg_sys::Oid,
+    pub namespace: String,
+    pub name: String,
+    /// The stored entries, such as `fillfactor=90`. The parsed `rd_options` of an open relation
+    /// cannot tell an unset option from one that is set to its default.
+    pub reloptions: Vec<String>,
+}
+
+/// The `pg_class` row of `relid`, or `None` when the relation no longer exists. The syscache
+/// answers, so the relation is not opened or locked.
+pub fn lookup_pg_class(relid: pg_sys::Oid) -> Option<PgClassRow> {
+    unsafe {
+        let entry =
+            SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
+        let name = entry.attr::<&CStr>(pg_sys::Anum_pg_class_relname)?;
+        Some(PgClassRow {
+            relkind: entry.attr::<i8>(pg_sys::Anum_pg_class_relkind)? as u8,
+            owner: entry.attr(pg_sys::Anum_pg_class_relowner)?,
+            namespace: lookup_namespace_name(entry.attr(pg_sys::Anum_pg_class_relnamespace)?)?,
+            name: name.to_str().ok()?.to_owned(),
+            reloptions: entry
+                .attr(pg_sys::Anum_pg_class_reloptions)
+                .unwrap_or_default(),
+        })
     }
 }
 

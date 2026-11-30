@@ -25,6 +25,8 @@ mod vector_cost;
 pub use planner::postgres::customscan::basescan::{missing_scan_error, projections};
 mod scan_state;
 pub mod telemetry;
+#[cfg(any(test, feature = "pg_test"))]
+mod vector_explain_tests;
 
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::deparse::node_to_string_owned;
@@ -111,7 +113,6 @@ use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 use tantivy::snippet::SnippetGenerator;
-use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
 use super::pullup::SourceContext;
 
@@ -1873,46 +1874,23 @@ impl CustomScan for BaseScan {
             explainer.add_text("Worker Selection", reason.to_string());
         }
 
-        if explainer.is_verbose()
-            && let Some(plan) = state.custom_state().vector_filter_plan
-        {
-            explainer.add_text(
-                "Vector Filtering",
-                match state
-                    .custom_state()
-                    .search_reader
-                    .as_ref()
-                    .and_then(|reader| reader.vector_filter_strategy)
-                    .map(VectorFilterPlan::Planned)
-                    .unwrap_or(plan)
-                {
-                    VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
-                        uses_fast_fields: false,
-                    }) => "Pre (postings)",
-                    VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
-                        uses_fast_fields: true,
-                    }) => "Pre (fast fields)",
-                    VectorFilterPlan::Planned(VectorFilterStrategy::Post {
-                        stage: PostFilterStage::BeforeQuantizedScoring,
-                        ..
-                    }) => "Post (before quantized scoring)",
-                    VectorFilterPlan::Planned(VectorFilterStrategy::Post {
-                        stage: PostFilterStage::AfterQuantizedScoring,
-                        ..
-                    }) => "Post (after quantized scoring)",
-                    VectorFilterPlan::Deferred => "Deferred until execution",
-                },
-            );
+        if let Some(summary) = state.custom_state().vector_scan_summary() {
+            explainer.add_vector_search(None, &summary);
         }
 
         if explainer.is_analyze() {
-            state
-                .custom_state()
-                .search_reader
-                .as_ref()
+            let reader = state.custom_state().search_reader.as_ref();
+            let kinds = reader
+                .filter(|_| state.custom_state().vector_filter_plan.is_some())
+                .map(SearchIndexReader::segment_kinds);
+            reader
                 .map(SearchIndexReader::segment_pruning_estimate)
                 .unwrap_or_default()
-                .explain(explainer);
+                .explain_with(explainer, |explainer| {
+                    if let Some(kinds) = &kinds {
+                        explainer.add_segment_kinds(kinds);
+                    }
+                });
             explainer.add_unsigned_integer(
                 "Heap Fetches",
                 state

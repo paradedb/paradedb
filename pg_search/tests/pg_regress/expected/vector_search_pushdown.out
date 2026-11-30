@@ -462,12 +462,14 @@ SELECT id FROM vsp WHERE label === 'wind' ORDER BY vec <=> '[1,0,0]' LIMIT 2;
    ->  Custom Scan (ParadeDB Base Scan) on vsp
          Table: vsp
          Index: vsp_idx
+         Vector Search:
+           Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: vec <=> vector asc
             TopK Limit: 2
          Tantivy Query: {"with_index":{"query":{"term":{"field":"label","value":"wind"}}}}
-(9 rows)
+(11 rows)
 
 SELECT id FROM vsp WHERE label === 'wind' ORDER BY vec <=> '[1,0,0]' LIMIT 2;
  id 
@@ -485,12 +487,14 @@ SELECT id FROM vsp WHERE label &&& 'east wind' ORDER BY vec <=> '[1,0,0]' LIMIT 
    ->  Custom Scan (ParadeDB Base Scan) on vsp
          Table: vsp
          Index: vsp_idx
+         Vector Search:
+           Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: vec <=> vector asc
             TopK Limit: 2
          Tantivy Query: {"with_index":{"query":{"match":{"field":"label","value":"east wind","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":true}}}}
-(9 rows)
+(11 rows)
 
 SELECT id FROM vsp WHERE label &&& 'east wind' ORDER BY vec <=> '[1,0,0]' LIMIT 2;
  id 
@@ -507,12 +511,14 @@ SELECT id FROM vsp WHERE label ||| 'gate wind' ORDER BY vec <=> '[1,0,0]' LIMIT 
    ->  Custom Scan (ParadeDB Base Scan) on vsp
          Table: vsp
          Index: vsp_idx
+         Vector Search:
+           Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: vec <=> vector asc
             TopK Limit: 2
          Tantivy Query: {"with_index":{"query":{"match":{"field":"label","value":"gate wind","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-(9 rows)
+(11 rows)
 
 SELECT id FROM vsp WHERE label ||| 'gate wind' ORDER BY vec <=> '[1,0,0]' LIMIT 2;
  id 
@@ -530,12 +536,14 @@ SELECT id FROM vsp WHERE label ### 'east wind' ORDER BY vec <=> '[1,0,0]' LIMIT 
    ->  Custom Scan (ParadeDB Base Scan) on vsp
          Table: vsp
          Index: vsp_idx
+         Vector Search:
+           Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: vec <=> vector asc
             TopK Limit: 2
          Tantivy Query: {"with_index":{"query":{"tokenized_phrase":{"field":"label","phrase":"east wind","slop":null}}}}
-(9 rows)
+(11 rows)
 
 SELECT id FROM vsp WHERE label ### 'east wind' ORDER BY vec <=> '[1,0,0]' LIMIT 2;
  id 

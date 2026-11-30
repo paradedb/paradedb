@@ -38,7 +38,7 @@ use crate::index::reader::sort_by_range::SortByRange;
 use crate::index::reader::vector::{
     SharedVectorRouting, VectorFilterWeight, VectorRoutingResults, probe_params,
 };
-use crate::index::reader::vector_scan_stats::VectorScanStats;
+use crate::index::reader::vector_scan_stats::{SegmentKinds, VectorScanStats};
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
@@ -1421,6 +1421,20 @@ impl SearchIndexReader {
 
     pub fn add_scan_init_ns(&mut self, elapsed_ns: u64) {
         self.scan_init_ns = self.scan_init_ns.saturating_add(elapsed_ns);
+    }
+
+    /// This reader's segments, immutable and mutable, with their live document counts. A mutable
+    /// segment's count comes from its metadata, so counting never materializes it.
+    pub fn segment_kinds(&self) -> SegmentKinds {
+        let mutable = self.directory.mutable_bounds();
+        let mut kinds = SegmentKinds::default();
+        for reader in self.searcher.segment_readers() {
+            match mutable.get(&reader.segment_id()) {
+                Some(bound) => kinds.mutable.add(u64::from(bound.live_docs())),
+                None => kinds.immutable.add(u64::from(reader.num_docs())),
+            }
+        }
+        kinds
     }
 
     /// This reader's segment view, for other readers to replay through
@@ -5252,7 +5266,7 @@ mod tests {
                     assert_eq!(node["Worker Selection"], "Vector work", "{plan}");
                     if predicate.contains("heap_value") {
                         assert_eq!(
-                            node["Vector Filtering"], "Deferred until execution",
+                            node["Vector Search"]["Filtering"], "Deferred until execution",
                             "{plan}"
                         );
                         assert!(

@@ -25,7 +25,7 @@ use crate::api::{FieldName, HashMap, OrderByFeature, OrderByInfo, Varno};
 use crate::customscan::CustomScanState;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
-use crate::index::reader::vector_scan_stats::VectorScanStats;
+use crate::index::reader::vector_scan_stats::{VectorScanStats, VectorScanSummary};
 use crate::postgres::customscan::basescan::cost::WorkerDecisionReason;
 use crate::postgres::customscan::basescan::exec_methods::ExecMethod;
 use crate::postgres::customscan::basescan::parallel::{ParallelRole, ParallelScanHandle};
@@ -552,6 +552,37 @@ impl BaseScanState {
     /// EXPLAIN-friendly view: segment short UUID → JSON value.
     pub fn segment_info_for_explain(&self) -> BTreeMap<String, serde_json::Value> {
         self.telemetry.segment_info_for_explain()
+    }
+
+    /// What EXPLAIN shows for a scan ordered by vector distance: the summed probe counters, the
+    /// filter plan unless the query matches everything, and the field's quantization schedule.
+    pub fn vector_scan_summary(&self) -> Option<VectorScanSummary> {
+        let plan = self.vector_filter_plan?;
+        let filtering = self
+            .search_reader
+            .as_ref()
+            .and_then(|reader| reader.vector_filter_strategy)
+            .map(VectorFilterPlan::Planned)
+            .unwrap_or(plan);
+        let layers = self
+            .orderby_info()
+            .as_ref()
+            .and_then(|orders| orders.first())
+            .and_then(|order| match &order.feature {
+                OrderByFeature::VectorDistance { name, .. } => Some(name),
+                _ => None,
+            })
+            .and_then(|field| {
+                self.indexrel()
+                    .options()
+                    .field_config_or_default(field)
+                    .quantization_layers()
+            });
+        Some(VectorScanSummary {
+            probe: self.telemetry.vector_stats().summary(),
+            filtering: (!self.base_search_query_input().is_match_all()).then_some(filtering),
+            layers,
+        })
     }
 
     /// DSM pointer when this scan is parallel-aware.

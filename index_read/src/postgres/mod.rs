@@ -1093,7 +1093,7 @@ impl ParallelScanState {
         }
     }
 
-    /// Publish per-segment JSON info into DSM (keyed by primary segment index).
+    /// Publish per-segment JSON entries into DSM (keyed by primary segment index).
     /// Last-write-wins per segment. Called by parallel workers in
     /// `ShutdownCustomScan` -- not by the leader, which keeps its local map and
     /// merges worker entries at Shutdown. Not for the TopK collect hot path.
@@ -1445,6 +1445,7 @@ mod tests {
 mod segment_info_tests {
     use super::{SEGMENT_INFO_BYTES_PER_SEGMENT, copy_segment_info};
     use serde_json::{Map, Value};
+    use tantivy::vector::{ProbeSummary, ProbeValue};
 
     fn insert_counter(fields: &mut Map<String, Value>, name: impl Into<String>) {
         fields.insert(name.into(), u64::MAX.into());
@@ -1580,7 +1581,22 @@ mod segment_info_tests {
             );
         }
 
-        serde_json::to_vec(&Value::Object(fields)).unwrap()
+        // A worker's slot carries the segment's JSON and its three-layer summary.
+        let mut summary = ProbeSummary::default();
+        summary.ensure_layers(3);
+        let summary = ProbeSummary::from_fields(summary.fields().into_iter().map(|mut field| {
+            field.value = match field.value {
+                ProbeValue::Count(_) => ProbeValue::Count(u64::MAX),
+                ProbeValue::Work(_) => ProbeValue::Work(f64::MAX),
+                ProbeValue::Nanos(_) => ProbeValue::Nanos(u64::MAX),
+            };
+            field
+        }));
+        serde_json::to_vec(&serde_json::json!({
+            "info": Value::Object(fields),
+            "summary": summary,
+        }))
+        .unwrap()
     }
 
     #[test]

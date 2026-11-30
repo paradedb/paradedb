@@ -21,6 +21,7 @@ pub mod scorer;
 pub mod segment_component;
 pub mod sort_by_range;
 pub mod vector;
+pub mod vector_scan_stats;
 
 use anyhow::{Context, Result, bail};
 use tantivy::schema::{Field, FieldType, VectorOptions};

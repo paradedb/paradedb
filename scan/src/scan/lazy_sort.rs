@@ -24,7 +24,6 @@
 //! [`PgSearchScanPlan`]: crate::scan::execution_plan::PgSearchScanPlan
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +48,7 @@ use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
     TopKLimit, TopKOffset, TopKSearch, TopKWindow, VectorRouting,
 };
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::mpp::interrupt::{
@@ -147,7 +147,7 @@ impl TopKSelectivity {
 pub struct LazySortTelemetryState {
     pub first_pull_aux_collector: Option<TopKAuxiliaryCollector>,
     pub queries_executed: usize,
-    pub segment_info: BTreeMap<SegmentId, serde_json::Value>,
+    pub vector_stats: VectorScanStats,
     pub first_pull_aggregation: Option<(IntermediateAggregationResults, Option<usize>)>,
 }
 
@@ -648,10 +648,10 @@ fn record_pull_telemetry(
             let mut guard = telemetry.lock().unwrap();
             let telem = guard.get_mut(token);
             telem.queries_executed += 1;
-            if !top_k_search.segment_info.is_empty() {
+            if !top_k_search.vector_stats.is_empty() {
                 telem
-                    .segment_info
-                    .extend(std::mem::take(&mut top_k_search.segment_info));
+                    .vector_stats
+                    .replace_segments(std::mem::take(&mut top_k_search.vector_stats));
             }
             if let Some(agg_result) = top_k_search.aggregation_results.take() {
                 telem.first_pull_aggregation =

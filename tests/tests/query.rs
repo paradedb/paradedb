@@ -1499,3 +1499,108 @@ fn term_set_size_cap(mut conn: PgConnection) {
         .fetch_collect(&mut conn);
     assert!(columns.len() >= 5);
 }
+
+#[rstest]
+fn autocomplete(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, description, category, rating, in_stock, created_at, metadata);
+    "#
+    .execute(&mut conn);
+
+    let expected = vec![
+        ("Sleek running shoes".into(), 5, "Footwear".into()),
+        ("Generic shoes".into(), 4, "Footwear".into()),
+        ("White jogging shoes".into(), 3, "Footwear".into()),
+    ];
+
+    // Fuzzy term
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description === 'shoez'::pdb.fuzzy(2, t, f) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    // Match
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'ruining shoez'::pdb.fuzzy(2) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description &&& 'ruining shoez'::pdb.fuzzy(2)
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, vec![expected[0].clone()]);
+
+    // Multiple fuzzy fields
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'ruining shoez'::pdb.fuzzy(2)
+       OR category ||| 'ruining shoez'::pdb.fuzzy(2) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    r#"
+    DROP INDEX search_idx;
+    CREATE INDEX ngrams_idx ON public.mock_items
+    USING paradedb (id, (description::pdb.ngram(3, 3, 'prefix_only=false')));
+    "#
+    .execute(&mut conn);
+
+    // Ngram term
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'sho'
+    ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    // Ngram term set
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'hsoes'::pdb.fuzzy(0) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+}
+
+#[rstest]
+fn parse_text_and_numeric_fields(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, description, category, rating, in_stock, created_at, metadata);
+    "#
+    .execute(&mut conn);
+
+    let mut rows: Vec<(i32, String)> = r#"
+    SELECT id, description
+    FROM mock_items
+    WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3');
+    "#
+    .fetch(&mut conn);
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        vec![
+            (3, "Sleek running shoes".into()),
+            (5, "Generic shoes".into())
+        ]
+    );
+}

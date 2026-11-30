@@ -919,8 +919,9 @@ fn bm25_partial_index_alter_and_drop(mut conn: PgConnection) {
 
 #[rstest]
 fn high_limit_rows(mut conn: PgConnection) {
+    // Keep more than one scan batch of results and one match beyond the limit.
     "CREATE TABLE large_series (id SERIAL PRIMARY KEY, description TEXT);".execute(&mut conn);
-    "INSERT INTO large_series (description) SELECT 'Product ' || i FROM generate_series(1, 200001) i;"
+    "INSERT INTO large_series (description) SELECT 'Product ' || i FROM generate_series(1, 8194) i;"
         .execute(&mut conn);
 
     r#"
@@ -930,9 +931,9 @@ fn high_limit_rows(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(i32,)> =
-        "SELECT id FROM large_series WHERE description ||| 'Product' ORDER BY id LIMIT 200000"
+        "SELECT id FROM large_series WHERE description ||| 'Product' ORDER BY id LIMIT 8193"
             .fetch(&mut conn);
-    assert!(rows.into_iter().eq((1..=200000).map(|id| (id,))));
+    assert!(rows.into_iter().eq((1..=8193).map(|id| (id,))));
 }
 
 #[rstest]

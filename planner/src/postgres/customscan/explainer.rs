@@ -304,7 +304,7 @@ impl Explainer {
         } else {
             Vec::new()
         };
-        if summary.filtering.is_none() && fields.is_empty() {
+        if summary.filtering.is_empty() && fields.is_empty() {
             return;
         }
         let schedule = summary.layers.as_ref().map(|layers| {
@@ -315,8 +315,19 @@ impl Explainer {
             if let Some(table) = table {
                 explainer.add_text("Table", table);
             }
-            if let Some(filtering) = summary.filtering {
-                explainer.add_text("Filtering", filtering.label());
+            match summary.filtering.as_slice() {
+                [] => {}
+                [(label, _)] => explainer.add_text("Filtering", label),
+                plans => {
+                    let plans: Vec<String> = plans
+                        .iter()
+                        .map(|(label, tasks)| {
+                            let noun = if *tasks == 1 { "task" } else { "tasks" };
+                            format!("{label} ({tasks} {noun})")
+                        })
+                        .collect();
+                    explainer.add_text("Filtering", plans.join(", "));
+                }
             }
             for group in ProbeSummary::GROUPS {
                 let group_fields: Vec<&ProbeField> =
@@ -391,6 +402,45 @@ impl Explainer {
         }
         if timing {
             self.add_counts_and_time("Open", &[], Some(open.open_ns));
+        }
+    }
+
+    /// Adds one table's segments inside an open `Segments` group of a node that scans several
+    /// tables: included and pruned counts, immutable and mutable segments, and with `open` the
+    /// cost of rebuilding mutable segments and of opening the table's index.
+    pub fn add_table_segments(
+        &mut self,
+        table: &str,
+        included: u64,
+        pruned: u64,
+        kinds: &SegmentKinds,
+        open: Option<&OpenStats>,
+    ) {
+        let counts = [
+            ("included", included),
+            ("pruned", pruned),
+            ("immutable", kinds.immutable.count),
+            ("mutable", kinds.mutable.count),
+        ];
+        self.add_counts_and_time(table, &counts, None);
+        let Some(open) = open else {
+            return;
+        };
+        let timing = self.is_timing();
+        if kinds.mutable.count > 0 || open.mutable_rebuilt + open.mutable_cached > 0 {
+            let counts = [
+                ("rebuilt", open.mutable_rebuilt),
+                ("cached", open.mutable_cached),
+                ("heap_fetches", open.rebuild_heap_fetches),
+            ];
+            self.add_counts_and_time(
+                &format!("{table} Mutable Rebuild"),
+                &counts,
+                timing.then_some(open.rebuild_ns),
+            );
+        }
+        if timing {
+            self.add_counts_and_time(&format!("{table} Open"), &[], Some(open.open_ns));
         }
     }
 

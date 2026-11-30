@@ -1,0 +1,5 @@
+---
+header: feature
+---
+
+`EXPLAIN ANALYZE` of a Join Scan that orders by vector distance shows the same `Vector Search` group as a Base Scan, once per table searched by vector distance, summed over every task that scanned it, with a `Table` line naming it. A `Segments` group lists each table's included and pruned segments, its immutable and mutable segments, and what rebuilding mutable segments and opening the table's index cost. Each scan leaf in the DataFusion plan reports the same counters as `vector_*` metrics.

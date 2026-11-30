@@ -980,6 +980,20 @@ pub mod test_support {
     }
 }
 
+/// `searcher`'s segments, immutable and mutable, with their live document counts. A mutable
+/// segment's count comes from its metadata, so counting never materializes it.
+fn segment_kinds(searcher: &Searcher, directory: &MVCCDirectory) -> SegmentKinds {
+    let mutable = directory.mutable_bounds();
+    let mut kinds = SegmentKinds::default();
+    for reader in searcher.segment_readers() {
+        match mutable.get(&reader.segment_id()) {
+            Some(bound) => kinds.mutable.add(u64::from(bound.live_docs())),
+            None => kinds.immutable.add(u64::from(reader.num_docs())),
+        }
+    }
+    kinds
+}
+
 #[derive(Clone)]
 struct IndexComponents {
     cleanup_lock: Arc<CleanupAdmission>,
@@ -1445,15 +1459,7 @@ impl SearchIndexReader {
     /// This reader's segments, immutable and mutable, with their live document counts. A mutable
     /// segment's count comes from its metadata, so counting never materializes it.
     pub fn segment_kinds(&self) -> SegmentKinds {
-        let mutable = self.directory.mutable_bounds();
-        let mut kinds = SegmentKinds::default();
-        for reader in self.searcher.segment_readers() {
-            match mutable.get(&reader.segment_id()) {
-                Some(bound) => kinds.mutable.add(u64::from(bound.live_docs())),
-                None => kinds.immutable.add(u64::from(reader.num_docs())),
-            }
-        }
-        kinds
+        segment_kinds(&self.searcher, &self.directory)
     }
 
     /// This reader's segment view, for other readers to replay through
@@ -3874,6 +3880,17 @@ impl SearchIndexManifest {
     }
 
     /// Capture the currently visible segment set without building a search query.
+    /// The manifest's segments, immutable and mutable, with their live document counts.
+    pub fn segment_kinds(&self) -> SegmentKinds {
+        segment_kinds(&self.components().searcher, &self.components().directory)
+    }
+
+    /// What opening the manifest's index and materializing its mutable segments has cost so
+    /// far, in this process.
+    pub fn open_stats(&self) -> OpenStats {
+        self.components().directory.open_stats()
+    }
+
     pub fn capture(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Result<Self> {
         let components =
             SearchIndexReader::open_index_components(index_relation, mvcc_style, false, None)?;

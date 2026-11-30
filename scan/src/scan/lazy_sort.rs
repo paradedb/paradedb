@@ -48,6 +48,7 @@ use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
     TopKLimit, TopKOffset, TopKSearch, TopKWindow, VectorRouting,
 };
+use crate::index::reader::vector::VectorFilterPlan;
 use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
@@ -65,6 +66,7 @@ use crate::scan::pre_filter::{
     InListLinearFallback, PreFilter, PreFilters, RankLookupPhysicalExpr,
 };
 use crate::scan::range_partitioning::RangePartitioning;
+use crate::scan::vector_metrics::VectorScanMetrics;
 
 /// Controls how a non-range-partitioned (`ExecutionState::Shared`) lazy-sorted
 /// `PgSearchScanPlan` interacts with `ParallelScanState`.
@@ -736,6 +738,8 @@ struct LazySortStreamState {
     rows_pruned: Option<Count>,
     emitted_docs: crate::api::HashSet<tantivy::DocAddress>,
     exhaustion_behavior: ExhaustionBehavior,
+    /// The vector statistics of this partition's pulls and where they are published.
+    vector: Option<(VectorScanMetrics, VectorScanStats)>,
 }
 
 impl LazySortStreamState {
@@ -748,6 +752,8 @@ impl LazySortStreamState {
         token: crate::postgres::customscan::mpp::MainThreadToken,
     ) -> Result<Self> {
         let ScanStreamContext {
+            vector_metrics,
+            vector_filtered,
             vector_routing,
             mut scan_state,
             parallel_state,
@@ -771,6 +777,9 @@ impl LazySortStreamState {
             visibility,
             mut reader,
         } = scan_state.take(token).expect("ScanState initialized once");
+        if vector_metrics.is_some() {
+            reader.vector_segment_info = true;
+        }
         let parallel_state = parallel_state.map(|p| *p.get(token));
         let score_column_schema_idx = scanner_config
             .which_fast_fields
@@ -833,6 +842,12 @@ impl LazySortStreamState {
             );
         }
         let scanner = init_lazy_sort_scanner(&reader, scanner_config, &scan_fetched_fields)?;
+        if let Some(metrics) = &vector_metrics
+            && (vector_filtered || any_pushed)
+            && let Some(strategy) = sa_reader.vector_filter_strategy
+        {
+            metrics.publish_filtering(VectorFilterPlan::Planned(strategy));
+        }
 
         // `RankJoinRule` sets `LazyParallelMode::Unpartitioned`, and `RankJoinExec` pushes its
         // incomplete (`Watching`) lookup `DynamicFilterPhysicalExpr` to every child that can be
@@ -889,6 +904,7 @@ impl LazySortStreamState {
             rows_pruned,
             emitted_docs: crate::api::HashSet::default(),
             exhaustion_behavior,
+            vector: vector_metrics.map(|metrics| (metrics, VectorScanStats::default())),
         })
     }
 
@@ -1027,6 +1043,10 @@ impl LazySortStreamState {
             &self.vector_routing,
         );
         check_for_cancel()?;
+        if let Some((metrics, stats)) = &mut self.vector {
+            stats.extend(std::mem::take(&mut top_k_search.vector_stats));
+            metrics.publish(&stats.summary());
+        }
         record_pull_telemetry(
             &self.lazy_sort,
             &self.segment_target,

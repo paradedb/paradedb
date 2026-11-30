@@ -26,7 +26,6 @@ use tantivy::index::SegmentId;
 use tantivy::vector::{ProbeStats, ProbeSummary};
 
 use crate::index::reader::io_stats::SegmentBuffers;
-use crate::index::reader::vector::VectorFilterPlan;
 
 // --- One segment ---
 
@@ -256,12 +255,14 @@ impl VectorScanStats {
 
 // --- EXPLAIN inputs ---
 
-/// What EXPLAIN shows for one vector scan: summed probe counters, the filter plan when the scan
-/// is filtered, and the vector field's quantization schedule.
+/// What EXPLAIN shows for one vector scan: summed probe counters, the filter plans its tasks
+/// used, and the vector field's quantization schedule.
 #[derive(Debug, Default, Clone)]
 pub struct VectorScanSummary {
     pub probe: ProbeSummary,
-    pub filtering: Option<VectorFilterPlan>,
+    /// Each filter plan's label with the number of tasks that used it; empty when the scan is
+    /// unfiltered.
+    pub filtering: Vec<(&'static str, u64)>,
     pub layers: Option<Vec<u8>>,
 }
 

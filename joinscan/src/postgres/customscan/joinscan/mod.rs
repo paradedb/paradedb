@@ -148,6 +148,7 @@ pub mod planning;
 pub mod predicate;
 pub mod privdat;
 pub mod scan_state;
+mod vector_explain;
 pub mod window_func;
 
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
@@ -171,7 +172,7 @@ pub use ::scan::postgres::customscan::joinscan::{
 
 use self::scan_state::{
     JoinScanState, build_joinscan_logical_plan, build_physical_plan, build_task_context,
-    create_datafusion_session_context, numeric_window_field,
+    create_datafusion_session_context, create_serial_execution_context, numeric_window_field,
 };
 use crate::api::HashSet;
 use crate::api::OrderByFeature;
@@ -1714,6 +1715,7 @@ impl CustomScan for JoinScan {
                     state.custom_state().runtime.is_some(),
                     explainer,
                 );
+                vector_explain::explain_vector_tables(state.custom_state(), &plan, explainer);
                 explain_physical_plan(&plan, explainer);
             }
 
@@ -1927,7 +1929,7 @@ impl CustomScan for JoinScan {
                 let plan_ctx = if let Some(budget) = mpp_budget {
                     Self::build_mpp_plan_context(budget, mpp_metrics)
                 } else {
-                    create_datafusion_session_context()
+                    create_serial_execution_context(mpp_metrics.is_enabled())
                 };
                 let t_plan = std::time::Instant::now();
                 let plan = build_plan(&plan_ctx);
@@ -1959,7 +1961,8 @@ impl CustomScan for JoinScan {
                             // instead of retrying worker launch. Merely changing SessionContext
                             // would replan the existing MPP-shaped logical providers without
                             // rewriting their source fields.
-                            let serial_ctx = create_datafusion_session_context();
+                            let serial_ctx =
+                                create_serial_execution_context(mpp_metrics.is_enabled());
                             let fallback_bytes =
                                 Self::rebake_logical_plan(state, LogicalPlanMode::Serial);
                             let logical_plan = deserialize_logical_plan_with_runtime(

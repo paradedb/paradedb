@@ -85,6 +85,11 @@ ALTER TABLE vic_other RESET (vacuum_index_cleanup);
 REINDEX INDEX vic_other_idx;
 SELECT reloptions FROM pg_class WHERE relname = 'vic_other';
 
+-- CREATE INDEX CONCURRENTLY commits before it builds, so the option stays when the build fails.
+CREATE TABLE vic_failed (id int, body text, n int);
+CREATE INDEX CONCURRENTLY vic_failed_idx ON vic_failed USING paradedb (id, body, (1 / n));
+SELECT reloptions FROM pg_class WHERE relname = 'vic_failed';
+
 -- Names that need quotes.
 CREATE SCHEMA "Vic Schema";
 CREATE TABLE "Vic Schema"."Vic ""Table""" (id int, body text);
@@ -139,6 +144,7 @@ CREATE TABLE vic_plain (id int) PARTITION BY RANGE (id);
 CREATE TABLE vic_plain_1 PARTITION OF vic_plain FOR VALUES FROM (0) TO (100);
 SELECT reloptions FROM pg_class WHERE relname = 'vic_plain_1';
 
-DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_other, vic_owned, vic_parts, vic_plain;
+DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_other, vic_failed, vic_owned, vic_parts,
+    vic_plain;
 DROP FUNCTION vic_wait_for_snapshots();
 DROP SCHEMA "Vic Schema" CASCADE;

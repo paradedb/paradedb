@@ -110,6 +110,7 @@ The `vacuum_index_cleanup = on` table setting makes every vacuum remove them. `C
 - A table that already sets `vacuum_index_cleanup` keeps its value, including `auto` and `off`.
 - On a partitioned table, the leaf partitions get the setting. This includes the partitions that are created or attached later.
 - `DROP INDEX` does not remove the setting.
+- `CREATE INDEX CONCURRENTLY` commits the setting before it builds the index, so the setting stays if the build fails.
 - To change the setting, `CREATE INDEX` takes a `SHARE UPDATE EXCLUSIVE` lock on the table. Another index build on the same table waits until that `CREATE INDEX` commits.
 
 To keep the Postgres default for one table, run `ALTER TABLE mock_items SET (vacuum_index_cleanup = auto)` before `CREATE INDEX`. To turn this behavior off, set `paradedb.auto_set_vacuum_index_cleanup = off`.

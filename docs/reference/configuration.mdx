@@ -130,7 +130,7 @@ These settings affect pushed-down `IN`, `ANY`, and term-set queries.
 
 ## Index Maintenance
 
-These settings affect segment layout, background merging, index builds and vacuum.
+These settings affect segment layout, background merging and index builds.
 
 | Setting                                     | Default | Context    | Description                                                                                                                    |
 | ------------------------------------------- | ------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -148,8 +148,7 @@ arena space. Metadata uses additional shared memory. When an entry cannot fit,
 the query builds it in local memory. Disabling the cache bypasses it without
 changing the shared memory reserved at startup.
 
-See [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) for the tables that
-`paradedb.auto_set_vacuum_index_cleanup` leaves unchanged.
+See [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) for `paradedb.auto_set_vacuum_index_cleanup`.
 
 ## Per-Index Search Options
 

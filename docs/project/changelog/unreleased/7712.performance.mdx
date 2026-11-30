@@ -2,4 +2,4 @@
 header: performance
 ---
 
-- `CREATE INDEX` sets `vacuum_index_cleanup = on` on a table that gets a ParadeDB index. Every `VACUUM` then removes the dead index entries and can mark the heap pages all-visible. By default, Postgres skips this when fewer than 2% of the heap pages have dead rows. Set `paradedb.auto_set_vacuum_index_cleanup = off` to turn it off. Existing tables keep their setting, and [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) has the query that finds them.
+- `CREATE INDEX` sets `vacuum_index_cleanup = on` on a table that gets a ParadeDB index, so every `VACUUM` removes dead index entries and can mark their heap pages all-visible. Set `paradedb.auto_set_vacuum_index_cleanup = off` to turn it off. See [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) for existing tables.

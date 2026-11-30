@@ -1,0 +1,554 @@
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- As a float8, `r` is 0.10000000149011612 in row 1 and 413491808 in row 2.
+CREATE TABLE float_cross_type_filter_t (id int PRIMARY KEY, r real, d double precision);
+INSERT INTO float_cross_type_filter_t VALUES
+    (1, 0.1, 0.1),
+    (2, 413491800, 413491800),
+    (3, 2.5, 2.5),
+    (4, 0.25, 0.10000000149011612),
+    (5, NULL, NULL),
+    (6, 'NaN', 'NaN'),
+    (7, 'Infinity', 'Infinity');
+CREATE INDEX float_cross_type_filter_t_idx ON float_cross_type_filter_t
+USING paradedb (id, r, d);
+SET max_parallel_workers_per_gather = 0;
+-- A real column and a float8 constant that no real equals
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 0.1 ORDER BY id;
+                                                                  QUERY PLAN                                                                   
+-----------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"boolean":{"must":["all"],"must_not":["all"]}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 0.1 ORDER BY id;
+ id 
+----
+(0 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r <> 0.1 ORDER BY id;
+                                                       QUERY PLAN                                                       
+------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"exists":{"field":"r"}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r <> 0.1 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 0.1 ORDER BY id;
+                                                                               QUERY PLAN                                                                                
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"r","lower_bound":{"included":0.1},"upper_bound":null}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 0.1 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r <= 0.1 ORDER BY id;
+                                                                               QUERY PLAN                                                                                
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"r","lower_bound":null,"upper_bound":{"excluded":0.1}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r <= 0.1 ORDER BY id;
+ id 
+----
+(0 rows)
+
+-- An integer constant is a float8 constant for this comparison
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 413491800 ORDER BY id;
+                                                                  QUERY PLAN                                                                   
+-----------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"boolean":{"must":["all"],"must_not":["all"]}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 413491800 ORDER BY id;
+ id 
+----
+(0 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r < 413491801 ORDER BY id;
+                                                                                   QUERY PLAN                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"r","lower_bound":null,"upper_bound":{"excluded":413491800.0}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r < 413491801 ORDER BY id;
+ id 
+----
+  1
+  3
+  4
+(3 rows)
+
+-- A float8 constant that a real equals
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 0.25 ORDER BY id;
+                                                            QUERY PLAN                                                             
+-----------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"r","value":0.25}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 0.25 ORDER BY id;
+ id 
+----
+  4
+(1 row)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r BETWEEN 0.1 AND 2.5 ORDER BY id;
+                                                                                                                    QUERY PLAN                                                                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"r","lower_bound":{"included":0.1},"upper_bound":null}},{"range":{"field":"r","lower_bound":null,"upper_bound":{"included":2.5}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r BETWEEN 0.1 AND 2.5 ORDER BY id;
+ id 
+----
+  1
+  3
+  4
+(3 rows)
+
+-- A float8 constant above every finite real, and NaN
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 1e300 ORDER BY id;
+                                                                                          QUERY PLAN                                                                                          
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"r","lower_bound":{"included":{"$__pdb_float__":"inf"}},"upper_bound":null}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 1e300 ORDER BY id;
+ id 
+----
+  6
+  7
+(2 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 'NaN'::float8 ORDER BY id;
+                                                                      QUERY PLAN                                                                       
+-------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"r","value":{"$__pdb_float__":"NaN"}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 'NaN'::float8 ORDER BY id;
+ id 
+----
+  6
+(1 row)
+
+-- A float8 array stays in the index when a real equals every element
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.25,2.5}'::float8[]) ORDER BY id;
+                                                               QUERY PLAN                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"r":[0.25,2.5]}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.25,2.5}'::float8[]) ORDER BY id;
+ id 
+----
+  3
+  4
+(2 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r > ANY('{0.1,2.5}'::float8[]) ORDER BY id;
+                                                                                                               QUERY PLAN                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Full Index Scan: true
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(r > ANY ('{0.1,2.5}'::double precision[]))"}]}}]}}
+(13 rows)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r > ANY('{0.1,2.5}'::float8[]) ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+-- A float8 column and a real constant
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d = 0.1::real ORDER BY id;
+                                                                    QUERY PLAN                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"d","value":0.10000000149011612}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d = 0.1::real ORDER BY id;
+ id 
+----
+  4
+(1 row)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d < 0.1::real ORDER BY id;
+                                                                                       QUERY PLAN                                                                                        
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"d","lower_bound":null,"upper_bound":{"excluded":0.10000000149011612}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d < 0.1::real ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND d = ANY('{0.1,2.5}'::real[]) ORDER BY id;
+                                                                       QUERY PLAN                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"d":[0.10000000149011612,2.5]}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND d = ANY('{0.1,2.5}'::real[]) ORDER BY id;
+ id 
+----
+  3
+  4
+(2 rows)
+
+-- The Aggregate Scan takes the same filters
+SET paradedb.enable_aggregate_custom_scan TO on;
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT COUNT(*) FILTER (WHERE r = 0.1), COUNT(*) FILTER (WHERE r > 0.1)
+FROM float_cross_type_filter_t WHERE id @@@ pdb.all();
+                                                                                                                                                QUERY PLAN                                                                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on public.float_cross_type_filter_t
+   Output: pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('COUNT(*)'::text)
+   Index: float_cross_type_filter_t_idx
+   Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+     Applies to Aggregates: COUNT(*), COUNT(*)
+     Aggregate Definition: {"0":{"aggs":{"0":{"filter":"*"}},"filter":{"query":{"boolean":{"must":["all"],"must_not":["all"]}},"type":"FilterQuery"}},"1":{"aggs":{"0":{"filter":"*"}},"filter":{"query":{"range":{"field":"r","lower_bound":{"included":0.1},"upper_bound":null}},"type":"FilterQuery"}}}
+(6 rows)
+
+SELECT COUNT(*) FILTER (WHERE r = 0.1), COUNT(*) FILTER (WHERE r > 0.1)
+FROM float_cross_type_filter_t WHERE id @@@ pdb.all();
+ count | count 
+-------+-------
+     0 |     6
+(1 row)
+
+-- Parity
+SET paradedb.enable_aggregate_custom_scan TO off;
+SET paradedb.enable_custom_scan TO off;
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 0.1 ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r <> 0.1 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 0.1 ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r <= 0.1 ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 413491800 ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r < 413491801 ORDER BY id;
+ id 
+----
+  1
+  3
+  4
+(3 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 0.25 ORDER BY id;
+ id 
+----
+  4
+(1 row)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r BETWEEN 0.1 AND 2.5 ORDER BY id;
+ id 
+----
+  1
+  3
+  4
+(3 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 1e300 ORDER BY id;
+ id 
+----
+  6
+  7
+(2 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 'NaN'::float8 ORDER BY id;
+ id 
+----
+  6
+(1 row)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.25,2.5}'::float8[]) ORDER BY id;
+ id 
+----
+  3
+  4
+(2 rows)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r > ANY('{0.1,2.5}'::float8[]) ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  6
+  7
+(6 rows)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d = 0.1::real ORDER BY id;
+ id 
+----
+  4
+(1 row)
+
+SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d < 0.1::real ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND d = ANY('{0.1,2.5}'::real[]) ORDER BY id;
+ id 
+----
+  3
+  4
+(2 rows)
+
+SELECT COUNT(*) FILTER (WHERE r = 0.1), COUNT(*) FILTER (WHERE r > 0.1)
+FROM float_cross_type_filter_t WHERE id @@@ pdb.all();
+ count | count 
+-------+-------
+     0 |     6
+(1 row)
+
+RESET paradedb.enable_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET max_parallel_workers_per_gather;
+DROP TABLE float_cross_type_filter_t;

@@ -15,6 +15,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+const CACHE_CAPACITY_TEST_LOCK_KEY: i64 = 721300;
+
 #[pgrx::pg_schema]
 mod tests {
     use std::iter::repeat_n;
@@ -31,9 +33,17 @@ mod tests {
     use super::super::directory::SharedMemoryDirectory;
     use super::super::pack::{PACKED_MAGIC, pack_segment, unpack_toc};
     use super::super::*;
+    use super::CACHE_CAPACITY_TEST_LOCK_KEY;
     use crate::postgres::storage::block::{
         MutableSegmentVersion, SegmentMetaEntry, SegmentMetaEntryImmutable, SegmentMetaEntryMutable,
     };
+
+    fn share_cache_for_test() {
+        Spi::run(&format!(
+            "SELECT pg_advisory_xact_lock_shared({CACHE_CAPACITY_TEST_LOCK_KEY})"
+        ))
+        .unwrap();
+    }
 
     fn lifecycle_key(id: i32) -> MutableCacheKey {
         let mut segment_id = [0; 16];
@@ -74,6 +84,7 @@ mod tests {
 
     #[pg_test]
     fn test_oversized_allocation_preserves_cached_segments() {
+        share_cache_for_test();
         let cache = load_cache().unwrap();
         let key = lifecycle_key(65255);
         assert!(test_mutable_cache_access(65255, false, false));
@@ -205,6 +216,7 @@ mod tests {
 
     #[pg_test]
     fn test_shared_cache_hit_and_invalidation() {
+        share_cache_for_test();
         assert!(load_cache().is_some(), "cache must be preloaded");
         let segment_id = SegmentId::generate_random();
         let key = MutableCacheKey {
@@ -241,6 +253,10 @@ mod tests {
 
     #[pg_test]
     fn test_pinned_cache_falls_back_and_retries_after_release() {
+        Spi::run(&format!(
+            "SELECT pg_advisory_xact_lock({CACHE_CAPACITY_TEST_LOCK_KEY})"
+        ))
+        .unwrap();
         let cache = load_cache().unwrap();
         let key = lifecycle_key(72130);
         let path = PathBuf::from(format!(
@@ -274,6 +290,7 @@ mod tests {
 
     #[pg_test]
     fn test_replaced_build_claim_is_preserved() {
+        share_cache_for_test();
         let cache = load_cache().unwrap();
         let guard = cache.lock.acquire_exclusive();
         let builds = unsafe { cache.inflight_builds_mut(&guard) };
@@ -303,6 +320,7 @@ mod tests {
 
     #[pg_test]
     fn test_incremental_cached_prefix() {
+        share_cache_for_test();
         let segment_id = SegmentId::generate_random();
         let mut key = MutableCacheKey {
             database_oid: unsafe { pg_sys::MyDatabaseId },
@@ -602,6 +620,7 @@ mod tests {
 
     #[pg_test]
     fn test_unpack_toc_invalid_headers() {
+        share_cache_for_test();
         let mut bad_magic = vec![0u8; 128];
         bad_magic[0..4].copy_from_slice(&0xDEADBEEFu32.to_le_bytes());
         assert!(unpack_toc(&bad_magic).is_none());
@@ -940,6 +959,7 @@ mod tests {
 
 #[cfg(test)]
 mod backend {
+    use super::CACHE_CAPACITY_TEST_LOCK_KEY;
     use postgres::error::SqlState;
     use postgres::{Client, NoTls};
     use rstest::rstest;
@@ -967,6 +987,17 @@ mod backend {
             pgrx_tests::client().unwrap().0
         };
         client.batch_execute("SET statement_timeout='10s'").unwrap();
+        client
+    }
+
+    fn connect_control() -> Client {
+        let mut client = connect();
+        client
+            .query_one(
+                "SELECT pg_advisory_lock_shared($1)",
+                &[&CACHE_CAPACITY_TEST_LOCK_KEY],
+            )
+            .unwrap();
         client
     }
 
@@ -998,7 +1029,7 @@ mod backend {
         const WAITERS: usize = 3;
         const KEY: i32 = 72133;
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut control = connect();
+        let mut control = connect_control();
         control
             .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[&KEY])
             .unwrap();
@@ -1064,7 +1095,7 @@ mod backend {
     #[case::terminate(true, 72136)]
     fn interrupted_waiter_does_not_cancel_builder(#[case] terminate: bool, #[case] id: i32) {
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut control = connect();
+        let mut control = connect_control();
         control
             .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[&id])
             .unwrap();
@@ -1145,7 +1176,7 @@ mod backend {
         #[case] id: i32,
     ) {
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut control = connect();
+        let mut control = connect_control();
         if building {
             control
                 .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[&id])
@@ -1266,7 +1297,7 @@ mod backend {
     #[test]
     fn live_toast_corruption_is_not_cached() {
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut client = connect();
+        let mut client = connect_control();
         client
             .batch_execute(
                 "CREATE EXTENSION IF NOT EXISTS pg_surgery;
@@ -1349,7 +1380,7 @@ mod backend {
     #[test]
     fn maintenance_merge_rechecks_heap_visibility() {
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-        let mut client = connect();
+        let mut client = connect_control();
         let interval: i32 = client
             .query_one(
                 "SELECT setting::int FROM pg_settings WHERE name='paradedb.mutable_sweep_interval'",

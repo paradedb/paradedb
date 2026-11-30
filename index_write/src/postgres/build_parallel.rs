@@ -1005,7 +1005,8 @@ impl<'a> WorkerBuildState<'a> {
     /// Makes `segments` into one final segment of the index.
     fn persist_segments(&mut self, segments: &[SegmentMeta]) -> anyhow::Result<()> {
         let phase = self.persist_phase(segments);
-        self.status.enter(phase);
+        let rows = segments.iter().map(|meta| u64::from(meta.num_docs())).sum();
+        self.status.enter_segment_build(phase, rows);
         let built = match self
             .writer
             .as_mut()
@@ -1087,6 +1088,14 @@ impl<'a> WorkerBuildState<'a> {
         self.per_row_context.reset();
         partitioning.files.append(pid?, ctid);
         Ok(())
+    }
+
+    /// Counts a row put into the writer, which names the final segment a streamed partition fills.
+    #[inline]
+    fn count_indexed(&mut self) {
+        let writer = self.writer.as_ref();
+        self.status
+            .add_indexed(1, || writer.and_then(SerialIndexWriter::build_target));
     }
 
     /// Bump the worker-local tuple count and periodically fold it into the shared progress
@@ -1178,8 +1187,10 @@ impl<'a> WorkerBuildState<'a> {
             else {
                 continue;
             };
-            self.status
-                .set_partition(Some((partition, model.partition_count())));
+            self.status.set_partition(
+                Some((partition, model.partition_count())),
+                Some(ctids as u64),
+            );
             if self.writer.is_none() {
                 self.open_partition_writer()?;
             }
@@ -1220,7 +1231,7 @@ impl<'a> WorkerBuildState<'a> {
                         .as_mut()
                         .expect("drain_partitioned: writer should be set")
                         .insert(doc, ctid, || self.status.enter(BuildPhase::Committing))?;
-                    self.status.add_indexed(1);
+                    self.count_indexed();
                     if let Some(segment_meta) = segment_meta {
                         self.status.enter(BuildPhase::Indexing);
                         self.on_segment_staged(&segment_meta)?;
@@ -1236,7 +1247,7 @@ impl<'a> WorkerBuildState<'a> {
             drop(sorter);
             self.finish_partition(&mut partition_metas)?;
         }
-        self.status.set_partition(None);
+        self.status.set_partition(None, None);
         pgrx::debug1!(
             "build_worker {}: drained {owned_partitions} partitions in {:.3}s",
             self.worker_number,
@@ -1382,7 +1393,7 @@ unsafe extern "C-unwind" fn build_callback(
     build_state.per_row_context.reset();
 
     build_state.count_tuple_done();
-    build_state.status.add_indexed(1);
+    build_state.count_indexed();
 
     if let Some(segment_meta) = segment_meta {
         build_state.status.enter(BuildPhase::Indexing);

@@ -2596,7 +2596,6 @@ impl JoinScan {
             return Err(JoinPathDecline::Quiet);
         }
         let parse = (*root).parse;
-        let input_rel = &*input_rel;
 
         // Decline if the query has aggs, grouping, row locking (e.g. FOR UPDATE,
         // which grouping_planner wraps in LockRows prior to UPPERREL_FINAL), non-SELECT commands,
@@ -2612,9 +2611,9 @@ impl JoinScan {
             return Err(JoinPathDecline::Quiet);
         }
 
-        // `input_rel` is the last upper rel below FINAL, so its own paths are
-        // still live; the join rel's `cheapest_total_path` may not be.
-        let Some(lower_path) = planning::find_live_lower_path(root, input_rel) else {
+        // At FINAL only `output_rel`'s own paths are sure to be live; the
+        // paths of `input_rel` and of the join rel may have been pfree'd.
+        let Some(lower_path) = planning::find_live_lower_path(root, &*output_rel) else {
             return Err(JoinPathDecline::Quiet);
         };
         let lower_rel = &*(*lower_path).parent;

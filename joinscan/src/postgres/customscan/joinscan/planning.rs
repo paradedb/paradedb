@@ -1043,11 +1043,14 @@ pub(crate) fn transparent_path_subpath(path: *mut pg_sys::Path) -> Option<*mut p
 /// Returns a live path over the scan/join rel, i.e. the rel whose relids cover
 /// `all_baserels`, for a hook running at `UPPERREL_FINAL`.
 ///
-/// Upper-rel `add_path` calls pfree the paths they dominate, and
 /// `create_ordered_paths` adds presorted input paths to the ordered rel as-is,
-/// so once the scan/join rel feeds ORDER BY directly its `cheapest_total_path`
-/// may dangle. The upper rel's own pathlist is live, and so is every `subpath`
-/// below it, so that is descended instead.
+/// and `grouping_planner` adds the paths of its last rel to the FINAL upper rel
+/// as-is. PostgreSQL releases without the fix for bug #19924 (back-patched to
+/// 15 in November 2026; 17.12 does not have it) let `add_path` pfree the paths
+/// it rejects even when they belong to that lower rel, so the lower rel's
+/// `pathlist` and `cheapest_total_path` may dangle by the time this hook runs.
+/// The FINAL rel's own pathlist is live, and so is every `subpath` below it,
+/// so that is descended instead.
 ///
 /// A DISTINCT or window stage sits between the join and ORDER BY as a
 /// non-transparent node, so nothing above it takes a join path as-is and the
@@ -1056,7 +1059,7 @@ pub(crate) fn transparent_path_subpath(path: *mut pg_sys::Path) -> Option<*mut p
 /// survivor, which leaves no route down to the join.
 pub(crate) unsafe fn find_live_lower_path(
     root: *mut pg_sys::PlannerInfo,
-    input_rel: &pg_sys::RelOptInfo,
+    output_rel: &pg_sys::RelOptInfo,
 ) -> Option<*mut pg_sys::Path> {
     let parse = (*root).parse;
     if !(*parse).distinctClause.is_null() || (*parse).hasWindowFuncs {
@@ -1068,15 +1071,19 @@ pub(crate) unsafe fn find_live_lower_path(
     }
 
     let all_baserels = (*root).all_baserels;
-    // The scan/join rel names its own pick; upper rels skip `set_cheapest`.
-    if !input_rel.cheapest_total_path.is_null() {
-        return descend_to_scan_join_rel(all_baserels, input_rel.cheapest_total_path);
-    }
     // Every candidate below is a path of the scan/join rel, so their costs sit
     // at one level, and the cheapest of them is the pick `set_cheapest` named
     // for that rel.
     let mut best: Option<*mut pg_sys::Path> = None;
-    for path in PgList::<pg_sys::Path>::from_pg(input_rel.pathlist).iter_ptr() {
+    for path in PgList::<pg_sys::Path>::from_pg(output_rel.pathlist).iter_ptr() {
+        // `grouping_planner` wraps each input path in a Limit when the query
+        // has LIMIT/OFFSET. It is stepped over only to find the input path,
+        // so it stays out of `transparent_path_subpath`.
+        let path = if !path.is_null() && (*path).type_ == pg_sys::NodeTag::T_LimitPath {
+            (*(path as *mut pg_sys::LimitPath)).subpath
+        } else {
+            path
+        };
         let Some(lower) = descend_to_scan_join_rel(all_baserels, path) else {
             continue;
         };

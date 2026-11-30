@@ -20,7 +20,6 @@
 //! have dead items, unless the table has `vacuum_index_cleanup = on`. The skipped pages cannot
 //! become all-visible. This hook sets the option for a table that gets a ParadeDB index.
 
-use crate::postgres::catalog::OidExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
@@ -30,6 +29,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::ptr::null_mut;
 
 const OPTION: &CStr = c"vacuum_index_cleanup";
+const ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
 
 static mut PREV_PROCESS_UTILITY_HOOK: pg_sys::ProcessUtility_hook_type = None;
 
@@ -119,10 +119,7 @@ unsafe fn enabled() -> bool {
 }
 
 unsafe fn before_create_index(stmt: &pg_sys::IndexStmt) {
-    if stmt.relation.is_null()
-        || stmt.accessMethod.is_null()
-        || !pg_sys::get_am_oid(stmt.accessMethod, true).is_paradedb_am()
-    {
+    if stmt.relation.is_null() || !is_paradedb_am(stmt.accessMethod) {
         return;
     }
     let recurse = (*stmt.relation).inh;
@@ -142,6 +139,12 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt) {
     if relid != pg_sys::InvalidOid {
         set_option(relid, recurse, |_| true);
     }
+}
+
+/// `OidExt::is_paradedb_am` keeps the OIDs for the life of the backend. This hook also runs for
+/// the indexes that `CREATE EXTENSION` creates, so it compares names and leaves that cache empty.
+unsafe fn is_paradedb_am(name: *const c_char) -> bool {
+    !name.is_null() && ACCESS_METHODS.contains(&CStr::from_ptr(name))
 }
 
 unsafe fn lookup(relation: *const pg_sys::RangeVar, lockmode: pg_sys::LOCKMODE) -> pg_sys::Oid {
@@ -262,7 +265,7 @@ unsafe fn set_option(relid: pg_sys::Oid, recurse: bool, wanted: impl Fn(pg_sys::
 fn has_paradedb_index(relid: pg_sys::Oid) -> bool {
     PgSearchRelation::open(relid)
         .indices(pg_sys::AccessShareLock as _)
-        .any(|index| unsafe { (*index.rd_rel).relam.is_paradedb_am() })
+        .any(|index| unsafe { is_paradedb_am(pg_sys::get_am_name((*index.rd_rel).relam)) })
 }
 
 unsafe fn alter_table(name: &CStr) {

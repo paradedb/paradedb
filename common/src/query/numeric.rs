@@ -419,6 +419,45 @@ pub fn is_outside_int_domain(value: &PdbOwnedValue, field_type: &SearchFieldType
 }
 
 // ============================================================================
+// Float Field Domains
+// ============================================================================
+
+/// A comparison of a `float4` field with a `float8` value, as a comparison with a `float4` value
+/// that is true for the same values of the field.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Float4Comparison {
+    /// `field <operator> value`.
+    Compare(&'static str, f32),
+    /// True for every value of the field.
+    Always,
+    /// True for no value of the field.
+    Never,
+}
+
+/// Postgres compares a `float4` field with a `float8` value as `float8`, and most `float8` values
+/// are not a `float4`. `None` if `operator` is not a comparison.
+pub fn float4_comparison(operator: &'static str, value: f64) -> Option<Float4Comparison> {
+    if !matches!(operator, "=" | "<>" | "<" | "<=" | ">" | ">=") {
+        return None;
+    }
+    let nearest = value as f32;
+    let widened = f64::from(nearest);
+    if value.is_nan() || widened == value {
+        return Some(Float4Comparison::Compare(operator, nearest));
+    }
+    // No `float4` lies between `value` and its nearest `float4`.
+    let nearest_is_below = widened < value;
+    Some(match operator {
+        "=" => Float4Comparison::Never,
+        "<>" => Float4Comparison::Always,
+        "<" | "<=" if nearest_is_below => Float4Comparison::Compare("<=", nearest),
+        "<" | "<=" => Float4Comparison::Compare("<", nearest),
+        _ if nearest_is_below => Float4Comparison::Compare(">", nearest),
+        _ => Float4Comparison::Compare(">=", nearest),
+    })
+}
+
+// ============================================================================
 // Generic Bound Conversion
 // ============================================================================
 
@@ -687,6 +726,44 @@ mod tests {
             clamp_int_bounds(&numeric64(2), bound.clone(), bound).unwrap(),
             (expected.clone(), expected)
         );
+    }
+
+    #[rstest]
+    // `0.25` is a `float4`, so the comparison is unchanged.
+    #[case("=", 0.25, Float4Comparison::Compare("=", 0.25))]
+    #[case("<", 0.25, Float4Comparison::Compare("<", 0.25))]
+    // The nearest `float4` of `0.1` is above it.
+    #[case("=", 0.1, Float4Comparison::Never)]
+    #[case("<>", 0.1, Float4Comparison::Always)]
+    #[case("<", 0.1, Float4Comparison::Compare("<", 0.1))]
+    #[case("<=", 0.1, Float4Comparison::Compare("<", 0.1))]
+    #[case(">", 0.1, Float4Comparison::Compare(">=", 0.1))]
+    #[case(">=", 0.1, Float4Comparison::Compare(">=", 0.1))]
+    // The nearest `float4` of `16777217` is below it.
+    #[case("<", 16777217.0, Float4Comparison::Compare("<=", 16777216.0))]
+    #[case("<=", 16777217.0, Float4Comparison::Compare("<=", 16777216.0))]
+    #[case(">", 16777217.0, Float4Comparison::Compare(">", 16777216.0))]
+    #[case(">=", 16777217.0, Float4Comparison::Compare(">", 16777216.0))]
+    // Beyond the finite `float4` values.
+    #[case("<", 1e300, Float4Comparison::Compare("<", f32::INFINITY))]
+    #[case(">", 1e300, Float4Comparison::Compare(">=", f32::INFINITY))]
+    #[case(">=", -1e300, Float4Comparison::Compare(">", f32::NEG_INFINITY))]
+    #[case("=", f64::INFINITY, Float4Comparison::Compare("=", f32::INFINITY))]
+    fn float4_comparisons(
+        #[case] operator: &'static str,
+        #[case] value: f64,
+        #[case] expected: Float4Comparison,
+    ) {
+        assert_eq!(float4_comparison(operator, value), Some(expected));
+    }
+
+    #[test]
+    fn float4_comparison_keeps_nan() {
+        let Some(Float4Comparison::Compare(">=", nan)) = float4_comparison(">=", f64::NAN) else {
+            panic!("a NaN comparison should stay a comparison");
+        };
+        assert!(nan.is_nan());
+        assert_eq!(float4_comparison("@>", 0.1), None);
     }
 
     #[test]

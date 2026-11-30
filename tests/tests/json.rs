@@ -88,3 +88,44 @@ fn json_date_query_with_date_in_path(mut conn: PgConnection) {
     .fetch_collect(&mut conn);
     assert_eq!(rows.len(), 1);
 }
+
+#[rstest]
+fn json_arrays(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+    "#
+    .execute(&mut conn);
+
+    r#"
+    UPDATE mock_items
+    SET metadata = '{"colors": ["red", "green", "blue"]}'::jsonb
+    WHERE id = 1;
+    UPDATE mock_items
+    SET metadata = '{"colors": ["red", "yellow"]}'::jsonb
+    WHERE id = 2;
+    UPDATE mock_items
+    SET metadata = '{"colors": ["blue", "purple"]}'::jsonb
+    WHERE id = 3;
+    "#
+    .execute(&mut conn);
+
+    r#"
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, metadata);
+    "#
+    .execute(&mut conn);
+
+    let rows: Vec<(i32,)> = r#"
+    SELECT id
+    FROM mock_items
+    WHERE (metadata -> 'colors') === 'blue'
+       OR (metadata -> 'colors') === 'red'
+    ORDER BY id;
+    "#
+    .fetch(&mut conn);
+
+    assert_eq!(rows, vec![(1,), (2,), (3,)]);
+}

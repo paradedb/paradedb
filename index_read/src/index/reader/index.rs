@@ -3827,7 +3827,6 @@ impl SearchIndexReader {
             self.need_scores,
             self.searcher.clone(),
         ));
-        let _ = unconstrained_weight.get();
         let constrained_weight = partition_bounds.map(|bounds| {
             let range_query = Box::new(ConstScoreQuery::new(self.make_query(bounds, None), 0.0));
             unconstrained_weight.and_query(range_query)
@@ -3948,17 +3947,61 @@ mod tests {
     use super::*;
     use crate::index::segment_pruning::{InjectedStatsFailure, STATS_OPENS, inject_stats_failure};
     use crate::index::stats::SegmentStats;
+    use crate::postgres::storage::mutable_cache;
     use crate::query::pdb_query::pdb;
     use crate::query::pdb_query::to_search_query_input;
     use crate::scan::range_partitioning::RangePartitioning;
     use pgrx::prelude::*;
+    use std::iter::empty;
     use std::ops::Bound;
+    use std::sync::atomic::Ordering as AtomicOrdering;
     use tantivy::index::SegmentComponent;
     use tantivy::vector::PostFilterStage;
 
     use super::test_support::{
         assert_pruning_matches_tantivy, open_index, open_snapshot_reader, range_query, term_query,
     };
+
+    #[pg_test]
+    fn topk_without_assigned_segments_skips_scoring_preparation() {
+        let (index, _) = segmented_index_fixture("unassigned_topk", 2, true);
+        let reader = open_snapshot_reader(&index, term_query("title", "silver"), true);
+        let mutable = reader
+            .segment_ids()
+            .into_iter()
+            .find(|id| reader.directory.is_mutable(id))
+            .unwrap();
+        let collector = TopDocs::with_limit(10).order_by_score();
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable),
+            Some(false)
+        );
+        let fruits = reader.collect_segment_readers_by_query_kind(empty(), None, &collector);
+        assert!(fruits.is_empty());
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable),
+            Some(false)
+        );
+
+        let fruits = reader.collect_segment_readers_by_query_kind(
+            reader
+                .candidate_segment_readers()
+                .map(|(ordinal, segment)| (ordinal, segment, SegmentQueryKind::Unconstrained)),
+            None,
+            &collector,
+        );
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable),
+            Some(true)
+        );
+        assert_eq!(
+            collector.merge_fruits(fruits).unwrap(),
+            reader
+                .searcher
+                .search(reader.query().as_ref(), &collector)
+                .unwrap()
+        );
+    }
 
     #[pg_test]
     fn bitmap_postings_are_requested_only_for_counts() {
@@ -6226,6 +6269,44 @@ mod tests {
         assert_eq!(
             directory.mutable_segment_materialized(&mutable_id),
             Some(true)
+        );
+
+        let cache_state = || {
+            mutable_cache::load_cache().map(|cache| {
+                let _guard = cache.lock.acquire_exclusive();
+                unsafe { cache.slots() }
+                    .iter()
+                    .filter(|slot| slot.key.index_oid == index_rel.oid())
+                    .map(|slot| {
+                        (
+                            slot.key,
+                            slot.active_readers.load(AtomicOrdering::Acquire),
+                            slot.usage_count.load(AtomicOrdering::Relaxed),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = cache_state();
+        Spi::run("EXPLAIN SELECT id FROM mutable_stats_test WHERE title ||| 'silver'").unwrap();
+        assert_eq!(
+            cache_state(),
+            before,
+            "EXPLAIN must not pin or heat mutable slots"
+        );
+        let manifest = SearchIndexManifest::capture(&index_rel, MvccSatisfies::Snapshot).unwrap();
+        assert_eq!(
+            cache_state(),
+            before,
+            "manifest capture must not pin or heat slots"
+        );
+        assert_eq!(
+            manifest
+                .components()
+                .directory
+                .mutable_segment_materialized(&mutable_id),
+            Some(false),
+            "capturing a manifest must not open cached mutable contents"
         );
 
         let reader = open_snapshot_reader(&index_rel, SearchQueryInput::All, false);

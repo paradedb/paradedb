@@ -21,6 +21,7 @@ pub mod build;
 pub mod build_logging;
 pub mod build_parallel;
 pub mod build_partitioning;
+mod build_status;
 pub mod delete;
 #[cfg(any(feature = "pg15", feature = "pg16"))]
 pub mod fake_aminsertcleanup;

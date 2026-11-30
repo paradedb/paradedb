@@ -32,12 +32,10 @@ use crate::postgres::build::BuildPhase;
 use crate::postgres::build_partitioning::{
     BuildPartitioning, PartitionRouter, plan_partition_boundaries,
 };
+use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport};
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::{ExpressionState, HeapDocFetcher, HeapFetchState, PrefetchWindow};
 use crate::postgres::locks::Spinlock;
-use crate::postgres::ps_status::{
-    COMMITTING, FINALIZING, INDEXING, set_ps_display_remove_suffix, set_ps_display_suffix,
-};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BufferManager;
 use crate::postgres::tuplesort::Int8Sorter;
@@ -237,12 +235,6 @@ impl ParallelProcess for ParallelBuild {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct WorkerResponse {
-    reltuples: f64,
-    nmerges: usize,
-}
-
 fn deserialize_partitioning(bytes: &[u8]) -> Option<BuildPartitioning> {
     if bytes.is_empty() {
         return None;
@@ -363,15 +355,14 @@ impl ParallelWorker for BuildWorker<'_> {
 
         let active_workers = self.coordination.nparticipants()
             - usize::from(unsafe { pg_sys::parallel_leader_participation });
-        let (reltuples, nmerges) = if (worker_number as usize) < active_workers {
-            self.do_build(worker_number, false)?
-        } else {
-            if let Some(scan) = self.table_scan_desc.take() {
-                unsafe { pg_sys::table_endscan(scan.as_ptr()) };
-            }
-            (0.0, 0)
-        };
-        Ok(mq_sender.send(serde_json::to_vec(&WorkerResponse { reltuples, nmerges })?)?)
+        if (worker_number as usize) < active_workers {
+            let mut status = BuildStatus::worker(worker_number as usize, active_workers);
+            self.do_build(worker_number, &mut status)?;
+            mq_sender.send(serde_json::to_vec(&status.finish())?)?;
+        } else if let Some(scan) = self.table_scan_desc.take() {
+            unsafe { pg_sys::table_endscan(scan.as_ptr()) };
+        }
+        Ok(())
     }
 }
 
@@ -397,7 +388,9 @@ impl<'a> BuildWorker<'a> {
         }
     }
 
-    fn do_build(&mut self, worker_number: i32, is_leader: bool) -> anyhow::Result<(f64, usize)> {
+    /// Runs this participant's share of the build, recording it in `status`.
+    fn do_build(&mut self, worker_number: i32, status: &mut BuildStatus) -> anyhow::Result<()> {
+        let is_leader = status.is_leader();
         unsafe {
             let index_info = self.indexrel.index_info();
             (*index_info).ii_Concurrent = self.config.concurrent();
@@ -454,14 +447,20 @@ impl<'a> BuildWorker<'a> {
                 worker_segment_target.max(1),
                 target_segment_count,
                 self.coordination,
+                status,
                 worker_number,
-                is_leader,
                 partitioning,
                 PartitionSpillFiles::new(self.fileset, participant, nparticipants),
                 build_snapshot,
             )?;
 
-            set_ps_display_suffix(INDEXING.as_ptr());
+            build_state
+                .status
+                .enter(if build_state.partitioning.is_some() {
+                    BuildPhase::Scanning
+                } else {
+                    BuildPhase::Indexing
+                });
             let scan = Instant::now();
             let reltuples = pg_sys::table_index_build_scan(
                 self.heaprel.as_ptr(),
@@ -481,6 +480,11 @@ impl<'a> BuildWorker<'a> {
                 "build_worker {worker_number}: scanned {reltuples} tuples in {:.3}s",
                 scan.elapsed().as_secs_f64()
             );
+            if build_state.partitioning.is_none() {
+                // The scan indexed every row it delivered.
+                let indexed = build_state.status.indexed();
+                build_state.status.add_scanned(indexed);
+            }
 
             let drained = if build_state.partitioning.is_some() {
                 build_state.drain_partitioned()
@@ -491,7 +495,10 @@ impl<'a> BuildWorker<'a> {
                 pg_sys::UnregisterSnapshot(snapshot);
             }
             drained?;
-            Ok((reltuples as f64, build_state.nmerges))
+            build_state
+                .status
+                .record_share(reltuples as f64, build_state.nmerges);
+            Ok(())
         }
     }
 }
@@ -778,7 +785,8 @@ struct WorkerBuildState<'a> {
     // 5. unmerged segment metas that this worker has created so far
     unmerged_metas: Vec<SegmentMeta>,
     local_tuple_done_count: usize, // worker-local number of tuples done - used to updated the shared `ntuples_done` in `coordination`
-    is_leader: bool,
+    /// This process's record: its phase, row counts and final segments.
+    status: &'a mut BuildStatus,
     // Estimated final segment size from staged bytes, reused by partition writers.
     sampled_segment_bytes: Option<u64>,
     // For a partitioned build: phase-1 routing and spill state. `None` on the regular path.
@@ -807,8 +815,8 @@ impl<'a> WorkerBuildState<'a> {
         worker_segment_target: usize,
         target_segment_count: usize,
         coordination: &'a mut WorkerCoordination,
+        status: &'a mut BuildStatus,
         worker_number: i32,
-        is_leader: bool,
         partitioning: Option<BuildPartitioning>,
         spill_files: PartitionSpillFiles,
         build_snapshot: Option<pg_sys::Snapshot>,
@@ -878,7 +886,7 @@ impl<'a> WorkerBuildState<'a> {
             nmerges: Default::default(),
             unmerged_metas: Default::default(),
             local_tuple_done_count: 0,
-            is_leader,
+            status,
             sampled_segment_bytes: None,
             partitioning,
             gather_budget,
@@ -914,9 +922,7 @@ impl<'a> WorkerBuildState<'a> {
     }
 
     fn commit(&mut self) -> anyhow::Result<()> {
-        unsafe {
-            set_ps_display_suffix(FINALIZING.as_ptr());
-        }
+        self.status.enter(BuildPhase::Committing);
         let writer = self.writer.as_mut().expect("writer should be set");
         if let Some(segment_meta) = writer.finalize_nocommit()? {
             self.on_segment_staged(&segment_meta)?;
@@ -927,8 +933,6 @@ impl<'a> WorkerBuildState<'a> {
             self.persist_segments(&[meta])?;
         }
         self.writer.take();
-
-        unsafe { set_ps_display_remove_suffix() };
         Ok(())
     }
 
@@ -998,20 +1002,10 @@ impl<'a> WorkerBuildState<'a> {
         Ok(())
     }
 
+    /// Makes `segments` into one final segment of the index.
     fn persist_segments(&mut self, segments: &[SegmentMeta]) -> anyhow::Result<()> {
-        let writer = self.writer.as_ref().expect("writer should be set");
-        let phase = if writer.schema().has_vector_field()
-            && segments
-                .iter()
-                .map(|meta| meta.num_docs() as usize)
-                .sum::<usize>()
-                >= writer.index.settings().vector_clustering_threshold()
-        {
-            BuildPhase::Clustering
-        } else {
-            BuildPhase::Merging
-        };
-        phase.report(self.is_leader);
+        let phase = self.persist_phase(segments);
+        self.status.enter(phase);
         let built = match self
             .writer
             .as_mut()
@@ -1024,12 +1018,30 @@ impl<'a> WorkerBuildState<'a> {
                 return Err(error);
             }
         };
-        if built.is_some() {
+        if let Some(built) = built {
+            self.status.segment_built(&built);
             self.on_segment_flushed();
             self.nmerges += usize::from(segments.len() > 1);
         }
-        BuildPhase::Indexing.report(self.is_leader);
+        self.status.enter(BuildPhase::Indexing);
         Ok(())
+    }
+
+    /// Clustering when `segments` make a vector segment at or over the clustering threshold,
+    /// Merging otherwise.
+    fn persist_phase(&self, segments: &[SegmentMeta]) -> BuildPhase {
+        let writer = self.writer.as_ref().expect("writer should be set");
+        if writer.schema().has_vector_field()
+            && segments
+                .iter()
+                .map(|meta| meta.num_docs() as usize)
+                .sum::<usize>()
+                >= writer.index.settings().vector_clustering_threshold()
+        {
+            BuildPhase::Clustering
+        } else {
+            BuildPhase::Merging
+        }
     }
 
     /// Estimates how many segments this worker will make if no merging happens.
@@ -1088,7 +1100,7 @@ impl<'a> WorkerBuildState<'a> {
         {
             self.coordination.add_tuples_done(TUPLES_DONE_BATCH_SIZE);
 
-            if self.is_leader {
+            if self.status.is_leader() {
                 unsafe {
                     pg_sys::pgstat_progress_update_param(
                         pg_sys::PROGRESS_CREATEIDX_TUPLES_DONE as i32,
@@ -1114,6 +1126,7 @@ impl<'a> WorkerBuildState<'a> {
             .expect("drain_partitioned: partitioning state should be set");
         let model = router.into_model();
         unsafe { files.finish_writes() };
+        self.status.enter(BuildPhase::Waiting);
         let barrier = Instant::now();
         self.wait_for_spills();
         pgrx::debug1!(
@@ -1121,6 +1134,7 @@ impl<'a> WorkerBuildState<'a> {
             self.worker_number,
             barrier.elapsed().as_secs_f64()
         );
+        self.status.enter(BuildPhase::Indexing);
         let drain = Instant::now();
 
         let heaprel = self.heaprel.clone();
@@ -1164,6 +1178,8 @@ impl<'a> WorkerBuildState<'a> {
             else {
                 continue;
             };
+            self.status
+                .set_partition(Some((partition, model.partition_count())));
             if self.writer.is_none() {
                 self.open_partition_writer()?;
             }
@@ -1203,13 +1219,12 @@ impl<'a> WorkerBuildState<'a> {
                         .writer
                         .as_mut()
                         .expect("drain_partitioned: writer should be set")
-                        .insert(doc, ctid, || unsafe {
-                            set_ps_display_suffix(COMMITTING.as_ptr())
-                        })?;
+                        .insert(doc, ctid, || self.status.enter(BuildPhase::Committing))?;
+                    self.status.add_indexed(1);
                     if let Some(segment_meta) = segment_meta {
+                        self.status.enter(BuildPhase::Indexing);
                         self.on_segment_staged(&segment_meta)?;
                         partition_metas.push(segment_meta);
-                        unsafe { set_ps_display_suffix(INDEXING.as_ptr()) };
                     }
                 }
                 unsafe { self.per_row_context.reset() };
@@ -1220,15 +1235,13 @@ impl<'a> WorkerBuildState<'a> {
             drop(ctids);
             drop(sorter);
             self.finish_partition(&mut partition_metas)?;
-            unsafe { set_ps_display_suffix(INDEXING.as_ptr()) };
         }
+        self.status.set_partition(None);
         pgrx::debug1!(
             "build_worker {}: drained {owned_partitions} partitions in {:.3}s",
             self.worker_number,
             drain.elapsed().as_secs_f64()
         );
-
-        unsafe { set_ps_display_remove_suffix() };
         Ok(())
     }
 
@@ -1263,6 +1276,7 @@ impl<'a> WorkerBuildState<'a> {
             .writer
             .as_mut()
             .expect("finish_partition: writer should be set");
+        self.status.enter(BuildPhase::Committing);
         if let Some(segment_meta) = writer.finalize_nocommit()? {
             self.on_segment_staged(&segment_meta)?;
             partition_metas.push(segment_meta);
@@ -1320,6 +1334,7 @@ unsafe extern "C-unwind" fn build_callback(
         build_state
             .route_and_spill(values, isnull, ctid_u64)
             .unwrap_or_else(|e| panic!("could not route row for partitioned build: {e}"));
+        build_state.status.add_scanned(1);
         return;
     }
 
@@ -1359,14 +1374,18 @@ unsafe extern "C-unwind" fn build_callback(
             .writer
             .as_mut()
             .expect("build_callback: writer should be set")
-            .insert(doc, ctid_u64, || set_ps_display_suffix(COMMITTING.as_ptr()))
+            .insert(doc, ctid_u64, || {
+                build_state.status.enter(BuildPhase::Committing)
+            })
             .unwrap_or_else(|e| panic!("{e}"))
     });
     build_state.per_row_context.reset();
 
     build_state.count_tuple_done();
+    build_state.status.add_indexed(1);
 
     if let Some(segment_meta) = segment_meta {
+        build_state.status.enter(BuildPhase::Indexing);
         build_state
             .on_segment_staged(&segment_meta)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1374,7 +1393,6 @@ unsafe extern "C-unwind" fn build_callback(
         build_state
             .try_merge(false)
             .unwrap_or_else(|e| panic!("{e}"));
-        set_ps_display_suffix(INDEXING.as_ptr());
     }
 }
 
@@ -1386,7 +1404,8 @@ pub(super) fn build_index(
     heaprel: PgSearchRelation,
     indexrel: PgSearchRelation,
     concurrent: bool,
-) -> anyhow::Result<f64> {
+) -> anyhow::Result<IndexBuild> {
+    let mut status = BuildStatus::leader();
     struct SnapshotDropper(pg_sys::Snapshot);
     crate::impl_safe_drop!(SnapshotDropper, |self| {
         unsafe {
@@ -1424,12 +1443,12 @@ pub(super) fn build_index(
     // An index that declares `partition_by` is always built partitioned, however the target and
     // the workers come out; the partitioned path handles a single partition too.
     let partitioning = plan_partition_boundaries(
+        &mut status,
         &heaprel,
         &indexrel,
         snapshot.0,
         plan::adjusted_target_segment_count(&heaprel, &indexrel),
     )?;
-    BuildPhase::Indexing.report(true);
     let target_segment_count = partitioning.as_ref().map_or_else(
         || plan::adjusted_target_segment_count(&heaprel, &indexrel),
         BuildPartitioning::partition_count,
@@ -1464,12 +1483,12 @@ pub(super) fn build_index(
         );
     }
 
-    let total_tuples = if let Some(mut process) = launch_parallel_process!(
+    let workers = if let Some(mut process) = launch_parallel_process!(
         ParallelBuild<BuildWorker>,
         process,
         WorkerStyle::Maintenance,
         nworkers,
-        1024,
+        65536,
         |launcher: &ParallelProcessLauncher| {
             if !is_partitioned {
                 return;
@@ -1509,7 +1528,7 @@ pub(super) fn build_index(
         coordination.set_nparticipants(participants);
         pgrx::debug1!("build_index: has {participants} active participants (including leader)");
 
-        let (mut total_tuples, mut total_merges) = if leader_participating {
+        if leader_participating {
             // if the leader is to participate too, it's nice for it to wait until all the other workers
             // have indicated that they're running.  Otherwise, it's likely the leader will get ahead
             // of the workers, which doesn't allow for "evenly" distributing the work
@@ -1520,23 +1539,19 @@ pub(super) fn build_index(
 
             // directly instantiate a worker for the leader and have it do its build
             let mut worker = BuildWorker::new_parallel_worker(*process.state_manager());
-            worker.do_build(participants as i32, true)?
+            worker.do_build(participants as i32, &mut status)?;
         } else {
             pgrx::debug1!("build_index: leader is not participating");
-            (0.0, 0)
-        };
-
-        // wait for the workers to finish by collecting all their response messages
-        BuildPhase::Waiting.report(true);
-        for (_, message) in process {
-            check_for_interrupts();
-            let worker_response = serde_json::from_slice::<WorkerResponse>(&message)?;
-            total_tuples += worker_response.reltuples;
-            total_merges += worker_response.nmerges;
         }
 
-        pgrx::debug1!("build_index: total_tuples: {total_tuples}, total_merges: {total_merges}");
-        total_tuples
+        // wait for the workers to finish by collecting all their response messages
+        status.enter(BuildPhase::Waiting);
+        let mut workers = Vec::new();
+        for (_, message) in process {
+            check_for_interrupts();
+            workers.push(serde_json::from_slice::<ParticipantReport>(&message)?);
+        }
+        workers
     } else {
         pgrx::debug1!("build_index: not doing a parallel build");
         // not doing a parallel build, so directly instantiate a BuildWorker and serially run the
@@ -1554,13 +1569,20 @@ pub(super) fn build_index(
             std::ptr::null_mut(),
         );
 
-        let (total_tuples, total_merges) = worker.do_build(1, true)?;
-        pgrx::debug1!("build_index: total_tuples: {total_tuples}, total_merges: {total_merges}");
-        total_tuples
+        worker.do_build(1, &mut status)?;
+        Vec::new()
     };
 
-    unsafe { set_ps_display_remove_suffix() };
-    Ok(total_tuples)
+    let build = IndexBuild {
+        leader: status,
+        workers,
+    };
+    pgrx::debug1!(
+        "build_index: total_tuples: {}, total_merges: {}",
+        build.reltuples(),
+        build.nmerges()
+    );
+    Ok(build)
 }
 
 pub mod plan {

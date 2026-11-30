@@ -3947,12 +3947,14 @@ mod tests {
     use super::*;
     use crate::index::segment_pruning::{InjectedStatsFailure, STATS_OPENS, inject_stats_failure};
     use crate::index::stats::SegmentStats;
+    use crate::postgres::storage::mutable_cache;
     use crate::query::pdb_query::pdb;
     use crate::query::pdb_query::to_search_query_input;
     use crate::scan::range_partitioning::RangePartitioning;
     use pgrx::prelude::*;
     use std::iter::empty;
     use std::ops::Bound;
+    use std::sync::atomic::Ordering as AtomicOrdering;
     use tantivy::index::SegmentComponent;
     use tantivy::vector::PostFilterStage;
 
@@ -6269,6 +6271,44 @@ mod tests {
             Some(true)
         );
 
+        let cache_state = || {
+            mutable_cache::load_cache().map(|cache| {
+                let _guard = cache.lock.acquire_exclusive();
+                unsafe { cache.slots() }
+                    .iter()
+                    .filter(|slot| slot.key.index_oid == index_rel.oid())
+                    .map(|slot| {
+                        (
+                            slot.key,
+                            slot.active_readers.load(AtomicOrdering::Acquire),
+                            slot.usage_count.load(AtomicOrdering::Relaxed),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = cache_state();
+        Spi::run("EXPLAIN SELECT id FROM mutable_stats_test WHERE title ||| 'silver'").unwrap();
+        assert_eq!(
+            cache_state(),
+            before,
+            "EXPLAIN must not pin or heat mutable slots"
+        );
+        let manifest = SearchIndexManifest::capture(&index_rel, MvccSatisfies::Snapshot).unwrap();
+        assert_eq!(
+            cache_state(),
+            before,
+            "manifest capture must not pin or heat slots"
+        );
+        assert_eq!(
+            manifest
+                .components()
+                .directory
+                .mutable_segment_materialized(&mutable_id),
+            Some(false),
+            "capturing a manifest must not open cached mutable contents"
+        );
+
         let reader = open_snapshot_reader(&index_rel, SearchQueryInput::All, false);
         let field = reader.schema().search_field("id").unwrap();
         assert_eq!(reader.segment_ids().len(), 2);
@@ -6291,10 +6331,6 @@ mod tests {
             );
         }
         assert_eq!(reader.search().count(), 15);
-        crate::postgres::storage::mutable_cache::invalidate_index(
-            unsafe { pg_sys::MyDatabaseId },
-            index_rel.oid(),
-        );
         let impossible_query = range_query("id", 100, 200);
         let impossible = open_snapshot_reader(&index_rel, impossible_query.clone(), false);
         assert_eq!(impossible.segment_pruning_estimate().candidate_segments, 1);
@@ -6325,10 +6361,6 @@ mod tests {
         };
         let partition_segments = segments_for_partition(&reader, &partitioning, 0);
         assert!(!partition_segments.partially_included.is_empty());
-        crate::postgres::storage::mutable_cache::invalidate_index(
-            unsafe { pg_sys::MyDatabaseId },
-            index_rel.oid(),
-        );
         let bounds = range_query("id", 1, 10);
         let matching = open_snapshot_reader(&index_rel, bounds.clone(), false);
         assert_eq!(

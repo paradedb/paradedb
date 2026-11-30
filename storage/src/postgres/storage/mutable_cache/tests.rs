@@ -57,25 +57,15 @@ mod tests {
             "{}.fast",
             SegmentId::from_bytes(key.segment_id).uuid_string()
         ));
-        let cached = (!pause_build)
-            .then(|| {
-                cached_prefix(&key)
-                    .into_iter()
-                    .next()
-                    .map(|(_, directory)| directory)
-            })
-            .flatten();
-        let directory = cached.unwrap_or_else(|| {
-            get_or_build(&key, || {
-                if pause_build {
-                    Spi::run("SELECT pg_sleep(60)").unwrap();
-                }
-                let directory = RamDirectory::default();
-                directory.atomic_write(&path, &[1, 2, 3])?;
-                Ok(directory)
-            })
-            .unwrap()
-        });
+        let directory = get_or_build(&key, || {
+            if pause_build {
+                Spi::run("SELECT pg_sleep(60)").unwrap();
+            }
+            let directory = RamDirectory::default();
+            directory.atomic_write(&path, &[1, 2, 3])?;
+            Ok(directory)
+        })
+        .unwrap();
         if pause_reader {
             Spi::run("SELECT pg_sleep(60)").unwrap();
         }
@@ -272,10 +262,18 @@ mod tests {
             .unwrap(),
         );
         key.bound.max_doc = 5;
-        let prefix = cached_prefix(&key);
+        let prefix = cached_chunks(&key);
         assert_eq!(prefix.len(), 1);
-        assert_eq!(prefix[0].0, MutableChunkBounds { start: 0, end: 4 });
-        assert_eq!(prefix[0].1.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(prefix[0], MutableChunkBounds { start: 0, end: 4 });
+        let first_key = MutableCacheKey {
+            bound: MutableSegmentVersion {
+                max_doc: 4,
+                num_deleted_docs: 0,
+            },
+            ..key
+        };
+        let first = get_or_build(&first_key, || panic!("reuse prefix")).unwrap();
+        assert_eq!(first.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
         key.start_doc = 4;
         key.bound.max_doc = 6;
         let tail_path = PathBuf::from(format!(
@@ -293,28 +291,30 @@ mod tests {
             .unwrap(),
         );
         key.start_doc = 0;
-        let chunks = cached_prefix(&key);
+        let chunks = cached_chunks(&key);
         assert_eq!(
-            chunks.iter().map(|(range, _)| *range).collect::<Vec<_>>(),
+            chunks,
             [
                 MutableChunkBounds { start: 0, end: 4 },
                 MutableChunkBounds { start: 4, end: 6 }
             ]
         );
-        assert_eq!(chunks[1].1.atomic_read(&tail_path).unwrap(), [5, 6]);
+        let tail_key = MutableCacheKey {
+            start_doc: 4,
+            ..key
+        };
+        let tail = get_or_build(&tail_key, || panic!("reuse tail")).unwrap();
+        assert_eq!(tail.atomic_read(&tail_path).unwrap(), [5, 6]);
 
         key.bound.max_doc = 7;
-        assert_eq!(cached_prefix(&key).len(), 2);
+        assert_eq!(cached_chunks(&key).len(), 2);
         key.bound.max_doc = 8;
         assert_eq!(
-            plan_chunks(&key)
-                .iter()
-                .map(|(range, directory)| (*range, directory.is_some()))
-                .collect::<Vec<_>>(),
+            plan_chunks(&key),
             [
-                (MutableChunkBounds { start: 0, end: 4 }, true),
-                (MutableChunkBounds { start: 4, end: 6 }, true),
-                (MutableChunkBounds { start: 6, end: 8 }, false),
+                MutableChunkBounds { start: 0, end: 4 },
+                MutableChunkBounds { start: 4, end: 6 },
+                MutableChunkBounds { start: 6, end: 8 },
             ]
         );
         drop(
@@ -325,27 +325,28 @@ mod tests {
             })
             .unwrap(),
         );
-        let combined = cached_prefix(&key);
+        let combined = cached_chunks(&key);
         assert_eq!(combined.len(), 1);
-        assert_eq!(combined[0].0, MutableChunkBounds { start: 0, end: 8 });
+        assert_eq!(combined[0], MutableChunkBounds { start: 0, end: 8 });
+        let combined = get_or_build(&key, || panic!("reuse combined")).unwrap();
         assert_eq!(
-            combined[0].1.atomic_read(&first_path).unwrap(),
+            combined.atomic_read(&first_path).unwrap(),
             [1, 2, 3, 4, 5, 6, 7, 8]
         );
-        assert_eq!(chunks[0].1.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
-        assert_eq!(chunks[1].1.atomic_read(&tail_path).unwrap(), [5, 6]);
+        assert_eq!(first.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(tail.atomic_read(&tail_path).unwrap(), [5, 6]);
         key.bound.max_doc = 6;
-        assert!(cached_prefix(&key).is_empty());
+        assert!(cached_chunks(&key).is_empty());
         key.bound.max_doc = 8;
         key.bound.num_deleted_docs = 1;
-        assert!(cached_prefix(&key).is_empty());
+        assert!(cached_chunks(&key).is_empty());
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
-        assert_eq!(chunks[0].1.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
-        drop(prefix);
-        drop(chunks);
+        assert_eq!(first.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
+        drop(first);
+        drop(tail);
         drop(combined);
         key.bound.num_deleted_docs = 0;
-        assert!(cached_prefix(&key).is_empty());
+        assert!(cached_chunks(&key).is_empty());
 
         let base_key = key;
         let materialize = |range: MutableChunkBounds, cached: Option<Arc<dyn Directory>>| {
@@ -374,6 +375,23 @@ mod tests {
             directory
         };
 
+        let cache = load_cache().unwrap();
+        let slot_state = || {
+            let _guard = cache.lock.acquire_exclusive();
+            unsafe { cache.slots() }
+                .iter()
+                .enumerate()
+                .filter(|(_, slot)| slot.key.matches_segment(&base_key))
+                .map(|(index, slot)| {
+                    (
+                        slot.key,
+                        slot.active_readers.load(Ordering::Acquire),
+                        BACKEND_READERS[index].load(Ordering::Relaxed),
+                        slot.usage_count.load(Ordering::Relaxed),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
         const APPEND_COUNT: u32 = 128;
         key.bound.max_doc = 0;
         for (iteration, batch) in repeat_n(1, APPEND_COUNT as usize)
@@ -381,28 +399,67 @@ mod tests {
             .enumerate()
         {
             key.bound.max_doc += batch;
-            for (range, directory) in plan_chunks(&key) {
-                drop(materialize(range, directory));
+            for range in plan_chunks(&key) {
+                drop(materialize(range, None));
             }
+            let before = slot_state();
             let chunks = plan_chunks(&key);
+            assert_eq!(slot_state(), before, "planning must not pin or heat slots");
             assert_eq!(chunks.len(), MAX_CHUNKS_PER_SEGMENT.min(iteration + 1));
-            assert!(
-                chunks
-                    .windows(2)
-                    .all(|pair| pair[0].0.end == pair[1].0.start)
-            );
+            assert!(chunks.windows(2).all(|pair| pair[0].end == pair[1].start));
             assert_eq!(
-                chunks
-                    .iter()
-                    .map(|(range, _)| range.num_docs())
-                    .sum::<u32>(),
+                chunks.iter().map(|range| range.num_docs()).sum::<u32>(),
                 key.bound.max_doc
             );
-            for (range, directory) in chunks {
-                assert!(directory.is_some());
-                drop(materialize(range, directory));
+            assert_eq!(cached_chunks(&key), chunks);
+            for range in chunks {
+                drop(materialize(range, None));
             }
         }
+        invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
+
+        let ranges = [
+            MutableChunkBounds { start: 0, end: 4 },
+            MutableChunkBounds { start: 4, end: 8 },
+            MutableChunkBounds { start: 8, end: 12 },
+        ];
+        key.bound.max_doc = ranges.last().unwrap().end;
+        for range in ranges {
+            drop(materialize(range, None));
+        }
+        let planned = plan_chunks(&key);
+        assert_eq!(planned, ranges);
+        {
+            let guard = cache.lock.acquire_exclusive();
+            let slot = unsafe { cache.slots_mut(&guard) }
+                .iter_mut()
+                .find(|slot| slot.key.matches_segment(&key) && slot.key.start_doc == 0)
+                .unwrap();
+            assert_eq!(slot.active_readers.load(Ordering::Acquire), 0);
+            unsafe { cache.slab_pool_mut(&guard) }.free(slot.span.offset, slot.span.order);
+            *slot = CacheSlot::empty();
+        }
+        assert_eq!(plan_chunks(&key), ranges, "bridge an evicted prefix");
+        for range in &ranges[1..] {
+            let key = MutableCacheKey {
+                start_doc: range.start,
+                bound: MutableSegmentVersion {
+                    max_doc: range.end,
+                    num_deleted_docs: 0,
+                },
+                ..key
+            };
+            drop(get_or_build(&key, || panic!("later ranges must remain reusable")).unwrap());
+        }
+        invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
+        for range in planned {
+            drop(materialize(range, None));
+        }
+        assert_eq!(
+            cached_chunks(&key),
+            ranges,
+            "rebuild after planning-time eviction"
+        );
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
 
         const LARGE_BATCH: u32 = 100;
@@ -422,16 +479,20 @@ mod tests {
                 None,
             ));
         }
-        let pinned = cached_prefix(&key);
+        let pinned: Vec<_> = cached_chunks(&key)
+            .into_iter()
+            .map(|range| (range, materialize(range, None)))
+            .collect();
         let previous_end = key.bound.max_doc;
         key.bound.max_doc += LARGE_BATCH;
+        let cached = cached_chunks(&key);
         let chunks = plan_chunks(&key);
         assert_eq!(chunks.len(), MAX_CHUNKS_PER_SEGMENT);
         assert_eq!(
             chunks
                 .iter()
-                .filter(|(_, directory)| directory.is_none())
-                .map(|(range, _)| *range)
+                .copied()
+                .filter(|range| !cached.contains(range))
                 .collect::<Vec<_>>(),
             [
                 MutableChunkBounds {
@@ -444,17 +505,13 @@ mod tests {
                 },
             ]
         );
-        for (range, directory) in chunks {
-            drop(materialize(range, directory));
+        for range in chunks {
+            drop(materialize(range, None));
         }
         for (range, directory) in &pinned {
             drop(materialize(*range, Some(Arc::clone(directory))));
         }
-        assert!(
-            plan_chunks(&key)
-                .iter()
-                .all(|(_, directory)| directory.is_some())
-        );
+        assert_eq!(plan_chunks(&key), cached_chunks(&key));
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
         drop(pinned);
 
@@ -471,17 +528,13 @@ mod tests {
         key.bound.max_doc = LEGACY_CHUNK_COUNT as u32;
         let chunks = plan_chunks(&key);
         assert_eq!(chunks.len(), MAX_CHUNKS_PER_SEGMENT);
-        assert!(
-            chunks
-                .windows(2)
-                .all(|pair| pair[0].0.end == pair[1].0.start)
-        );
-        assert_eq!(chunks.first().unwrap().0.start, 0);
-        assert_eq!(chunks.last().unwrap().0.end, key.bound.max_doc);
-        for (range, directory) in chunks {
-            drop(materialize(range, directory));
+        assert!(chunks.windows(2).all(|pair| pair[0].end == pair[1].start));
+        assert_eq!(chunks.first().unwrap().start, 0);
+        assert_eq!(chunks.last().unwrap().end, key.bound.max_doc);
+        for range in chunks {
+            drop(materialize(range, None));
         }
-        assert_eq!(cached_prefix(&key).len(), MAX_CHUNKS_PER_SEGMENT);
+        assert_eq!(cached_chunks(&key).len(), MAX_CHUNKS_PER_SEGMENT);
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
     }
 
@@ -498,6 +551,36 @@ mod tests {
 
         let truncated = vec![0u8; 8];
         assert!(unpack_toc(&truncated).is_none());
+
+        let key = lifecycle_key(7213);
+        assert!(test_mutable_cache_access(7213, false, false));
+        let cache = load_cache().unwrap();
+        let slot_index = {
+            let guard = cache.lock.acquire_exclusive();
+            let (index, slot) = unsafe { cache.slots() }
+                .iter()
+                .enumerate()
+                .find(|(_, slot)| slot.state() == SlotState::Ready && slot.key == key)
+                .unwrap();
+            assert_eq!(slot.active_readers.load(Ordering::Acquire), 0);
+            (unsafe { cache.arena_slice_mut(&guard) })[slot.span.offset as usize] = 0;
+            index
+        };
+        let fallback = get_or_build(&key, || {
+            let _guard = cache.lock.acquire_exclusive();
+            assert_eq!(
+                unsafe { cache.slots() }[slot_index]
+                    .active_readers
+                    .load(Ordering::Acquire),
+                0,
+                "failed TOC parsing must release the pin outside the cache lock"
+            );
+            assert_eq!(BACKEND_READERS[slot_index].load(Ordering::Relaxed), 0);
+            Ok(RamDirectory::default())
+        })
+        .unwrap();
+        drop(fallback);
+        invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
     }
 
     #[pg_test]

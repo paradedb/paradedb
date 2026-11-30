@@ -1045,7 +1045,7 @@ impl Directory for MVCCDirectory {
                                                 SegmentViewDocs::MutableChunk(range) => Some(range),
                                                 _ => None,
                                             };
-                                            chunks.push((range, None));
+                                            chunks.push(range);
                                         }
                                     }
                                     MvccSatisfies::Snapshot | MvccSatisfies::LargestSegment
@@ -1056,14 +1056,12 @@ impl Directory for MVCCDirectory {
                                             MutableCacheKey::for_segment(&self.indexrel, &entry)
                                                 .unwrap();
                                         chunks.extend(
-                                            mutable_cache::plan_chunks(&key)
-                                                .into_iter()
-                                                .map(|(range, directory)| (Some(range), directory)),
+                                            mutable_cache::plan_chunks(&key).into_iter().map(Some),
                                         );
                                     }
-                                    _ => chunks.push((None, None)),
+                                    _ => chunks.push(None),
                                 }
-                                for (range, cached) in chunks {
+                                for range in chunks {
                                     let chunk_meta = match range {
                                         Some(range) => inventory.new_segment_meta(
                                             range.map_segment_id(entry.segment_id()),
@@ -1071,12 +1069,6 @@ impl Directory for MVCCDirectory {
                                         ),
                                         None => tantivy_meta.clone(),
                                     };
-                                    let directory = OnceLock::new();
-                                    if let Some(cached) = cached {
-                                        directory
-                                            .set((cached, pg_sys::InvalidTransactionId))
-                                            .expect("new directory lock");
-                                    }
                                     all_entries.insert(
                                         chunk_meta.id(),
                                         LoadedSegmentMetaEntry::Memory {
@@ -1084,7 +1076,7 @@ impl Directory for MVCCDirectory {
                                             tantivy_meta: chunk_meta.clone(),
                                             range,
                                             entry: content,
-                                            directory: Arc::new(directory),
+                                            directory: Arc::new(OnceLock::new()),
                                         },
                                     );
                                     segment_metas.push(chunk_meta);

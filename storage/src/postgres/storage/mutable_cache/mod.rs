@@ -41,8 +41,8 @@
 //!
 //! ### Snapshot Isolation
 //!
-//! Append-only mutable logs are cached as immutable ranges. A query reuses a contiguous
-//! cached prefix and indexes only missing or coalesced ranges. Each mutable segment uses at most
+//! Append-only mutable logs are cached as immutable ranges. A query reuses cached ranges
+//! and indexes only missing or coalesced ranges. Each mutable segment uses at most
 //! [`MAX_CHUNKS_PER_SEGMENT`] ranges, merging the smallest adjacent pairs when over budget.
 //! Each range is exposed as a separate Tantivy segment, and parallel workers replay the leader's exact ranges.
 //! Legacy logs containing removals still require an exact [`MutableSegmentVersion`].
@@ -51,7 +51,8 @@
 //!
 //! Slot access is synchronized via a dedicated named `LWLock` tranche (`pg_search_mutable_cache`).
 //! One backend claims publication of each missing range. Other readers build that range
-//! privately rather than wait for the publisher. Completed ranges extend the reusable prefix.
+//! privately rather than wait for the publisher. Range planning reads only slot metadata;
+//! file access acquires pins and materializes missing ranges lazily.
 //!
 //! ### Implicit Binary Tree Slab Allocation
 //!
@@ -109,7 +110,9 @@ pub use slab_pool::{ArenaSpan, SlabPool};
 
 use pgrx::pg_sys;
 use std::cell::UnsafeCell;
+use std::cmp::Reverse;
 use std::ffi::c_void;
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use tantivy::Directory;
@@ -132,6 +135,8 @@ pub const MAX_CHUNKS_PER_SEGMENT: usize = 8;
 
 /// Maximum number of concurrent in-flight segment builds tracked in shared memory.
 pub const MAX_INFLIGHT_BUILDS: usize = 16;
+
+const MAX_USAGE_COUNT: u32 = 5;
 
 static MUTABLE_CACHE: AtomicPtr<MutableCacheHeader> = AtomicPtr::new(std::ptr::null_mut());
 static BACKEND_EXIT_REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -538,7 +543,7 @@ impl MutableCacheHeader {
         slots: &mut [CacheSlot],
         slab_pool: &mut SlabPool,
     ) -> Option<ArenaSpan> {
-        let max_steps = MAX_SLOTS * 6;
+        let max_steps = MAX_SLOTS * (MAX_USAGE_COUNT as usize + 1);
         for _ in 0..max_steps {
             let idx = (self.clock_hand.fetch_add(1, Ordering::Relaxed) as usize) % MAX_SLOTS;
             let slot = &mut slots[idx];
@@ -584,7 +589,7 @@ impl MutableCacheHeader {
         slots: &mut [CacheSlot],
         slab_pool: &mut SlabPool,
     ) -> Option<usize> {
-        let max_steps = MAX_SLOTS * 6;
+        let max_steps = MAX_SLOTS * (MAX_USAGE_COUNT as usize + 1);
         for _ in 0..max_steps {
             let idx = (self.clock_hand.fetch_add(1, Ordering::Relaxed) as usize) % MAX_SLOTS;
             let slot = &mut slots[idx];
@@ -787,33 +792,35 @@ fn pin_cached_directory(
     cache: &MutableCacheHeader,
     slot_index: usize,
     slot: &CacheSlot,
+    guard: LWLockExclusiveGuard<'_>,
 ) -> Option<Arc<dyn Directory>> {
     let slice_ptr = unsafe { cache.arena_slice().as_ptr().add(slot.span.offset as usize) };
     let slice_len = slot.span.len as usize;
-    let slice = unsafe { std::slice::from_raw_parts(slice_ptr, slice_len) };
-    let toc = pack::unpack_toc(slice)?;
     slot.active_readers.fetch_add(1, Ordering::AcqRel);
     BACKEND_READERS[slot_index].fetch_add(1, Ordering::Relaxed);
     slot.usage_count.store(
-        (slot.usage_count.load(Ordering::Relaxed) + 1).min(5),
+        (slot.usage_count.load(Ordering::Relaxed) + 1).min(MAX_USAGE_COUNT),
         Ordering::Relaxed,
     );
+    let reader_guard = Arc::new(ActiveReaderGuard { slot_index });
+    drop(guard);
+    let slice = unsafe { slice::from_raw_parts(slice_ptr, slice_len) };
+    let toc = pack::unpack_toc(slice)?;
     Some(Arc::new(SharedMemoryDirectory::new(
         slice_ptr,
         slice_len,
-        Arc::new(ActiveReaderGuard { slot_index }),
+        reader_guard,
         toc,
     )))
 }
 
-fn cached_prefix(key: &MutableCacheKey) -> Vec<(MutableChunkBounds, Arc<dyn Directory>)> {
+fn cached_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
     if !crate::gucs::enable_mutable_segment_cache() || key.bound.num_deleted_docs != 0 {
         return Vec::new();
     }
     let Some(cache) = load_cache() else {
         return Vec::new();
     };
-    register_backend_exit();
     let _guard = cache.lock.acquire_exclusive();
     let slots = unsafe { cache.slots() };
     let mut chunks = Vec::new();
@@ -821,63 +828,57 @@ fn cached_prefix(key: &MutableCacheKey) -> Vec<(MutableChunkBounds, Arc<dyn Dire
     while start < key.bound.max_doc {
         let candidate = slots
             .iter()
-            .enumerate()
-            .filter(|(_, slot)| {
+            .filter(|slot| {
                 slot.state() == SlotState::Ready
                     && slot.key.matches_segment(key)
-                    && slot.key.start_doc == start
+                    && slot.key.start_doc >= start
                     && slot.key.bound.num_deleted_docs == 0
-                    && slot.key.bound.max_doc > start
+                    && slot.key.bound.max_doc > slot.key.start_doc
                     && slot.key.bound.max_doc <= key.bound.max_doc
             })
-            .max_by_key(|(_, slot)| slot.key.bound.max_doc);
-        let Some((slot_index, slot)) = candidate else {
+            .min_by_key(|slot| (slot.key.start_doc, Reverse(slot.key.bound.max_doc)));
+        let Some(slot) = candidate else {
             break;
         };
         let range = MutableChunkBounds {
-            start,
+            start: slot.key.start_doc,
             end: slot.key.bound.max_doc,
         };
-        chunks.push((range, slot_index));
+        chunks.push(range);
         start = range.end;
     }
 
     chunks
-        .into_iter()
-        .map_while(|(range, slot_index)| {
-            pin_cached_directory(cache, slot_index, &slots[slot_index])
-                .map(|directory| (range, directory))
-        })
-        .collect()
 }
 
-/// Plan contiguous chunks within the segment budget. Missing directories must be materialized;
-/// cached directories remain pinned until the caller drops them.
-pub fn plan_chunks(key: &MutableCacheKey) -> Vec<(MutableChunkBounds, Option<Arc<dyn Directory>>)> {
-    let cached = cached_prefix(key);
-    let start = cached.last().map_or(0, |(range, _)| range.end);
-    let mut chunks: Vec<_> = cached
-        .into_iter()
-        .map(|(range, directory)| (range, Some(directory)))
-        .collect();
-    if start < key.bound.max_doc {
-        chunks.push((
-            MutableChunkBounds {
+/// Plan contiguous ranges without pinning cache entries. File access resolves each range lazily.
+pub fn plan_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    for range in cached_chunks(key) {
+        if start < range.start {
+            chunks.push(MutableChunkBounds {
                 start,
-                end: key.bound.max_doc,
-            },
-            None,
-        ));
+                end: range.start,
+            });
+        }
+        start = range.end;
+        chunks.push(range);
+    }
+    if start < key.bound.max_doc {
+        chunks.push(MutableChunkBounds {
+            start,
+            end: key.bound.max_doc,
+        });
     }
     while chunks.len() > MAX_CHUNKS_PER_SEGMENT {
         let index = chunks
             .windows(2)
             .enumerate()
-            .min_by_key(|(_, pair)| pair[1].0.end - pair[0].0.start)
+            .min_by_key(|(_, pair)| pair[1].end - pair[0].start)
             .map(|(index, _)| index)
             .expect("over-budget layout has adjacent chunks");
-        chunks[index].0.end = chunks.remove(index + 1).0.end;
-        chunks[index].1 = None;
+        chunks[index].end = chunks.remove(index + 1).end;
     }
     chunks
 }
@@ -899,16 +900,18 @@ pub fn get_or_build(
     register_backend_exit();
 
     {
-        let guard = cache.lock.acquire_exclusive();
+        let mut guard = cache.lock.acquire_exclusive();
         let slots = unsafe { cache.slots_mut(&guard) };
 
-        for (idx, slot) in slots.iter().enumerate() {
-            if slot.state() == SlotState::Ready
-                && slot.key == *key
-                && let Some(directory) = pin_cached_directory(cache, idx, slot)
-            {
+        if let Some((idx, slot)) = slots
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| slot.state() == SlotState::Ready && slot.key == *key)
+        {
+            if let Some(directory) = pin_cached_directory(cache, idx, slot, guard) {
                 return Ok(directory);
             }
+            guard = cache.lock.acquire_exclusive();
         }
 
         // 2. Check if another worker is building
@@ -1077,7 +1080,7 @@ pub fn get_or_build(
         });
         let slice_ptr = unsafe { arena_start.add(span.offset as usize) as *const u8 };
         let slice_len = span.len as usize;
-        let slice = unsafe { std::slice::from_raw_parts(slice_ptr, slice_len) };
+        let slice = unsafe { slice::from_raw_parts(slice_ptr, slice_len) };
         drop(guard);
         let toc = pack::unpack_toc(slice).expect("packed segment must unpack valid TOC");
 

@@ -47,6 +47,8 @@ These settings control whether ParadeDB proposes custom plans for eligible queri
 | `paradedb.spill_to_disk`                            | `off`         | user    | Allows eligible join and aggregate queries to spill to disk when they exceed `work_mem`.                                                                                               |
 | `paradedb.max_term_set_size`                        | `262144`      | user    | Maximum number of terms in a single term set (e.g. `pdb.term_set`, `===` with an array) before ParadeDB errors. Warns once per statement above half this value.                        |
 
+`paradedb.planner_warnings` also controls migration diagnostics for deprecated V1 SQL and legacy index options. The default, `warning`, shows a migration hint. Setting it to `off` suppresses the diagnostic. Setting it to `error` rejects the statement, including under `EXPLAIN ANALYZE`. Plain `EXPLAIN` still shows the warning and hint.
+
 ## Synonyms
 
 These settings affect the queries that expand with `pdb.expand`. See [Synonyms](/reference/tokenizers/synonyms).

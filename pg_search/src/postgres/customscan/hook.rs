@@ -433,10 +433,12 @@ unsafe extern "C-unwind" fn paradedb_planner_hook(
             pg_sys::standard_planner(parse, query_string, cursor_options, bound_params)
         }
     };
-    if !pg_search_extension_installed() {
+    let extension = pg_sys::get_extension_oid(c"pg_search".as_ptr(), true);
+    if extension == pg_sys::InvalidOid {
         return plan();
     }
 
+    crate::api::v1::warn_query(parse, extension);
     replace_window_functions(parse);
     let result = search_operator_relations::record_during(parse, plan);
     emit_planner_warnings();

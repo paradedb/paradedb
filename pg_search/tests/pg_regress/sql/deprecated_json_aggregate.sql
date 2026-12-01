@@ -1,3 +1,4 @@
+SET paradedb.planner_warnings = 'off';
 -- Legacy JSON configuration preserves numeric term matching until tokenizer casts support it.
 \i common/common_setup.sql
 

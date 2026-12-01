@@ -201,7 +201,7 @@ INSERT INTO issue_7265_jieba_snippet VALUES (
   1,
   '海中有一座名山，唤为花果山。山顶上有一块仙石，迸裂出一个石猴。石猴拜师学艺，祖师与他起个法名，叫做孙悟空。'
 );
-CREATE INDEX issue_7265_jieba_idx ON issue_7265_jieba_snippet USING bm25 (id, (body::pdb.jieba));
+CREATE INDEX issue_7265_jieba_idx ON issue_7265_jieba_snippet USING paradedb (id, (body::pdb.jieba));
 SELECT pdb.snippet(body) FROM issue_7265_jieba_snippet WHERE body @@@ '孙悟空';
 DROP TABLE issue_7265_jieba_snippet;
 

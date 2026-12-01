@@ -404,14 +404,14 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.id <= 1 AND p.title @@@ 'bm25'
-ORDER BY paradedb.score(p.id) DESC, p.id ASC
+ORDER BY pdb.score(p.id) DESC, p.id ASC
 LIMIT 5;
 
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.id <= 1 AND p.title @@@ 'bm25'
-ORDER BY paradedb.score(p.id) DESC, p.id ASC
+ORDER BY pdb.score(p.id) DESC, p.id ASC
 LIMIT 5;
 
 RESET paradedb.hash_join_inlist_max_distinct_values;

@@ -1,3 +1,4 @@
+SET paradedb.planner_warnings = 'off';
 \i common/common_setup.sql
 
 DROP TABLE IF EXISTS t;

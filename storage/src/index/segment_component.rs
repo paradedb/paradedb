@@ -125,6 +125,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
     use tantivy::directory::TerminatingWrite;
+    use tantivy::index::SegmentId;
 
     #[pg_test]
     unsafe fn test_segment_component_read_bytes() {
@@ -147,7 +148,7 @@ mod tests {
             100_000,
         ] {
             let bytes: Vec<u8> = (1..=255).cycle().take(len).collect();
-            let segment = format!("{}.term", uuid::Uuid::new_v4());
+            let segment = format!("{}.term", SegmentId::generate_random().uuid_string());
             let path = Path::new(segment.as_str());
             let mut writer = unsafe { SegmentComponentWriter::new(&indexrel, path) };
             writer.write_all(&bytes).unwrap();

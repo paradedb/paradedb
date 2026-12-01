@@ -15,16 +15,19 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #[pgrx::pg_schema]
 mod tests {
+    use std::cmp::Ordering;
     use std::ops::Bound;
     use std::sync::Arc;
 
     use pgrx::prelude::*;
     use tantivy::index::SegmentId;
+    use tantivy::schema::Field;
 
     use super::super::*;
     use crate::api::FieldName;
     use crate::index::mvcc::MvccSatisfies;
     use crate::index::reader::index::SearchIndexReader;
+    use crate::postgres::pdb_owned_value::PdbOwnedValue;
     use crate::postgres::rel::PgSearchRelation;
     use crate::query::SearchQueryInput;
     use crate::scan::range_partitioning::RangePartitioning;

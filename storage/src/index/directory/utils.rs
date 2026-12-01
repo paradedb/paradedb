@@ -543,4 +543,4 @@ pub unsafe fn load_metas(
     })
 }
 
-pub use storage::index::utils::{load_index_schema, load_index_settings};
+pub use crate::postgres::storage::metadata::{load_index_schema, load_index_settings};

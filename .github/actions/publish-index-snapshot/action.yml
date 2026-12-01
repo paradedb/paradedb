@@ -1,0 +1,132 @@
+name: Publish Index Snapshot
+description: >-
+  Temporarily assume the benchmark write role with an inline session policy scoped strictly to
+  s3://paradedb-benchmark/index-cache/*, upload a cold pgBackRest indexed snapshot described by
+  cache-state.json, and immediately drop back to read-only credentials.
+
+inputs:
+  source_directory:
+    description: "Directory containing the benchmarks crate"
+    required: false
+    default: "."
+  state_file:
+    description: "Cache state JSON written by `benchmarks restore-snapshot --state-file`"
+    required: true
+  pgdata:
+    description: "Path to the PostgreSQL data directory"
+    required: true
+  builder_commit:
+    description: "Git SHA of the commit that built the index"
+    required: false
+    default: ""
+  build_metrics:
+    description: "Optional path to build metrics JSON to embed in ready.json"
+    required: false
+    default: ""
+  docker_container:
+    description: "Optional Docker container name to stop before snapshotting and restart after"
+    required: false
+    default: ""
+  docker_image:
+    description: "Docker image used to restore postgres:postgres ownership on PGDATA after backup"
+    required: false
+    default: ""
+  postgres_url:
+    description: "PostgreSQL URL to wait on when restarting docker_container"
+    required: false
+    default: ""
+  require_publish:
+    description: "Fail the workflow if write credentials or upload fail"
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # paradedb-benchmark-write only trusts refs/heads/main; skip non-main runs cleanly unless
+    # require_publish is explicitly set, avoiding 76s OIDC retries and Docker stop/restarts.
+    - name: Stop Docker Database for Index Snapshot
+      if: (github.ref == 'refs/heads/main' || inputs.require_publish == 'true') && inputs.docker_container != ''
+      shell: bash
+      env:
+        DOCKER_CONTAINER: ${{ inputs.docker_container }}
+      run: docker stop --time 600 "$DOCKER_CONTAINER"
+
+    - name: Assume Scoped Write Role for Index Cache
+      id: write_creds
+      if: github.ref == 'refs/heads/main' || inputs.require_publish == 'true'
+      continue-on-error: ${{ inputs.require_publish != 'true' }}
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+      with:
+        role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-write
+        role-session-name: index-cache-${{ github.run_id }}-${{ github.run_attempt }}
+        role-duration-seconds: 3600
+        allowed-account-ids: "858265286872"
+        unset-current-credentials: true
+        aws-region: us-east-1
+        inline-session-policy: >-
+          {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":"arn:aws:s3:::paradedb-benchmark","Condition":{"StringLike":{"s3:prefix":["index-cache","index-cache/*"]}}},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":"arn:aws:s3:::paradedb-benchmark/index-cache/*"}]}
+
+    - name: Snapshot Index to S3 Cache
+      if: steps.write_creds.outcome == 'success'
+      shell: bash
+      env:
+        SOURCE_DIR: ${{ inputs.source_directory }}
+        STATE_FILE: ${{ inputs.state_file }}
+        PGDATA: ${{ inputs.pgdata }}
+        BUILDER_COMMIT: ${{ inputs.builder_commit }}
+        BUILD_METRICS: ${{ inputs.build_metrics }}
+        DOCKER_CONTAINER: ${{ inputs.docker_container }}
+        REQUIRE_PUBLISH: ${{ inputs.require_publish }}
+      run: |
+        set -euo pipefail
+        if [ -n "$DOCKER_CONTAINER" ]; then
+          sudo chown -R "$(id -u):$(id -g)" "$PGDATA"
+        fi
+        args=(--state-file "$(realpath "$STATE_FILE")" --pgdata "$PGDATA")
+        if [ -n "$BUILDER_COMMIT" ]; then args+=(--builder-commit "$BUILDER_COMMIT"); fi
+        if [ -n "$BUILD_METRICS" ] && [ -f "$BUILD_METRICS" ]; then
+          args+=(--build-metrics "$(realpath "$BUILD_METRICS")")
+        fi
+        if [ "$REQUIRE_PUBLISH" = "true" ]; then args+=(--require-publish); fi
+
+        cd "${SOURCE_DIR}/benchmarks"
+        if ! cargo run --release -- snapshot-index "${args[@]}"; then
+          if [ "$REQUIRE_PUBLISH" = "true" ]; then exit 1; fi
+          echo "::warning::Index snapshot upload failed; continuing benchmark run."
+        fi
+
+    - name: Restart Docker Database
+      if: always() && (github.ref == 'refs/heads/main' || inputs.require_publish == 'true') && inputs.docker_container != ''
+      shell: bash
+      env:
+        PGDATA: ${{ inputs.pgdata }}
+        DOCKER_CONTAINER: ${{ inputs.docker_container }}
+        DOCKER_IMAGE: ${{ inputs.docker_image }}
+        POSTGRES_URL: ${{ inputs.postgres_url }}
+        CHOWNED: ${{ steps.write_creds.outcome == 'success' }}
+      run: |
+        set -euo pipefail
+        if [ "$CHOWNED" = "true" ] && [ -n "$DOCKER_IMAGE" ]; then
+          docker run --rm --entrypoint bash -v "$PGDATA:/restored" "$DOCKER_IMAGE" \
+            -c 'chown -R postgres:postgres /restored'
+        fi
+        docker start "$DOCKER_CONTAINER"
+        if [ -n "$POSTGRES_URL" ]; then
+          for _ in $(seq 1 150); do
+            if pg_isready -d "$POSTGRES_URL"; then break; fi
+            sleep 2
+          done
+          psql "$POSTGRES_URL" -X -v ON_ERROR_STOP=1 -c 'SELECT version();'
+        fi
+
+    - name: Restore Read-Only AWS Credentials
+      if: always() && (github.ref == 'refs/heads/main' || inputs.require_publish == 'true')
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+      with:
+        role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-read
+        role-session-name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+        role-duration-seconds: 21600
+        allowed-account-ids: "858265286872"
+        unset-current-credentials: true
+        aws-region: us-east-1

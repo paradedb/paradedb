@@ -79,7 +79,7 @@ mod tests {
         if pause_reader {
             Spi::run("SELECT pg_sleep(60)").unwrap();
         }
-        directory.atomic_read(&path).unwrap() == [1, 2, 3]
+        directory.0.atomic_read(&path).unwrap() == [1, 2, 3]
     }
 
     #[pg_test]
@@ -238,16 +238,23 @@ mod tests {
         .unwrap();
         let cached = get_or_build(&key, || panic!("cache hit must not rebuild")).unwrap();
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
-        assert_eq!(cached.atomic_read(&path).unwrap(), [1, 2, 3]);
-        drop(first);
-        drop(cached);
+        assert_eq!(cached.0.atomic_read(&path).unwrap(), [1, 2, 3]);
         let replacement = get_or_build(&key, || {
             let directory = RamDirectory::default();
             directory.atomic_write(&path, &[4, 5, 6])?;
             Ok(directory)
         })
         .unwrap();
-        assert_eq!(replacement.atomic_read(&path).unwrap(), [4, 5, 6]);
+        assert_eq!(replacement.0.atomic_read(&path).unwrap(), [4, 5, 6]);
+        assert_ne!(first.1, replacement.1);
+        assert_eq!(
+            get(&key, first.1).unwrap().0.atomic_read(&path).unwrap(),
+            [1, 2, 3]
+        );
+        let generation = first.1;
+        drop(first);
+        drop(cached);
+        assert!(get(&key, generation).is_none());
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
     }
 
@@ -353,7 +360,7 @@ mod tests {
             ..key
         };
         let first = get_or_build(&first_key, || panic!("reuse prefix")).unwrap();
-        assert_eq!(first.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(first.0.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
         key.start_doc = 4;
         key.bound.max_doc = 6;
         let tail_path = PathBuf::from(format!(
@@ -384,7 +391,7 @@ mod tests {
             ..key
         };
         let tail = get_or_build(&tail_key, || panic!("reuse tail")).unwrap();
-        assert_eq!(tail.atomic_read(&tail_path).unwrap(), [5, 6]);
+        assert_eq!(tail.0.atomic_read(&tail_path).unwrap(), [5, 6]);
 
         key.bound.max_doc = 7;
         assert_eq!(cached_chunks(&key).len(), 2);
@@ -410,18 +417,18 @@ mod tests {
         assert_eq!(combined[0], MutableChunkBounds { start: 0, end: 8 });
         let combined = get_or_build(&key, || panic!("reuse combined")).unwrap();
         assert_eq!(
-            combined.atomic_read(&first_path).unwrap(),
+            combined.0.atomic_read(&first_path).unwrap(),
             [1, 2, 3, 4, 5, 6, 7, 8]
         );
-        assert_eq!(first.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
-        assert_eq!(tail.atomic_read(&tail_path).unwrap(), [5, 6]);
+        assert_eq!(first.0.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(tail.0.atomic_read(&tail_path).unwrap(), [5, 6]);
         key.bound.max_doc = 6;
         assert!(cached_chunks(&key).is_empty());
         key.bound.max_doc = 8;
         key.bound.num_deleted_docs = 1;
         assert!(cached_chunks(&key).is_empty());
         invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
-        assert_eq!(first.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(first.0.atomic_read(&first_path).unwrap(), [1, 2, 3, 4]);
         drop(first);
         drop(tail);
         drop(combined);
@@ -450,6 +457,7 @@ mod tests {
                     Ok(directory)
                 })
                 .unwrap()
+                .0
             });
             assert_eq!(directory.atomic_read(&path).unwrap(), contents);
             directory
@@ -722,6 +730,7 @@ mod tests {
 
         // Slot 0: hot (usage_count = 3)
         slots[0] = CacheSlot {
+            generation: 0,
             key: MutableCacheKey::default(),
             span: s0,
             active_readers: AtomicU32::new(0),
@@ -731,6 +740,7 @@ mod tests {
 
         // Slot 1: cold (usage_count = 0)
         slots[1] = CacheSlot {
+            generation: 0,
             key: MutableCacheKey::default(),
             span: s1,
             active_readers: AtomicU32::new(0),
@@ -760,6 +770,7 @@ mod tests {
 
         let s0 = slab_pool.allocate(1000 * 1024).unwrap();
         slots[0] = CacheSlot {
+            generation: 0,
             key: MutableCacheKey::default(),
             span: s0,
             active_readers: AtomicU32::new(2), // 2 readers reading!
@@ -787,6 +798,7 @@ mod tests {
 
         let s0 = slab_pool.allocate(500 * 1024).unwrap();
         slots[0] = CacheSlot {
+            generation: 0,
             key: MutableCacheKey::default(),
             span: s0,
             active_readers: AtomicU32::new(0),
@@ -850,6 +862,7 @@ mod tests {
         };
 
         slots[0] = CacheSlot {
+            generation: 0,
             key: key_a1,
             span: ArenaSpan {
                 offset: 0,
@@ -861,6 +874,7 @@ mod tests {
             usage_count: AtomicU32::new(0),
         };
         slots[1] = CacheSlot {
+            generation: 0,
             key: key_a2,
             span: ArenaSpan {
                 offset: 100,
@@ -872,6 +886,7 @@ mod tests {
             usage_count: AtomicU32::new(0),
         };
         slots[2] = CacheSlot {
+            generation: 0,
             key: key_b,
             span: ArenaSpan {
                 offset: 200,
@@ -883,6 +898,7 @@ mod tests {
             usage_count: AtomicU32::new(0),
         };
         slots[3] = CacheSlot {
+            generation: 0,
             key: key_other_index,
             span: ArenaSpan {
                 offset: 300,

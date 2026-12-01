@@ -602,15 +602,6 @@ impl<'a> HeapDocFetcher<'a> {
                     )
                 };
 
-                // Exact index CTIDs can retain historical versions whose TOAST is unsafe to read.
-                if !self.root_ctids
-                    && has_external
-                    && htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD
-                {
-                    pg_sys::ExecClearTuple(self.fetch_state.slot());
-                    return Err(RecentlyDeadExternalToast);
-                }
-
                 if htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD {
                     // Check if the tuple's deleter is actually removable under the current global
                     // visibility horizon. `self.oldest_xmin` might be stale or conservative
@@ -626,6 +617,15 @@ impl<'a> HeapDocFetcher<'a> {
                     {
                         htsv_result = pg_sys::HTSV_Result::HEAPTUPLE_DEAD;
                     }
+                }
+
+                // Exact index CTIDs can retain historical versions whose TOAST is unsafe to read.
+                if !self.root_ctids
+                    && has_external
+                    && htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD
+                {
+                    pg_sys::ExecClearTuple(self.fetch_state.slot());
+                    return Err(RecentlyDeadExternalToast);
                 }
 
                 // The raw HOT bit is enough here. `HeapTupleHeaderIsHotUpdated` also wants a

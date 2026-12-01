@@ -39,6 +39,7 @@ use crate::index::mvcc::{LoadedSegmentMetaEntry, MVCCDirectory, MvccSatisfies};
 use crate::index::needs_rebuild;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartition};
+use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
 use crate::postgres::utils::format_u64_ctid;
@@ -926,7 +927,7 @@ pub trait Mergeable {
     /// merges to potentially use their previously-occupied space.
     ///
     /// Returns whether the input segments were replaced, even if no indexed rows remain.
-    /// An ordinary merge returns false when its only input contains entirely deferred CTIDs.
+    /// An ordinary merge returns false when entirely deferred inputs cannot be consolidated.
     ///
     /// It is your responsibility to ensure any necessary locking is handled externally
     ///
@@ -950,19 +951,39 @@ impl Mergeable for SearchIndexMerger {
         for segment_id in segment_ids {
             self.directory.memory_directory(segment_id)?;
         }
-        // VACUUM may remove dead CTIDs, and multiple inputs can still be consolidated.
-        if matches!(&*self.directory.mvcc_style, MvccSatisfies::Mergeable)
-            && let [segment_id] = segment_ids
-            && let Some(LoadedSegmentMetaEntry::Memory {
-                tantivy_meta,
-                directory,
-                ..
-            }) = self.directory.all_entries.lock().get(segment_id)
-            && let Some(materialized) = directory.get()
-            && !materialized.deferred_ctids.is_empty()
-            && materialized.deferred_ctids.len() == tantivy_meta.num_docs() as usize
-        {
-            return Ok(false);
+        // Skip unchanged deferred inputs unless VACUUM can remove CTIDs or consolidation helps.
+        if matches!(&*self.directory.mvcc_style, MvccSatisfies::Mergeable) {
+            let mutable_segment_rows = self
+                .directory
+                .indexrel()
+                .mutable_segment_rows()
+                .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
+            let entries = self.directory.all_entries.lock();
+            let mut deferred_count = 0;
+            let entirely_deferred = segment_ids.iter().all(|segment_id| {
+                let Some(LoadedSegmentMetaEntry::Memory {
+                    tantivy_meta,
+                    directory,
+                    ..
+                }) = entries.get(segment_id)
+                else {
+                    return false;
+                };
+                let count = directory
+                    .get()
+                    .expect("mutable input was materialized")
+                    .deferred_ctids
+                    .len();
+                deferred_count += count;
+                count > 0
+                    && count <= mutable_segment_rows
+                    && count == tantivy_meta.num_docs() as usize
+            });
+            if entirely_deferred
+                && deferred_count.div_ceil(mutable_segment_rows) >= segment_ids.len()
+            {
+                return Ok(false);
+            }
         }
 
         let mut writer: IndexWriter = self.index.writer_with_options(

@@ -129,6 +129,8 @@ pub use crate::postgres::storage::block::{MutableChunkBounds, MutableSegmentVers
 pub struct SegmentViewEntry {
     pub id: SegmentId,
     pub docs: SegmentViewDocs,
+    /// A pinned cache generation, or snapshot-visible materialization when absent.
+    pub mutable_generation: Option<u64>,
 }
 
 /// What the origin reader knew about the segment's documents. Mirrors the
@@ -258,7 +260,13 @@ impl SegmentView {
                             num_deleted_docs: reader.num_deleted_docs(),
                         },
                     };
-                    SegmentViewEntry { id, docs }
+                    SegmentViewEntry {
+                        id,
+                        docs,
+                        mutable_generation: mutable
+                            .get(&id)
+                            .and_then(|_| directory.mutable_replay_generation(&id)),
+                    }
                 })
                 .collect(),
         )
@@ -273,6 +281,7 @@ impl SegmentView {
                 .map(|id| SegmentViewEntry {
                     id,
                     docs: SegmentViewDocs::IdOnly,
+                    mutable_generation: None,
                 })
                 .collect(),
         )
@@ -368,14 +377,24 @@ pub(crate) enum LoadedSegmentMetaEntry {
         entry: SegmentMetaEntryMutable,
         // Resolved lazily on first read: loaded from the shared-memory mutable segment cache if
         // present, or indexed by whichever process touches it first and published to shared memory.
-        directory: Arc<OnceLock<MaterializedSegment>>,
+        directory: Arc<OnceLock<MaterializedMutableSegment>>,
+        // Once captured, replay uses this cache generation or the query snapshot.
+        replay_generation: Arc<OnceLock<Option<u64>>>,
     },
 }
 
+/// An in-memory index built from a mutable segment's heap rows, with metadata
+/// for parallel readers to replay it and for merges to safely replace the original.
 #[derive(Debug)]
-pub(crate) struct MaterializedSegment<D = Arc<dyn Directory>> {
+pub(crate) struct MaterializedMutableSegment<D = Arc<dyn Directory>> {
     directory: D,
+    cache_generation: Option<u64>,
+    /// Newest transaction ID from dead heap versions omitted while indexing.
+    /// Logged in WAL on replacement to cancel standby snapshots that could still
+    /// see those versions. InvalidTransactionId means no conflict was found.
     snapshot_conflict_horizon: pg_sys::TransactionId,
+    /// Heap CTIDs skipped because recently dead external TOAST values are unsafe
+    /// to read. A merge preserves them in bounded frozen mutable segments to retry later.
     pub(crate) deferred_ctids: Vec<u64>,
 }
 
@@ -479,6 +498,7 @@ impl MVCCDirectory {
     pub fn segment_pins(&self) -> SegmentPins {
         SegmentPins {
             _pin_cushion: self.pin_cushion.clone(),
+            _mutable_entries: self.all_entries.clone(),
         }
     }
 
@@ -520,6 +540,46 @@ impl MVCCDirectory {
             .collect()
     }
 
+    fn mutable_replay_generation(&self, segment_id: &SegmentId) -> Option<u64> {
+        run_on_main_thread(|_| {
+            let Some(LoadedSegmentMetaEntry::Memory {
+                meta,
+                range,
+                directory,
+                replay_generation,
+                ..
+            }) = self.all_entries.lock().get(segment_id).cloned()
+            else {
+                return None;
+            };
+            *replay_generation.get_or_init(|| {
+                if let Some(materialized) = directory.get() {
+                    return materialized.cache_generation;
+                }
+                if crate::gucs::enable_mutable_segment_cache() {
+                    let mut key = MutableCacheKey::for_segment(&self.indexrel, &meta).unwrap();
+                    if let Some(range) = range {
+                        key.start_doc = range.start;
+                        key.bound = MutableSegmentVersion {
+                            max_doc: range.end,
+                            num_deleted_docs: 0,
+                        };
+                    }
+                    if let Some((cached, generation)) = mutable_cache::get(&key, None) {
+                        let _ = directory.set(MaterializedMutableSegment {
+                            directory: cached,
+                            cache_generation: Some(generation),
+                            snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
+                            deferred_ctids: Vec::new(),
+                        });
+                        return Some(generation);
+                    }
+                }
+                None
+            })
+        })
+    }
+
     /// If the given SegmentId is a mutable segment, return true.
     pub fn is_mutable(&self, segment_id: &SegmentId) -> bool {
         self.all_entries
@@ -555,13 +615,17 @@ impl MVCCDirectory {
             tantivy_meta,
             range,
             directory,
+            replay_generation,
             ..
         }) = entry
         else {
             return Ok(None);
         };
         if directory.get().is_none() {
-            let materialized = run_on_main_thread(|_| {
+            run_on_main_thread(|_| {
+                if directory.get().is_some() {
+                    return Ok(());
+                }
                 let build = |query_visible| {
                     let _snapshot_guard = ActiveSnapshotGuard::ensure();
                     index_memory_segment(self, &tantivy_meta, &meta, range, query_visible)
@@ -576,40 +640,58 @@ impl MVCCDirectory {
                         num_deleted_docs: 0,
                     };
                 }
-                if matches!(
+                let materialized = if matches!(
                     &*self.mvcc_style,
                     MvccSatisfies::Snapshot
                         | MvccSatisfies::ParallelWorker(_)
                         | MvccSatisfies::LargestSegment
                 ) {
-                    let cached = mutable_cache::get_or_build(&key, || {
-                        build(!crate::gucs::enable_mutable_segment_cache())
-                            .map(|materialized| materialized.directory)
-                    });
-                    let directory = match cached {
-                        Ok(directory) => directory,
-                        Err(error) if error.is::<RecentlyDeadExternalToast>() => {
-                            // Snapshot-specific documents must never enter the shared cache.
-                            Arc::new(build(true)?.directory) as Arc<dyn Directory>
+                    let cached = match replay_generation.get() {
+                        Some(Some(generation)) => {
+                            let (directory, generation) =
+                                mutable_cache::get(&key, Some(*generation)).ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "mutable segment cache generation is no longer pinned"
+                                    )
+                                })?;
+                            Some((directory, Some(generation)))
                         }
-                        Err(error) => return Err(error),
+                        Some(None) => None,
+                        None => match mutable_cache::get_or_build(&key, || {
+                            build(!crate::gucs::enable_mutable_segment_cache())
+                                .map(|materialized| materialized.directory)
+                        }) {
+                            Ok(cached) => Some(cached),
+                            Err(error) if error.is::<RecentlyDeadExternalToast>() => None,
+                            Err(error) => return Err(error),
+                        },
                     };
-                    Ok(MaterializedSegment {
+                    let (directory, cache_generation) = match cached {
+                        Some((directory, generation @ Some(_))) => (directory, generation),
+                        Some((directory, None)) if !crate::gucs::enable_mutable_segment_cache() => {
+                            (directory, None)
+                        }
+                        _ => (Arc::new(build(true)?.directory) as Arc<dyn Directory>, None),
+                    };
+                    MaterializedMutableSegment {
                         directory,
+                        cache_generation,
                         snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
                         deferred_ctids: Vec::new(),
-                    })
+                    }
                 } else {
                     // Maintenance must recheck heap visibility instead of retaining cached dead rows.
                     let materialized = build(false)?;
-                    Ok(MaterializedSegment {
+                    MaterializedMutableSegment {
                         directory: Arc::new(materialized.directory) as Arc<dyn Directory>,
+                        cache_generation: None,
                         snapshot_conflict_horizon: materialized.snapshot_conflict_horizon,
                         deferred_ctids: materialized.deferred_ctids,
-                    })
-                }
+                    }
+                };
+                let _ = directory.set(materialized);
+                Ok(())
             })?;
-            let _ = directory.set(materialized);
         }
         Ok(directory
             .get()
@@ -1135,6 +1217,20 @@ impl Directory for MVCCDirectory {
                                             range,
                                             entry: content,
                                             directory: Arc::new(OnceLock::new()),
+                                            replay_generation: Arc::new(match &*self.mvcc_style {
+                                                MvccSatisfies::ParallelWorker(view) => {
+                                                    OnceLock::from(
+                                                        view.entries()
+                                                            .iter()
+                                                            .find(|captured| {
+                                                                captured.id == chunk_meta.id()
+                                                            })
+                                                            .unwrap()
+                                                            .mutable_generation,
+                                                    )
+                                                }
+                                                _ => OnceLock::new(),
+                                            }),
                                         },
                                     );
                                     segment_metas.push(chunk_meta);
@@ -1187,6 +1283,16 @@ impl Directory for MVCCDirectory {
                     }
 
                     *self.all_entries.lock() = all_entries;
+                    if let MvccSatisfies::ParallelWorker(view) = &*self.mvcc_style {
+                        for entry in view
+                            .entries()
+                            .iter()
+                            .filter(|entry| entry.mutable_generation.is_some())
+                        {
+                            self.memory_directory(&entry.id)
+                                .map_err(|error| TantivyError::InternalError(error.to_string()))?;
+                        }
+                    }
 
                     *self.pin_cushion.lock() = Some(loaded.pin_cushion);
                     self.total_segment_count
@@ -1299,6 +1405,7 @@ pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);
 pub struct SegmentPins {
     // Held for its `Drop`, never read: releasing the `PinnedBuffer`s is the whole point.
     _pin_cushion: Arc<Mutex<Option<PinCushion>>>,
+    _mutable_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
 }
 
 impl PinCushion {
@@ -1328,7 +1435,7 @@ fn index_memory_segment(
     segment: &SegmentMetaEntry,
     range: Option<MutableChunkBounds>,
     query_visible: bool,
-) -> anyhow::Result<MaterializedSegment<RamDirectory>> {
+) -> anyhow::Result<MaterializedMutableSegment<RamDirectory>> {
     let indexrel = &mvcc.indexrel;
     let mvcc_style = &*mvcc.mvcc_style;
     let directory = RamDirectory::create();
@@ -1414,8 +1521,9 @@ fn index_memory_segment(
 
     writer.finalize_nocommit()?;
 
-    Ok(MaterializedSegment {
+    Ok(MaterializedMutableSegment {
         directory,
+        cache_generation: None,
         snapshot_conflict_horizon: fetcher.snapshot_conflict_horizon(),
         deferred_ctids,
     })

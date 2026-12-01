@@ -18,6 +18,7 @@
 
 use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion};
+use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
     CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
@@ -179,7 +180,10 @@ pub unsafe fn save_new_metas(
         .collect::<Vec<_>>();
 
     // Deferred rows stay mutable and become visible atomically with the indexed output.
-    if !deferred_ctids.is_empty() {
+    let mutable_segment_rows = indexrel
+        .mutable_segment_rows()
+        .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
+    for deferred_ctids in deferred_ctids.chunks(mutable_segment_rows) {
         let (mut content, mut items) = SegmentMetaEntryMutable::create(indexrel);
         content.frozen = true;
         for chunk in deferred_ctids.chunks(MUTABLE_CTID_WRITE_BATCH_SIZE) {

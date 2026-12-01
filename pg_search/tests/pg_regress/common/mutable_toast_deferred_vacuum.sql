@@ -17,7 +17,8 @@ DELETE FROM toast_vacuum WHERE id = 3 OR (:'defer_all'::boolean AND id = 4);
 VACUUM (INDEX_CLEANUP ON) toast_vacuum;
 SELECT sum(num_docs)::bigint AS surviving_ctids FROM paradedb.index_info('toast_vacuum_idx');
 SELECT coalesce(sum(num_docs) FILTER (WHERE mutable), 0)::bigint AS deferred_ctids,
-       coalesce(sum(num_docs) FILTER (WHERE NOT mutable), 0)::bigint AS indexed_rows
+       coalesce(sum(num_docs) FILTER (WHERE NOT mutable), 0)::bigint AS indexed_rows,
+       bool_and(num_docs <= :mutable_segment_rows) FILTER (WHERE mutable) AS bounded
 FROM paradedb.index_info('toast_vacuum_idx');
 SELECT * FROM dblink('toast_snapshot',
     $$SELECT id FROM toast_vacuum WHERE message ||| 'token' ORDER BY id$$) AS old_rows(id int)

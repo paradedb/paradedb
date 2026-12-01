@@ -221,6 +221,7 @@ struct ParallelScanPayloadLayout {
     /// One `u8` per segment (all sources, `all_ids` order): which [`SegmentViewDocs`] variant
     /// the two count slots hold.
     all_docs_flags: Range<usize>,
+    all_mutable_generations: Range<usize>,
     /// One `i32` per segment in the partitioning source: which worker claimed it.
     /// Sized to `primary_nsegments` (the first source), so subsequent sources
     /// have no slot here. Read by [`ParallelScanState::explain_data`] to populate the "Parallel
@@ -282,6 +283,11 @@ impl ParallelScanPayloadLayout {
         let (layout, all_flags_offset) = layout.extend(all_flags_layout)?;
         let all_docs_flags_range = all_flags_offset..(all_flags_offset + all_flags_layout.size());
 
+        let generations_layout = Layout::array::<u64>(total_segs)?;
+        let (layout, generations_offset) = layout.extend(generations_layout)?;
+        let all_mutable_generations =
+            generations_offset..(generations_offset + generations_layout.size());
+
         // Claims for the partitioning source only: [i32; primary_nsegments].
         let claims_layout = Layout::array::<i32>(primary_nsegments)?;
         let (layout, claims_offset) = layout.extend(claims_layout)?;
@@ -330,6 +336,7 @@ impl ParallelScanPayloadLayout {
             all_max_docs: all_max_docs_range,
             all_deleted_docs: all_deleted_docs_range,
             all_docs_flags: all_docs_flags_range,
+            all_mutable_generations,
             claims: claims_range,
             segment_info_lens,
             segment_info_data,
@@ -406,6 +413,12 @@ impl ParallelScanPayload {
         let flags_range = self.layout.all_docs_flags.clone();
         for ((flag, _, _), target) in encoded.iter().zip(self.data_mut()[flags_range].iter_mut()) {
             *target = *flag;
+        }
+        let generations_range = self.layout.all_mutable_generations.clone();
+        let generations: &mut [u64] =
+            bytemuck::try_cast_slice_mut(&mut self.data_mut()[generations_range]).unwrap();
+        for (entry, generation) in entries.iter().zip(generations) {
+            *generation = entry.mutable_generation.unwrap_or(0);
         }
 
         // Claims for the partitioning source only.
@@ -494,11 +507,16 @@ impl ParallelScanPayload {
         let max_docs = self.source_u32s(self.layout.all_max_docs.clone(), source_idx);
         let deleted = self.source_u32s(self.layout.all_deleted_docs.clone(), source_idx);
         let flags = self.source_docs_flags(source_idx);
+        let generations: &[u64] =
+            bytemuck::try_cast_slice(&self.data()[self.layout.all_mutable_generations.clone()])
+                .unwrap();
+        let generations = &generations[self.source_flat_offset(source_idx)..];
         SegmentView::new(
             (0..ids.len())
                 .map(|i| SegmentViewEntry {
                     id: SegmentId::from_bytes(ids[i]),
                     docs: decode_docs(flags[i], max_docs[i], deleted[i]),
+                    mutable_generation: (generations[i] != 0).then_some(generations[i]),
                 })
                 .collect(),
         )

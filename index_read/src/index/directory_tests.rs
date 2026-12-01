@@ -27,7 +27,93 @@ mod tests {
     use crate::postgres::rel::PgSearchRelation;
     use crate::postgres::storage::block::SegmentMetaEntryContent;
     use crate::postgres::storage::metadata::MetaPage;
-    use crate::postgres::storage::mutable_cache::MAX_CHUNKS_PER_SEGMENT;
+    use crate::postgres::storage::mutable_cache::{self, MAX_CHUNKS_PER_SEGMENT};
+    use crate::postgres::test_support::parallel_state_for_view;
+
+    #[pg_test]
+    unsafe fn test_segment_view_replays_invalidated_toast_cache() {
+        Spi::run(
+            "CREATE EXTENSION IF NOT EXISTS dblink;
+             SET paradedb.enable_mutable_segment_cache = on;
+             SELECT dblink_connect('toast_replay', format('host=%L port=%s dbname=%L user=%L',
+                 split_part(current_setting('unix_socket_directories'), ',', 1),
+                 current_setting('port'), current_database(), current_user));
+             SELECT dblink_exec('toast_replay', $$
+                 SET paradedb.enable_mutable_segment_cache = on;
+                 SET paradedb.global_mutable_segment_rows = -1;
+                 DROP TABLE IF EXISTS toast_replay;
+                 CREATE TABLE toast_replay(id int PRIMARY KEY, body text)
+                     WITH (autovacuum_enabled=false, toast.autovacuum_enabled=false);
+                 ALTER TABLE toast_replay ALTER COLUMN body SET STORAGE EXTERNAL;
+                 CREATE INDEX toast_replay_idx ON toast_replay USING paradedb(id, body)
+                     WITH (mutable_segment_rows=1000, layer_sizes='0', background_layer_sizes='0');
+                 INSERT INTO toast_replay VALUES (1, repeat('alpha token ', 1000)),
+                                                (2, repeat('zulu token ', 1000));
+             $$);
+             SELECT * FROM dblink('toast_replay',
+                 $$SELECT count(*) FROM toast_replay WHERE body ||| 'token'$$) AS warmed(n bigint);
+             SELECT dblink_exec('toast_replay', 'DELETE FROM toast_replay WHERE id=1');",
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>(
+            "SELECT oid FROM dblink('toast_replay', 'SELECT ''toast_replay_idx''::regclass::oid') AS idx(oid oid)",
+        ).unwrap().unwrap();
+        pg_sys::PushActiveSnapshot(pg_sys::GetLatestSnapshot());
+        let indexrel = PgSearchRelation::open(oid);
+        let origin = SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).unwrap();
+        let segment = &origin.segment_readers()[0];
+        let field = segment.schema().get_field("body").unwrap();
+        let expected = segment
+            .inverted_index(field)
+            .unwrap()
+            .terms()
+            .term_ord(b"zulu")
+            .unwrap();
+        let view = origin.segment_view();
+        assert!(view.entries()[0].mutable_generation.is_some());
+        let pins = origin.segment_pins();
+        let shared = parallel_state_for_view(view.clone());
+        assert_eq!((*shared).segment_view(), view);
+
+        // Reproduce a merge invalidating the cache between the leader and worker opens.
+        mutable_cache::invalidate_index(pg_sys::MyDatabaseId, oid);
+        let replay = SearchIndexReader::empty(
+            &indexrel,
+            MvccSatisfies::ParallelWorker((*shared).segment_view()),
+        )
+        .unwrap();
+        drop(origin);
+        drop(pins);
+        assert_eq!(
+            replay.segment_readers()[0]
+                .inverted_index(field)
+                .unwrap()
+                .terms()
+                .term_ord(b"zulu")
+                .unwrap(),
+            expected
+        );
+        drop(replay);
+
+        let fresh = SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).unwrap();
+        assert_ne!(
+            fresh.segment_readers()[0]
+                .inverted_index(field)
+                .unwrap()
+                .terms()
+                .term_ord(b"zulu")
+                .unwrap(),
+            expected,
+            "the cache miss must really produce a different dictionary"
+        );
+        drop((fresh, indexrel));
+        pg_sys::PopActiveSnapshot();
+        Spi::run(
+            "SELECT dblink_exec('toast_replay', 'DROP TABLE toast_replay');
+                  SELECT dblink_disconnect('toast_replay');",
+        )
+        .unwrap();
+    }
 
     #[pg_test]
     fn bitmap_postings_counts_preserve_visibility() {

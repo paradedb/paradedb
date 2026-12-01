@@ -19,7 +19,6 @@ use std::convert::identity;
 use std::sync::{Arc, OnceLock};
 
 use crate::api::CTID_FIELD_NAME;
-use crate::index::mvcc::{SegmentView, SegmentViewDocs};
 use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -87,7 +86,7 @@ struct FFInner {
     // the segment from the heap. The Searcher also keeps the reader's `MVCCDirectory` and its
     // segment pins alive. Initialize on the backend thread only.
     searcher: Searcher,
-    segment_view: SegmentView,
+    immutable_segments: Vec<bool>,
     _cleanup_admission: Arc<CleanupAdmission>,
     columns: Vec<WhichFastField>,
     segment_caches: Vec<SegmentCache>,
@@ -116,7 +115,11 @@ impl FFHelper {
     pub fn with_fields(reader: &SearchIndexReader, fields: &[WhichFastField]) -> Self {
         Self(Some(FFInner {
             searcher: reader.searcher().clone(),
-            segment_view: reader.segment_view(),
+            immutable_segments: reader
+                .segment_readers()
+                .iter()
+                .map(|segment| !reader.is_mutable(&segment.segment_id()))
+                .collect(),
             _cleanup_admission: reader.cleanup_admission(),
             segment_caches: Self::segment_caches(reader.segment_readers().len(), fields.len()),
             columns: fields.to_vec(),
@@ -153,11 +156,8 @@ impl FFHelper {
 
     /// Returns the pinned reader only when the segment has immutable document IDs.
     pub fn immutable_segment_reader(&self, segment_ord: SegmentOrdinal) -> Option<&SegmentReader> {
-        matches!(
-            self.inner().segment_view.entries()[segment_ord as usize].docs,
-            SegmentViewDocs::Immutable { .. }
-        )
-        .then(|| self.searcher().segment_reader(segment_ord))
+        self.inner().immutable_segments[segment_ord as usize]
+            .then(|| self.searcher().segment_reader(segment_ord))
     }
 
     fn fast_fields(&self, segment_ord: SegmentOrdinal) -> &FastFieldReaders {
@@ -263,7 +263,7 @@ impl FFHelper {
         }
         Self(Some(FFInner {
             searcher: inner.searcher.clone(),
-            segment_view: inner.segment_view.clone(),
+            immutable_segments: inner.immutable_segments.clone(),
             _cleanup_admission: Arc::clone(&inner._cleanup_admission),
             segment_caches: Self::segment_caches(inner.segment_caches.len(), columns.len()),
             columns,

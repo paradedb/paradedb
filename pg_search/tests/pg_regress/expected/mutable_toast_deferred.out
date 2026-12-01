@@ -30,9 +30,9 @@ SELECT format('host=%L port=%s dbname=%L user=%L',
                2
 (1 row)
 
- deferred_ctids | indexed_rows 
-----------------+--------------
-              1 |            1
+ deferred_ctids | indexed_rows | bounded 
+----------------+--------------+---------
+              1 |            1 | t
 (1 row)
 
  id 
@@ -71,9 +71,9 @@ SELECT format('host=%L port=%s dbname=%L user=%L',
                2
 (1 row)
 
- deferred_ctids | indexed_rows 
-----------------+--------------
-              1 |            1
+ deferred_ctids | indexed_rows | bounded 
+----------------+--------------+---------
+              1 |            1 | t
 (1 row)
 
  id 
@@ -114,9 +114,9 @@ SELECT format('host=%L port=%s dbname=%L user=%L',
                2
 (1 row)
 
- deferred_ctids | indexed_rows 
-----------------+--------------
-              2 |            0
+ deferred_ctids | indexed_rows | bounded 
+----------------+--------------+---------
+              2 |            0 | t
 (1 row)
 
  id 
@@ -153,9 +153,9 @@ SELECT format('host=%L port=%s dbname=%L user=%L',
                2
 (1 row)
 
- deferred_ctids | indexed_rows 
-----------------+--------------
-              2 |            0
+ deferred_ctids | indexed_rows | bounded 
+----------------+--------------+---------
+              2 |            0 | t
 (1 row)
 
  id 

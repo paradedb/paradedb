@@ -1424,6 +1424,10 @@ impl SearchIndexReader {
             .collect()
     }
 
+    pub(crate) fn is_mutable(&self, segment_id: &SegmentId) -> bool {
+        self.directory.is_mutable(segment_id)
+    }
+
     pub fn scan_init_ns(&self) -> u64 {
         self.scan_init_ns
     }

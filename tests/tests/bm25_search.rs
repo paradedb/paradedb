@@ -347,15 +347,11 @@ fn uuid(mut conn: PgConnection) {
 fn multi_tree(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-	paradedb.boolean(
-	    should => ARRAY[
-		    paradedb.parse('description:shoes'),
-		    paradedb.phrase_prefix(field => 'description', phrases => ARRAY['book']),
-		    paradedb.term(field => 'description', value => 'speaker'),
-		    paradedb.fuzzy_term(field => 'description', value => 'wolo', transposition_cost_one => false, distance => 1, prefix => true)
-	    ]
-    ) ORDER BY id
+    SELECT * FROM paradedb.bm25_search WHERE description ||| 'shoes'
+       OR description @@@ pdb.phrase_prefix(ARRAY['book'])
+       OR description === 'speaker'
+       OR description === 'wolo'::pdb.fuzzy(1, t, f)
+    ORDER BY id
     "#
     .fetch_collect(&mut conn);
     assert_eq!(columns.id, vec![3, 4, 5, 7, 10, 32, 33, 34, 37, 39, 41]);
@@ -923,8 +919,9 @@ fn bm25_partial_index_alter_and_drop(mut conn: PgConnection) {
 
 #[rstest]
 fn high_limit_rows(mut conn: PgConnection) {
+    // Keep more than one scan batch of results and one match beyond the limit.
     "CREATE TABLE large_series (id SERIAL PRIMARY KEY, description TEXT);".execute(&mut conn);
-    "INSERT INTO large_series (description) SELECT 'Product ' || i FROM generate_series(1, 200000) i;"
+    "INSERT INTO large_series (description) SELECT 'Product ' || i FROM generate_series(1, 8194) i;"
         .execute(&mut conn);
 
     r#"
@@ -934,8 +931,9 @@ fn high_limit_rows(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(i32,)> =
-        "SELECT id FROM large_series WHERE description ||| 'Product' ORDER BY id".fetch(&mut conn);
-    assert_eq!(rows.len(), 200000);
+        "SELECT id FROM large_series WHERE description ||| 'Product' ORDER BY id LIMIT 8193"
+            .fetch(&mut conn);
+    assert!(rows.into_iter().eq((1..=8193).map(|id| (id,))));
 }
 
 #[rstest]
@@ -976,12 +974,8 @@ fn json_term(mut conn: PgConnection) {
     // Term set
     let rows: Vec<(i32,)> = "
         SELECT id FROM paradedb.bm25_search
-        WHERE paradedb.bm25_search.id @@@ paradedb.term_set(
-            ARRAY[
-                paradedb.term('metadata.color', 'white'),
-                paradedb.term('metadata.attributes.score', 4)
-            ]
-        ) ORDER BY id
+        WHERE (metadata -> 'color') === 'white'
+           OR (metadata -> 'attributes' -> 'score') @@@ pdb.term(4) ORDER BY id
     "
     .fetch(&mut conn);
     assert_eq!(rows, vec![(1,), (4,), (15,), (25,)]);
@@ -1020,7 +1014,7 @@ fn json_phrase(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.phrase('metadata.attributes.review', ARRAY['good', 'product'], slop => 1)
+    WHERE (metadata -> 'attributes' -> 'review') ### ARRAY['good', 'product']::pdb.slop(1)
     ORDER BY id
     "
     .fetch(&mut conn);

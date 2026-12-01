@@ -188,12 +188,7 @@ fn ltree_combined_with_text_search(mut conn: PgConnection) {
     // Boolean query combining ltree and text search
     let rows: Vec<(i32,)> = r#"
     SELECT id FROM test_ltree
-    WHERE test_ltree @@@ paradedb.boolean(
-        must => ARRAY[
-            paradedb.term(field => 'path', value => 'Products.Electronics.Phones'),
-            paradedb.parse(query_string => 'title:Smartphone')
-        ]
-    )
+    WHERE path @@@ pdb.term('Products.Electronics.Phones') AND title ||| 'Smartphone'
     ORDER BY id
     "#
     .fetch_collect(&mut conn);

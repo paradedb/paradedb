@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796068122747,
+  "lastUpdate": 1796113035152,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -538744,6 +538744,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414598889-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796113032326,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 32.248589564404746,
+            "unit": "median tps",
+            "extra": "avg tps: 79.78452030806875, max tps: 794.5082740621333, count: 58572"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 18.338039801969305,
+            "unit": "median tps",
+            "extra": "avg tps: 44.18172558154352, max tps: 569.1963488043937, count: 58572"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 65.94188344560747,
+            "unit": "median tps",
+            "extra": "avg tps: 128.0503565236432, max tps: 1251.0224142450556, count: 58572"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 17.617396815599246,
+            "unit": "median tps",
+            "extra": "avg tps: 39.448431297814686, max tps: 410.91985216577365, count: 58572"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 33.93112886664226,
+            "unit": "median tps",
+            "extra": "avg tps: 79.16810812344035, max tps: 868.7180678849232, count: 58572"
+          }
+        ],
+        "publication_id": "15465172727-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -554274,6 +554327,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414598889-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796113035049,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 126.609375,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 91.37521968154579, max partition_index_size:MB: 134.390625, count: 58572"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 13.72736,
+            "unit": "median cpu",
+            "extra": "avg cpu: 13.95239147565383, max cpu: 32.137733, count: 58572"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 92.8984375,
+            "unit": "median mem",
+            "extra": "avg mem: 88.89617265929112, max mem: 154.4375, count: 58572"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 23.043688,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.19093188672965, max cpu: 32.74854, count: 58572"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 112.11328125,
+            "unit": "median mem",
+            "extra": "avg mem: 110.44862599663662, max mem: 180.1171875, count: 58572"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 13.753581,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.112096128813832, max cpu: 32.589718, count: 58572"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 73.0703125,
+            "unit": "median mem",
+            "extra": "avg mem: 77.99026998821962, max mem: 164.90234375, count: 58572"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 23.032629,
+            "unit": "median cpu",
+            "extra": "avg cpu: 20.333382078380044, max cpu: 32.668934, count: 58572"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 108.17578125,
+            "unit": "median mem",
+            "extra": "avg mem: 106.9622427178302, max mem: 174.1796875, count: 58572"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.988506,
+            "unit": "median cpu",
+            "extra": "avg cpu: 19.469519919209066, max cpu: 32.73259, count: 58572"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 103.4921875,
+            "unit": "median mem",
+            "extra": "avg mem: 104.53697719260056, max mem: 167.50390625, count: 58572"
+          }
+        ],
+        "publication_id": "15465172727-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

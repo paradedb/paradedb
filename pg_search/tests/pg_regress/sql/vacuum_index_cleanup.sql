@@ -130,6 +130,11 @@ CREATE INDEX vic_parts_idx ON vic_parts USING paradedb (id, body);
 CREATE TABLE vic_parts_3b PARTITION OF vic_parts_3 FOR VALUES FROM (250) TO (300);
 CREATE TABLE vic_parts_4 PARTITION OF vic_parts FOR VALUES FROM (300) TO (400);
 CREATE TABLE IF NOT EXISTS vic_parts_4 PARTITION OF vic_parts FOR VALUES FROM (300) TO (400);
+-- IF NOT EXISTS creates the partition when the name is taken only in another schema.
+CREATE VIEW "Vic Schema".vic_parts_7 AS SELECT 1 AS id;
+SET search_path = public, "Vic Schema";
+CREATE TABLE IF NOT EXISTS vic_parts_7 PARTITION OF vic_parts FOR VALUES FROM (600) TO (700);
+RESET search_path;
 CREATE TABLE vic_parts_5 (id int, body text);
 ALTER TABLE vic_parts ATTACH PARTITION vic_parts_5 FOR VALUES FROM (400) TO (500);
 SET paradedb.auto_set_vacuum_index_cleanup = off;

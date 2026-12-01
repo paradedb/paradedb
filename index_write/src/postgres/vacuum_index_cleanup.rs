@@ -20,7 +20,10 @@
 //! have dead items, unless the table has `vacuum_index_cleanup = on`. The skipped pages cannot
 //! become all-visible. This hook sets the option for a table that gets a ParadeDB index.
 
-use crate::postgres::catalog::{PgClassRow, is_paradedb_am_name, lookup_pg_class, lookup_relation};
+use crate::postgres::catalog::{
+    PgClassRow, create_index_is_noop, create_table_is_noop, is_paradedb_am_name, lookup_pg_class,
+    lookup_relation,
+};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
@@ -89,7 +92,7 @@ unsafe fn before_statement(stmt: *mut pg_sys::Node, top_level: bool) -> Vec<*mut
         }
         pg_sys::NodeTag::T_CreateStmt => {
             let stmt = &*stmt.cast::<pg_sys::CreateStmt>();
-            if !stmt.partbound.is_null() && enabled() && !table_exists(stmt) {
+            if !stmt.partbound.is_null() && enabled() && !create_table_is_noop(stmt) {
                 new_partitions.push(stmt.relation);
             }
         }
@@ -135,7 +138,7 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt) {
     let Some(relid) = lookup_relation(stmt.relation, pg_sys::NoLock as _) else {
         return;
     };
-    if index_exists(stmt, relid) || tables_to_set(relid, recurse).is_empty() {
+    if create_index_is_noop(stmt, relid) || tables_to_set(relid, recurse).is_empty() {
         return;
     }
 
@@ -144,19 +147,6 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt) {
     if let Some(relid) = lookup_relation(stmt.relation, pg_sys::ShareUpdateExclusiveLock as _) {
         set_option(relid, recurse, |_| true);
     }
-}
-
-/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing.
-unsafe fn table_exists(stmt: &pg_sys::CreateStmt) -> bool {
-    stmt.if_not_exists && lookup_relation(stmt.relation, pg_sys::NoLock as _).is_some()
-}
-
-/// True when `CREATE INDEX IF NOT EXISTS` finds the name taken and builds nothing.
-unsafe fn index_exists(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
-    stmt.if_not_exists
-        && !stmt.idxname.is_null()
-        && pg_sys::get_relname_relid(stmt.idxname, pg_sys::get_rel_namespace(relid))
-            != pg_sys::InvalidOid
 }
 
 /// An explicit `on`, `off` or `auto` is the user's choice.

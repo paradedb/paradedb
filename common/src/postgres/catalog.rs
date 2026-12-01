@@ -380,6 +380,31 @@ pub unsafe fn lookup_relation(
     (relid != pg_sys::InvalidOid).then_some(relid)
 }
 
+/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing. Like
+/// Postgres, it looks only in the schema that the statement creates the table in.
+///
+/// # Safety
+/// `stmt.relation` must point to a valid `RangeVar`.
+pub unsafe fn create_table_is_noop(stmt: &pg_sys::CreateStmt) -> bool {
+    if !stmt.if_not_exists {
+        return false;
+    }
+    let namespace = pg_sys::RangeVarGetCreationNamespace(stmt.relation);
+    pg_sys::get_relname_relid((*stmt.relation).relname, namespace) != pg_sys::InvalidOid
+}
+
+/// True when `CREATE INDEX IF NOT EXISTS` on the table `relid` finds the name taken and builds
+/// nothing. Postgres looks in the schema of the table.
+///
+/// # Safety
+/// `stmt.idxname` must be null or point to a C string.
+pub unsafe fn create_index_is_noop(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
+    stmt.if_not_exists
+        && !stmt.idxname.is_null()
+        && pg_sys::get_relname_relid(stmt.idxname, pg_sys::get_rel_namespace(relid))
+            != pg_sys::InvalidOid
+}
+
 /// Helper function to lookup a function's [`pg_sys::Oid`] by name, argument types, and namespace
 pub fn lookup_procoid(
     namespace: &CStr,

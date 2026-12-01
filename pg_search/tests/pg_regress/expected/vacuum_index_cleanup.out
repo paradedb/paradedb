@@ -246,6 +246,12 @@ CREATE TABLE vic_parts_4 PARTITION OF vic_parts FOR VALUES FROM (300) TO (400);
 NOTICE:  setting vacuum_index_cleanup = on for table public.vic_parts_4
 CREATE TABLE IF NOT EXISTS vic_parts_4 PARTITION OF vic_parts FOR VALUES FROM (300) TO (400);
 NOTICE:  relation "vic_parts_4" already exists, skipping
+-- IF NOT EXISTS creates the partition when the name is taken only in another schema.
+CREATE VIEW "Vic Schema".vic_parts_7 AS SELECT 1 AS id;
+SET search_path = public, "Vic Schema";
+CREATE TABLE IF NOT EXISTS vic_parts_7 PARTITION OF vic_parts FOR VALUES FROM (600) TO (700);
+NOTICE:  setting vacuum_index_cleanup = on for table public.vic_parts_7
+RESET search_path;
 CREATE TABLE vic_parts_5 (id int, body text);
 ALTER TABLE vic_parts ATTACH PARTITION vic_parts_5 FOR VALUES FROM (400) TO (500);
 NOTICE:  setting vacuum_index_cleanup = on for table public.vic_parts_5
@@ -266,7 +272,8 @@ WHERE relname LIKE 'vic\_parts%' AND relkind IN ('r', 'p') ORDER BY relname;
  vic_parts_4  | {vacuum_index_cleanup=on}
  vic_parts_5  | {vacuum_index_cleanup=on}
  vic_parts_6  | 
-(9 rows)
+ vic_parts_7  | {vacuum_index_cleanup=on}
+(10 rows)
 
 -- A new partition of a table that has no ParadeDB index does not get the option.
 CREATE TABLE vic_plain (id int) PARTITION BY RANGE (id);

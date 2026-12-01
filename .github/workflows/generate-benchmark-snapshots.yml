@@ -4,7 +4,7 @@
 #
 # Stack Overflow, Cohere, and MS MARCO: native pgrx clusters backed up with pgBackRest to
 # s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Sampled source
-# data must exist at datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in that bucket.
+# data must exist at sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config.
 # Stack Exchange and Wikipedia: benchmarker Docker heaps archived to
 # s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/zst/heap.tar.zst.
 # Each path uses the same platform and format as its benchmark's restore path.

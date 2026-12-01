@@ -58,7 +58,7 @@ Fields:
 
 - `sampling_seed`: Seed for deterministic, reproducible sampling.
 - `s3_base_path`: Default S3 prefix read by `load-heap` in CI (and locally).
-- `load_format`: `csv` (default) or `parquet`. Datasets that set `load_format = "parquet"` can skip Step 4.
+- `load_format`: `csv` (default) or `parquet`. Datasets that set `load_format = "parquet"` can skip Step 4. A Parquet file must have every column of its table, except the `GENERATED` ones.
 - `[root_table]`: Primary table; `--rows` controls how many rows are sampled from it.
 - `primary_key`: Unique, non-null key used for deterministic root-table sampling.
 - `[[tables]]`: One entry per non-root table, specifying `parent`, `parent_join_col`, and `join_col`.
@@ -93,7 +93,7 @@ Notes:
 
 ## Step 4: Convert Sampled Data to CSV (CSV Datasets Only)
 
-Skip this step if `config.toml` sets `load_format = "parquet"`. Otherwise, run `convert` for each sampled size to produce `sampled/{size}/csv/`:
+Skip this step if `config.toml` sets `load_format = "parquet"`. Stack Overflow is one of these datasets. Its sampled data gets embeddings in place of the conversion, see [stackoverflow/README.md](stackoverflow/README.md). Otherwise, run `convert` for each sampled size to produce `sampled/{size}/csv/`:
 
 ```bash
 cargo run --release -- convert \

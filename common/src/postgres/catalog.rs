@@ -343,8 +343,8 @@ impl PgClassRow {
     }
 }
 
-/// The `pg_class` row of `relid`, or `None` when the relation no longer exists. The syscache
-/// answers, so the relation is not opened or locked.
+/// The `pg_class` row of `relid`. `None` when the relation no longer exists, or when its name or
+/// schema name is not valid UTF-8. The syscache answers, so the relation is not opened or locked.
 pub fn lookup_pg_class(relid: pg_sys::Oid) -> Option<PgClassRow> {
     unsafe {
         let entry =
@@ -363,6 +363,7 @@ pub fn lookup_pg_class(relid: pg_sys::Oid) -> Option<PgClassRow> {
 }
 
 /// The relation that `relation` names, locked with `lockmode`, or `None` when it does not exist.
+/// It checks no privilege, so a caller that passes a lock mode checks the owner first.
 ///
 /// # Safety
 /// `relation` must point to a valid `RangeVar`.
@@ -380,17 +381,23 @@ pub unsafe fn lookup_relation(
     (relid != pg_sys::InvalidOid).then_some(relid)
 }
 
-/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing. Like
-/// Postgres, it looks only in the schema that the statement creates the table in.
+/// The relation named `relation` in the schema that a `CREATE` statement creates it in. The
+/// statement does not look along the search path, so `lookup_relation` can find another one.
+///
+/// # Safety
+/// `relation` must point to a valid `RangeVar`.
+pub unsafe fn lookup_created_relation(relation: *const pg_sys::RangeVar) -> Option<pg_sys::Oid> {
+    let namespace = pg_sys::RangeVarGetCreationNamespace(relation);
+    let relid = pg_sys::get_relname_relid((*relation).relname, namespace);
+    (relid != pg_sys::InvalidOid).then_some(relid)
+}
+
+/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing.
 ///
 /// # Safety
 /// `stmt.relation` must point to a valid `RangeVar`.
 pub unsafe fn create_table_is_noop(stmt: &pg_sys::CreateStmt) -> bool {
-    if !stmt.if_not_exists {
-        return false;
-    }
-    let namespace = pg_sys::RangeVarGetCreationNamespace(stmt.relation);
-    pg_sys::get_relname_relid((*stmt.relation).relname, namespace) != pg_sys::InvalidOid
+    stmt.if_not_exists && lookup_created_relation(stmt.relation).is_some()
 }
 
 /// True when `CREATE INDEX IF NOT EXISTS` on the table `relid` finds the name taken and builds

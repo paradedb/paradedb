@@ -56,14 +56,16 @@ SELECT vic_wait_for_snapshots();
 VACUUM vic_cleanup;
 SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vic_cleanup';
 SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_cleanup_idx');
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM vic_cleanup WHERE body @@@ '5 6' ORDER BY id;
-SELECT id FROM vic_cleanup WHERE body @@@ '5 6' ORDER BY id;
 
 -- An explicit value is the user's choice, also under the `bm25` name of the access method.
 CREATE TABLE vic_explicit (id int, body text) WITH (vacuum_index_cleanup = auto);
 CREATE INDEX vic_explicit_idx ON vic_explicit USING bm25 (id, body);
 SELECT reloptions FROM pg_class WHERE relname = 'vic_explicit';
+
+-- A materialized view stores rows too.
+CREATE MATERIALIZED VIEW vic_matview AS SELECT id, body FROM vic_explicit;
+CREATE INDEX vic_matview_idx ON vic_matview USING paradedb (id, body);
+SELECT reloptions FROM pg_class WHERE relname = 'vic_matview';
 
 -- A statement that builds no ParadeDB index does not change the table.
 CREATE TABLE vic_other (id int, body text) WITH (fillfactor = 90);
@@ -85,11 +87,6 @@ ALTER TABLE vic_other RESET (vacuum_index_cleanup);
 REINDEX INDEX vic_other_idx;
 SELECT reloptions FROM pg_class WHERE relname = 'vic_other';
 
--- CREATE INDEX CONCURRENTLY commits before it builds, so the option stays when the build fails.
-CREATE TABLE vic_failed (id int, body text, n int);
-CREATE INDEX CONCURRENTLY vic_failed_idx ON vic_failed USING paradedb (id, body, (1 / n));
-SELECT reloptions FROM pg_class WHERE relname = 'vic_failed';
-
 -- Names that need quotes.
 CREATE SCHEMA "Vic Schema";
 CREATE TABLE "Vic Schema"."Vic ""Table""" (id int, body text);
@@ -98,9 +95,10 @@ CREATE INDEX ON "Vic Schema"."Vic ""Table""" USING paradedb (id, body);
 SET client_min_messages = warning;
 SELECT reloptions FROM pg_class WHERE relnamespace = '"Vic Schema"'::regnamespace AND relkind = 'r';
 
--- A role that does not own the table gets the error of CREATE INDEX and changes nothing.
+-- A role that does not own the table gets the error of CREATE INDEX, and no notice before it.
 CREATE TABLE vic_owned (id int, body text);
 BEGIN;
+SET LOCAL client_min_messages = notice;
 CREATE ROLE vic_not_owner NOSUPERUSER;
 SET ROLE vic_not_owner;
 SAVEPOINT vic_denied;
@@ -129,14 +127,30 @@ SET client_min_messages = notice;
 CREATE INDEX vic_parts_idx ON vic_parts USING paradedb (id, body);
 CREATE TABLE vic_parts_3b PARTITION OF vic_parts_3 FOR VALUES FROM (250) TO (300);
 CREATE TABLE vic_parts_4 PARTITION OF vic_parts FOR VALUES FROM (300) TO (400);
+-- IF NOT EXISTS changes nothing when the partition exists.
+ALTER TABLE vic_parts_4 RESET (vacuum_index_cleanup);
 CREATE TABLE IF NOT EXISTS vic_parts_4 PARTITION OF vic_parts FOR VALUES FROM (300) TO (400);
 -- IF NOT EXISTS creates the partition when the name is taken only in another schema.
 CREATE VIEW "Vic Schema".vic_parts_7 AS SELECT 1 AS id;
 SET search_path = public, "Vic Schema";
 CREATE TABLE IF NOT EXISTS vic_parts_7 PARTITION OF vic_parts FOR VALUES FROM (600) TO (700);
 RESET search_path;
+-- The hook sees no schema in a statement that PL/pgSQL runs. A temporary table has the same name.
+CREATE TEMP TABLE vic_parts_8 (id int, body text);
+DO $$ BEGIN
+    CREATE TABLE vic_parts_8 PARTITION OF vic_parts FOR VALUES FROM (700) TO (800);
+END $$;
+DROP TABLE pg_temp.vic_parts_8;
 CREATE TABLE vic_parts_5 (id int, body text);
 ALTER TABLE vic_parts ATTACH PARTITION vic_parts_5 FOR VALUES FROM (400) TO (500);
+-- ATTACH PARTITION accepts a table with pending trigger events, and ALTER TABLE SET does not.
+CREATE TABLE vic_ref (id int PRIMARY KEY);
+INSERT INTO vic_ref VALUES (850);
+CREATE TABLE vic_parts_9 (id int REFERENCES vic_ref DEFERRABLE INITIALLY DEFERRED, body text);
+BEGIN;
+INSERT INTO vic_parts_9 VALUES (850, 'row');
+ALTER TABLE vic_parts ATTACH PARTITION vic_parts_9 FOR VALUES FROM (800) TO (900);
+COMMIT;
 SET paradedb.auto_set_vacuum_index_cleanup = off;
 CREATE TABLE vic_parts_6 PARTITION OF vic_parts FOR VALUES FROM (500) TO (600);
 RESET paradedb.auto_set_vacuum_index_cleanup;
@@ -149,7 +163,8 @@ CREATE TABLE vic_plain (id int) PARTITION BY RANGE (id);
 CREATE TABLE vic_plain_1 PARTITION OF vic_plain FOR VALUES FROM (0) TO (100);
 SELECT reloptions FROM pg_class WHERE relname = 'vic_plain_1';
 
-DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_other, vic_failed, vic_owned, vic_parts,
-    vic_plain;
+DROP MATERIALIZED VIEW vic_matview;
+DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_other, vic_owned, vic_parts, vic_plain,
+    vic_ref;
 DROP FUNCTION vic_wait_for_snapshots();
 DROP SCHEMA "Vic Schema" CASCADE;

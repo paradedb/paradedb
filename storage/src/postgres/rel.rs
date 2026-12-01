@@ -613,6 +613,13 @@ impl PgSearchRelation {
             })
     }
 
+    /// True when `ALTER TABLE` refuses this table, by the rule of `CheckTableNotInUse`. The caller
+    /// must hold no other reference to the relation.
+    pub fn is_in_use(&self) -> bool {
+        let expected_refcnt = if self.rd_isnailed { 2 } else { 1 };
+        self.rd_refcnt != expected_refcnt || unsafe { pg_sys::AfterTriggerPendingOnRel(self.oid()) }
+    }
+
     /// Raises an ERROR when `heap` already has a ParadeDB index and this index is a second one.
     /// A synonym index serves no query on its table, so a table can hold several of them, such as
     /// a partial index per set or one per tokenizer.

@@ -240,58 +240,6 @@ SELECT * FROM pg_temp.check_7054_order('lower(category) COLLATE "C", id', 1);
 (1 row)
 
 EXPLAIN (COSTS OFF)
-SELECT id FROM issue_7054
-WHERE body ||| 'wireless' AND lower(category) >= 'ä' ORDER BY id;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                        
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Sort
-   Sort Key: id
-   ->  Custom Scan (ParadeDB Base Scan) on issue_7054
-         Table: issue_7054
-         Index: issue_7054_idx
-         Exec Method: ColumnarExecState
-         Columnar: id
-         Scores: false
-         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(lower(category) >= 'ä'::text)"}]}}]}}
-(9 rows)
-
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) >= 'ä' ORDER BY id
-$q$);
-    check_7054_query    
-------------------------
- [{"id": 1}, {"id": 3}]
-(1 row)
-
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) > 'ä' ORDER BY id
-$q$);
- check_7054_query 
-------------------
- [{"id": 3}]
-(1 row)
-
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) <= 'ä' ORDER BY id
-$q$);
-    check_7054_query    
-------------------------
- [{"id": 1}, {"id": 2}]
-(1 row)
-
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) < 'ä' ORDER BY id
-$q$);
- check_7054_query 
-------------------
- [{"id": 2}]
-(1 row)
-
-EXPLAIN (COSTS OFF)
 SELECT a.id, lower(a.category)
 FROM issue_7054 a JOIN issue_7054_other b ON a.id = b.bug_id
 WHERE a.body ||| 'wireless' AND b.note ||| 'wireless'
@@ -355,6 +303,89 @@ $q$);
                         check_7054_query                         
 -----------------------------------------------------------------
  [{"n": 1, "lc": "Å"}, {"n": 1, "lc": "ä"}, {"n": 1, "lc": "å"}]
+(1 row)
+
+DROP INDEX issue_7054_idx;
+CREATE INDEX issue_7054_idx ON issue_7054 USING bm25 (id, body, category)
+WITH (text_fields = '{"category":{"tokenizer":{"type":"keyword"},"normalizer":"lowercase"}}');
+EXPLAIN (COSTS OFF)
+SELECT id FROM issue_7054
+WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id;
+                                                                                                                                                                    QUERY PLAN                                                                                                                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on issue_7054
+         Table: issue_7054
+         Index: issue_7054_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(category >= 'ä'::text)"}]}}]}}
+(9 rows)
+
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id
+$q$);
+    check_7054_query    
+------------------------
+ [{"id": 1}, {"id": 3}]
+(1 row)
+
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category > 'ä' ORDER BY id
+$q$);
+ check_7054_query 
+------------------
+ [{"id": 3}]
+(1 row)
+
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category <= 'ä' ORDER BY id
+$q$);
+    check_7054_query    
+------------------------
+ [{"id": 1}, {"id": 2}]
+(1 row)
+
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category < 'ä' ORDER BY id
+$q$);
+ check_7054_query 
+------------------
+ [{"id": 2}]
+(1 row)
+
+DROP INDEX issue_7054_idx;
+CREATE INDEX issue_7054_idx ON issue_7054 USING bm25 (id, body, category)
+WITH (text_fields = '{"category":{"tokenizer":{"type":"keyword"},"fast":false}}');
+EXPLAIN (COSTS OFF)
+SELECT id FROM issue_7054
+WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id;
+                                                                                                                                                 QUERY PLAN                                                                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on issue_7054
+         Table: issue_7054
+         Index: issue_7054_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"category","lower_bound":{"included":"ä"},"upper_bound":null}}]}}
+(9 rows)
+
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id
+$q$);
+    check_7054_query    
+------------------------
+ [{"id": 1}, {"id": 3}]
 (1 row)
 
 DROP INDEX issue_7054_idx;
@@ -702,6 +733,48 @@ $q$);
 
 DROP VIEW issue_7054_docs_v;
 DROP TABLE issue_7054_docs;
+CREATE TABLE issue_7054_vec (id integer PRIMARY KEY, label text, emb vector(3));
+INSERT INTO issue_7054_vec
+SELECT i, 'foo', ARRAY[i, 0, 0]::vector FROM generate_series(1, 50) i;
+CREATE INDEX issue_7054_vec_idx ON issue_7054_vec USING paradedb (id, label, emb vector_l2_ops);
+EXPLAIN (COSTS OFF)
+SELECT id, count(*) OVER () FROM issue_7054_vec WHERE label ||| 'foo'
+ORDER BY emb <-> '[7.2,0,0]' DESC LIMIT 3;
+                                                                                                 QUERY PLAN                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((emb <-> '[7.2,0,0]'::vector)) DESC
+         ->  WindowAgg
+               Window: w1 AS ()
+               ->  Custom Scan (ParadeDB Base Scan) on issue_7054_vec
+                     Table: issue_7054_vec
+                     Index: issue_7054_vec_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"label","value":"foo","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(11 rows)
+
+SELECT pg_temp.check_7054_query($q$
+    SELECT id, count(*) OVER () FROM issue_7054_vec WHERE label ||| 'foo'
+    ORDER BY emb <-> '[7.2,0,0]' DESC LIMIT 3
+$q$);
+                              check_7054_query                               
+-----------------------------------------------------------------------------
+ [{"id": 50, "count": 50}, {"id": 49, "count": 50}, {"id": 48, "count": 50}]
+(1 row)
+
+INSERT INTO issue_7054_vec VALUES (51, 'foo', NULL);
+SELECT pg_temp.check_7054_query($q$
+    SELECT id, count(*) OVER () FROM issue_7054_vec WHERE label ||| 'foo'
+    ORDER BY emb <-> '[7.2,0,0]' NULLS FIRST LIMIT 3
+$q$);
+                             check_7054_query                              
+---------------------------------------------------------------------------
+ [{"id": 51, "count": 51}, {"id": 7, "count": 51}, {"id": 8, "count": 51}]
+(1 row)
+
+DROP TABLE issue_7054_vec;
 DROP TABLE issue_7054;
 DROP TABLE issue_7054_other;
 DROP FUNCTION pg_temp.check_7054_order(text, integer);

@@ -165,11 +165,7 @@ unsafe fn extract_lower_var(node: *mut pg_sys::Node) -> Option<*mut pg_sys::Var>
     None
 }
 
-/// Extract any `Var` node from an arbitrary expression tree.
-///
-/// This is needed for `IndexedExpression` handling, where we need a `Var` to check
-/// relation membership via `is_varno_valid_for_relation`. Returns the first `Var` found
-/// by recursively walking the expression tree.
+/// Find the first variable in a sort expression to identify the relation it references.
 fn extract_any_var_from_expr(node: *mut pg_sys::Node) -> Option<*mut pg_sys::Var> {
     if node.is_null() {
         return None;
@@ -696,6 +692,8 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
 
         // Validate sortability
         let context = target_relation_context.as_ref().unwrap();
+        // A table Var has a heap attribute number. For a view or subquery,
+        // varattno is a position in its target list.
         let reads_heap = unsafe { PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable) }
             .get_ptr(varno as usize - 1)
             .is_some_and(|rte| unsafe { (*rte).rtekind } == pg_sys::RTEKind::RTE_RELATION);
@@ -754,12 +752,9 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                     return false;
                 }
             }
-            SortExpressionType::VectorDistance { .. } => {
-                // Vector distance is always valid if the field exists in the index
-                continue;
-            }
-            SortExpressionType::VectorMetricMismatch { .. } => {
-                // Operator/opclass disagreement; not pushable.
+            SortExpressionType::VectorDistance { .. }
+            | SortExpressionType::VectorMetricMismatch { .. } => {
+                // Keep the window aggregate when vector Top K cannot guarantee SQL ordering.
                 return false;
             }
         }

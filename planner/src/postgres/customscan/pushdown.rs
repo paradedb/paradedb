@@ -311,7 +311,13 @@ pub unsafe fn try_build_pushdown_qual(
                 return None;
             }
 
-            if pgsearch_operator.is_range() && search_field.is_text() && !search_field.is_raw_sortable() {
+            // A range on a columnar text field compares its normalized values.
+            // A non-columnar keyword field compares the original terms.
+            if pgsearch_operator.is_range()
+                && search_field.is_text()
+                && search_field.is_fast()
+                && !search_field.is_raw_sortable()
+            {
                 return None;
             }
 

@@ -105,10 +105,10 @@ async-trait = "0.1.92"
 stable_deref_trait = "1.2.1"
 anyhow = { version = "1.0.102", features = ["backtrace"] }
 # Keep direct Arrow dependencies on DataFusion's major version.
-arrow-array = "59.1.0"
+arrow-array = "60.1.0"
 arrow-buffer = "59.1.0"
 arrow-schema = "59.1.0"
-arrow-select = "59.1.0"
+arrow-select = "60.1.0"
 base64 = "0.23.1"
 bitpacking = "0.9.3"
 chrono = "0.4.45"
@@ -180,7 +180,7 @@ datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distrib
 futures = "0.3.34"
 async-stream = "0.3.6"
 prost = "0.14.3"
-rstest = "0.28.0"
+rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]

@@ -289,7 +289,7 @@ impl BaseScanState {
             .search_reader
             .as_ref()
             .expect("search reader must be initialized to build parallel serialization data")
-            .segment_view_for_replay();
+            .segment_view_for_parallel_workers();
 
         let with_aggregates = !self.window_aggregates.is_empty();
 

@@ -69,7 +69,7 @@ mod tests {
             .terms()
             .term_ord(b"zulu")
             .unwrap();
-        let view = origin.segment_view_for_replay();
+        let view = origin.segment_view_for_parallel_workers();
         assert!(view.entries()[0].mutable_generation.is_some());
         let pins = origin.segment_pins();
         let shared = parallel_state_for_view(view.clone());
@@ -264,7 +264,7 @@ mod tests {
         let origin =
             SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open origin");
         materialize(&origin);
-        let view = origin.segment_view_for_replay();
+        let view = origin.segment_view_for_parallel_workers();
         assert_eq!(view.len(), 3);
         let mutable: Vec<_> = view
             .entries()
@@ -289,7 +289,7 @@ mod tests {
         let fresh =
             SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open fresh");
         materialize(&fresh);
-        let fresh_view = fresh.segment_view_for_replay();
+        let fresh_view = fresh.segment_view_for_parallel_workers();
         let fresh_mutable = fresh_view
             .entries()
             .iter()
@@ -346,7 +346,7 @@ mod tests {
             let combined = SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot)
                 .expect("open combined");
             materialize(&combined);
-            let combined_view = combined.segment_view_for_replay();
+            let combined_view = combined.segment_view_for_parallel_workers();
             let combined_mutable = combined_view
                 .entries()
                 .iter()
@@ -438,7 +438,7 @@ mod tests {
 
         let origin =
             SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open origin");
-        let view = origin.segment_view_for_replay();
+        let view = origin.segment_view_for_parallel_workers();
         let published = view.ids().collect::<Vec<_>>();
         assert_eq!(published.len(), 2, "one sealed and one mutable segment");
 

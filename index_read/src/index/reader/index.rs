@@ -1437,9 +1437,9 @@ impl SearchIndexReader {
         SegmentView::capture(self.searcher.segment_readers(), &self.directory)
     }
 
-    /// Freeze this reader's view for other readers to replay through [`MvccSatisfies::ParallelWorker`].
-    pub fn segment_view_for_replay(&self) -> SegmentView {
-        self.segment_view().for_replay(&self.directory)
+    /// Freeze this reader's mutable representation for [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
+        self.segment_view().for_parallel_workers(&self.directory)
     }
 
     /// Take over this reader's pins on its segments, so they outlive the reader. See
@@ -3872,9 +3872,10 @@ impl SearchIndexManifest {
         )
     }
 
-    /// Freeze this manifest's view for other readers to replay through [`MvccSatisfies::ParallelWorker`].
-    pub fn segment_view_for_replay(&self) -> SegmentView {
-        self.segment_view().for_replay(&self.components().directory)
+    /// Freeze this manifest's mutable representation for [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
+        self.segment_view()
+            .for_parallel_workers(&self.components().directory)
     }
 }
 

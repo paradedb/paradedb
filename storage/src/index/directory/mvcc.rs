@@ -129,7 +129,7 @@ pub use crate::postgres::storage::block::{MutableChunkBounds, MutableSegmentVers
 pub struct SegmentViewEntry {
     pub id: SegmentId,
     pub docs: SegmentViewDocs,
-    /// Once prepared for replay: `Some` pins a cache generation; `None` uses the query snapshot.
+    /// Once prepared for parallel workers: `Some` pins a cache generation; `None` uses the query snapshot.
     pub mutable_generation: Option<u64>,
 }
 
@@ -210,7 +210,7 @@ impl SegmentViewEntry {
     }
 }
 
-/// A reader's segment order and document bounds. [`Self::for_replay`] also freezes the
+/// A reader's segment order and document bounds. [`Self::for_parallel_workers`] also freezes the
 /// mutable representation so other readers of the same index can replay it.
 ///
 /// Packed `(segment_ord, doc_id)` addresses and per-segment term ordinals travel between
@@ -271,8 +271,8 @@ impl SegmentView {
         )
     }
 
-    /// Freeze mutable representations for replay, using the directory that supplied this view.
-    pub fn for_replay(mut self, directory: &MVCCDirectory) -> Self {
+    /// Freeze mutable representations for parallel workers, using the directory that supplied this view.
+    pub fn for_parallel_workers(mut self, directory: &MVCCDirectory) -> Self {
         for entry in &mut Arc::make_mut(&mut self.inner).entries {
             if entry.mutable_bound().is_some() {
                 entry.mutable_generation = directory.mutable_replay_generation(&entry.id);

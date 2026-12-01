@@ -1186,7 +1186,7 @@ impl JoinScan {
             .custom_state()
             .source_manifests
             .iter()
-            .map(|manifest| manifest.segment_view_for_replay())
+            .map(|manifest| manifest.segment_view_for_parallel_workers())
             .collect();
         let args = ParallelScanArgs {
             all_sources,

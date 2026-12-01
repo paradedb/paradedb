@@ -6,15 +6,11 @@
 name: Benchmark pg_search (Queries)
 
 # Run Stack Overflow nightly on main, on labeled PRs, or manually.
-# A `@paradedb stackoverflow [100k|1m|20m] <regex>` PR comment runs only the queries that match the regex.
-# With a size, the comment runs only that dataset size.
 on:
   schedule:
     - cron: "30 9 * * *" # Daily at 09:30 UTC. Space nightly benchmarks two hours apart.
   pull_request:
     types: [labeled]
-  issue_comment:
-    types: [created]
   workflow_dispatch:
     inputs:
       runner_type:
@@ -26,6 +22,15 @@ on:
         description: "A specific commit hash or tag to benchmark. Uses `main` if not specified."
         required: false
         default: ""
+      size:
+        description: "Stack Overflow dataset size to benchmark."
+        type: choice
+        options: [all, 100k, 1m, 20m]
+        default: all
+      query_filter:
+        description: "Optional regex matching the query names to benchmark."
+        type: string
+        required: false
       fail_on_error:
         description: "Whether to fail on query errors. Set to false for backfills against older versions."
         required: false
@@ -37,108 +42,54 @@ on:
         type: boolean
         default: false
       publish_baseline:
-        description: "Whether to write the results to the gh-pages baseline that later runs are diffed against. Ignored unless this run is on main. Untick for an exploratory run you do not want recorded."
+        description: "Whether to update the gh-pages baseline. Only applies to unfiltered runs of all sizes dispatched from main."
         required: false
         type: boolean
         default: true
 
-permissions:
-  actions: write
-  contents: write
-  deployments: write
-  pull-requests: write
+permissions: {}
 
 # Benchmark jobs run in parallel. Publication jobs use the shared gh-pages queue.
-
 jobs:
-  # A comment run has this workflow's secrets. Only users with write access can start one,
-  # and only on PRs from this repository.
-  parse-comment:
-    name: Parse Benchmark Comment
+  remove-benchmark-label:
+    name: Remove Benchmark Label
     if: >-
-      github.event_name == 'issue_comment' &&
-      github.event.issue.pull_request &&
-      startsWith(github.event.comment.body, '@paradedb stackoverflow ')
+      github.event_name == 'pull_request' &&
+      contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
-    outputs:
-      query_filter: ${{ steps.parse.outputs.query_filter }}
-      size: ${{ steps.parse.outputs.size }}
     steps:
-      # A rejected comment exits 0, because issue_comment checks attach to the latest commit on main.
-      - name: Check Permissions and Parse Comment
-        id: parse
+      - name: Remove Benchmark Label
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.issue.number }}
-          COMMENTER: ${{ github.event.comment.user.login }}
-          COMMENT_BODY: ${{ github.event.comment.body }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          permission="$(gh api "repos/${GITHUB_REPOSITORY}/collaborators/${COMMENTER}/permission" --jq .permission)"
-          if [ "${permission}" != "admin" ] && [ "${permission}" != "write" ]; then
-            echo "::notice::${COMMENTER} has ${permission} access. Benchmark comments need write access."
-            exit 0
-          fi
-
-          pr="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}" --jq '.state + " " + .head.repo.full_name')"
-          if [ "${pr}" != "open ${GITHUB_REPOSITORY}" ]; then
-            echo "::notice::Benchmark comments only run on open PRs from ${GITHUB_REPOSITORY}, not on this one (${pr})."
-            exit 0
-          fi
-
-          args="$(head -n 1 <<< "${COMMENT_BODY}" | tr -d '\r' | sed -E 's/^@paradedb stackoverflow +//I; s/ +$//')"
-          size=""
-          if [[ "${args}" =~ ^(100[kK]|1[mM]|20[mM])( +(.*))?$ ]]; then
-            size="${BASH_REMATCH[1],,}"
-            args="${BASH_REMATCH[3]}"
-          fi
-          query_filter="$(sed -E 's/^`(.*)`$/\1/' <<< "${args}")"
-          if [ -z "${query_filter}" ]; then
-            echo "::notice::The comment has no query regex."
-            exit 0
-          fi
-          echo "Query filter: ${query_filter}, size: ${size:-all}"
-          echo "query_filter=${query_filter}" >> "$GITHUB_OUTPUT"
-          echo "size=${size}" >> "$GITHUB_OUTPUT"
-
-          sizes="all sizes"
-          if [ -n "${size}" ]; then
-            sizes="size \`${size}\`"
-          fi
-          gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
-            --body "Started [a benchmark run](${RUN_URL}) for the Stack Overflow queries that match \`${query_filter}\`, at ${sizes}."
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" || true
 
   benchmark-pg_search-queries:
     permissions:
-      actions: write
-      contents: write
-      deployments: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
       id-token: write
     name: Run Benchmark Jobs
     timeout-minutes: 360
     runs-on:
       # To configure the runners: https://runs-on.com/configuration/job-labels/#how-it-works (runs in us-east-1)
       - runs-on=${{ github.run_id }}
-      - spot=${{ (github.event_name == 'workflow_dispatch' && inputs.runner_type == 'spot') || (github.event_name != 'workflow_dispatch' && !contains(github.event.pull_request.labels.*.name, 'benchmark-nonspot') && !contains(github.event.issue.labels.*.name, 'benchmark-nonspot')) }}
+      - spot=${{ (github.event_name == 'workflow_dispatch' && inputs.runner_type == 'spot') || (github.event_name != 'workflow_dispatch' && !contains(github.event.pull_request.labels.*.name, 'benchmark-nonspot')) }}
       - retry=when-interrupted
       - family=c8gd.metal-24xl # We use metal instances for benchmarks to keep variance low
       - image=ubuntu26-full-arm64
       - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
       # We deliberately do not enable EBS and instead rely on the on-machine NVMe drives to avoid the variance
       # using EBS would cause
-    needs: [parse-comment]
     if: >-
-      !cancelled() && (
-        github.event_name == 'schedule' ||
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'pull_request' &&
-          contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
-        ) ||
-        needs.parse-comment.outputs.query_filter != ''
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request' &&
+        contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
       )
     env:
       pg_version: 18
@@ -150,35 +101,17 @@ jobs:
       BACKREST_REPO_S3_KEY_TYPE: shared
       # Only main writes the baseline. Every other run still fetches it and diffs against it,
       # so a PR gets its comparison without being able to move the reference point.
-      # A PR comment run also has `github.ref` set to main, so the events are listed explicitly.
-      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_baseline)) }}
+      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
 
     steps:
-      # The job can be triggered manually by attaching the `benchmarks` label to a PR. This step
-      # removes the label once the job has started, so it can be applied again if needed.
-      - name: Maybe Remove Label
-        if: >-
-          github.event_name == 'pull_request' &&
-          contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "${PR_NUMBER}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --remove-label benchmarks \
-            --remove-label benchmark-stackoverflow || true
-
       - name: Determine Ref to Benchmark
         id: determine-ref
         env:
           INPUTS_COMMIT: ${{ inputs.commit }}
-          PR_NUMBER: ${{ github.event.issue.number }}
         run: |
           # If a specific commit was provided via workflow_dispatch, use that.
           # For pull_request events, benchmark the PR merge commit (github.sha),
           # which exists in the base repo even for forks.
-          # For issue_comment events, github.sha is main, so use the PR merge ref.
           # Otherwise, default to main.
           if [ -n "${INPUTS_COMMIT}" ]; then
             echo "ref=${INPUTS_COMMIT}" >> "$GITHUB_OUTPUT"
@@ -186,9 +119,6 @@ jobs:
           elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
             echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
             echo "Determined ref from pull_request event: ${GITHUB_SHA}"
-          elif [ "${GITHUB_EVENT_NAME}" = "issue_comment" ]; then
-            echo "ref=refs/pull/${PR_NUMBER}/merge" >> "$GITHUB_OUTPUT"
-            echo "Determined ref from issue_comment event: refs/pull/${PR_NUMBER}/merge"
           else
             echo "ref=main" >> "$GITHUB_OUTPUT"
             echo "Determined ref as default: main"
@@ -231,7 +161,7 @@ jobs:
 
       - name: Fetch Latest Benchmark Code, Suites
         if: >-
-          !inputs.use_benchmarks_from_ref && github.event_name != 'issue_comment' &&
+          !inputs.use_benchmarks_from_ref &&
           !contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
         uses: ./.github/actions/benchmarks-from-main
         with:
@@ -309,7 +239,7 @@ jobs:
       # heap snapshot from S3 (replacing the whole cluster), then the benchmark builds the index and
       # runs queries against it.
       - name: Restore "stackoverflow" Heap Snapshot (100K)
-        if: contains(fromJson('["", "100k"]'), needs.parse-comment.outputs.size)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '100k'
         run: |
           set -euo pipefail
           (cd source/pg_search && cargo pgrx stop pg${{ env.pg_version }})
@@ -326,7 +256,7 @@ jobs:
           (cd source/pg_search && cargo pgrx start pg${{ env.pg_version }})
 
       - name: Benchmark "stackoverflow" Dataset (100K)
-        if: contains(fromJson('["", "100k"]'), needs.parse-comment.outputs.size)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '100k'
         uses: ./.github/actions/benchmark-queries
         with:
           source_directory: source
@@ -336,10 +266,10 @@ jobs:
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
           publish_baseline: ${{ env.PUBLISH_BASELINE }}
-          query_filter: ${{ needs.parse-comment.outputs.query_filter }}
+          query_filter: ${{ inputs.query_filter }}
 
       - name: Restore "stackoverflow" Heap Snapshot (1M)
-        if: contains(fromJson('["", "1m"]'), needs.parse-comment.outputs.size)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '1m'
         run: |
           set -euo pipefail
           (cd source/pg_search && cargo pgrx stop pg${{ env.pg_version }})
@@ -356,7 +286,7 @@ jobs:
           (cd source/pg_search && cargo pgrx start pg${{ env.pg_version }})
 
       - name: Benchmark "stackoverflow" Dataset (1M)
-        if: contains(fromJson('["", "1m"]'), needs.parse-comment.outputs.size)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '1m'
         uses: ./.github/actions/benchmark-queries
         with:
           source_directory: source
@@ -366,10 +296,10 @@ jobs:
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
           publish_baseline: ${{ env.PUBLISH_BASELINE }}
-          query_filter: ${{ needs.parse-comment.outputs.query_filter }}
+          query_filter: ${{ inputs.query_filter }}
 
       - name: Restore "stackoverflow" Heap Snapshot (20M)
-        if: contains(fromJson('["", "20m"]'), needs.parse-comment.outputs.size)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m'
         run: |
           set -euo pipefail
           (cd source/pg_search && cargo pgrx stop pg${{ env.pg_version }})
@@ -386,7 +316,7 @@ jobs:
           (cd source/pg_search && cargo pgrx start pg${{ env.pg_version }})
 
       - name: Benchmark "stackoverflow" Dataset (20M)
-        if: contains(fromJson('["", "20m"]'), needs.parse-comment.outputs.size)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m'
         uses: ./.github/actions/benchmark-queries
         with:
           source_directory: source
@@ -396,12 +326,16 @@ jobs:
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
           publish_baseline: ${{ env.PUBLISH_BASELINE }}
-          query_filter: ${{ needs.parse-comment.outputs.query_filter }}
+          query_filter: ${{ inputs.query_filter }}
 
   publish-results:
     name: Publish Benchmark Results
     needs: [benchmark-pg_search-queries]
     if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
 

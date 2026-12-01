@@ -1424,10 +1424,6 @@ impl SearchIndexReader {
             .collect()
     }
 
-    pub(crate) fn is_mutable(&self, segment_id: &SegmentId) -> bool {
-        self.directory.is_mutable(segment_id)
-    }
-
     pub fn scan_init_ns(&self) -> u64 {
         self.scan_init_ns
     }
@@ -1436,10 +1432,14 @@ impl SearchIndexReader {
         self.scan_init_ns = self.scan_init_ns.saturating_add(elapsed_ns);
     }
 
-    /// This reader's segment view, for other readers to replay through
-    /// [`MvccSatisfies::ParallelWorker`].
+    /// This reader's segment metadata, without selecting a mutable representation.
     pub fn segment_view(&self) -> SegmentView {
         SegmentView::capture(self.searcher.segment_readers(), &self.directory)
+    }
+
+    /// Freeze this reader's view for other readers to replay through [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_replay(&self) -> SegmentView {
+        self.segment_view().for_replay(&self.directory)
     }
 
     /// Take over this reader's pins on its segments, so they outlive the reader. See
@@ -3864,13 +3864,17 @@ impl SearchIndexManifest {
         Ok(Self(Rc::new(SearchIndexManifestInner { components })))
     }
 
-    /// This manifest's segment view, for other readers to replay through
-    /// [`MvccSatisfies::ParallelWorker`].
+    /// This manifest's segment metadata, without selecting a mutable representation.
     pub fn segment_view(&self) -> SegmentView {
         SegmentView::capture(
             self.components().searcher.segment_readers(),
             &self.components().directory,
         )
+    }
+
+    /// Freeze this manifest's view for other readers to replay through [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_replay(&self) -> SegmentView {
+        self.segment_view().for_replay(&self.components().directory)
     }
 }
 
@@ -6288,6 +6292,7 @@ mod tests {
             "EXPLAIN must not pin or heat mutable slots"
         );
         let manifest = SearchIndexManifest::capture(&index_rel, MvccSatisfies::Snapshot).unwrap();
+        assert_eq!(manifest.segment_view().len(), 2);
         assert_eq!(
             cache_state(),
             before,
@@ -6303,6 +6308,17 @@ mod tests {
         );
 
         let reader = open_snapshot_reader(&index_rel, SearchQueryInput::All, false);
+        let _fast_fields = FFHelper::for_ctid(&reader);
+        assert_eq!(
+            cache_state(),
+            before,
+            "reading segment metadata must not pin or heat mutable slots"
+        );
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable_id),
+            Some(false),
+            "constructing a fast-field helper must not open cached mutable contents"
+        );
         let field = reader.schema().search_field("id").unwrap();
         assert_eq!(reader.segment_ids().len(), 2);
         let snapshot = reader.segment_stats_snapshot();

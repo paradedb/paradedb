@@ -1449,7 +1449,7 @@ mod tests {
             MvccSatisfies::Snapshot,
         )
         .unwrap();
-        let view = reader.segment_view();
+        let view = reader.segment_view_for_replay();
         assert_eq!(view.len(), 4);
         // Share only two of the four segments, so the other two are never claimed.
         let claimable_view = SegmentView::new(view.entries()[..2].to_vec());

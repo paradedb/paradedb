@@ -129,7 +129,7 @@ pub use crate::postgres::storage::block::{MutableChunkBounds, MutableSegmentVers
 pub struct SegmentViewEntry {
     pub id: SegmentId,
     pub docs: SegmentViewDocs,
-    /// A pinned cache generation, or snapshot-visible materialization when absent.
+    /// Once prepared for replay: `Some` pins a cache generation; `None` uses the query snapshot.
     pub mutable_generation: Option<u64>,
 }
 
@@ -210,7 +210,8 @@ impl SegmentViewEntry {
     }
 }
 
-/// A reader's segment view, frozen so other readers of the same index can replay it.
+/// A reader's segment order and document bounds. [`Self::for_replay`] also freezes the
+/// mutable representation so other readers of the same index can replay it.
 ///
 /// Packed `(segment_ord, doc_id)` addresses and per-segment term ordinals travel between
 /// readers opened in different processes (a JoinScan leader, its MPP workers, the readers a
@@ -226,7 +227,7 @@ pub struct SegmentView {
     inner: Arc<SegmentViewInner>,
 }
 
-#[derive(Debug, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct SegmentViewInner {
     entries: Vec<SegmentViewEntry>,
     ordinals: HashMap<SegmentId, usize>,
@@ -263,13 +264,21 @@ impl SegmentView {
                     SegmentViewEntry {
                         id,
                         docs,
-                        mutable_generation: mutable
-                            .get(&id)
-                            .and_then(|_| directory.mutable_replay_generation(&id)),
+                        mutable_generation: None,
                     }
                 })
                 .collect(),
         )
+    }
+
+    /// Freeze mutable representations for replay, using the directory that supplied this view.
+    pub fn for_replay(mut self, directory: &MVCCDirectory) -> Self {
+        for entry in &mut Arc::make_mut(&mut self.inner).entries {
+            if entry.mutable_bound().is_some() {
+                entry.mutable_generation = directory.mutable_replay_generation(&entry.id);
+            }
+        }
+        self
     }
 
     /// A view that only pins the segment set. Ordinal order is the iterator's (arbitrary for a

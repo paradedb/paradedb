@@ -364,7 +364,7 @@ fn removal(statement: &ParsedStatement) -> Result<Option<Removal>, String> {
             // Removing a grant with GRANT OPTION removes the privilege too.
             revoke.grant_option = false;
             let sql = NodeEnum::GrantStmt(revoke)
-                .deparse()
+                .deparse(Default::default())
                 .map_err(|error| error.to_string())?;
             return Ok(Some(Removal {
                 identity: statement.comparison.clone(),
@@ -399,7 +399,7 @@ fn drop_object(
         ..Default::default()
     }));
     let sql = drop
-        .deparse()
+        .deparse(Default::default())
         .map_err(|error| format!("cannot render DROP statement: {error}"))?;
     Ok(Removal {
         identity: comparison(&drop),
@@ -435,7 +435,7 @@ fn schema_owner(before: &ParsedStatement, after: &ParsedStatement) -> Result<Str
         newowner: Some(role),
         ..Default::default()
     }))
-    .deparse()
+    .deparse(Default::default())
     .map_err(|error| error.to_string())
 }
 

@@ -73,7 +73,8 @@ pub fn parse(input: &str) -> Result<Vec<ParsedStatement>, String> {
         Some((guard, sql)) if guard.starts_with("\\echo Use ") && guard.ends_with("\\quit") => sql,
         _ => input,
     };
-    let result = pg_query::parse(input).map_err(|error| format!("SQL parse error: {error}"))?;
+    let result = pg_query::parse(input, pg_query::ParserOptions::default())
+        .map_err(|error| format!("SQL parse error: {error}"))?;
     result
         .protobuf
         .stmts

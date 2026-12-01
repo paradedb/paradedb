@@ -1014,7 +1014,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex 2.0.1",
- "syn 3.0.6",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -5109,7 +5109,7 @@ checksum = "269bca4c2591a28585d6bf10d9ed0332b7d76900a1b02bec41bdc3a2cdcda107"
 [[package]]
 name = "opencc-jieba-rs"
 version = "0.9.1"
-source = "git+https://github.com/paradedb/opencc-jieba-rs?rev=7ef74d151bec02e12ac29fe5076ffa925216ba6e#7ef74d151bec02e12ac29fe5076ffa925216ba6e"
+source = "git+https://github.com/paradedb/opencc-jieba-rs?rev=83075f7f48fbef12651f386c61a854c3b53be9c0#83075f7f48fbef12651f386c61a854c3b53be9c0"
 dependencies = [
  "bytecount",
  "rayon",

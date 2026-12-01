@@ -35,7 +35,7 @@ use tantivy::{
 use crate::api::CTID_FIELD_NAME;
 use crate::index::ctid_map;
 use crate::index::directory::build::BuildDirectory;
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies};
+use crate::index::mvcc::{LoadedSegmentMetaEntry, MVCCDirectory, MvccSatisfies};
 use crate::index::needs_rebuild;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartition};
@@ -946,11 +946,22 @@ impl Mergeable for SearchIndexMerger {
             "segment was already merged by this merger instance"
         );
 
-        // Materialization determines how many documents can be merged and which CTIDs must wait.
+        // Materialize mutable inputs to discover deferred CTIDs; immutable inputs are unchanged.
         for segment_id in segment_ids {
             self.directory.memory_directory(segment_id)?;
         }
-        if self.directory.merge_would_make_no_progress(segment_ids) {
+        // VACUUM may remove dead CTIDs, and multiple inputs can still be consolidated.
+        if matches!(&*self.directory.mvcc_style, MvccSatisfies::Mergeable)
+            && let [segment_id] = segment_ids
+            && let Some(LoadedSegmentMetaEntry::Memory {
+                tantivy_meta,
+                directory,
+                ..
+            }) = self.directory.all_entries.lock().get(segment_id)
+            && let Some(materialized) = directory.get()
+            && !materialized.deferred_ctids.is_empty()
+            && materialized.deferred_ctids.len() == tantivy_meta.num_docs() as usize
+        {
             return Ok(false);
         }
 

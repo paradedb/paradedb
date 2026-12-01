@@ -356,7 +356,7 @@ impl MvccSatisfies {
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
-enum LoadedSegmentMetaEntry {
+pub(crate) enum LoadedSegmentMetaEntry {
     Persisted {
         meta: SegmentMetaEntry,
         entry: SegmentMetaEntryImmutable,
@@ -373,10 +373,10 @@ enum LoadedSegmentMetaEntry {
 }
 
 #[derive(Debug)]
-struct MaterializedSegment<D = Arc<dyn Directory>> {
+pub(crate) struct MaterializedSegment<D = Arc<dyn Directory>> {
     directory: D,
     snapshot_conflict_horizon: pg_sys::TransactionId,
-    deferred_ctids: Vec<u64>,
+    pub(crate) deferred_ctids: Vec<u64>,
 }
 
 impl LoadedSegmentMetaEntry {
@@ -425,7 +425,7 @@ pub struct MVCCDirectory {
     // in terms of memory usage, to clone this struct.
     //
     indexrel: PgSearchRelation,
-    mvcc_style: Arc<MvccSatisfies>,
+    pub(crate) mvcc_style: Arc<MvccSatisfies>,
 
     // keep a cache of readers behind an Arc<Mutex<_>> so that if/when this MVCCDirectory is
     // cloned, we don't lose all the work we did originally creating the FileHandler impls.  And
@@ -437,7 +437,7 @@ pub struct MVCCDirectory {
     // we cannot tolerate tantivy calling `load_metas()` multiple times and giving it a different
     // answer
     loaded_metas: Arc<OnceLock<tantivy::Result<IndexMeta>>>,
-    all_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
+    pub(crate) all_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
     pin_cushion: Arc<Mutex<Option<PinCushion>>>,
     total_segment_count: Arc<AtomicUsize>,
     total_docs: Arc<AtomicUsize>,
@@ -614,26 +614,6 @@ impl MVCCDirectory {
         Ok(directory
             .get()
             .map(|materialized| materialized.directory.clone()))
-    }
-
-    pub(crate) fn merge_would_make_no_progress(&self, segment_ids: &[SegmentId]) -> bool {
-        // VACUUM may remove dead CTIDs, and multiple inputs can still be consolidated.
-        if !matches!(&*self.mvcc_style, MvccSatisfies::Mergeable) || segment_ids.len() != 1 {
-            return false;
-        }
-        let entries = self.all_entries.lock();
-        let Some(LoadedSegmentMetaEntry::Memory {
-            tantivy_meta,
-            directory,
-            ..
-        }) = entries.get(&segment_ids[0])
-        else {
-            return false;
-        };
-        directory.get().is_some_and(|materialized| {
-            !materialized.deferred_ctids.is_empty()
-                && materialized.deferred_ctids.len() == tantivy_meta.num_docs() as usize
-        })
     }
 
     fn file_entry(&self, path: &Path) -> tantivy::Result<Arc<dyn FileHandle>> {

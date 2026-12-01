@@ -147,22 +147,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "antithesis_sdk"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "767249b21dcb1930549bab6dc7551881730c1ad813fa7cdd2933ffd50762490b"
-dependencies = [
- "libc",
- "libloading",
- "linkme",
- "once_cell",
- "rand 0.8.7",
- "rustc_version_runtime",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2790,7 +2774,7 @@ name = "dst"
 version = "0.27.1"
 dependencies = [
  "antithesis-instrumentation",
- "antithesis_sdk 0.4.0",
+ "antithesis_sdk",
  "serde_json",
 ]
 
@@ -4496,7 +4480,7 @@ checksum = "acdfde95c0360c7214c7f97cbd52f293c41da5c7f215979b065b2b41772d199f"
 dependencies = [
  "anyhow",
  "lindera-cc-cedict",
- "lindera-dictionary 6.2.0",
+ "lindera-dictionary",
  "lindera-ipadic",
  "lindera-ko-dic",
  "log",
@@ -4510,16 +4494,14 @@ dependencies = [
 
 [[package]]
 name = "lindera-analysis"
-version = "7.1.0"
+version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9df87ad6a3486fdcaeae1d1fa26b9235e20390b5679dacac47733a69249698cb"
+checksum = "0fc22736d2d4d12bd7a70b9ea65ea25c7f6413fad16ac2498b4769fcbf2479f7"
 dependencies = [
  "anyhow",
  "daachorse",
  "kanaria",
- "lindera-crf",
- "lindera-segmenter",
- "log",
+ "lindera",
  "regex",
  "serde",
  "serde_json",
@@ -4535,17 +4517,7 @@ version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce9bb2d9b03414ced8f197fc79449658fcb0122526f75d3a5430b00bfc306500"
 dependencies = [
- "lindera-dictionary 6.2.0",
-]
-
-[[package]]
-name = "lindera-crf"
-version = "7.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8b3e298490de6cec5e02984e5f6036e734add28d3bd51c1c3b24340c106f6ee"
-dependencies = [
- "hashbrown 0.17.1",
- "rkyv",
+ "lindera-dictionary",
 ]
 
 [[package]]
@@ -4581,39 +4553,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "lindera-dictionary"
-version = "7.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a505efad6f87483c7a0ffaa5409b5260b4614ec5527e65e0b700eb2cfa94d659"
-dependencies = [
- "anyhow",
- "byteorder",
- "crawdad",
- "csv",
- "daachorse",
- "encoding_rs",
- "encoding_rs_io",
- "glob",
- "log",
- "memchr",
- "memmap2",
- "once_cell",
- "rayon",
- "rkyv",
- "serde",
- "serde_json",
- "strum 0.28.0",
- "strum_macros 0.28.0",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "lindera-ipadic"
 version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a768d9679036f287bbb94fef447148c263931dd72e9c438a04d75bf7d19111b8"
 dependencies = [
- "lindera-dictionary 6.2.0",
+ "lindera-dictionary",
 ]
 
 [[package]]
@@ -4622,24 +4567,7 @@ version = "6.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bb09bbb8d3dbd6064f25831d06433a949f4057d8774361a7d69ca425e34bad7d"
 dependencies = [
- "lindera-dictionary 6.2.0",
-]
-
-[[package]]
-name = "lindera-segmenter"
-version = "7.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34008c7b8f923d0bacc8ac72ab4d2258f19c5dd32ee62ad26cb50fe7ea46607f"
-dependencies = [
- "anyhow",
- "lindera-dictionary 7.2.0",
- "log",
- "percent-encoding",
- "serde",
- "serde_json",
- "strum 0.28.0",
- "strum_macros 0.28.0",
- "url",
+ "lindera-dictionary",
 ]
 
 [[package]]
@@ -5384,9 +5312,9 @@ dependencies = [
 
 [[package]]
 name = "pg_query"
-version = "18.1.0"
+version = "6.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "457bfe74085c505ecaf5468416450969e2e52a66d26bc1a4b2f6944a2daee73f"
+checksum = "da43168013d137b3ca49b0044c1108ec09ff596a0626d4db89209c0a1d450cd2"
 dependencies = [
  "bindgen 0.66.1",
  "cc",
@@ -6014,7 +5942,7 @@ name = "proptest"
 version = "1.11.0"
 source = "git+https://github.com/antithesishq/proptest?rev=6061eb48d67ff76f882e709677308816d5791ce7#6061eb48d67ff76f882e709677308816d5791ce7"
 dependencies = [
- "antithesis_sdk 0.2.9",
+ "antithesis_sdk",
  "bit-set",
  "bit-vec",
  "bitflags 2.13.2",

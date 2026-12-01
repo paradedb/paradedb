@@ -17,7 +17,7 @@ lindera = { version = "6.2.0", features = [
   "embed-ipadic",
   "embed-ko-dic",
 ] }
-lindera-analysis = "7.1.0"
+lindera-analysis = "6.2.0"
 once_cell = "1.21.4"
 serde = "1.0.228"
 serde_json = "1.0.149"

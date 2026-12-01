@@ -21,7 +21,7 @@ use std::ffi::CStr;
 use std::sync::OnceLock;
 
 /// The index access method of this extension and its backwards-compatible alias.
-pub const PARADEDB_ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
+const PARADEDB_ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
 
 /// True for the name of an index access method of this extension. Code that runs while
 /// `CREATE EXTENSION` runs uses it, because `OidExt::is_paradedb_am` keeps the OIDs it first reads.
@@ -323,15 +323,34 @@ pub fn lookup_reltuples(relid: pg_sys::Oid) -> Option<f64> {
 /// The `pg_class` columns that a caller reads before it opens or locks the relation.
 pub struct PgClassRow {
     pub relkind: u8,
-    pub owner: pg_sys::Oid,
     pub namespace: String,
     pub name: String,
+    owner: pg_sys::Oid,
     /// The stored entries, such as `fillfactor=90`. The parsed `rd_options` of an open relation
     /// cannot tell an unset option from one that is set to its default.
-    pub reloptions: Vec<String>,
+    reloptions: Vec<String>,
 }
 
 impl PgClassRow {
+    /// The row of `relid`. `None` when the relation no longer exists, or when its name or schema
+    /// name is not valid UTF-8. The syscache answers, so the relation is not opened or locked.
+    pub fn lookup(relid: pg_sys::Oid) -> Option<Self> {
+        unsafe {
+            let entry =
+                SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
+            let name = entry.attr::<&CStr>(pg_sys::Anum_pg_class_relname)?;
+            Some(Self {
+                relkind: entry.attr::<i8>(pg_sys::Anum_pg_class_relkind)? as u8,
+                owner: entry.attr(pg_sys::Anum_pg_class_relowner)?,
+                namespace: lookup_namespace_name(entry.attr(pg_sys::Anum_pg_class_relnamespace)?)?,
+                name: name.to_str().ok()?.to_owned(),
+                reloptions: entry
+                    .attr(pg_sys::Anum_pg_class_reloptions)
+                    .unwrap_or_default(),
+            })
+        }
+    }
+
     pub fn owned_by_current_user(&self) -> bool {
         unsafe { pg_sys::has_privs_of_role(pg_sys::GetUserId(), self.owner) }
     }
@@ -341,75 +360,6 @@ impl PgClassRow {
         let is_named = |option: &String| option.split('=').next() == Some(name);
         self.reloptions.iter().any(is_named)
     }
-}
-
-/// The `pg_class` row of `relid`. `None` when the relation no longer exists, or when its name or
-/// schema name is not valid UTF-8. The syscache answers, so the relation is not opened or locked.
-pub fn lookup_pg_class(relid: pg_sys::Oid) -> Option<PgClassRow> {
-    unsafe {
-        let entry =
-            SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
-        let name = entry.attr::<&CStr>(pg_sys::Anum_pg_class_relname)?;
-        Some(PgClassRow {
-            relkind: entry.attr::<i8>(pg_sys::Anum_pg_class_relkind)? as u8,
-            owner: entry.attr(pg_sys::Anum_pg_class_relowner)?,
-            namespace: lookup_namespace_name(entry.attr(pg_sys::Anum_pg_class_relnamespace)?)?,
-            name: name.to_str().ok()?.to_owned(),
-            reloptions: entry
-                .attr(pg_sys::Anum_pg_class_reloptions)
-                .unwrap_or_default(),
-        })
-    }
-}
-
-/// The relation that `relation` names, locked with `lockmode`, or `None` when it does not exist.
-/// It checks no privilege, so a caller that passes a lock mode checks the owner first.
-///
-/// # Safety
-/// `relation` must point to a valid `RangeVar`.
-pub unsafe fn lookup_relation(
-    relation: *const pg_sys::RangeVar,
-    lockmode: pg_sys::LOCKMODE,
-) -> Option<pg_sys::Oid> {
-    let relid = pg_sys::RangeVarGetRelidExtended(
-        relation,
-        lockmode,
-        pg_sys::RVROption::RVR_MISSING_OK,
-        None,
-        std::ptr::null_mut(),
-    );
-    (relid != pg_sys::InvalidOid).then_some(relid)
-}
-
-/// The relation named `relation` in the schema that a `CREATE` statement creates it in. The
-/// statement does not look along the search path, so `lookup_relation` can find another one.
-///
-/// # Safety
-/// `relation` must point to a valid `RangeVar`.
-pub unsafe fn lookup_created_relation(relation: *const pg_sys::RangeVar) -> Option<pg_sys::Oid> {
-    let namespace = pg_sys::RangeVarGetCreationNamespace(relation);
-    let relid = pg_sys::get_relname_relid((*relation).relname, namespace);
-    (relid != pg_sys::InvalidOid).then_some(relid)
-}
-
-/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing.
-///
-/// # Safety
-/// `stmt.relation` must point to a valid `RangeVar`.
-pub unsafe fn create_table_is_noop(stmt: &pg_sys::CreateStmt) -> bool {
-    stmt.if_not_exists && lookup_created_relation(stmt.relation).is_some()
-}
-
-/// True when `CREATE INDEX IF NOT EXISTS` on the table `relid` finds the name taken and builds
-/// nothing. Postgres looks in the schema of the table.
-///
-/// # Safety
-/// `stmt.idxname` must be null or point to a C string.
-pub unsafe fn create_index_is_noop(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
-    stmt.if_not_exists
-        && !stmt.idxname.is_null()
-        && pg_sys::get_relname_relid(stmt.idxname, pg_sys::get_rel_namespace(relid))
-            != pg_sys::InvalidOid
 }
 
 /// Helper function to lookup a function's [`pg_sys::Oid`] by name, argument types, and namespace

@@ -102,9 +102,9 @@ Setting `autovacuum_vacuum_scale_factor` to `0` and `autovacuum_vacuum_threshold
 
 ### Index Cleanup
 
-By default, Postgres can skip removing dead index entries when fewer than 2% of heap pages contain dead entries. Those entries stay in the ParadeDB index, and their heap pages stay out of the visibility map.
+When fewer than 2% of a table's pages have dead rows, `VACUUM` skips index cleanup by default. The ParadeDB index then keeps the entries of those rows. `VACUUM` also does not mark their pages all-visible, so queries still read those pages to check visibility.
 
-The `vacuum_index_cleanup = on` table setting stops vacuum from skipping them. `CREATE INDEX` sets it when it builds a ParadeDB index, and prints a `NOTICE`. A table that already sets `vacuum_index_cleanup` keeps its value, so set it to `auto` first to keep the Postgres default. To turn this off, set `paradedb.auto_set_vacuum_index_cleanup = off`. A session that adds a partition later needs the same setting.
+The `vacuum_index_cleanup = on` table setting turns off this skip. `CREATE INDEX` sets it when it builds a ParadeDB index, and prints a `NOTICE`. A table that already sets `vacuum_index_cleanup` keeps its value, so set it to `auto` first to keep the Postgres default. To turn this off, set `paradedb.auto_set_vacuum_index_cleanup = off`. A session that adds a partition later needs the same setting.
 
 - The setting is on the table, and it stays after `DROP INDEX`.
 - Each vacuum that finds a dead row then scans every index on the table, B-tree indexes included.

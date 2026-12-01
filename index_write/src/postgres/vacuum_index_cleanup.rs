@@ -19,10 +19,7 @@
 //! Without `vacuum_index_cleanup = on`, VACUUM skips `ambulkdelete` and the heap pass after it
 //! when fewer than 2% of the heap pages have dead items. Those pages cannot become all-visible.
 
-use crate::postgres::catalog::{
-    PgClassRow, create_index_is_noop, create_table_is_noop, is_paradedb_am_name,
-    lookup_created_relation, lookup_pg_class, lookup_relation,
-};
+use crate::postgres::catalog::{PgClassRow, is_paradedb_am_name};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
@@ -102,7 +99,7 @@ unsafe fn before_statement(stmt: *mut pg_sys::Node, top_level: bool) -> Option<N
                 .find(|&cmd| (*cmd).subtype == pg_sys::AlterTableType::AT_AttachPartition)
                 .filter(|_| enabled())
                 // `ALTER TABLE IF EXISTS` does nothing when the parent does not exist.
-                .filter(|_| lookup_relation(stmt.relation, pg_sys::NoLock as _).is_some())
+                .filter(|_| resolve_relation(stmt.relation, pg_sys::NoLock as _).is_some())
                 .map(|cmd| {
                     NewPartition::Attached((*(*cmd).def.cast::<pg_sys::PartitionCmd>()).name)
                 })
@@ -138,8 +135,9 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt, top_level: bool) {
     }
     let recurse = (*stmt.relation).inh && !stmt.concurrent;
 
-    // Most tables have the option already. Those statements must not take a stronger lock.
-    let Some(relid) = lookup_relation(stmt.relation, pg_sys::NoLock as _) else {
+    // Most tables have the option already, and those statements must not take a stronger lock.
+    // A change that commits after this unlocked check can only leave a table without the option.
+    let Some(relid) = resolve_relation(stmt.relation, pg_sys::NoLock as _) else {
         return;
     };
     if create_index_is_noop(stmt, relid)
@@ -155,7 +153,7 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt, top_level: bool) {
     } else {
         pg_sys::ShareRowExclusiveLock
     } as pg_sys::LOCKMODE;
-    if let Some(relid) = lookup_relation(stmt.relation, lockmode) {
+    if let Some(relid) = resolve_relation(stmt.relation, lockmode) {
         for (table, row) in tables_to_set(relid, recurse, lockmode) {
             set_option(table, &row);
         }
@@ -166,8 +164,8 @@ unsafe fn after_statement(new_partition: NewPartition) {
     let relid = match new_partition {
         // Postgres can run the statement on a copy of the parse tree. This name then has no
         // schema, and the search path can find another relation.
-        NewPartition::Created(name) => lookup_created_relation(name),
-        NewPartition::Attached(name) => lookup_relation(name, pg_sys::NoLock as _),
+        NewPartition::Created(name) => resolve_created_relation(name),
+        NewPartition::Attached(name) => resolve_relation(name, pg_sys::NoLock as _),
     };
     let Some(relid) = relid else {
         return;
@@ -194,7 +192,7 @@ unsafe fn tables_to_set(
     recurse: bool,
     lockmode: pg_sys::LOCKMODE,
 ) -> Vec<(pg_sys::Oid, PgClassRow)> {
-    let Some(root) = lookup_pg_class(relid) else {
+    let Some(root) = PgClassRow::lookup(relid) else {
         return Vec::new();
     };
     // `CREATE INDEX` fails for a table of another owner, so the hook must not wait on its lock.
@@ -215,7 +213,7 @@ unsafe fn tables_to_set(
     };
     tables
         .into_iter()
-        .filter_map(|table| Some((table, lookup_pg_class(table).filter(needs_option)?)))
+        .filter_map(|table| Some((table, PgClassRow::lookup(table).filter(needs_option)?)))
         .collect()
 }
 
@@ -244,5 +242,45 @@ unsafe fn set_option(table: pg_sys::Oid, row: &PgClassRow) {
     .set_hint("Set paradedb.auto_set_vacuum_index_cleanup = off to leave table options unchanged.")
     .report(PgLogLevel::NOTICE);
 
+    // Through SPI, event triggers and Citus see the `ALTER TABLE`. `AlterTableInternal` hides it,
+    // and without `EventTriggerAlterTableStart` it can write through a NULL `currentCommand`.
     Spi::run(&sql).unwrap_or_else(|e| pgrx::error!("could not set {OPTION} for {name}: {e}"));
+}
+
+/// The relation that `relation` names, locked with `lockmode`. It checks no privilege, so a
+/// caller that passes a lock mode checks the owner first.
+unsafe fn resolve_relation(
+    relation: *const pg_sys::RangeVar,
+    lockmode: pg_sys::LOCKMODE,
+) -> Option<pg_sys::Oid> {
+    let relid = pg_sys::RangeVarGetRelidExtended(
+        relation,
+        lockmode,
+        pg_sys::RVROption::RVR_MISSING_OK,
+        None,
+        null_mut(),
+    );
+    (relid != pg_sys::InvalidOid).then_some(relid)
+}
+
+/// The relation in the schema that `CREATE` puts `relation` in. `CREATE` does not look along the
+/// search path, so `resolve_relation` can find another relation.
+unsafe fn resolve_created_relation(relation: *const pg_sys::RangeVar) -> Option<pg_sys::Oid> {
+    let namespace = pg_sys::RangeVarGetCreationNamespace(relation);
+    let relid = pg_sys::get_relname_relid((*relation).relname, namespace);
+    (relid != pg_sys::InvalidOid).then_some(relid)
+}
+
+/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing.
+unsafe fn create_table_is_noop(stmt: &pg_sys::CreateStmt) -> bool {
+    stmt.if_not_exists && resolve_created_relation(stmt.relation).is_some()
+}
+
+/// True when `CREATE INDEX IF NOT EXISTS` on the table `relid` finds the name taken and builds
+/// nothing. Postgres looks in the schema of the table.
+unsafe fn create_index_is_noop(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
+    stmt.if_not_exists
+        && !stmt.idxname.is_null()
+        && pg_sys::get_relname_relid(stmt.idxname, pg_sys::get_rel_namespace(relid))
+            != pg_sys::InvalidOid
 }

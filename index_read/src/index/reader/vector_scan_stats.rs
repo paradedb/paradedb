@@ -266,6 +266,36 @@ pub struct VectorScanSummary {
     pub layers: Option<Vec<u8>>,
 }
 
+/// Segments of one kind: how many, their live documents, and the smallest and largest.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct KindCount {
+    pub count: u64,
+    pub docs: u64,
+    pub min: u64,
+    pub max: u64,
+}
+
+impl KindCount {
+    /// Counts one segment of `docs` live documents.
+    pub fn add(&mut self, docs: u64) {
+        self.min = if self.count == 0 {
+            docs
+        } else {
+            self.min.min(docs)
+        };
+        self.max = self.max.max(docs);
+        self.count += 1;
+        self.docs += docs;
+    }
+}
+
+/// A reader's segments split into immutable (on disk) and mutable (rebuilt from the table).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentKinds {
+    pub immutable: KindCount,
+    pub mutable: KindCount,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -414,6 +444,24 @@ mod tests {
         assert_eq!(info[&segment]["exact_bytes_read"], 64);
         assert_eq!(info[&segment]["exact_storage_blocks"], 5);
         assert!(info[&segment].get("exact_io").is_none());
+    }
+
+    /// Segment counts keep the smallest and largest document counts.
+    #[test]
+    fn kind_count_tracks_extremes() {
+        let mut kind = super::KindCount::default();
+        for docs in [7, 2, 9] {
+            kind.add(docs);
+        }
+        assert_eq!(
+            kind,
+            super::KindCount {
+                count: 3,
+                docs: 18,
+                min: 2,
+                max: 9
+            }
+        );
     }
 
     /// A worker's published entries reach the leader's `Segment Info` and summary unchanged.

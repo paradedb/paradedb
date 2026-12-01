@@ -1,0 +1,8 @@
+---
+header: features
+title: Segment kinds and open cost in EXPLAIN
+---
+
+`EXPLAIN ANALYZE` of a vector search counts immutable and mutable segments in the `Segments` group and reports what its mutable segments cost: a `Mutable Rebuild` line counts segments rebuilt from the table and loaded from the shared cache, the heap tuples fetched and the time spent, and an `Open` line gives the time to open the index. `Buffer Hits` has a `Mutable Rebuild` entry for the buffers those rebuilds read. `EXPLAIN` warns when an index's mutable segments are waiting to be merged: under `ANALYZE` when rebuilding them took at least 100 ms and a fifth of the scan, otherwise when there are at least 20.
+
+`EXPLAIN ANALYZE` of a Join Scan that orders by vector distance shows a `Segments` group listing each table's included and pruned segments, its immutable and mutable segments, and what rebuilding mutable segments and opening the table's index cost.

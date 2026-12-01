@@ -740,7 +740,8 @@ impl PgSearchScanPlan {
         &self.table_alias
     }
 
-    fn segment_pruning(&self) -> SegmentPruningEstimate {
+    /// The scan's segment pruning estimate: segments it reads and segments its query pruned.
+    pub fn segment_pruning(&self) -> SegmentPruningEstimate {
         *self.segment_pruning.get_or_init(|| {
             let state_guard = self
                 .state

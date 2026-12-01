@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-//! The `Vector Search` EXPLAIN group of a Base Scan.
+//! The `Vector Search` EXPLAIN group of a Base Scan and the mutable-segments warning.
 
 #[pgrx::pg_schema]
 mod tests {
@@ -74,6 +74,127 @@ mod tests {
         group[key]
             .as_u64()
             .unwrap_or_else(|| panic!("{key}: {group:?}"))
+    }
+
+    /// The `WARNING`s raised while `run` runs, as message, detail and hint.
+    fn warnings(run: impl FnOnce()) -> Vec<(String, Option<String>, Option<String>)> {
+        type Captured = Vec<(String, Option<String>, Option<String>)>;
+        static CAPTURED: std::sync::Mutex<Captured> = std::sync::Mutex::new(Vec::new());
+
+        #[pg_guard]
+        unsafe extern "C-unwind" fn capture(edata: *mut pg_sys::ErrorData) {
+            // SAFETY: Postgres calls the hook with the report being emitted, whose message, detail
+            // and hint are null or NUL-terminated strings that live until the report is done.
+            unsafe {
+                if (*edata).elevel != pg_sys::WARNING as i32 {
+                    return;
+                }
+                let text = |text: *mut std::ffi::c_char| {
+                    (!text.is_null()).then(|| {
+                        std::ffi::CStr::from_ptr(text)
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                };
+                CAPTURED.lock().unwrap().push((
+                    text((*edata).message).unwrap_or_default(),
+                    text((*edata).detail),
+                    text((*edata).hint),
+                ));
+            }
+        }
+
+        // SAFETY: the hook is a backend-global; this test is the only code in the backend that
+        // sets it, and it restores the previous hook before returning.
+        unsafe {
+            let previous = pg_sys::emit_log_hook;
+            pg_sys::emit_log_hook = Some(capture);
+            run();
+            pg_sys::emit_log_hook = previous;
+        }
+        std::mem::take(&mut *CAPTURED.lock().unwrap())
+    }
+
+    /// Adds `segments` empty mutable segments to `index`'s metadata, standing in for an index whose
+    /// mutable segments could not be merged.
+    fn add_mutable_segments(index: &str, segments: usize) {
+        use crate::postgres::rel::PgSearchRelation;
+        use crate::postgres::storage::block::{SegmentMetaEntry, SegmentMetaEntryMutable};
+        use crate::postgres::storage::metadata::MetaPage;
+        use tantivy::index::SegmentId;
+
+        let oid = Spi::get_one::<pg_sys::Oid>(&format!("SELECT '{index}'::regclass::oid"))
+            .unwrap()
+            .unwrap();
+        let indexrel = PgSearchRelation::open(oid);
+        for _ in 0..segments {
+            let (content, _) = SegmentMetaEntryMutable::create(&indexrel);
+            let entry = SegmentMetaEntry::new_mutable(
+                SegmentId::generate_random(),
+                0,
+                pg_sys::InvalidTransactionId,
+                content,
+            );
+            // SAFETY: the test holds the index open and adds whole entries, as an insert does.
+            unsafe {
+                MetaPage::open(&indexrel)
+                    .segment_metas()
+                    .add_items(&[entry], None)
+            };
+        }
+    }
+
+    /// Plain EXPLAIN of a vector scan warns from twenty mutable segments, counted from the
+    /// index's metadata.
+    #[pg_test]
+    fn plain_explain_warns_on_many_mutable_segments() {
+        Spi::run(
+            "CREATE TABLE explain_mutable (id integer PRIMARY KEY, vec vector(3));
+             CREATE INDEX explain_mutable_idx ON explain_mutable
+             USING paradedb (id, vec vector_l2_ops)
+             WITH (layer_sizes = '1gb', target_segment_count = 1000,
+                   background_layer_sizes = '0');
+             INSERT INTO explain_mutable VALUES (1, '[1,0,0]'), (2, '[0,1,0]');",
+        )
+        .unwrap();
+        let explain = "EXPLAIN SELECT id FROM explain_mutable WHERE id @@@ pdb.all()
+                       ORDER BY vec <-> '[1,1,0]' LIMIT 1";
+        let count = || {
+            Spi::get_one::<i64>(
+                "SELECT count(*) FROM paradedb.index_info('explain_mutable_idx')
+                 WHERE visible AND mutable",
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        add_mutable_segments("explain_mutable_idx", 18);
+        assert_eq!(count(), 19);
+        let few = warnings(|| Spi::run(explain).unwrap());
+        assert!(
+            few.iter().all(|(message, ..)| !message.contains("mutable")),
+            "{few:?}"
+        );
+
+        add_mutable_segments("explain_mutable_idx", 1);
+        let many = warnings(|| Spi::run(explain).unwrap());
+        let warning = many
+            .iter()
+            .find(|(message, ..)| message.contains("mutable"))
+            .unwrap_or_else(|| panic!("no warning: {many:?}"));
+        assert_eq!(
+            warning,
+            &(
+                "index \"explain_mutable_idx\" has 20 mutable segments waiting to be merged"
+                    .to_string(),
+                Some("Each is rebuilt from the table when a query first reads it.".to_string()),
+                Some(
+                    "Check that background merging is running: SELECT pid, backend_type, state \
+                     FROM pg_stat_activity WHERE backend_type LIKE 'pg_search%';"
+                        .to_string()
+                ),
+            )
+        );
     }
 
     /// Vector rows with integer coordinates; `n` picks the row.

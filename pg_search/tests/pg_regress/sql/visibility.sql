@@ -133,3 +133,30 @@ SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, 'raw'),
 FROM vis_test WHERE description ||| 'running';
 
 DROP TABLE vis_test;
+
+--
+-- pdb.agg(): scattered dead rows in a vacuumed table
+--
+
+-- After the VACUUM, only the pages of the deleted rows need heap checks, so
+-- one batch of matches has several separate doc ranges to check.
+CREATE TABLE vis_spans (
+    id serial8,
+    description text NOT NULL
+) WITH (autovacuum_enabled = off);
+
+INSERT INTO vis_spans (description)
+SELECT 'shoes running test' FROM generate_series(1, 5000);
+
+CREATE INDEX idx_vis_spans ON vis_spans
+USING paradedb (id, description);
+
+VACUUM vis_spans;
+DELETE FROM vis_spans WHERE id % 500 = 0;
+
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb)
+FROM vis_spans WHERE description ||| 'running';
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, 'raw')
+FROM vis_spans WHERE description ||| 'running';
+
+DROP TABLE vis_spans;

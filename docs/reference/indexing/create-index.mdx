@@ -367,13 +367,18 @@ WHERE a.query LIKE 'pg_search build:%';
 ```
 
 ```text
-pg_search build: worker 1/3, segment e1e69ab1, partition 1/4, indexing, 452.6K of 997.4K rows
-pg_search build: worker 2/3, segment b6218f25, partition 2/4, clustering, 1.0M rows
-pg_search build: worker 3/3, segment 225b0f5d, partition 3/4, committing, 991.3K of 991.3K rows
+pg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows
+pg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows
+pg_search build: worker 3/3, segment 7e387a44, partition 3/4, clustering: writing vectors, 991.3K rows
 ```
 
 A worker's line names the final segment it is building while that segment exists and the partition it is indexing, then its
 phase and the rows that phase has counted.
+
+While a process makes a final segment, its phase is followed by the step of that segment's merge: `document mapping`,
+`inverted index`, `fast fields`, `document store`, `vectors`, then `training`, `assigning` and `writing vectors` when the
+segment's vectors are clustered, then `statistics` and `tuple map`. The backend running `CREATE INDEX` shows the same words
+in its process title.
 
 A build that takes at least [`paradedb.index_build_summary_min_duration`](/reference/configuration#index-maintenance) (one
 minute by default) ends with a `NOTICE`: the time each process spent in each phase, and the rows, IVF lists, build times and

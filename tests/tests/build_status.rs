@@ -125,8 +125,23 @@ fn is_ordinal(ordinal: &str) -> bool {
         .is_some_and(|(k, n)| 1 <= k && k <= n)
 }
 
-/// A worker's line: who it is, the segment and partition while they exist, its phase, and the
-/// rows the phase counts.
+/// The words a merge phase shows after `clustering` or `merging`.
+const MERGE_PHASES: [&str; 11] = [
+    "document mapping",
+    "inverted index",
+    "fast fields",
+    "document store",
+    "vectors",
+    "training",
+    "assigning",
+    "writing vectors",
+    "statistics",
+    "tuple map",
+    "custom components",
+];
+
+/// A worker's line: who it is, the segment and partition while they exist, its phase with the merge
+/// phase of a segment it builds, and the rows the phase counts.
 fn is_build_line(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("pg_search build: ") else {
         return false;
@@ -163,10 +178,14 @@ fn is_build_line(line: &str) -> bool {
             Some((done, total)) => is_count(done) && is_count(total),
             None => is_count(rows),
         });
-    match phase {
-        "waiting" => rows.is_none(),
-        "scanning" | "indexing" | "committing" | "clustering" | "merging" => counted,
-        _ => false,
+    match phase.split_once(": ") {
+        Some(("clustering" | "merging", merge)) => counted && MERGE_PHASES.contains(&merge),
+        Some(_) => false,
+        None => match phase {
+            "waiting" => rows.is_none(),
+            "scanning" | "indexing" | "committing" | "clustering" | "merging" => counted,
+            _ => false,
+        },
     }
 }
 

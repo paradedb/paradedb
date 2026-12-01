@@ -1007,12 +1007,14 @@ impl<'a> WorkerBuildState<'a> {
         let phase = self.persist_phase(segments);
         let rows = segments.iter().map(|meta| u64::from(meta.num_docs())).sum();
         self.status.enter_segment_build(phase, rows);
-        let built = match self
+        let status = &mut *self.status;
+        let result = self
             .writer
             .as_mut()
             .expect("writer should be set")
-            .persist_build_segments(segments)
-        {
+            .persist_build_segments(segments, &mut |phase| status.set_merge_phase(Some(phase)));
+        self.status.set_merge_phase(None);
+        let built = match result {
             Ok(built) => built,
             Err(error) => {
                 check_for_interrupts();
@@ -2292,7 +2294,7 @@ mod tests {
         }
         let staged = writer.finalize_nocommit().unwrap().unwrap();
         let committed = writer
-            .persist_build_segments(std::slice::from_ref(&staged))
+            .persist_build_segments(std::slice::from_ref(&staged), &mut |_| {})
             .unwrap()
             .unwrap();
         assert_ne!(committed.meta.id(), staged.id());

@@ -398,9 +398,13 @@ impl SerialIndexWriter {
 
     /// Makes `metas`, staged by this build, into one final segment of the index: copied when it is a
     /// single segment that needs no clustering, merged otherwise. `None` when `metas` is empty.
+    ///
+    /// A merge reports each of its phases to `progress` before it begins, on this thread; a copy
+    /// reports none.
     pub fn persist_build_segments(
         &mut self,
         metas: &[SegmentMeta],
+        progress: &mut dyn FnMut(MergePhase<'_>),
     ) -> Result<Option<BuiltSegment>> {
         if metas.is_empty() {
             return Ok(None);
@@ -438,7 +442,7 @@ impl SerialIndexWriter {
                 Box::new(move || directory.wants_cancel()),
                 true,
             )?;
-            let num_docs = merger.write_with_vector_rows(&target, rows)?;
+            let num_docs = merger.write_with_progress(&target, Some(rows), progress)?;
             (
                 target.with_max_doc(num_docs),
                 merger.take_vector_build_report(),
@@ -477,7 +481,7 @@ impl SerialIndexWriter {
                 true,
             )?;
             let target = self.index.new_segment();
-            let num_docs = merger.write(&target)?;
+            let num_docs = merger.write_with_progress(&target, None, progress)?;
             (
                 target.with_max_doc(num_docs),
                 merger.take_vector_build_report(),
@@ -1222,10 +1226,24 @@ mod tests {
         assert_eq!(before.index.searchable_segment_metas().unwrap().len(), 1);
         drop(before);
 
-        let merged = writer.persist_build_segments(&metas[..2]).unwrap().unwrap();
+        let mut phases = Vec::new();
+        let merged = writer
+            .persist_build_segments(&metas[..2], &mut |phase| phases.push(format!("{phase:?}")))
+            .unwrap()
+            .unwrap();
         assert_eq!(merged.meta.num_docs(), 4);
-        let promoted = writer.persist_build_segments(&metas[2..]).unwrap().unwrap();
+        assert_eq!(phases.first().map(String::as_str), Some("DocIdMapping"));
+        assert!(phases.iter().any(|phase| phase == "Vectors"), "{phases:?}");
+        phases.clear();
+        let promoted = writer
+            .persist_build_segments(&metas[2..], &mut |phase| phases.push(format!("{phase:?}")))
+            .unwrap()
+            .unwrap();
         assert_eq!(promoted.meta.id(), metas[2].id());
+        assert!(
+            phases.is_empty(),
+            "a copied segment runs no merge: {phases:?}"
+        );
         assert!(
             writer
                 .build

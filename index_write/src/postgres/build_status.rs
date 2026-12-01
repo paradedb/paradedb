@@ -30,13 +30,14 @@ use crate::gucs;
 use crate::index::writer::index::BuiltSegment;
 use crate::postgres::build::BuildPhase;
 use crate::postgres::ps_status::set_ps_display_remove_suffix;
-use crate::postgres::status_line::report_status;
+use crate::postgres::status_line::{merge_phase_label, report_status};
 use crate::postgres::utils::format_bytes;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::{Duration, Instant};
+use tantivy::MergePhase;
 use tantivy::index::SegmentId;
 use tantivy::vector::VectorBuildReport;
 
@@ -126,6 +127,8 @@ pub(super) struct BuildStatus {
     segment: Option<SegmentId>,
     /// Rows of the final segment being built, while Clustering or Merging.
     segment_rows: u64,
+    /// The words for the merge phase the final segment's merge is in, while it runs.
+    merge: Option<&'static str>,
     segments: Vec<SegmentRow>,
     reltuples: f64,
     nmerges: usize,
@@ -165,6 +168,7 @@ impl BuildStatus {
             partition: None,
             segment: None,
             segment_rows: 0,
+            merge: None,
             segments: Vec::new(),
             reltuples: 0.0,
             nmerges: 0,
@@ -205,6 +209,17 @@ impl BuildStatus {
     pub fn enter_segment_build(&mut self, phase: BuildPhase, rows: u64) {
         self.segment_rows = rows;
         self.enter(phase);
+    }
+
+    /// Sets the merge phase shown after the build phase; `None` when the segment is done. Writes
+    /// the status when the words change. Times nothing: the summary's times come from the
+    /// segment's [`VectorBuildReport`].
+    pub fn set_merge_phase(&mut self, phase: Option<MergePhase<'_>>) {
+        let merge = phase.map(merge_phase_label);
+        if merge != self.merge {
+            self.merge = merge;
+            self.write_status(Instant::now());
+        }
     }
 
     /// Sets the partition a drain works on, counted from 0, of the build's partition count, with
@@ -300,16 +315,18 @@ impl BuildStatus {
     }
 
     /// Writes the phase as the process title and, for a worker, its line as its `query`. The
-    /// leader's `query` is the user's statement.
+    /// leader's `query` is the user's statement, so its title also carries the merge phase.
     fn write_status(&mut self, now: Instant) {
         let Some(phase) = self.clock.phase() else {
             return;
         };
-        let line = match self.role {
-            Role::Leader => None,
-            Role::Worker { .. } => Some(self.activity_line()),
-        };
-        report_status(phase.label(), line.as_deref());
+        match self.role {
+            Role::Leader => match self.merge {
+                Some(merge) => report_status(&format!("{}: {merge}", phase.label()), None),
+                None => report_status(phase.label(), None),
+            },
+            Role::Worker { .. } => report_status(phase.label(), Some(&self.activity_line())),
+        }
         self.line_written = Some(now);
     }
 
@@ -328,7 +345,10 @@ impl BuildStatus {
             ));
         }
         if let Some(phase) = self.clock.phase() {
-            parts.push(phase.label().to_owned());
+            parts.push(match self.merge {
+                Some(merge) => format!("{}: {merge}", phase.label()),
+                None => phase.label().to_owned(),
+            });
             let rows = match phase {
                 BuildPhase::Scanning => Some(format!("{} rows", format_count(self.scanned))),
                 BuildPhase::Indexing | BuildPhase::Committing => Some(match self.partition {
@@ -709,6 +729,7 @@ mod unit_tests {
             scanned: u64,
             indexed: u64,
             segment_rows: u64,
+            merge: Option<MergePhase<'static>>,
             line: &'static str,
         }
         let shape = |worker, phase, line| Shape {
@@ -719,6 +740,7 @@ mod unit_tests {
             scanned: 0,
             indexed: 0,
             segment_rows: 0,
+            merge: None,
             line,
         };
         let shapes = [
@@ -789,6 +811,63 @@ mod unit_tests {
                     "pg_search build: worker 1/2, merging, 2.5M rows",
                 )
             },
+            Shape {
+                segment: Some("b6218f25aabbccddeeff001122334455"),
+                partition: Some((1, 4, 1_000_000, 0)),
+                indexed: 1_000_000,
+                segment_rows: 1_000_000,
+                merge: Some(MergePhase::InvertedIndex),
+                ..shape(
+                    (2, 3),
+                    BuildPhase::Clustering,
+                    "pg_search build: worker 2/3, segment b6218f25, partition 2/4, clustering: inverted index, 1.0M rows",
+                )
+            },
+            Shape {
+                segment: Some("b6218f25aabbccddeeff001122334455"),
+                partition: Some((1, 4, 1_000_000, 0)),
+                indexed: 1_000_000,
+                segment_rows: 1_000_000,
+                merge: Some(MergePhase::VectorTrain),
+                ..shape(
+                    (2, 3),
+                    BuildPhase::Clustering,
+                    "pg_search build: worker 2/3, segment b6218f25, partition 2/4, clustering: training, 1.0M rows",
+                )
+            },
+            Shape {
+                segment: Some("b6218f25aabbccddeeff001122334455"),
+                partition: Some((1, 4, 1_000_000, 0)),
+                indexed: 1_000_000,
+                segment_rows: 1_000_000,
+                merge: Some(MergePhase::VectorAssign),
+                ..shape(
+                    (2, 3),
+                    BuildPhase::Clustering,
+                    "pg_search build: worker 2/3, segment b6218f25, partition 2/4, clustering: assigning, 1.0M rows",
+                )
+            },
+            Shape {
+                segment: Some("b6218f25aabbccddeeff001122334455"),
+                partition: Some((1, 4, 1_000_000, 0)),
+                indexed: 1_000_000,
+                segment_rows: 1_000_000,
+                merge: Some(MergePhase::VectorWrite),
+                ..shape(
+                    (2, 3),
+                    BuildPhase::Clustering,
+                    "pg_search build: worker 2/3, segment b6218f25, partition 2/4, clustering: writing vectors, 1.0M rows",
+                )
+            },
+            Shape {
+                segment_rows: 3_500,
+                merge: Some(MergePhase::FastFields),
+                ..shape(
+                    (1, 3),
+                    BuildPhase::Merging,
+                    "pg_search build: worker 1/3, merging: fast fields, 3.5K rows",
+                )
+            },
         ];
         for shape in shapes {
             let (number, of) = shape.worker;
@@ -809,6 +888,7 @@ mod unit_tests {
             status.scanned = shape.scanned;
             status.indexed = shape.indexed;
             status.segment_rows = shape.segment_rows;
+            status.merge = shape.merge.map(merge_phase_label);
             assert_eq!(status.activity_line(), shape.line);
         }
     }

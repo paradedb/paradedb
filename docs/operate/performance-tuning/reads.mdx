@@ -106,7 +106,8 @@ By default, Postgres can skip removing dead index entries when fewer than 2% of 
 
 The `vacuum_index_cleanup = on` table setting stops vacuum from skipping them. `CREATE INDEX` sets it when it builds a ParadeDB index, and prints a `NOTICE`. A table that already sets `vacuum_index_cleanup` keeps its value, so set it to `auto` first to keep the Postgres default. To turn this off, set `paradedb.auto_set_vacuum_index_cleanup = off`. A session that adds a partition later needs the same setting.
 
-- The setting is on the table. Vacuum then cleans up all of its indexes each time, and the setting stays after `DROP INDEX`.
+- The setting is on the table, and it stays after `DROP INDEX`.
+- Each vacuum that finds a dead row then scans every index on the table, B-tree indexes included.
 - On a partitioned table, the leaf partitions get the setting, including the ones you add later.
 - The change commits with `CREATE INDEX`. Until then, another index build on the table waits, and a `GRANT` on the table waits and then fails.
 - A failed `CREATE INDEX CONCURRENTLY` can leave the setting on the table.

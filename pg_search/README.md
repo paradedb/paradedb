@@ -49,22 +49,22 @@ cargo pgrx init
 
 ### pgvector
 
-`pg_search` uses `pgvector`'s types to index vector fields alongside text and other fields in ParadeDB indexes, so `pgvector` must be available before `pg_search` can be created. To build it against the pgrx-managed Postgres install (replace `18.6` with the version under `~/.pgrx/`):
+`pg_search` uses `pgvector`'s types to index vector fields alongside text and other fields in ParadeDB indexes, so `pgvector` must be available before `pg_search` can be created. To build it against the pgrx-managed Postgres install (replace `19.0` with the version under `~/.pgrx/`):
 
 ```bash
 git clone --branch v0.8.6 https://github.com/pgvector/pgvector.git
 cd pgvector/
 
-PG_CONFIG=~/.pgrx/18.6/pgrx-install/bin/pg_config make
-PG_CONFIG=~/.pgrx/18.6/pgrx-install/bin/pg_config make install
+PG_CONFIG=~/.pgrx/19.0/pgrx-install/bin/pg_config make
+PG_CONFIG=~/.pgrx/19.0/pgrx-install/bin/pg_config make install
 ```
 
 ## Running the Extension
 
-`pg_search` must be loaded via `shared_preload_libraries`. Before running for the first time, add it to the pgrx-managed `postgresql.conf` (replace `18` with your target version):
+`pg_search` must be loaded via `shared_preload_libraries`. Before running for the first time, add it to the pgrx-managed `postgresql.conf` (replace `19` with your target version):
 
 ```bash
-echo "shared_preload_libraries = 'pg_search'" >> ~/.pgrx/data-18/postgresql.conf
+echo "shared_preload_libraries = 'pg_search'" >> ~/.pgrx/data-19/postgresql.conf
 ```
 
 Then start an interactive Postgres session with the extension built and loaded:

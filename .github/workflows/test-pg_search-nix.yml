@@ -10,6 +10,8 @@ on:
       - "nix/**"
       - "flake.lock"
       - "flake.nix"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
       - "rust-toolchain.toml"
   workflow_dispatch:
 
@@ -22,10 +24,14 @@ permissions:
 
 jobs:
   nix-build:
-    name: Build pg_search with Nix
+    name: Build pg_search with Nix (PG${{ matrix.pg_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg_version: [18, 19]
     env:
-      PG_MAJOR_VERSION: "18"
+      PG_MAJOR_VERSION: ${{ matrix.pg_version }}
 
     steps:
       - name: Checkout Git Repository

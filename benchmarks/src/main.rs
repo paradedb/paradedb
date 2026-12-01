@@ -38,7 +38,7 @@ mod fingerprint;
 mod sample;
 mod utils;
 
-use config::{LoadFormat, load_dataset_config};
+use config::{DEFAULT_QUERY_SET, LoadFormat, load_dataset_config};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -448,6 +448,7 @@ struct BenchmarkQuery {
     query: String,
     is_mvcc_sensitive: bool,
     is_cache_sensitive: bool,
+    query_set: String,
 }
 
 /// When the runner clears the OS page cache and the Postgres buffer cache for a query.
@@ -730,26 +731,50 @@ async fn process_after_create_index_sql(args: &BenchmarkArgs) -> anyhow::Result<
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database")?;
+    run_sql_file(&mut conn, args, Path::new(&after_create_index_sql)).await
+}
 
-    // Resolve `{{ params }}` (e.g. probes, sized to the dataset) and run each statement.
-    let statements = queries(Path::new(&after_create_index_sql));
+/// Resolve the `{{ params }}` of a SQL file (e.g. probes, sized to the dataset) and run each
+/// statement.
+async fn run_sql_file(
+    conn: &mut PgConnection,
+    args: &BenchmarkArgs,
+    file: &Path,
+) -> anyhow::Result<()> {
+    let statements = queries(file);
     let params =
-        resolve_template_params(&mut conn, &args.dataset, args.size.as_deref(), &statements)
-            .await?;
+        resolve_template_params(conn, &args.dataset, args.size.as_deref(), &statements).await?;
     for statement in statements {
         let statement = substitute_vars(&statement, &params)?;
         sqlx::query(AssertSqlSafe(statement.as_str()))
-            .execute(&mut conn)
+            .execute(&mut *conn)
             .await
             .with_context(|| {
                 let preview: String = statement.chars().take(60).collect();
-                format!("Failed to run after_create_index statement: {preview}")
+                format!("Failed to run `{}` statement: {preview}", file.display())
             })?;
     }
     Ok(())
 }
 
-/// Database-level GUC holding the query vector that every query file orders by.
+/// Run `query_fixtures/{query_set}.sql` for each query set, when the file exists.
+///
+/// A fixture holds what the queries of a set read, such as query vectors. It runs with and
+/// without `--skip-index`, so an edit to it never needs an index rebuild.
+async fn process_query_fixtures(
+    conn: &mut PgConnection,
+    args: &BenchmarkArgs,
+    query_sets: &[String],
+) -> anyhow::Result<()> {
+    for query_set in query_sets {
+        let fixture = format!("datasets/{}/query_fixtures/{query_set}.sql", args.dataset);
+        if Path::new(&fixture).exists() {
+            run_sql_file(conn, args, Path::new(&fixture)).await?;
+        }
+    }
+    Ok(())
+}
+
 fn format_percent(pct: f64) -> String {
     if (pct.round() - pct).abs() < 1e-6 {
         format!("{pct:.0}")
@@ -1012,9 +1037,10 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
         vacuum(&mut utility_conn, "VACUUM ANALYZE").await?;
     }
 
-    if args.prewarm {
-        // TODO(https://github.com/paradedb/paradedb/issues/7718): support per-index prewarm
-        // selection once datasets have multiple index layouts.
+    let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
+    let index_config = config.index(&args.index);
+
+    if args.prewarm && index_config.prewarm {
         prewarm_indexes(&mut utility_conn, &args.dataset).await?;
     }
 
@@ -1024,8 +1050,6 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
 
     // Locate all query paths, sorted for stable output. An index may ship its own query set under
     // `queries/{index}/`; otherwise fall back to the flat `queries/` dir.
-    // TODO(https://github.com/paradedb/paradedb/issues/7718): add per-index capability filtering
-    // once datasets share queries across multiple index layouts.
     let queries_dir = {
         let index_specific = format!("datasets/{}/queries/{}", args.dataset, args.index);
         if Path::new(&index_specific).is_dir() {
@@ -1038,6 +1062,15 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     // (e.g. per-query probes/ef_search scaled by dataset_size) from config.toml [params], the same
     // templating used for index DDL.
     let mut parsed_queries = load_benchmark_queries(Path::new(&queries_dir))?;
+    parsed_queries.retain(|q| index_config.query_sets.contains(&q.query_set));
+    if parsed_queries.is_empty() {
+        bail!(
+            "No query in `{queries_dir}` is in the query sets {:?} of index `{}`",
+            index_config.query_sets,
+            args.index
+        );
+    }
+    process_query_fixtures(&mut utility_conn, args, &index_config.query_sets).await?;
     if let Some(filter) = &args.query_filter {
         parsed_queries.retain(|q| filter.is_match(&q.query_type));
         if parsed_queries.is_empty() {
@@ -1888,6 +1921,35 @@ fn has_annotation(content: &str, annotation: &str) -> bool {
         .any(|marker| marker.starts_with(annotation))
 }
 
+/// The query set that a query file joins with a `-- @query_set <name>` line.
+fn file_query_set(content: &str) -> String {
+    content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("-- @query_set "))
+        .map_or(DEFAULT_QUERY_SET, str::trim)
+        .to_owned()
+}
+
+fn load_benchmark_query(sql_path: &Path, query_type: String) -> anyhow::Result<BenchmarkQuery> {
+    let content = std::fs::read_to_string(sql_path)
+        .unwrap_or_else(|e| panic!("Failed to read file `{sql_path:?}`: {e}"));
+    let query = parse_sql_statement(&content)
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .to_owned();
+    if query.is_empty() {
+        bail!("Query file `{}` is empty", sql_path.display());
+    }
+    Ok(BenchmarkQuery {
+        query_type,
+        query,
+        is_mvcc_sensitive: has_annotation(&content, "mvcc_sensitive"),
+        is_cache_sensitive: has_annotation(&content, "cache_sensitive"),
+        query_set: file_query_set(&content),
+    })
+}
+
 /// Load all benchmark queries from `queries_dir`.
 ///
 /// Queries can be structured in two ways:
@@ -1940,24 +2002,7 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                     format!("{query_name} - {stem}")
                 };
 
-                let content = std::fs::read_to_string(&sql_path)
-                    .unwrap_or_else(|e| panic!("Failed to read file `{sql_path:?}`: {e}"));
-                let is_mvcc_sensitive = has_annotation(&content, "mvcc_sensitive");
-                let is_cache_sensitive = has_annotation(&content, "cache_sensitive");
-                let query = parse_sql_statement(&content)
-                    .trim()
-                    .trim_end_matches(';')
-                    .trim()
-                    .to_owned();
-                if query.is_empty() {
-                    bail!("Query file `{}` is empty", sql_path.display());
-                }
-                queries.push(BenchmarkQuery {
-                    query_type,
-                    query,
-                    is_mvcc_sensitive,
-                    is_cache_sensitive,
-                });
+                queries.push(load_benchmark_query(&sql_path, query_type)?);
             }
         } else if path.extension().and_then(|s| s.to_str()) == Some("sql") {
             // If a directory with the same stem exists, the directory supersedes this file.
@@ -1969,24 +2014,7 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                 .unwrap_or_else(|| panic!("Failed to get file stem for `{}`", path.display()))
                 .to_string_lossy()
                 .into_owned();
-            let content = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("Failed to read file `{path:?}`: {e}"));
-            let is_mvcc_sensitive = has_annotation(&content, "mvcc_sensitive");
-            let is_cache_sensitive = has_annotation(&content, "cache_sensitive");
-            let query = parse_sql_statement(&content)
-                .trim()
-                .trim_end_matches(';')
-                .trim()
-                .to_owned();
-            if query.is_empty() {
-                bail!("Query file `{}` is empty", path.display());
-            }
-            queries.push(BenchmarkQuery {
-                query_type,
-                query,
-                is_mvcc_sensitive,
-                is_cache_sensitive,
-            });
+            queries.push(load_benchmark_query(&path, query_type)?);
         }
     }
 
@@ -2407,6 +2435,15 @@ SELECT * FROM table;
             "-- Just a normal query\nSELECT 1;",
             "mvcc_sensitive"
         ));
+    }
+
+    #[test]
+    fn query_set_comes_from_the_annotation_or_the_default() {
+        assert_eq!(
+            file_query_set("-- A vector query.\n  -- @query_set vector \nSELECT 1;"),
+            "vector"
+        );
+        assert_eq!(file_query_set("-- @mvcc_sensitive\nSELECT 1;"), "default");
     }
 
     /// A `SELECT *` load fails on a table with a `GENERATED` column, so the statement names the

@@ -1,0 +1,9 @@
+# Query texts of the `vector` query set. A query passes a key to `bench_query_vector`.
+# `benchmarks/stackoverflow/embed.py queries` embeds the texts and writes `vector.sql`.
+
+git_undo_commit = "How do I undo the most recent local commits in Git?"
+python_pandas_merge = "How do I merge two pandas DataFrames on a common column?"
+css_center_div = "How do I center a div horizontally and vertically with CSS?"
+swift_optional_unwrap = "How do I safely unwrap an optional value in Swift?"
+cpp_undefined_behavior = "Is signed integer overflow still undefined behavior in C++?"
+beginner_homework = "I am new to programming and my homework program prints the wrong output. What am I doing wrong?"

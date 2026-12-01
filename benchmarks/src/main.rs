@@ -694,9 +694,10 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
         .await
         .with_context(|| "Failed to get index metadata")?;
 
-        // `paradedb.index_info()` (segment count) only applies to pg_search (bm25) indexes;
-        // other access methods (e.g. pgvector's hnsw/ivfflat) have no segments.
-        let result = if amname == "bm25" {
+        // `paradedb.index_info()` (segment count) only applies to pg_search indexes, under
+        // either name of the access method; other access methods (e.g. pgvector's hnsw/ivfflat)
+        // have no segments.
+        let result = if amname == "bm25" || amname == "paradedb" {
             let segment_count = sqlx::query_scalar(AssertSqlSafe(format!(
                 "SELECT count(*) FROM paradedb.index_info('{index_name}')"
             )))

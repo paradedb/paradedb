@@ -120,6 +120,7 @@ use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::query::value_to_term;
 use crate::scan::deferred_encode::is_deferred_field;
+use crate::schema::FastFieldNormalizerExt;
 use tantivy::Term;
 use tantivy::query::{
     BooleanQuery, BoundsRange, ConstScoreQuery, ExactFastField, ExactPostings, Occur, Query,
@@ -1649,7 +1650,6 @@ fn resolve_predicate_exact_postings(
                 },
             )
         }
-        #[allow(deprecated)]
         FieldType::Str(opts)
             if matches!(
                 search_field.field_type(),
@@ -1661,7 +1661,7 @@ fn resolve_predicate_exact_postings(
             // Reject normalized fast fields (e.g. `citext` or `normalizer=lowercase`):
             // `TermSetWeight` reads the `StrColumn` dictionary directly, which would
             // hash lowercased strings rather than the scan's raw values.
-            if opts.is_fast() && opts.get_fast_field_tokenizer_name() != Some("raw") {
+            if opts.is_fast() && !opts.has_raw_fast_field() {
                 return None;
             }
             let raw_postings = if opts.get_indexing_options().is_some() && search_field.is_keyword()

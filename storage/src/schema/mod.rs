@@ -565,10 +565,8 @@ impl SearchField {
         // NOTE: This list of supported field types must be synced with the field types which are
         // specialized (in a few spots!) in SearchIndexReader.
         match self.field_entry.field_type() {
-            #[allow(deprecated)]
             FieldType::Str(options) => {
-                options.is_fast()
-                    && options.get_fast_field_tokenizer_name() == Some(desired_normalizer.name())
+                options.fast_field_normalizer_name() == Some(desired_normalizer.name())
             }
             FieldType::I64(options) => options.is_fast(),
             FieldType::U64(options) => options.is_fast(),
@@ -667,14 +665,9 @@ impl SearchField {
     /// `SearchNormalizer::Raw` stores the identical raw strings under `"raw"`. Tantivy's default
     /// `ExactFastField::Infer` compares tokenizer names verbatim and would otherwise disable the
     /// fast-field dictionary on UUID and keyword text columns.
-    #[allow(deprecated)]
     pub fn exact_fast_field_for_term_set(&self) -> tantivy::query::ExactFastField {
         match self.field_entry.field_type() {
-            FieldType::Str(opts)
-                if opts.is_fast()
-                    && opts.get_fast_field_tokenizer_name() == Some("raw")
-                    && self.is_keyword() =>
-            {
+            FieldType::Str(opts) if opts.has_raw_fast_field() && self.is_keyword() => {
                 tantivy::query::ExactFastField::Available
             }
             _ => tantivy::query::ExactFastField::Infer,

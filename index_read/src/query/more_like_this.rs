@@ -55,13 +55,10 @@ pub struct MoreLikeThisQuery {
 
 impl Query for MoreLikeThisQuery {
     fn weight(&self, enable_scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
-        let searcher = match enable_scoring {
-            EnableScoring::Enabled { searcher, .. } => searcher,
-            EnableScoring::Disabled { .. } => {
-                let err = "MoreLikeThisQuery requires to enable scoring.".to_string();
-                return Err(TantivyError::InvalidArgument(err));
-            }
-        };
+        let searcher = enable_scoring.searcher().ok_or_else(|| {
+            let err = "MoreLikeThisQuery requires a searcher.".to_string();
+            TantivyError::InvalidArgument(err)
+        })?;
 
         let values = self
             .doc_fields

@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796113144071,
+  "lastUpdate": 1796113173451,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -114034,6 +114034,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15415606445-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796113170489,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 1700.8670237113847,
+            "unit": "median tps",
+            "extra": "avg tps: 1714.1925263020148, max tps: 1901.5767355557593, count: 59234"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - tps",
+            "value": 5.871843768084381,
+            "unit": "median tps",
+            "extra": "avg tps: 5.916157928871285, max tps: 7.001899503304855, count: 59234"
+          },
+          {
+            "name": "Single Insert - Primary - tps",
+            "value": 1850.0080545979863,
+            "unit": "median tps",
+            "extra": "avg tps: 1847.6444928723834, max tps: 1860.3006897354219, count: 59234"
+          },
+          {
+            "name": "Single Update - Primary - tps",
+            "value": 2782.4750676493004,
+            "unit": "median tps",
+            "extra": "avg tps: 2719.1220061538556, max tps: 3003.019832255707, count: 59234"
+          }
+        ],
+        "publication_id": "15466385080-tps"
       }
     ],
     "pg_search wide-table.toml Performance - Other Metrics": [
@@ -161326,6 +161373,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15415606445-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796113173334,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Background Merger - Primary - background_merging",
+            "value": 1,
+            "unit": "median background_merging",
+            "extra": "avg background_merging: 1.0639835229766688, max background_merging: 3.0, count: 59234"
+          },
+          {
+            "name": "Background Merger - Primary - cpu",
+            "value": 4.58891,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.370436459962656, max cpu: 9.810936, count: 59234"
+          },
+          {
+            "name": "Background Merger - Primary - mem",
+            "value": 27.625,
+            "unit": "median mem",
+            "extra": "avg mem: 27.624533629334504, max mem: 27.625, count: 59234"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 4.599904,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.690908337267724, max cpu: 9.81595, count: 59234"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 45.18359375,
+            "unit": "median mem",
+            "extra": "avg mem: 45.182830951712695, max mem: 45.18359375, count: 59234"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 45257,
+            "unit": "median block_count",
+            "extra": "avg block_count: 44987.914711145626, max block_count: 45257.0, count: 59234"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 13,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 13.817047641557213, max segment_count: 21.0, count: 59234"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - cpu",
+            "value": 23.099133,
+            "unit": "median cpu",
+            "extra": "avg cpu: 22.86682297536632, max cpu: 34.250763, count: 59234"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - mem",
+            "value": 38.01953125,
+            "unit": "median mem",
+            "extra": "avg mem: 37.99835009506786, max mem: 38.01953125, count: 59234"
+          },
+          {
+            "name": "Single Insert - Primary - cpu",
+            "value": 4.6021094,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.4877335692105085, max cpu: 9.57606, count: 59234"
+          },
+          {
+            "name": "Single Insert - Primary - mem",
+            "value": 45.37109375,
+            "unit": "median mem",
+            "extra": "avg mem: 45.32973171025087, max mem: 45.37109375, count: 59234"
+          },
+          {
+            "name": "Single Update - Primary - cpu",
+            "value": 4.591105,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.4167894260039535, max cpu: 9.805924, count: 59234"
+          },
+          {
+            "name": "Single Update - Primary - mem",
+            "value": 45.1328125,
+            "unit": "median mem",
+            "extra": "avg mem: 45.1282408540703, max mem: 45.1328125, count: 59234"
+          }
+        ],
+        "publication_id": "15466385080-other"
       }
     ],
     "pg_search background-merge.toml Performance - TPS": [

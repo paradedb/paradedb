@@ -462,7 +462,7 @@ fn vector_training_sample_rows(
 /// Whether `dim` has a columnar field at all, whatever order that column is in.
 fn dim_fast(schema: &Schema, field: Field) -> bool {
     match schema.get_field_entry(field).field_type() {
-        FieldType::Str(options) => options.get_fast_field_tokenizer_name().is_some(),
+        FieldType::Str(options) => options.is_fast(),
         FieldType::U64(options) | FieldType::I64(options) | FieldType::F64(options) => {
             options.is_fast()
         }
@@ -1220,8 +1220,8 @@ mod tests {
         assert_eq!(tree.partition_count(), 4, "{tree}");
 
         // Split values come from the expression, so they are even numbers inside its range.
-        let rp = tree.to_range_partitioning().unwrap();
-        for sp in &rp.split_points {
+        let split_points = tree.single_dim_split_points().unwrap();
+        for sp in &split_points {
             let PdbOwnedValue::I64(v) = sp else {
                 panic!("expected an I64 split point, got {sp:?}");
             };

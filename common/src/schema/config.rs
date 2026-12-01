@@ -491,6 +491,42 @@ fn validate_bm25_indexed(indexed: bool, k1: Option<f32>, b: Option<f32>) {
     }
 }
 
+/// Reads the effective fast-field normalizer name from Tantivy's `TextOptions` and
+/// `JsonObjectOptions`.
+///
+/// Tantivy distinguishes `FAST` / `"fast": true` (no tokenizer, values recorded as-is;
+/// `get_fast_field_tokenizer_name() == None`) from an explicit tokenizer name
+/// (`{"with_tokenizer": name}`). Because ParadeDB's `"raw"` normalizer is plain `RawTokenizer`
+/// with no filters, and indexes built on v0.26.0..=v0.27.1 serialized raw fast fields as
+/// `"fast": true`, a fast field with no tokenizer is equivalent to `"raw"`.
+pub trait FastFieldNormalizerExt {
+    /// Returns the effective fast-field normalizer name, or `None` if the field is not fast.
+    fn fast_field_normalizer_name(&self) -> Option<&str>;
+
+    /// Returns true if the field is fast and stores values unmodified (`"raw"` or no tokenizer).
+    fn has_raw_fast_field(&self) -> bool {
+        self.fast_field_normalizer_name() == Some(SearchNormalizer::Raw.name())
+    }
+}
+
+impl FastFieldNormalizerExt for TextOptions {
+    fn fast_field_normalizer_name(&self) -> Option<&str> {
+        self.is_fast().then(|| {
+            self.get_fast_field_tokenizer_name()
+                .unwrap_or(SearchNormalizer::Raw.name())
+        })
+    }
+}
+
+impl FastFieldNormalizerExt for JsonObjectOptions {
+    fn fast_field_normalizer_name(&self) -> Option<&str> {
+        self.is_fast().then(|| {
+            self.get_fast_field_tokenizer_name()
+                .unwrap_or(SearchNormalizer::Raw.name())
+        })
+    }
+}
+
 impl From<SearchFieldConfig> for TextOptions {
     fn from(config: SearchFieldConfig) -> Self {
         let mut text_options = TextOptions::default();
@@ -514,7 +550,10 @@ impl From<SearchFieldConfig> for TextOptions {
                     "pnorms=true requires indexed=true and fieldnorms=true"
                 );
                 if fast {
-                    text_options = text_options.set_fast(normalizer.name());
+                    text_options = match normalizer {
+                        SearchNormalizer::Raw => text_options.set_fast_no_tokenizer(),
+                        _ => text_options.set_fast(normalizer.name()),
+                    };
                 }
                 if indexed {
                     let text_field_indexing = TextFieldIndexing::default()
@@ -531,8 +570,8 @@ impl From<SearchFieldConfig> for TextOptions {
             // They don't need tokenization since they're exact values.
             SearchFieldConfig::Numeric { indexed, fast, .. } => {
                 if fast {
-                    // Use raw normalizer for hex strings (no transformation needed)
-                    text_options = text_options.set_fast("raw");
+                    // Record hex strings as-is (no transformation needed)
+                    text_options = text_options.set_fast_no_tokenizer();
                 }
                 if indexed {
                     // Use raw tokenizer (no tokenization) for exact matching
@@ -619,7 +658,10 @@ impl From<SearchFieldConfig> for JsonObjectOptions {
             } => {
                 validate_bm25_indexed(indexed, k1, b);
                 if fast {
-                    json_options = json_options.set_fast(normalizer.name());
+                    json_options = match normalizer {
+                        SearchNormalizer::Raw => json_options.set_fast_no_tokenizer(),
+                        _ => json_options.set_fast(normalizer.name()),
+                    };
                 }
                 if expand_dots {
                     json_options = json_options.set_expand_dots_enabled();
@@ -643,7 +685,7 @@ impl From<SearchFieldConfig> for JsonObjectOptions {
                     .set_fieldnorms(false)
                     .set_tokenizer("raw");
                 json_options = json_options.set_indexing_options(text_field_indexing);
-                json_options = json_options.set_fast("raw");
+                json_options = json_options.set_fast_no_tokenizer();
             }
             _ => {
                 panic!("attempted to convert non-json search field config to tantivy json config")
@@ -852,6 +894,80 @@ mod tests {
             r#"{"layers":[1,1]}"#,
         ] {
             assert!(VectorQuantizationConfig::parse(value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn fast_field_normalizer_handles_legacy_and_explicit_wire_formats() {
+        for (fast_json, expected_normalizer, expected_raw) in [
+            (json!(false), None, false),
+            (json!(true), Some("raw"), true),
+            (json!({"with_tokenizer": "raw"}), Some("raw"), true),
+            (
+                json!({"with_tokenizer": "lowercase"}),
+                Some("lowercase"),
+                false,
+            ),
+        ] {
+            let text_opts: TextOptions =
+                serde_json::from_value(json!({"fast": fast_json})).unwrap();
+            assert_eq!(text_opts.fast_field_normalizer_name(), expected_normalizer);
+            assert_eq!(text_opts.has_raw_fast_field(), expected_raw);
+
+            let json_opts: JsonObjectOptions = serde_json::from_value(json!({
+                "stored": false,
+                "indexing": null,
+                "fast": fast_json,
+            }))
+            .unwrap();
+            assert_eq!(json_opts.fast_field_normalizer_name(), expected_normalizer);
+            assert_eq!(json_opts.has_raw_fast_field(), expected_raw);
+        }
+
+        // Raw fast configs serialize as `"fast": true` (no tokenizer lookup) while still
+        // reporting `"raw"` through `FastFieldNormalizerExt`.
+        for (config, expected_wire, expected_normalizer) in [
+            (
+                SearchFieldConfig::from_json(json!({"Text": {"fast": true, "normalizer": "raw"}})),
+                json!(true),
+                Some("raw"),
+            ),
+            (
+                SearchFieldConfig::from_json(
+                    json!({"Text": {"fast": true, "normalizer": "lowercase"}}),
+                ),
+                json!({"with_tokenizer": "lowercase"}),
+                Some("lowercase"),
+            ),
+            (
+                SearchFieldConfig::default_numeric_bytes(None),
+                json!(true),
+                Some("raw"),
+            ),
+        ] {
+            let opts: TextOptions = config.into();
+            assert_eq!(serde_json::to_value(&opts).unwrap()["fast"], expected_wire);
+            assert_eq!(opts.fast_field_normalizer_name(), expected_normalizer);
+        }
+
+        for (config, expected_wire, expected_normalizer) in [
+            (
+                SearchFieldConfig::from_json(json!({"Json": {"fast": true, "normalizer": "raw"}})),
+                json!(true),
+                Some("raw"),
+            ),
+            (
+                SearchFieldConfig::from_json(
+                    json!({"Json": {"fast": true, "normalizer": "lowercase"}}),
+                ),
+                json!({"with_tokenizer": "lowercase"}),
+                Some("lowercase"),
+            ),
+            (SearchFieldConfig::default_range(), json!(true), Some("raw")),
+        ] {
+            let opts: JsonObjectOptions = config.into();
+            assert_eq!(serde_json::to_value(&opts).unwrap()["fast"], expected_wire);
+            assert_eq!(opts.fast_field_normalizer_name(), expected_normalizer);
         }
     }
 }

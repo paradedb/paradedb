@@ -264,3 +264,44 @@ async fn concurrent_index_creation(mut conn: PgConnection) -> Result<()> {
 
     Ok(())
 }
+
+#[rstest]
+fn concurrent_index_replacement(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, description, category, rating);
+    "#
+    .execute(&mut conn);
+
+    r#"
+    CREATE INDEX CONCURRENTLY search_idx_v2 ON mock_items
+    USING paradedb (id, description, category, rating, in_stock);
+    "#
+    .execute(&mut conn);
+
+    r#"
+    DROP INDEX search_idx;
+    "#
+    .execute(&mut conn);
+
+    let query = r#"
+    SELECT description, rating, category
+    FROM mock_items
+    WHERE description ||| 'shoes' AND in_stock = true
+    ORDER BY rating DESC
+    "#;
+    let plan: Vec<(String,)> = format!("EXPLAIN (COSTS OFF) {query}").fetch(&mut conn);
+    assert!(
+        plan.iter()
+            .any(|(line,)| line.trim() == "Index: search_idx_v2"),
+        "{plan:?}"
+    );
+
+    let rows: Vec<(String, i32, String)> = query.fetch(&mut conn);
+    assert_eq!(rows.len(), 2);
+}

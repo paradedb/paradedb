@@ -51,6 +51,7 @@ use super::{
 use crate::api::HashMap;
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
+use crate::schema::FastFieldNormalizerExt;
 
 /// The plugin that writes and merges the `.stats` component.
 struct StatsPlugin;
@@ -179,7 +180,7 @@ fn write_stats(
 /// segment the query still needs.
 pub fn logical_bounds_hold(schema: &Schema, field: Field) -> bool {
     match schema.get_field_entry(field).field_type() {
-        FieldType::Str(options) => options.get_fast_field_tokenizer_name() == Some("raw"),
+        FieldType::Str(options) => options.has_raw_fast_field(),
         _ => true,
     }
 }

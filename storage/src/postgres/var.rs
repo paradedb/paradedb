@@ -259,15 +259,28 @@ impl VarContext {
         Self::Exec(heaprelid)
     }
 
-    pub fn var_relation(&self, var: *mut pg_sys::Var) -> (pg_sys::Oid, pg_sys::AttrNumber) {
+    /// Resolve a variable to its relation and attribute number.
+    ///
+    /// # Safety
+    /// A non-null `var` must point to a live PostgreSQL Var. When resolving it,
+    /// a planner context must contain a live planner with a valid query, and a
+    /// non-null query context must contain a live query. All nodes consulted
+    /// during lookup must remain valid.
+    pub unsafe fn var_relation(&self, var: *mut pg_sys::Var) -> (pg_sys::Oid, pg_sys::AttrNumber) {
+        if var.is_null() {
+            return (
+                pg_sys::InvalidOid,
+                pg_sys::InvalidAttrNumber as pg_sys::AttrNumber,
+            );
+        }
+
         match self {
             Self::Planner(root) => {
                 let (heaprelid, varattno, _) = unsafe { find_var_relation(var, *root) };
                 (heaprelid, varattno)
             }
             Self::Query(parse) => {
-                // Early return for null pointers
-                if var.is_null() || parse.is_null() {
+                if parse.is_null() {
                     return (pg_sys::InvalidOid, unsafe { (*var).varattno });
                 }
 
@@ -643,4 +656,24 @@ pub fn is_json_operator(oid: pg_sys::Oid) -> bool {
     JSON_OPERATOR_LOOKUP
         .get_or_init(initialize_json_operator_lookup)
         .contains(&oid)
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    use pgrx::prelude::*;
+
+    use super::*;
+
+    #[pg_test]
+    fn var_relation_returns_invalid_oid_for_null_var() {
+        let context = VarContext::from_query(std::ptr::null_mut());
+        assert_eq!(
+            unsafe { context.var_relation(std::ptr::null_mut()) },
+            (
+                pg_sys::InvalidOid,
+                pg_sys::InvalidAttrNumber as pg_sys::AttrNumber,
+            )
+        );
+    }
 }

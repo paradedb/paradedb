@@ -28,7 +28,10 @@ pub use common::{
     nodecast, parallel_worker, vector,
 };
 pub use index_read::{query, schema};
-pub use index_write::index;
+pub mod index {
+    pub use index_read::index::*;
+    pub use index_write::index::merge_policy;
+}
 pub use joinscan::scan;
 pub use planner::aggregate;
 

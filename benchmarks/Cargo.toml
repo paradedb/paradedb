@@ -26,6 +26,7 @@ toml = "1.1.6"
 duckdb = { version = "1.10506.1", features = ["bundled"] }
 distrs = "0.2.3"
 regex = "1.13.1"
+sha2 = "0.10.9"
 
 [dev-dependencies]
 approx = "0.5.1"

@@ -32,6 +32,10 @@ on:
       benchmarker_ref:
         description: "benchmarker ref (empty uses the pinned revision)"
         default: ""
+      rebuild_index:
+        description: "Force rebuilding indexes from heap snapshots instead of restoring cached index snapshots"
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -125,12 +129,12 @@ jobs:
         run: python3 -m unittest discover -s benchmarks/cohere -p 'test_*.py'
 
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # pdbench comes first: it holds the compose file the cluster starts with.
       - name: Create pdbench Checkout Token
         id: pdbench_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -148,6 +152,7 @@ jobs:
           persist-credentials: false
 
       - name: Set Up Docker Benchmark Cluster
+        id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
           ref: ${{ env.BENCHMARK_REF }}
@@ -159,6 +164,18 @@ jobs:
           max_parallel_workers: "8"
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
+          index_name: ${{ matrix.engine }}
+          use_paradedb_closure: ${{ matrix.engine == 'pg_search' }}
+          backfill: ${{ inputs.commit != '' }}
+          force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+          index_inputs: |
+            pdbench/datasets/msmarco/docker-compose.yml
+            ${{ matrix.engine == 'pg_vectorsearch' && 'benchmarks/msmarco/pg_vectorsearch/load.yaml' || format('pdbench/configs/load/msmarco-113m-{0}.yaml', matrix.engine == 'pg_search' && 'paradedb' || matrix.engine) }}
+            ${{ matrix.engine == 'pg_vectorsearch' && 'benchmarks/msmarco/pg_vectorsearch/pre.sql' || '' }}
+            ${{ matrix.engine == 'pg_vectorsearch' && 'benchmarks/msmarco/pg_vectorsearch/post.sql' || '' }}
+          build_settings: |
+            engine=${{ matrix.engine }}
+            ${{ matrix.engine == 'pg_vectorsearch' && format('engine_rev={0}', env.PG_VECTORSEARCH_REF) || matrix.engine == 'vectorchord' && format('engine_rev={0}', env.VECTORCHORD_REF) || '' }}
 
       - name: Set Up pg_vectorsearch
         if: matrix.engine == 'pg_vectorsearch'
@@ -187,32 +204,61 @@ jobs:
           ref: ${{ env.BENCHMARKER_REF }}
 
       - name: Refresh Benchmark Extension
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
         run: |
           set -euo pipefail
-          psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'DROP EXTENSION IF EXISTS pg_search;'
-          if [ "$BENCHMARK_ENGINE" = pg_search ]; then
-            psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION pg_search;'
-          elif [ "$BENCHMARK_ENGINE" = pg_vectorsearch ]; then
-            psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS pg_vectorsearch;'
+          if [ "$CACHE_HIT" != "true" ]; then
+            if [ "$BENCHMARK_ENGINE" = pg_search ]; then
+              (cd benchmarks && cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL")
+            elif [ "$BENCHMARK_ENGINE" = pg_vectorsearch ]; then
+              psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'DROP EXTENSION IF EXISTS pg_search;'
+              psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS pg_vectorsearch;'
+            else
+              psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'DROP EXTENSION IF EXISTS pg_search;'
+              psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vchord CASCADE;'
+            fi
+          fi
+          if [ "$BENCHMARK_ENGINE" = pg_vectorsearch ]; then
             psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
               -c "SELECT json_build_object('version', extversion, 'commit', pg_vectorsearch_git_commit())
                   FROM pg_extension WHERE extname = 'pg_vectorsearch'" \
               > benchmark-artifacts/pg-vectorsearch-version.json
             jq -e --arg ref "$PG_VECTORSEARCH_REF" '.commit == $ref' benchmark-artifacts/pg-vectorsearch-version.json
-          else
-            psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS vchord CASCADE;'
+          elif [ "$BENCHMARK_ENGINE" = vectorchord ]; then
             psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
               -c "SELECT json_object_agg(extname, extversion) FROM pg_extension" \
               > benchmark-artifacts/vectorchord-version.json
           fi
 
       - name: Build Index and Report Metrics
+        if: steps.cluster.outputs.cache_hit != 'true'
         uses: ./.github/actions/build-vector-benchmark-index
         with:
           config: ${{ env.LOAD_CONFIG }}
           artifact_name: ${{ env.RESULTS_DATASET }}-load-report
           max_parallel_workers: "8"
           max_parallel_maintenance_workers: "7"
+
+      - name: Freeze and Checkpoint Index
+        if: steps.cluster.outputs.cache_hit != 'true'
+        run: |
+          set -euo pipefail
+          psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
+            -c 'VACUUM (FREEZE, ANALYZE);' -c 'CHECKPOINT;' \
+            | tee benchmark-artifacts/index-vacuum.log
+
+      - name: Publish Index Snapshot to S3 Cache
+        if: steps.cluster.outputs.needs_snapshot == 'true'
+        uses: ./.github/actions/publish-index-snapshot
+        with:
+          state_file: ${{ steps.cluster.outputs.cache_state_file }}
+          pgdata: ${{ env.PARADEDB_DATA_DIR }}
+          builder_commit: ${{ steps.commit_info.outputs.commit_sha }}
+          build_metrics: benchmark-artifacts/index-metrics.json
+          docker_container: paradedb
+          docker_image: ${{ env.PARADEDB_IMAGE }}
+          postgres_url: ${{ env.PARADEDB_URL }}
 
       - name: Verify Eight-segment Index
         if: matrix.engine == 'pg_search'
@@ -305,6 +351,7 @@ jobs:
       - name: Prepare k6 Operating Points
         env:
           TANTIVY_SHA: ${{ steps.commit_info.outputs.tantivy_sha }}
+          CACHE_SUMMARY: ${{ steps.cluster.outputs.cache_summary }}
         run: |
           set -euo pipefail
           python3 benchmarks/cohere/prepare_k6.py --dataset msmarco --runs benchmark-artifacts/search --output benchmark-artifacts
@@ -315,6 +362,7 @@ jobs:
             -c 'SELECT json_agg(emb::text ORDER BY id) FROM (SELECT id, emb FROM pdbench_queries ORDER BY id LIMIT 100) AS queries' \
             > benchmark-artifacts/query_vectors.json
           echo 'cda4591e197108fcc6778352a2de649811f0aac3a30e8edafecf76d38101cc6d  benchmark-artifacts/query_vectors.json' | sha256sum -c -
+          printf '%s\n\n' "$CACHE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           cat benchmark-artifacts/operating_points.md >> "$GITHUB_STEP_SUMMARY"
           {
             git -C pdbench rev-parse HEAD
@@ -325,6 +373,8 @@ jobs:
           Unfiltered MS MARCO 113m, top-10/top-100 at R90/R95/R99.
 
           pg_search: \`$BENCHMARK_REF\`; tantivy: \`$TANTIVY_SHA\`; pdbench: \`$PDBENCH_REF\`; Benchmarker: \`$BENCHMARKER_REF\`.
+
+          $CACHE_SUMMARY
 
           Engine: \`$BENCHMARK_ENGINE\`. Uses heap backup \`20261102-224214F\` and the same 100 held-out query vectors for all engines. Each engine runs on its own runner, with a 8-CPU / 32-GiB database container with 16 GiB shared memory, 8 GiB shared buffers, 8 GiB maintenance_work_mem, 24 GiB effective_cache_size, and 256 MiB work_mem.
 
@@ -360,7 +410,7 @@ jobs:
              "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
-             "index_metrics_file":"benchmark-artifacts/index-metrics.json"}
+             "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}
 
       - name: Save Database Log
         if: always()

@@ -1368,30 +1368,23 @@ unsafe fn extract_equi_keys_from_subplan(
         let opexpr = testexpr as *mut pg_sys::OpExpr;
         let args = PgList::<pg_sys::Node>::from_pg((*opexpr).args);
         if args.len() == 2 {
-            let arg0 = args.get_ptr(0).unwrap();
-            let arg1 = args.get_ptr(1).unwrap();
+            let (Some(arg0), Some(arg1)) = (args.get_ptr(0), args.get_ptr(1)) else {
+                return equi_keys;
+            };
 
-            // Check if operator is an equality operator
             let opno = (*opexpr).opno;
-            let is_equality_op = lookup_operator(opno) == Some("=");
-
-            if is_equality_op {
-                let mut var_node = std::ptr::null_mut::<pg_sys::Var>();
-
+            if lookup_operator(opno) == Some("=") {
                 let stripped_arg0 = strip_wrappers(arg0);
                 let stripped_arg1 = strip_wrappers(arg1);
+                let var = if nodecast!(Param, stripped_arg1).is_some() {
+                    nodecast!(Var, stripped_arg0)
+                } else if nodecast!(Param, stripped_arg0).is_some() {
+                    nodecast!(Var, stripped_arg1)
+                } else {
+                    None
+                };
 
-                if (*stripped_arg0).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg1).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg0 as *mut pg_sys::Var;
-                } else if (*stripped_arg1).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg0).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg1 as *mut pg_sys::Var;
-                }
-
-                if !var_node.is_null() {
+                if let Some(var_node) = var {
                     let varno = (*var_node).varno as pg_sys::Index;
                     let attno = (*var_node).varattno;
 

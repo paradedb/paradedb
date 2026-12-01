@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796113090718,
+  "lastUpdate": 1796113118330,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -353776,6 +353776,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414345789-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8",
+          "message": "chore: update OpenCC, Tantivy, and FST pins (#7728)\n\n## What\n\n- Update `opencc-jieba-rs` to `83075f7f`.\n- Update `tantivy-fst` to `d725da8` and lock Tantivy to `13f1e518`,\nwhich uses the same FST revision.\n\n## Why\n\nPick up the latest upstream rebases. ParadeDB and Tantivy share FST\ntypes in the regex query path, so their revisions need to match.\n\n## Tests\n\n- `cargo tree --locked --offline -i tantivy-fst` resolves a single FST\nrevision.",
+          "timestamp": "2026-12-01T04:04:58Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8"
+        },
+        "date": 1796113115390,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - tps",
+            "value": 73.88643640141497,
+            "unit": "median tps",
+            "extra": "avg tps: 153.99342137520935, max tps: 1397.853492961826, count: 59087"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - tps",
+            "value": 69.11084311267462,
+            "unit": "median tps",
+            "extra": "avg tps: 147.00294173444388, max tps: 1593.7896977153432, count: 59087"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - tps",
+            "value": 73.07299750164412,
+            "unit": "median tps",
+            "extra": "avg tps: 164.5407874624156, max tps: 2132.4501817341015, count: 59087"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - tps",
+            "value": 68.19210191042079,
+            "unit": "median tps",
+            "extra": "avg tps: 143.59659707772678, max tps: 1489.3256547225712, count: 59087"
+          }
+        ],
+        "publication_id": "15464163558-tps"
       }
     ],
     "pg_search logical-replication-fsm-merge-race.toml Performance - Other Metrics": [
@@ -380634,6 +380681,161 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414345789-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8",
+          "message": "chore: update OpenCC, Tantivy, and FST pins (#7728)\n\n## What\n\n- Update `opencc-jieba-rs` to `83075f7f`.\n- Update `tantivy-fst` to `d725da8` and lock Tantivy to `13f1e518`,\nwhich uses the same FST revision.\n\n## Why\n\nPick up the latest upstream rebases. ParadeDB and Tantivy share FST\ntypes in the regex query path, so their revisions need to match.\n\n## Tests\n\n- `cargo tree --locked --offline -i tantivy-fst` resolves a single FST\nrevision.",
+          "timestamp": "2026-12-01T04:04:58Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8"
+        },
+        "date": 1796113118222,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - cpu",
+            "value": 9.169055,
+            "unit": "median cpu",
+            "extra": "avg cpu: 11.565189823130376, max cpu: 46.806435, count: 59087"
+          },
+          {
+            "name": "Aggregate Scan - Subscriber - mem",
+            "value": 58.06640625,
+            "unit": "median mem",
+            "extra": "avg mem: 56.88590394249158, max mem: 62.06640625, count: 59087"
+          },
+          {
+            "name": "Delete values - Publisher - cpu",
+            "value": 4.5605702,
+            "unit": "median cpu",
+            "extra": "avg cpu: 2.907995797280032, max cpu: 4.5845275, count: 59087"
+          },
+          {
+            "name": "Delete values - Publisher - mem",
+            "value": 23.03515625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.84586545845533, max mem: 23.03515625, count: 59087"
+          },
+          {
+            "name": "Index Size Info - Subscriber - cpu",
+            "value": 4.5584044,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.689177869582454, max cpu: 9.370424, count: 59087"
+          },
+          {
+            "name": "Index Size Info - Subscriber - mem",
+            "value": 28.765625,
+            "unit": "median mem",
+            "extra": "avg mem: 28.76513816490937, max mem: 28.765625, count: 59087"
+          },
+          {
+            "name": "Index Size Info - Subscriber - pages",
+            "value": 2456,
+            "unit": "median pages",
+            "extra": "avg pages: 1940.7434291806996, max pages: 2456.0, count: 59087"
+          },
+          {
+            "name": "Index Size Info - Subscriber - relation_size:MB",
+            "value": 19.1875,
+            "unit": "median relation_size:MB",
+            "extra": "avg relation_size:MB: 15.162058040474216, max relation_size:MB: 19.1875, count: 59087"
+          },
+          {
+            "name": "Index Size Info - Subscriber - segment_count",
+            "value": 4,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 4.847242202176452, max segment_count: 20.0, count: 59087"
+          },
+          {
+            "name": "Insert value - Publisher - cpu",
+            "value": 4.5714283,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.017953056046224, max cpu: 4.5736065, count: 59087"
+          },
+          {
+            "name": "Insert value - Publisher - mem",
+            "value": 22.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 22.167372105962393, max mem: 22.171875, count: 59087"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - cpu",
+            "value": 4.5757866,
+            "unit": "median cpu",
+            "extra": "avg cpu: 7.079572648198715, max cpu: 32.10702, count: 59087"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - mem",
+            "value": 52.41015625,
+            "unit": "median mem",
+            "extra": "avg mem: 51.77843231960922, max mem: 56.53515625, count: 59087"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - cpu",
+            "value": 9.043806,
+            "unit": "median cpu",
+            "extra": "avg cpu: 9.487879263930248, max cpu: 28.015566, count: 59087"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - mem",
+            "value": 46.93359375,
+            "unit": "median mem",
+            "extra": "avg mem: 47.31630305206729, max mem: 56.46484375, count: 59087"
+          },
+          {
+            "name": "SELECT\n  pid,\n  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replication_lag,\n  application_name::text,\n  state::text\nFROM pg_stat_replication; - Publisher - replication_lag:MB",
+            "value": 95.88019561767578,
+            "unit": "median replication_lag:MB",
+            "extra": "avg replication_lag:MB: 197.2459705101061, max replication_lag:MB: 977.4044418334961, count: 59087"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - cpu",
+            "value": 4.5757866,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.970826629065044, max cpu: 32.168503, count: 59087"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - mem",
+            "value": 62.8671875,
+            "unit": "median mem",
+            "extra": "avg mem: 62.45444231070286, max mem: 68.8671875, count: 59087"
+          },
+          {
+            "name": "Update 1..50 - Publisher - cpu",
+            "value": 9.026798,
+            "unit": "median cpu",
+            "extra": "avg cpu: 9.67613499054159, max cpu: 32.10702, count: 59087"
+          },
+          {
+            "name": "Update 1..50 - Publisher - mem",
+            "value": 23.2109375,
+            "unit": "median mem",
+            "extra": "avg mem: 23.090803008170155, max mem: 23.2109375, count: 59087"
+          },
+          {
+            "name": "Update 51..100 - Publisher - cpu",
+            "value": 9.048068,
+            "unit": "median cpu",
+            "extra": "avg cpu: 9.815574424188515, max cpu: 31.818182, count: 59087"
+          },
+          {
+            "name": "Update 51..100 - Publisher - mem",
+            "value": 23.21484375,
+            "unit": "median mem",
+            "extra": "avg mem: 23.112504654154044, max mem: 23.33984375, count: 59087"
+          }
+        ],
+        "publication_id": "15464163558-other"
       }
     ],
     "pg_search bulk-update-merge-pressure.toml Performance - TPS": [

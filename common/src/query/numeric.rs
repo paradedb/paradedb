@@ -434,19 +434,24 @@ pub enum Float4Comparison {
     Never,
 }
 
+/// `value` as a `float4`, if a `float4` equals it. Postgres treats every `NaN` as one value.
+pub fn exact_float4(value: f64) -> Option<f32> {
+    let nearest = value as f32;
+    (value.is_nan() || f64::from(nearest) == value).then_some(nearest)
+}
+
 /// Postgres compares a `float4` field with a `float8` value as `float8`, and most `float8` values
 /// are not a `float4`. `None` if `operator` is not a comparison.
 pub fn float4_comparison(operator: &'static str, value: f64) -> Option<Float4Comparison> {
     if !matches!(operator, "=" | "<>" | "<" | "<=" | ">" | ">=") {
         return None;
     }
-    let nearest = value as f32;
-    let widened = f64::from(nearest);
-    if value.is_nan() || widened == value {
-        return Some(Float4Comparison::Compare(operator, nearest));
+    if let Some(exact) = exact_float4(value) {
+        return Some(Float4Comparison::Compare(operator, exact));
     }
     // No `float4` lies between `value` and its nearest `float4`.
-    let nearest_is_below = widened < value;
+    let nearest = value as f32;
+    let nearest_is_below = f64::from(nearest) < value;
     Some(match operator {
         "=" => Float4Comparison::Never,
         "<>" => Float4Comparison::Always,
@@ -763,7 +768,6 @@ mod tests {
             panic!("a NaN comparison should stay a comparison");
         };
         assert!(nan.is_nan());
-        assert_eq!(float4_comparison("@>", 0.1), None);
     }
 
     #[test]

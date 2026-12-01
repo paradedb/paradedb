@@ -37,10 +37,7 @@ pub fn vector_buffer_reads() -> usize {
     VECTOR_BUFFER_READS.get()
 }
 
-/// The component that buffer hits during a mutable segment's rebuild are charged to.
-pub const MUTABLE_REBUILD_BUFFERS: &str = "mutable_rebuild";
-
-const COMPONENT_NAMES: [(&str, &str); 17] = [
+const COMPONENT_NAMES: [(&str, &str); 16] = [
     ("idx", "Postings"),
     ("pos", "Positions"),
     ("term", "Term Dictionary"),
@@ -57,7 +54,6 @@ const COMPONENT_NAMES: [(&str, &str); 17] = [
     ("centroids", "Centroids"),
     ("Heap", "Heap"),
     ("Metadata", "Metadata"),
-    (MUTABLE_REBUILD_BUFFERS, "Mutable Rebuild"),
 ];
 
 #[repr(C)]

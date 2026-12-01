@@ -29,7 +29,6 @@ use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
 use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
 use crate::gucs;
-use crate::index::directory::open_stats::OpenStats;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, SegmentPins, SegmentView};
@@ -39,7 +38,7 @@ use crate::index::reader::sort_by_range::SortByRange;
 use crate::index::reader::vector::{
     SharedVectorRouting, VectorFilterWeight, VectorRoutingResults, probe_params,
 };
-use crate::index::reader::vector_scan_stats::{SegmentKinds, VectorScanStats};
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
@@ -969,20 +968,6 @@ pub mod test_support {
     }
 }
 
-/// `searcher`'s segments, immutable and mutable, with their live document counts. A mutable
-/// segment's count comes from its metadata, so counting never materializes it.
-fn segment_kinds(searcher: &Searcher, directory: &MVCCDirectory) -> SegmentKinds {
-    let mutable = directory.mutable_bounds();
-    let mut kinds = SegmentKinds::default();
-    for reader in searcher.segment_readers() {
-        match mutable.get(&reader.segment_id()) {
-            Some(bound) => kinds.mutable.add(u64::from(bound.live_docs())),
-            None => kinds.immutable.add(u64::from(reader.num_docs())),
-        }
-    }
-    kinds
-}
-
 #[derive(Clone)]
 struct IndexComponents {
     cleanup_lock: Arc<CleanupAdmission>,
@@ -1189,7 +1174,6 @@ impl SearchIndexReader {
 
         let mut directory = mvcc_style.directory(index_relation);
         directory.io_stats = io_stats;
-        let _open = directory.time_open();
         let mut index = crate::index::open_index(directory.clone())?;
         index.settings_mut().bitmap_postings.use_for_queries = gucs::enable_bitmap_postings();
         let total_segment_count = directory
@@ -1426,29 +1410,6 @@ impl SearchIndexReader {
 
     pub fn add_scan_init_ns(&mut self, elapsed_ns: u64) {
         self.scan_init_ns = self.scan_init_ns.saturating_add(elapsed_ns);
-    }
-
-    /// Visible mutable segments of `index_relation`, counted from its metadata without opening a
-    /// reader, which would materialize them.
-    pub fn visible_mutable_segments(index_relation: &PgSearchRelation) -> u64 {
-        use crate::postgres::storage::block::MVCCEntry;
-
-        let entries = unsafe { MetaPage::open(index_relation).segment_metas().list(None) };
-        entries
-            .iter()
-            .filter(|entry| entry.is_mutable() && unsafe { entry.visible() })
-            .count() as u64
-    }
-
-    /// What opening this reader's index and materializing its mutable segments has cost so far.
-    pub fn open_stats(&self) -> OpenStats {
-        self.directory.open_stats()
-    }
-
-    /// This reader's segments, immutable and mutable, with their live document counts. A mutable
-    /// segment's count comes from its metadata, so counting never materializes it.
-    pub fn segment_kinds(&self) -> SegmentKinds {
-        segment_kinds(&self.searcher, &self.directory)
     }
 
     /// This reader's segment metadata, without selecting a mutable representation.
@@ -3872,17 +3833,6 @@ impl SearchIndexManifest {
     }
 
     /// Capture the currently visible segment set without building a search query.
-    /// The manifest's segments, immutable and mutable, with their live document counts.
-    pub fn segment_kinds(&self) -> SegmentKinds {
-        segment_kinds(&self.components().searcher, &self.components().directory)
-    }
-
-    /// What opening the manifest's index and materializing its mutable segments has cost so
-    /// far, in this process.
-    pub fn open_stats(&self) -> OpenStats {
-        self.components().directory.open_stats()
-    }
-
     pub fn capture(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Result<Self> {
         let components =
             SearchIndexReader::open_index_components(index_relation, mvcc_style, false, None)?;

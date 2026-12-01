@@ -72,7 +72,3 @@ To ignore the global setting, set `paradedb.global_mutable_segment_rows` to `-1`
 ```sql
 SET paradedb.global_mutable_segment_rows = -1
 ```
-
-In `EXPLAIN ANALYZE` of a vector search, the `Segments` group shows `Mutable Rebuild`, the mutable segments the query rebuilt from the table or loaded from the shared cache and the time that took, and `Open`, the time spent opening the index's segment readers.
-Both are normally near zero.
-If they are not, check that background merging is running: `SELECT pid, backend_type, state FROM pg_stat_activity WHERE backend_type LIKE 'pg_search%';`

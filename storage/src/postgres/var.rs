@@ -651,11 +651,14 @@ pub fn is_json_operator(oid: pg_sys::Oid) -> bool {
         .contains(&oid)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
 mod tests {
+    use pgrx::prelude::*;
+
     use super::*;
 
-    #[test]
+    #[pg_test]
     fn var_relation_returns_invalid_oid_for_null_var() {
         let context = VarContext::from_query(std::ptr::null_mut());
         assert_eq!(

@@ -322,6 +322,32 @@ WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.25,NULL}'::float8[]) ORDER BY id;
   4
 (1 row)
 
+-- No real equals an element of this array
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.3}'::float8[]) ORDER BY id;
+                                                           QUERY PLAN                                                            
+---------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: float_cross_type_filter_t.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.float_cross_type_filter_t
+         Output: id
+         Table: float_cross_type_filter_t
+         Index: float_cross_type_filter_t_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"r":[]}}}]}}
+(12 rows)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.3}'::float8[]) ORDER BY id;
+ id 
+----
+(0 rows)
+
 -- Postgres evaluates another operator with such an element
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM float_cross_type_filter_t
@@ -686,6 +712,12 @@ WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.25,NULL}'::float8[]) ORDER BY id;
 ----
   4
 (1 row)
+
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.3}'::float8[]) ORDER BY id;
+ id 
+----
+(0 rows)
 
 SELECT id FROM float_cross_type_filter_t
 WHERE id @@@ pdb.all() AND r > ANY('{0.1,2.5}'::float8[]) ORDER BY id;

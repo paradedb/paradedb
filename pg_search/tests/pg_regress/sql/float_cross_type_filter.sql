@@ -71,6 +71,13 @@ WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.25,NULL}'::float8[]) ORDER BY id;
 SELECT id FROM float_cross_type_filter_t
 WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.25,NULL}'::float8[]) ORDER BY id;
 
+-- No real equals an element of this array
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.3}'::float8[]) ORDER BY id;
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.3}'::float8[]) ORDER BY id;
+
 -- Postgres evaluates another operator with such an element
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM float_cross_type_filter_t
@@ -151,6 +158,8 @@ SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r > 1e300 OR
 SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND r = 'NaN'::float8 ORDER BY id;
 SELECT id FROM float_cross_type_filter_t
 WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.25,NULL}'::float8[]) ORDER BY id;
+SELECT id FROM float_cross_type_filter_t
+WHERE id @@@ pdb.all() AND r = ANY('{0.1,0.3}'::float8[]) ORDER BY id;
 SELECT id FROM float_cross_type_filter_t
 WHERE id @@@ pdb.all() AND r > ANY('{0.1,2.5}'::float8[]) ORDER BY id;
 SELECT id FROM float_cross_type_filter_t WHERE id @@@ pdb.all() AND d = 0.1::real ORDER BY id;

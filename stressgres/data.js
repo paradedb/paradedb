@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796113062543,
+  "lastUpdate": 1796113090718,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -483142,6 +483142,89 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414616232-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8",
+          "message": "chore: update OpenCC, Tantivy, and FST pins (#7728)\n\n## What\n\n- Update `opencc-jieba-rs` to `83075f7f`.\n- Update `tantivy-fst` to `d725da8` and lock Tantivy to `13f1e518`,\nwhich uses the same FST revision.\n\n## Why\n\nPick up the latest upstream rebases. ParadeDB and Tantivy share FST\ntypes in the regex query path, so their revisions need to match.\n\n## Tests\n\n- `cargo tree --locked --offline -i tantivy-fst` resolves a single FST\nrevision.",
+          "timestamp": "2026-12-01T04:04:58Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8"
+        },
+        "date": 1796113087801,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - tps",
+            "value": 856.7279928001427,
+            "unit": "median tps",
+            "extra": "avg tps: 860.7296999647618, max tps: 1099.7404138360293, count: 54496"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Subscriber - tps",
+            "value": 774.28151009921,
+            "unit": "median tps",
+            "extra": "avg tps: 775.0233300570858, max tps: 902.8278381985699, count: 54496"
+          },
+          {
+            "name": "JoinScan - Subscriber - tps",
+            "value": 208.6776879221702,
+            "unit": "median tps",
+            "extra": "avg tps: 209.52651678811588, max tps: 235.79855730443398, count: 54496"
+          },
+          {
+            "name": "Key-ordered Top K Base Scan - Subscriber - tps",
+            "value": 876.6327446635413,
+            "unit": "median tps",
+            "extra": "avg tps: 880.6300665119558, max tps: 1158.725713938578, count: 54496"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - tps",
+            "value": 521.3043332825358,
+            "unit": "median tps",
+            "extra": "avg tps: 523.1106049468997, max tps: 621.1960735536991, count: 54496"
+          },
+          {
+            "name": "Parallel Normal Base Scan - Subscriber - tps",
+            "value": 15.008470140233754,
+            "unit": "median tps",
+            "extra": "avg tps: 15.056561045953467, max tps: 16.15552090877545, count: 54496"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Subscriber - tps",
+            "value": 1134.9918454463232,
+            "unit": "median tps",
+            "extra": "avg tps: 1141.7385597243722, max tps: 1504.1152639478787, count: 54496"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - tps",
+            "value": 1201.3531072911824,
+            "unit": "median tps",
+            "extra": "avg tps: 1207.9193122441513, max tps: 1620.0625074745399, count: 54496"
+          },
+          {
+            "name": "Postgres Sort over Normal Base Scan - Subscriber - tps",
+            "value": 355.16356290541466,
+            "unit": "median tps",
+            "extra": "avg tps: 356.6676933312802, max tps: 418.1558482772039, count: 54496"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - tps",
+            "value": 878.9593757001095,
+            "unit": "median tps",
+            "extra": "avg tps: 882.5804935317642, max tps: 1114.710019467454, count: 54496"
+          }
+        ],
+        "publication_id": "15464586711-tps"
       }
     ],
     "pg_search logical-replication-mixed-workload.toml Performance - Other Metrics": [
@@ -529656,6 +529739,281 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414616232-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8",
+          "message": "chore: update OpenCC, Tantivy, and FST pins (#7728)\n\n## What\n\n- Update `opencc-jieba-rs` to `83075f7f`.\n- Update `tantivy-fst` to `d725da8` and lock Tantivy to `13f1e518`,\nwhich uses the same FST revision.\n\n## Why\n\nPick up the latest upstream rebases. ParadeDB and Tantivy share FST\ntypes in the regex query path, so their revisions need to match.\n\n## Tests\n\n- `cargo tree --locked --offline -i tantivy-fst` resolves a single FST\nrevision.",
+          "timestamp": "2026-12-01T04:04:58Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8"
+        },
+        "date": 1796113090595,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.6561006650945576, max cpu: 9.125476, count: 54496"
+          },
+          {
+            "name": "Aggregate Scan - Subscriber - mem",
+            "value": 50.75,
+            "unit": "median mem",
+            "extra": "avg mem: 50.70022283745596, max mem: 50.75, count: 54496"
+          },
+          {
+            "name": "Delete values - Publisher - cpu",
+            "value": 4.5176473,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.382342618497566, max cpu: 4.519774, count: 54496"
+          },
+          {
+            "name": "Delete values - Publisher - mem",
+            "value": 22.12890625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.105617413434015, max mem: 22.12890625, count: 54496"
+          },
+          {
+            "name": "Find by ctid - Subscriber - cpu",
+            "value": 18.053596,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.313728466324875, max cpu: 32.637203, count: 54496"
+          },
+          {
+            "name": "Find by ctid - Subscriber - mem",
+            "value": 48.203125,
+            "unit": "median mem",
+            "extra": "avg mem: 48.136676315692895, max mem: 48.203125, count: 54496"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Subscriber - cpu",
+            "value": 4.526167,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.6655280938948565, max cpu: 9.324915, count: 54496"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Subscriber - mem",
+            "value": 48.23046875,
+            "unit": "median mem",
+            "extra": "avg mem: 48.26127304641625, max mem: 48.35546875, count: 54496"
+          },
+          {
+            "name": "Index Size Info - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.570563657371214, max cpu: 9.086607, count: 54496"
+          },
+          {
+            "name": "Index Size Info - Subscriber - mem",
+            "value": 29.796875,
+            "unit": "median mem",
+            "extra": "avg mem: 29.795234684655753, max mem: 29.796875, count: 54496"
+          },
+          {
+            "name": "Index Size Info - Subscriber - pages",
+            "value": 564,
+            "unit": "median pages",
+            "extra": "avg pages: 564.1460107163829, max pages: 588.0, count: 54496"
+          },
+          {
+            "name": "Index Size Info - Subscriber - relation_size:MB",
+            "value": 4.40625,
+            "unit": "median relation_size:MB",
+            "extra": "avg relation_size:MB: 4.407390708721741, max relation_size:MB: 4.59375, count: 54496"
+          },
+          {
+            "name": "Index Size Info - Subscriber - segment_count",
+            "value": 4,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 4.009707134468585, max segment_count: 10.0, count: 54496"
+          },
+          {
+            "name": "Insert value A - Publisher - cpu",
+            "value": 4.5176473,
+            "unit": "median cpu",
+            "extra": "avg cpu: 2.4355004847009685, max cpu: 4.5779686, count: 54496"
+          },
+          {
+            "name": "Insert value A - Publisher - mem",
+            "value": 21.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 21.302015858962125, max mem: 21.3203125, count: 54496"
+          },
+          {
+            "name": "Insert value B - Publisher - cpu",
+            "value": 4.534719,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.417914753110448, max cpu: 4.5540795, count: 54496"
+          },
+          {
+            "name": "Insert value B - Publisher - mem",
+            "value": 21.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 21.302015858962125, max mem: 21.3203125, count: 54496"
+          },
+          {
+            "name": "JoinScan - Subscriber - cpu",
+            "value": 9.048068,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.502836645761718, max cpu: 23.312288, count: 54496"
+          },
+          {
+            "name": "JoinScan - Subscriber - mem",
+            "value": 84.36328125,
+            "unit": "median mem",
+            "extra": "avg mem: 84.0199214735944, max mem: 84.36328125, count: 54496"
+          },
+          {
+            "name": "Key-ordered Top K Base Scan - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.660439622129966, max cpu: 9.169055, count: 54496"
+          },
+          {
+            "name": "Key-ordered Top K Base Scan - Subscriber - mem",
+            "value": 61.71484375,
+            "unit": "median mem",
+            "extra": "avg mem: 61.661681376270735, max mem: 61.71484375, count: 54496"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.928769148137369, max cpu: 9.169055, count: 54496"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - mem",
+            "value": 44.49609375,
+            "unit": "median mem",
+            "extra": "avg mem: 44.51433849502716, max mem: 46.62109375, count: 54496"
+          },
+          {
+            "name": "Parallel Normal Base Scan - Subscriber - cpu",
+            "value": 18.079096,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.331475648980753, max cpu: 37.29966, count: 54496"
+          },
+          {
+            "name": "Parallel Normal Base Scan - Subscriber - mem",
+            "value": 46,
+            "unit": "median mem",
+            "extra": "avg mem: 45.968431097580556, max mem: 46.05859375, count: 54496"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.616683064889864, max cpu: 9.134158, count: 54496"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Subscriber - mem",
+            "value": 43.203125,
+            "unit": "median mem",
+            "extra": "avg mem: 43.184660198684305, max mem: 43.203125, count: 54496"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.658425359626408, max cpu: 9.147213, count: 54496"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - mem",
+            "value": 42.82421875,
+            "unit": "median mem",
+            "extra": "avg mem: 42.85216217130615, max mem: 42.95703125, count: 54496"
+          },
+          {
+            "name": "Postgres Sort over Normal Base Scan - Subscriber - cpu",
+            "value": 4.534719,
+            "unit": "median cpu",
+            "extra": "avg cpu: 5.774898404232083, max cpu: 13.740458, count: 54496"
+          },
+          {
+            "name": "Postgres Sort over Normal Base Scan - Subscriber - mem",
+            "value": 44.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 44.58586137629367, max mem: 46.4375, count: 54496"
+          },
+          {
+            "name": "Rotate join keys - Publisher - cpu",
+            "value": 4.534719,
+            "unit": "median cpu",
+            "extra": "avg cpu: 2.971415897882076, max cpu: 4.534719, count: 54496"
+          },
+          {
+            "name": "Rotate join keys - Publisher - mem",
+            "value": 22.19140625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.17348893726145, max mem: 22.19140625, count: 54496"
+          },
+          {
+            "name": "SELECT\n  pid,\n  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replication_lag,\n  application_name::text,\n  state::text\nFROM pg_stat_replication; - Publisher - replication_lag:MB",
+            "value": 0,
+            "unit": "median replication_lag:MB",
+            "extra": "avg replication_lag:MB: 0.00019738160366880423, max replication_lag:MB: 0.13504791259765625, count: 54496"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - cpu",
+            "value": 4.5283017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.662712461650259, max cpu: 9.142857, count: 54496"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - mem",
+            "value": 60.3671875,
+            "unit": "median mem",
+            "extra": "avg mem: 60.402207272093364, max mem: 60.4921875, count: 54496"
+          },
+          {
+            "name": "Update 1..9 - Publisher - cpu",
+            "value": 4.519774,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.436504528913327, max cpu: 4.519774, count: 54496"
+          },
+          {
+            "name": "Update 1..9 - Publisher - mem",
+            "value": 22.12890625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.10697875188087, max mem: 22.12890625, count: 54496"
+          },
+          {
+            "name": "Update 10,11 - Publisher - cpu",
+            "value": 4.515522,
+            "unit": "median cpu",
+            "extra": "avg cpu: 3.8344712909589487, max cpu: 4.549763, count: 54496"
+          },
+          {
+            "name": "Update 10,11 - Publisher - mem",
+            "value": 22.19140625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.17348893726145, max mem: 22.19140625, count: 54496"
+          },
+          {
+            "name": "Update joined rows - Publisher - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 0.0, max cpu: 0.0, count: 54496"
+          },
+          {
+            "name": "Update joined rows - Publisher - mem",
+            "value": 22.19140625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.182040381977576, max mem: 22.19140625, count: 54496"
+          }
+        ],
+        "publication_id": "15464586711-other"
       }
     ],
     "pg_search partitioned-table.toml Performance - TPS": [

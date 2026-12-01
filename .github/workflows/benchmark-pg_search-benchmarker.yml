@@ -1,5 +1,5 @@
 name: Benchmark pg_search (Benchmarker)
-run-name: "Mutable cache blog (4 readers) — ${{ inputs.variant }}"
+run-name: "Mutable cache blog (2 readers) — ${{ inputs.variant }}"
 
 on:
   workflow_dispatch:
@@ -34,7 +34,7 @@ jobs:
       IMAGE_TAG: paradedb-source:ci
       MUTABLE_SEGMENT_ROWS: ${{ inputs.variant == 'v0252-mutable-off' && '0' || '1000' }}
       INDEX_SEGMENT_COUNT: 8
-      READER_VUS: 4
+      READER_VUS: 2
       DRIVER_CPUSET: 8-11
       WARMUP_SECONDS: 60
       DURATION_SECONDS: 300

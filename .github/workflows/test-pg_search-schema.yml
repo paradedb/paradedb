@@ -67,6 +67,23 @@ jobs:
           persist-credentials: false
           repository: ${{ github.event.pull_request.head.repo.full_name }}
 
+      - name: Fetch Base Commit
+        env:
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # Fetch the event's base commit from the upstream repository before
+          # running any PR code. A fork may have a stale copy of the base
+          # branch, and private repositories require authentication once
+          # checkout disables credential persistence.
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "https://github.com/${BASE_REPO}.git"
+          basic_auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::${basic_auth}"
+          git -c http.https://github.com/.extraheader="Authorization: Basic ${basic_auth}" fetch --depth=1 upstream "${BASE_SHA}"
+          git update-ref refs/remotes/upstream/base FETCH_HEAD
+
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
         uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
@@ -103,18 +120,11 @@ jobs:
 
       - name: Switch to Base git rev and Generate Schema Again
         env:
-          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          # Switch to the base git rev
+          # Switch to the base git rev fetched before PR code ran
           git checkout .
-
-          # Fetch the event's base commit from the upstream repository.
-          # A fork may have a stale copy of the base branch.
-          git remote remove upstream 2>/dev/null || true
-          git remote add upstream "https://github.com/${BASE_REPO}.git"
-          git fetch --depth=1 upstream "${BASE_SHA}"
-          git checkout --detach FETCH_HEAD
+          git checkout --detach "${BASE_SHA}"
 
           # See if we need a different cargo-pgrx and install it if so
           THIS_PGRX_VERSION=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)

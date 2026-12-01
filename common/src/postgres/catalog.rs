@@ -23,6 +23,12 @@ use std::sync::OnceLock;
 /// The index access method of this extension and its backwards-compatible alias.
 pub const PARADEDB_ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
 
+/// True for the name of an index access method of this extension. Code that runs while
+/// `CREATE EXTENSION` runs uses it, because `OidExt::is_paradedb_am` keeps the OIDs it first reads.
+pub fn is_paradedb_am_name(name: &CStr) -> bool {
+    PARADEDB_ACCESS_METHODS.contains(&name)
+}
+
 pub trait OidExt {
     fn is_paradedb_am(&self) -> bool;
 }
@@ -325,6 +331,18 @@ pub struct PgClassRow {
     pub reloptions: Vec<String>,
 }
 
+impl PgClassRow {
+    pub fn owned_by_current_user(&self) -> bool {
+        unsafe { pg_sys::has_privs_of_role(pg_sys::GetUserId(), self.owner) }
+    }
+
+    /// True when the row stores a value for `name`, also when that value is the default.
+    pub fn has_reloption(&self, name: &str) -> bool {
+        let is_named = |option: &String| option.split('=').next() == Some(name);
+        self.reloptions.iter().any(is_named)
+    }
+}
+
 /// The `pg_class` row of `relid`, or `None` when the relation no longer exists. The syscache
 /// answers, so the relation is not opened or locked.
 pub fn lookup_pg_class(relid: pg_sys::Oid) -> Option<PgClassRow> {
@@ -342,6 +360,24 @@ pub fn lookup_pg_class(relid: pg_sys::Oid) -> Option<PgClassRow> {
                 .unwrap_or_default(),
         })
     }
+}
+
+/// The relation that `relation` names, locked with `lockmode`, or `None` when it does not exist.
+///
+/// # Safety
+/// `relation` must point to a valid `RangeVar`.
+pub unsafe fn lookup_relation(
+    relation: *const pg_sys::RangeVar,
+    lockmode: pg_sys::LOCKMODE,
+) -> Option<pg_sys::Oid> {
+    let relid = pg_sys::RangeVarGetRelidExtended(
+        relation,
+        lockmode,
+        pg_sys::RVROption::RVR_MISSING_OK,
+        None,
+        std::ptr::null_mut(),
+    );
+    (relid != pg_sys::InvalidOid).then_some(relid)
 }
 
 /// Helper function to lookup a function's [`pg_sys::Oid`] by name, argument types, and namespace

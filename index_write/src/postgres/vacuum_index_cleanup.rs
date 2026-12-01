@@ -20,7 +20,7 @@
 //! have dead items, unless the table has `vacuum_index_cleanup = on`. The skipped pages cannot
 //! become all-visible. This hook sets the option for a table that gets a ParadeDB index.
 
-use crate::postgres::catalog::{PARADEDB_ACCESS_METHODS, PgClassRow, lookup_pg_class};
+use crate::postgres::catalog::{PgClassRow, is_paradedb_am_name, lookup_pg_class, lookup_relation};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
@@ -64,9 +64,10 @@ unsafe extern "C-unwind" fn process_utility_hook(
     }
 
     for partition in new_partitions {
-        let relid = lookup(partition, pg_sys::NoLock as _);
-        if relid != pg_sys::InvalidOid {
-            set_option(relid, true, has_paradedb_index);
+        if let Some(relid) = lookup_relation(partition, pg_sys::NoLock as _) {
+            set_option(relid, true, |table| {
+                PgSearchRelation::open(table).has_paradedb_index()
+            });
         }
     }
 }
@@ -120,47 +121,34 @@ unsafe fn enabled() -> bool {
 }
 
 unsafe fn before_create_index(stmt: &pg_sys::IndexStmt) {
-    if stmt.relation.is_null() || !is_paradedb_am(stmt.accessMethod) {
+    // `OidExt::is_paradedb_am` keeps the OIDs it first reads, and this hook also runs for the
+    // indexes that `CREATE EXTENSION` creates. So it compares the access method name.
+    if stmt.relation.is_null()
+        || stmt.accessMethod.is_null()
+        || !is_paradedb_am_name(CStr::from_ptr(stmt.accessMethod))
+    {
         return;
     }
     let recurse = (*stmt.relation).inh;
 
     // Most tables have the option already. Those statements must not wait for the lock below.
-    let relid = lookup(stmt.relation, pg_sys::NoLock as _);
-    if relid == pg_sys::InvalidOid
-        || index_exists(stmt, relid)
-        || tables_to_set(relid, recurse).is_empty()
-    {
+    let Some(relid) = lookup_relation(stmt.relation, pg_sys::NoLock as _) else {
+        return;
+    };
+    if index_exists(stmt, relid) || tables_to_set(relid, recurse).is_empty() {
         return;
     }
 
     // `ALTER TABLE` needs this lock, and `CREATE INDEX` takes `ShareLock` next. In the opposite
     // order, two sessions that build an index on the same table deadlock.
-    let relid = lookup(stmt.relation, pg_sys::ShareUpdateExclusiveLock as _);
-    if relid != pg_sys::InvalidOid {
+    if let Some(relid) = lookup_relation(stmt.relation, pg_sys::ShareUpdateExclusiveLock as _) {
         set_option(relid, recurse, |_| true);
     }
 }
 
-/// `OidExt::is_paradedb_am` keeps the OIDs for the life of the backend. This hook also runs for
-/// the indexes that `CREATE EXTENSION` creates, so it compares names and leaves that cache empty.
-unsafe fn is_paradedb_am(name: *const c_char) -> bool {
-    !name.is_null() && PARADEDB_ACCESS_METHODS.contains(&CStr::from_ptr(name))
-}
-
-unsafe fn lookup(relation: *const pg_sys::RangeVar, lockmode: pg_sys::LOCKMODE) -> pg_sys::Oid {
-    pg_sys::RangeVarGetRelidExtended(
-        relation,
-        lockmode,
-        pg_sys::RVROption::RVR_MISSING_OK,
-        None,
-        null_mut(),
-    )
-}
-
 /// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing.
 unsafe fn table_exists(stmt: &pg_sys::CreateStmt) -> bool {
-    stmt.if_not_exists && lookup(stmt.relation, pg_sys::NoLock as _) != pg_sys::InvalidOid
+    stmt.if_not_exists && lookup_relation(stmt.relation, pg_sys::NoLock as _).is_some()
 }
 
 /// True when `CREATE INDEX IF NOT EXISTS` finds the name taken and builds nothing.
@@ -171,16 +159,11 @@ unsafe fn index_exists(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
             != pg_sys::InvalidOid
 }
 
-unsafe fn owned(table: &PgClassRow) -> bool {
-    pg_sys::has_privs_of_role(pg_sys::GetUserId(), table.owner)
-}
-
 /// An explicit `on`, `off` or `auto` is the user's choice.
-unsafe fn needs_option(table: &PgClassRow) -> bool {
+fn needs_option(table: &PgClassRow) -> bool {
     let has_storage =
         table.relkind == pg_sys::RELKIND_RELATION || table.relkind == pg_sys::RELKIND_MATVIEW;
-    let has_option = |option: &String| option.split('=').next() == Some(OPTION);
-    has_storage && owned(table) && !table.reloptions.iter().any(has_option)
+    has_storage && table.owned_by_current_user() && !table.has_reloption(OPTION)
 }
 
 /// The tables that an index on `relid` covers and that need the option. Takes no lock.
@@ -189,7 +172,7 @@ unsafe fn tables_to_set(relid: pg_sys::Oid, recurse: bool) -> Vec<pg_sys::Oid> {
         return Vec::new();
     };
     // `CREATE INDEX` fails for a table of another owner, so the hook must not wait on its lock.
-    if !owned(&root) {
+    if !root.owned_by_current_user() {
         return Vec::new();
     }
     // A partitioned table has no storage options. Its leaf partitions hold the rows.
@@ -213,17 +196,11 @@ unsafe fn set_option(relid: pg_sys::Oid, recurse: bool, wanted: impl Fn(pg_sys::
     for table in tables_to_set(relid, recurse) {
         pg_sys::LockRelationOid(table, pg_sys::ShareUpdateExclusiveLock as _);
         // Another session can change or drop the table before the lock is granted.
-        let found = lookup_pg_class(table).filter(|found| needs_option(found));
+        let found = lookup_pg_class(table).filter(needs_option);
         if let Some(found) = found.filter(|_| wanted(table)) {
             alter_table(&quote_qualified_identifier(&found.namespace, &found.name));
         }
     }
-}
-
-fn has_paradedb_index(relid: pg_sys::Oid) -> bool {
-    PgSearchRelation::open(relid)
-        .indices(pg_sys::AccessShareLock as _)
-        .any(|index| unsafe { is_paradedb_am(pg_sys::get_am_name((*index.rd_rel).relam)) })
 }
 
 fn alter_table(name: &str) {

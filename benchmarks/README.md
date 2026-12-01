@@ -99,6 +99,7 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).
 - `--vacuum`: Controls whether vacuum runs (`VACUUM FULL ANALYZE` before index creation on full builds, `VACUUM ANALYZE` before queries). Defaults to `true`.
+- `--recall`: Reports the recall of each query next to its latency, for an index with `recall = true` in `config.toml`. The harness runs the query once more without the ParadeDB custom scans, and compares the first column of the two results. That run is a brute-force sort, so use the option on a dataset size where it is cheap.
 
 ## Datasets
 
@@ -120,9 +121,10 @@ A query file joins a query set with a `-- @query_set {name}` line. A file withou
 [indexes.vector_by_embedding]
 query_sets = ["vector"]
 prewarm = false
+recall = true
 statement_timeout_ms = 60000
 ```
 
-With these settings, `--index vector_by_embedding` runs the `vector` queries only and skips `prewarm.sql`. A query that reaches the 60-second timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
+With these settings, `--index vector_by_embedding` runs the `vector` queries only, skips `prewarm.sql`, and checks the recall of its queries under `--recall`. A query that reaches the 60-second timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
 
 To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

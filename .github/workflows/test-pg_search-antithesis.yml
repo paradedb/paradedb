@@ -42,7 +42,7 @@ on:
 # No concurrency group since we want to allow multiple test runs to run simultaneously
 
 env:
-  PG_VERSION: "18"
+  PG_VERSION: "19"
 
 permissions:
   contents: read

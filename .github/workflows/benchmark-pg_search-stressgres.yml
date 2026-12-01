@@ -65,7 +65,7 @@ jobs:
       # using EBS would cause
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'benchmarks') || (github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres')
     env:
-      pg_version: 18
+      pg_version: 19
 
     steps:
       # The job can be triggered manually by attaching the `benchmarks` label to a PR. This step

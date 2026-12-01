@@ -12,6 +12,8 @@ install comparison extensions, report index builds, and run k6 with profiling.
 Dataset workflows own fixture checks, recall profiles, and result context.
 For MS MARCO 113M vector CI, see [the MS MARCO pipeline](msmarco/README.md).
 
+ParadeDB benchmark jobs use PostgreSQL 19. PG19 physical snapshots live under `s3://paradedb-benchmark/snapshots/pg19/`; create them with `generate-benchmark-snapshots.yml` before running snapshot-backed jobs. The workflow also supports the HN vector heap with `dataset=hackernews`. PG18 backups remain in their original namespace for the VectorChord comparator, which lacks [PG19 support](https://github.com/supervc-stack/VectorChord/issues/464).
+
 RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot`
 before the PR benchmark trigger label, or select `runner_type=on-demand` in
 **Run workflow** (CLI: `-f runner_type=on-demand`). Stack Overflow comment-triggered
@@ -48,7 +50,7 @@ The `benchmark` subcommand runs benchmarks against an already-loaded heap. `load
 To reproduce a benchmark locally from existing CSV data, load the heap once and then run `benchmark`:
 
 ```bash
-POSTGRES_URL="postgresql://localhost:28818/postgres"
+POSTGRES_URL="postgresql://localhost:28819/postgres"
 
 cargo run --release -- load-heap \
   --url "${POSTGRES_URL}" \
@@ -61,20 +63,20 @@ cargo run --release -- benchmark \
   --index bm25
 ```
 
-Heap snapshots live at `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/`. To reuse that heap through pgBackRest, stop Postgres before snapshotting or restoring:
+Heap snapshots live at `s3://paradedb-benchmark/snapshots/pg19/{dataset}/v1/{size}/pg_backrest/`. To reuse that heap through pgBackRest, stop Postgres before snapshotting or restoring:
 
 ```bash
-PGDATA="/home/runner/.pgrx/data-18"
+PGDATA="/home/runner/.pgrx/data-19"
 BACKREST_ARGS=(
   --stanza bench
   --repo-bucket paradedb-benchmark
-  --repo-path-prefix /snapshots
+  --repo-path-prefix /snapshots/pg19
   --repo-region us-east-1
   --repo-endpoint s3.us-east-1.amazonaws.com
   --repo-s3-key-type shared
 )
 
-(cd ../pg_search && cargo pgrx stop pg18)
+(cd ../pg_search && cargo pgrx stop pg19)
 cargo run --release -- snapshot-heap \
   --dataset stackoverflow \
   --size 100k \
@@ -85,7 +87,7 @@ cargo run --release -- restore-heap \
   --size 100k \
   --pgdata "${PGDATA}" \
   "${BACKREST_ARGS[@]}"
-(cd ../pg_search && cargo pgrx start pg18)
+(cd ../pg_search && cargo pgrx start pg19)
 ```
 
 For more options:

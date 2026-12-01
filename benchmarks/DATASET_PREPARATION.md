@@ -152,7 +152,7 @@ Notes:
 Load the sampled CSV data into Postgres with `load-heap`:
 
 ```bash
-POSTGRES_URL="postgresql://localhost:28818/postgres"
+POSTGRES_URL="postgresql://localhost:28819/postgres"
 
 cargo run --release -- load-heap \
   --url "${POSTGRES_URL}" \
@@ -164,22 +164,22 @@ cargo run --release -- load-heap \
 
 ## Step 6: Snapshot or Restore the Heap
 
-The snapshot commands shell out to `pgbackrest`, so install and configure pgBackRest before using them. Use `--config` to provide your own pgBackRest config, or pass repository settings to generate one. The examples below use ParadeDB's CI snapshot repository: `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/`.
+The snapshot commands shell out to `pgbackrest`, so install and configure pgBackRest before using them. Use `--config` to provide your own pgBackRest config, or pass repository settings to generate one. The examples below use ParadeDB's PG19 CI snapshot repository: `s3://paradedb-benchmark/snapshots/pg19/{dataset}/v1/{size}/pg_backrest/`.
 
 Stop Postgres before snapshotting a loaded heap:
 
 ```bash
-PGDATA="/home/runner/.pgrx/data-18"
+PGDATA="/home/runner/.pgrx/data-19"
 BACKREST_ARGS=(
   --stanza bench
   --repo-bucket paradedb-benchmark
-  --repo-path-prefix /snapshots
+  --repo-path-prefix /snapshots/pg19
   --repo-region us-east-1
   --repo-endpoint s3.us-east-1.amazonaws.com
   --repo-s3-key-type shared
 )
 
-(cd ../pg_search && cargo pgrx stop pg18)
+(cd ../pg_search && cargo pgrx stop pg19)
 cargo run --release -- snapshot-heap \
   --dataset stackoverflow \
   --size 100k \
@@ -195,7 +195,7 @@ cargo run --release -- restore-heap \
   --size 100k \
   --pgdata "${PGDATA}" \
   "${BACKREST_ARGS[@]}"
-(cd ../pg_search && cargo pgrx start pg18)
+(cd ../pg_search && cargo pgrx start pg19)
 ```
 
 Useful snapshot options:
@@ -246,7 +246,7 @@ s3://<dataset-bucket>/datasets/{dataset-name}/v1/
     └── 1m/
         └── ...
 
-s3://<snapshot-bucket>/snapshots/{dataset-name}/v1/
+s3://<snapshot-bucket>/snapshots/pg19/{dataset-name}/v1/
 ├── 100k/pg_backrest/
 ├── 1m/pg_backrest/
 └── 20m/pg_backrest/

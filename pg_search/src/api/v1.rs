@@ -18,7 +18,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::api::operator::is_search_with_query_input_exec_procoid;
-use crate::gucs::{PlannerWarnings, v1api_warnings};
+use crate::gucs::{PlannerWarnings, planner_warnings};
 use crate::nodecast;
 use crate::postgres::catalog::lookup_namespace;
 use crate::postgres::planner_warnings::{ExplainMode, explain_mode};
@@ -292,7 +292,7 @@ unsafe fn walk_query(query: *mut pg_sys::Query, calls: &mut QueryCalls) {
 
 /// Check V1 usage before the planner adds internal calls.
 pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oid) {
-    let mode = v1api_warnings();
+    let mode = planner_warnings();
     if mode == PlannerWarnings::Off {
         return;
     }
@@ -385,7 +385,7 @@ unsafe fn alter_index_am(relation: *mut pg_sys::RangeVar) -> pg_sys::Oid {
 }
 
 unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
-    let mode = v1api_warnings();
+    let mode = planner_warnings();
     if mode == PlannerWarnings::Off || node.is_null() || pg_sys::creating_extension {
         return;
     }

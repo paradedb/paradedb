@@ -1,4 +1,3 @@
-SET paradedb.v1api_warnings = 'off';
 BEGIN;
 CREATE SCHEMA sequential_scan_subquery;
 SET search_path = sequential_scan_subquery, public;
@@ -120,6 +119,8 @@ WHERE id @@@ paradedb.with_index(
          THEN 'products_search'::regclass ELSE 'orders_search'::regclass END,
     paradedb.term('color', 'blue')
 );
+WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.with_index() uses the deprecated ParadeDB V1 API
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count 

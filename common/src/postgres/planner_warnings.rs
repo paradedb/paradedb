@@ -299,9 +299,7 @@ unsafe extern "C-unwind" fn explain_process_utility_hook(
         };
         Some(ExplainUtilityGuard {
             _explain: ExplainGuard::new(mode),
-            invalidate: !analyze
-                && (crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Error
-                    || crate::gucs::v1api_warnings() == crate::gucs::PlannerWarnings::Error),
+            invalidate: !analyze && crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Error,
         })
     } else {
         None

@@ -1,9 +1,8 @@
 -- Check V1 diagnostics before planner rewrites.
 \set VERBOSITY default
 \pset format unaligned
-SET paradedb.planner_warnings = 'off';
-SHOW paradedb.v1api_warnings;
-paradedb.v1api_warnings
+SHOW paradedb.planner_warnings;
+paradedb.planner_warnings
 Warning
 (1 row)
 CREATE TABLE v1_api_items (id integer PRIMARY KEY, body text);
@@ -69,7 +68,7 @@ disjunction_max
 {"disjunction_max":{"disjuncts":["all"],"tie_breaker":null}}
 (1 row)
 -- Legacy indexes remain usable in error mode.
-SET paradedb.v1api_warnings = 'off';
+SET paradedb.planner_warnings = 'off';
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
 id
 1
@@ -81,7 +80,7 @@ EXECUTE v1_api_search('shoes');
 id
 1
 (1 row)
-SET paradedb.v1api_warnings = 'error';
+SET paradedb.planner_warnings = 'error';
 EXECUTE v1_api_search('shoes');
 ERROR:  paradedb.term() uses the deprecated ParadeDB V1 API
 HINT:  Use field @@@ pdb.term(value), or use field === value for text tokens.
@@ -132,8 +131,7 @@ all
 1
 (1 row)
 DROP FUNCTION public.all();
-SET paradedb.v1api_warnings = 'off';
-SET paradedb.planner_warnings = 'error';
+SET paradedb.planner_warnings = 'off';
 ALTER INDEX v1_api_idx SET (key_field = 'id');
 SELECT paradedb.all();
 all
@@ -143,4 +141,3 @@ DEALLOCATE v1_api_search;
 DROP TABLE v1_api_items;
 RESET plan_cache_mode;
 RESET paradedb.planner_warnings;
-RESET paradedb.v1api_warnings;

@@ -1,8 +1,7 @@
 -- Check V1 diagnostics before planner rewrites.
 \set VERBOSITY default
 \pset format unaligned
-SET paradedb.planner_warnings = 'off';
-SHOW paradedb.v1api_warnings;
+SHOW paradedb.planner_warnings;
 CREATE TABLE v1_api_items (id integer PRIMARY KEY, body text);
 INSERT INTO v1_api_items VALUES (1, 'running shoes'), (2, 'walking boots');
 CREATE INDEX v1_api_idx ON v1_api_items USING bm25 (id, body)
@@ -26,14 +25,14 @@ SELECT paradedb.searchqueryinput_in('"all"');
 SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
 
 -- Legacy indexes remain usable in error mode.
-SET paradedb.v1api_warnings = 'off';
+SET paradedb.planner_warnings = 'off';
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
 SET plan_cache_mode = force_generic_plan;
 PREPARE v1_api_search(text) AS
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', $1);
 EXECUTE v1_api_search('shoes');
 
-SET paradedb.v1api_warnings = 'error';
+SET paradedb.planner_warnings = 'error';
 EXECUTE v1_api_search('shoes');
 PREPARE v1_api_literal AS SELECT paradedb.all();
 EXPLAIN (COSTS OFF) EXECUTE v1_api_literal;
@@ -54,12 +53,10 @@ CREATE FUNCTION public.all() RETURNS integer LANGUAGE sql IMMUTABLE RETURN 1;
 SELECT public.all();
 DROP FUNCTION public.all();
 
-SET paradedb.v1api_warnings = 'off';
-SET paradedb.planner_warnings = 'error';
+SET paradedb.planner_warnings = 'off';
 ALTER INDEX v1_api_idx SET (key_field = 'id');
 SELECT paradedb.all();
 DEALLOCATE v1_api_search;
 DROP TABLE v1_api_items;
 RESET plan_cache_mode;
 RESET paradedb.planner_warnings;
-RESET paradedb.v1api_warnings;

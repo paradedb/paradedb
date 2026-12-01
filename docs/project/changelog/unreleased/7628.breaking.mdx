@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- Deprecated V1 SQL and legacy index options now emit migration warnings by default. Sessions using `paradedb.planner_warnings = 'error'` now reject these statements. Use `warning` to see migration hints while continuing to run them.

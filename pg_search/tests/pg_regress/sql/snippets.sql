@@ -195,7 +195,9 @@ DEALLOCATE snips_bad_sort_g;
 
 RESET plan_cache_mode;
 
--- Issue #7265: pdb.snippet with pdb.jieba when a subword boundary crosses 150 bytes
+-- Issue #7265: pdb.snippet with pdb.jieba when a subword boundary crosses max_num_chars.
+-- The 53-char (159-byte) text fits in the default 150-char window, while max_num_chars => 50
+-- splits at 悟空 (chars 50..52) before the overlapping 孙悟空 token (chars 49..52).
 CREATE TABLE issue_7265_jieba_snippet (id int PRIMARY KEY, body text);
 INSERT INTO issue_7265_jieba_snippet VALUES (
   1,
@@ -203,6 +205,7 @@ INSERT INTO issue_7265_jieba_snippet VALUES (
 );
 CREATE INDEX issue_7265_jieba_idx ON issue_7265_jieba_snippet USING bm25 (id, (body::pdb.jieba));
 SELECT pdb.snippet(body) FROM issue_7265_jieba_snippet WHERE body @@@ '孙悟空';
+SELECT pdb.snippet(body, max_num_chars => 50) FROM issue_7265_jieba_snippet WHERE body @@@ '孙悟空';
 DROP TABLE issue_7265_jieba_snippet;
 
 -- Cleanup

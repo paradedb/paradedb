@@ -5879,8 +5879,9 @@ mod tests {
                 0,
                 true,
             ),
-            // A negative `minimum_should_match` compiles to a huge `usize`; the compiled shape
-            // stays authoritative under NOT.
+            // A negative `minimum_should_match` compiles to `usize::MAX`, which exceeds the
+            // single `should` clause so Tantivy rewrites the negated branch to an empty weight
+            // (leaving `id` unexcluded). Pruning must stay sound under NOT.
             (
                 boolean(
                     vec![id.clone()],
@@ -5892,7 +5893,7 @@ mod tests {
                         minimum_should_match: Some(-1),
                     }],
                 ),
-                0,
+                10,
                 true,
             ),
         ];

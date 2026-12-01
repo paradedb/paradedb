@@ -452,7 +452,7 @@ dependencies = [
  "arrow-select 59.3.2",
  "flatbuffers",
  "lz4_flex",
- "zstd",
+ "zstd 0.13.3",
 ]
 
 [[package]]
@@ -2601,9 +2601,9 @@ dependencies = [
 
 [[package]]
 name = "datasketches"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46c4cf71a36b46dcfc00e5014c0c20ccad2b1b6a008304d7d57d2749b2d41b3d"
+checksum = "11c0bd7d22989969a619bae09147b992a6aa7f31dd4f9d9af6345f533744781f"
 
 [[package]]
 name = "decimal-bytes"
@@ -3996,7 +3996,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44fbb9c5ccb9a5b67b4afa2974c27e5507ea1bf6d22828cef418e4dfaeca51dd"
 dependencies = [
  "libflate",
- "zstd",
+ "zstd 0.13.3",
 ]
 
 [[package]]
@@ -5183,7 +5183,7 @@ dependencies = [
 [[package]]
 name = "ownedbytes"
 version = "0.9.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "stable_deref_trait",
 ]
@@ -6734,6 +6734,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-tuple-vec-map"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a04d0ebe0de77d7d445bb729a895dcb0a288854b267ca85f030ce51cdc578c82"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "serde_cbor"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7407,7 +7416,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 [[package]]
 name = "tantivy"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7441,6 +7450,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "serde",
+ "serde-tuple-vec-map",
  "serde_json",
  "sketches-ddsketch 0.4.1",
  "smallvec",
@@ -7465,20 +7475,21 @@ dependencies = [
 
 [[package]]
 name = "tantivy-bitpacker"
-version = "0.10.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "bitpacking",
 ]
 
 [[package]]
 name = "tantivy-columnar"
-version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "downcast-rs",
  "fastdivide",
  "itertools 0.14.0",
+ "rand 0.9.5",
  "serde",
  "tantivy-bitpacker",
  "tantivy-common",
@@ -7488,11 +7499,12 @@ dependencies = [
 
 [[package]]
 name = "tantivy-common"
-version = "0.11.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "async-trait",
  "byteorder",
+ "futures-util",
  "ownedbytes",
  "serde",
  "time",
@@ -7522,7 +7534,7 @@ dependencies = [
 [[package]]
 name = "tantivy-quant"
 version = "0.1.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7530,8 +7542,8 @@ dependencies = [
 
 [[package]]
 name = "tantivy-query-grammar"
-version = "0.26.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "fnv",
  "nom 7.1.3",
@@ -7542,27 +7554,26 @@ dependencies = [
 
 [[package]]
 name = "tantivy-sstable"
-version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "futures-util",
  "itertools 0.14.0",
  "tantivy-bitpacker",
  "tantivy-common",
  "tantivy-fst",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
 name = "tantivy-stacker"
-version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "fixedbitset",
  "murmurhash32",
  "once_cell",
  "parking_lot 0.12.5",
- "rand_distr",
  "tantivy-common",
 ]
 
@@ -7593,7 +7604,7 @@ dependencies = [
 [[package]]
 name = "tantivy-tokenizer-api"
 version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#13f1e518c3f012338f4f8b66899cd0d103c5d4a8"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#f97521457f9b95788b83898cd3590ca92fbdea5a"
 dependencies = [
  "serde",
 ]
@@ -8880,7 +8891,16 @@ version = "0.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e91ee311a569c327171651566e07972200e76fcfe2242a4fa446149a3881c08a"
 dependencies = [
- "zstd-safe",
+ "zstd-safe 7.2.4",
+]
+
+[[package]]
+name = "zstd"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+dependencies = [
+ "zstd-safe 8.4.0",
 ]
 
 [[package]]
@@ -8893,10 +8913,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "zstd-sys"
-version = "2.0.16+zstd.1.5.7"
+name = "zstd-safe"
+version = "8.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
+checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.2.0+zstd.1.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
  "pkg-config",

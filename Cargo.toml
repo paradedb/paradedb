@@ -147,7 +147,7 @@ regex = { version = "1.12.3", default-features = false, features = [
   "perf",
   "unicode",
 ] }
-tantivy-fst = { git = "https://github.com/paradedb/fst.git", rev = "1d2e473c6de63d17749030eb8538ba4d647f3430" }
+tantivy-fst = { git = "https://github.com/paradedb/fst.git", rev = "d725da8b9aa979351ca08e1f4b064cbecb12e359" }
 lazy_static = "1.5.1"
 half = "2.7.1"
 bytemuck = { version = "1.25.0", features = ["derive", "min_const_generics"] }

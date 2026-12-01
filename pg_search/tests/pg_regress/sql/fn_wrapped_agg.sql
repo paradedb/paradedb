@@ -211,5 +211,18 @@ WHERE description ||| 'error';
 
 RESET paradedb.enable_aggregate_custom_scan;
 
+-- Test 14: A `VARIADIC` call around a window aggregate
+-- `concat_ws` must get the array elements as separate arguments, as in PostgreSQL.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT log_id, concat_ws('+', VARIADIC array_fill(COUNT(*) OVER (), ARRAY[2]))
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+ORDER BY log_id LIMIT 1;
+
+SELECT log_id, concat_ws('+', VARIADIC array_fill(COUNT(*) OVER (), ARRAY[2]))
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+ORDER BY log_id LIMIT 1;
+
 -- Cleanup
 DROP TABLE fn_wrapped_agg_logs CASCADE;

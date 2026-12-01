@@ -1,5 +1,5 @@
 name: Benchmark pg_search (Benchmarker)
-run-name: "Mutable cache blog — ${{ inputs.variant }}"
+run-name: "Mutable cache blog (4 readers) — ${{ inputs.variant }}"
 
 on:
   workflow_dispatch:
@@ -8,7 +8,11 @@ on:
         description: Comparison case
         type: choice
         required: true
-        options: [v0252-mutable-off, v0252-mutable-on, v027x-cached]
+        options:
+          - v0252-mutable-off
+          - v0252-mutable-on
+          - v0271-uncached
+          - v027x-cached
 
 permissions:
   contents: read
@@ -24,13 +28,13 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache
     env:
       VARIANT: ${{ inputs.variant }}
-      SOURCE_REF: ${{ inputs.variant == 'v027x-cached' && 'ae1825e18689787ad8d93c05b6eed12cd360631b' || '99886a0237239459a13751a0bf4cf4162580fba4' }}
+      SOURCE_REF: ${{ inputs.variant == 'v027x-cached' && 'ae1825e18689787ad8d93c05b6eed12cd360631b' || inputs.variant == 'v0271-uncached' && 'af1daf2d61914dbf7d08826ba431e43cd79e385b' || '99886a0237239459a13751a0bf4cf4162580fba4' }}
       BENCHMARKER_REF: 72f0adffaf2b4c6dd991991746966b314c21d26d
       BASE_IMAGE: paradedb/paradedb:0.27.1-pg18@sha256:5b4acb9de782433c2c990d2285dcc66db7bf85a1f3b2bc2025ac4660408193e3
       IMAGE_TAG: paradedb-source:ci
       MUTABLE_SEGMENT_ROWS: ${{ inputs.variant == 'v0252-mutable-off' && '0' || '1000' }}
       INDEX_SEGMENT_COUNT: 8
-      READER_VUS: 8
+      READER_VUS: 4
       DRIVER_CPUSET: 8-11
       WARMUP_SECONDS: 60
       DURATION_SECONDS: 300
@@ -120,6 +124,10 @@ jobs:
             actual=$(docker compose exec -T paradedb psql -XAt -U postgres -d benchmark \
               -c 'SHOW paradedb.enable_mutable_segment_cache')
             test "$actual" = on
+          elif [ "$VARIANT" = v0271-uncached ]; then
+            actual=$(docker compose exec -T paradedb psql -XAt -U postgres -d benchmark \
+              -c "SELECT current_setting('paradedb.enable_mutable_segment_cache', true)")
+            test -z "$actual"
           fi
           jq -n --arg variant "$VARIANT" --arg source "$SOURCE_REF" \
             --arg harness "$BENCHMARKER_REF" --arg base_image "$BASE_IMAGE" \

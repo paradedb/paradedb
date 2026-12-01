@@ -940,7 +940,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 name = "basescan"
 version = "0.27.1"
 dependencies = [
- "arrow-array 60.1.0",
+ "arrow-array 59.3.3",
  "datafusion",
  "pgrx",
  "pgrx-tests",
@@ -1494,7 +1494,7 @@ name = "common"
 version = "0.27.1"
 dependencies = [
  "anyhow",
- "arrow-array 60.1.0",
+ "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
  "arrow-schema 59.3.3",
  "bytemuck",
@@ -4026,7 +4026,7 @@ name = "index_read"
 version = "0.27.1"
 dependencies = [
  "anyhow",
- "arrow-array 60.1.0",
+ "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
  "arrow-schema 59.3.3",
  "base64 0.23.1",
@@ -4249,10 +4249,10 @@ name = "joinscan"
 version = "0.27.1"
 dependencies = [
  "anyhow",
- "arrow-array 60.1.0",
+ "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
  "arrow-schema 59.3.3",
- "arrow-select 60.1.0",
+ "arrow-select 59.3.3",
  "async-trait",
  "bigdecimal",
  "bytes",
@@ -6739,10 +6739,10 @@ dependencies = [
 name = "scan"
 version = "0.27.1"
 dependencies = [
- "arrow-array 60.1.0",
+ "arrow-array 59.3.3",
  "arrow-buffer 59.3.3",
  "arrow-schema 59.3.3",
- "arrow-select 60.1.0",
+ "arrow-select 59.3.3",
  "async-stream",
  "async-trait",
  "base64 0.23.1",

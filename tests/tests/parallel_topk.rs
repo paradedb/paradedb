@@ -461,7 +461,7 @@ fn cost_based_topk_plan_shapes(mut conn: PgConnection) {
         PlanCase {
             name: "phrase_query_parallelizes",
             query: "SELECT id FROM topk_desc_large
-                    WHERE body @@@ pdb.phrase(ARRAY['alpha', 'beta'])
+                    WHERE body ### ARRAY['alpha', 'beta']
                     ORDER BY pdb.score(id) DESC LIMIT 10",
             expected_workers: Some(2),
         },
@@ -498,7 +498,7 @@ fn cost_based_topk_plan_shapes(mut conn: PgConnection) {
         PlanCase {
             name: "unsorted_expensive_phrase_parallelizes",
             query: "SELECT id FROM topk_desc_large
-                    WHERE body @@@ pdb.phrase(ARRAY['alpha', 'beta']) LIMIT 100",
+                    WHERE body ### ARRAY['alpha', 'beta'] LIMIT 100",
             expected_workers: Some(2),
         },
     ] {
@@ -663,7 +663,7 @@ fn phrase_cost_covers_the_list_it_drives(mut conn: PgConnection) {
     let phrase = total_cost(&explain(
         &mut conn,
         "SELECT id FROM topk_phrase_common
-         WHERE body @@@ pdb.phrase(ARRAY['alpha', 'beta', 'gamma', 'delta'])
+         WHERE body ### ARRAY['alpha', 'beta', 'gamma', 'delta']
          ORDER BY pdb.score(id) ASC LIMIT 10",
     ));
     // `alpha` occurs only inside that phrase, so both scans read the very same list.

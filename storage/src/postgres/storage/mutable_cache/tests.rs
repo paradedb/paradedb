@@ -1352,10 +1352,17 @@ mod backend {
             .execute("DELETE FROM cache_corrupt_toast WHERE id=2", &[])
             .unwrap();
         for _ in 0..2 {
-            let error = client.query(query, &[]).unwrap_err();
-            assert_eq!(error.code(), Some(&SqlState::DATA_CORRUPTED));
+            let ids: Vec<i64> = client
+                .query(query, &[])
+                .unwrap()
+                .iter()
+                .map(|row| row.get(0))
+                .collect();
+            assert_eq!(ids, [1, 3]);
         }
-        snapshot.batch_execute("COMMIT").unwrap();
+        let error = snapshot.query(query, &[]).unwrap_err();
+        assert_eq!(error.code(), Some(&SqlState::DATA_CORRUPTED));
+        snapshot.batch_execute("ROLLBACK").unwrap();
 
         client
             .batch_execute(
@@ -1379,6 +1386,8 @@ mod backend {
 
     #[test]
     fn maintenance_merge_rechecks_heap_visibility() {
+        const INLINE_BODY_HASH_COUNT: usize = 128;
+
         let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
         let mut client = connect_control();
         let interval: i32 = client
@@ -1419,12 +1428,13 @@ mod backend {
                 "SET paradedb.enable_mutable_segment_cache={enabled};
                  DROP TABLE IF EXISTS {table};
                  CREATE TABLE {table}(id bigint PRIMARY KEY, body text) WITH(autovacuum_enabled=false);
+                 ALTER TABLE {table} ALTER COLUMN body SET STORAGE PLAIN;
                  CREATE INDEX {table}_idx ON {table} USING paradedb(id, body)
                      WITH(mutable_segment_rows=200, target_segment_count=1, layer_sizes='0', background_layer_sizes='0');"
             )).unwrap();
                 client.execute(&format!(
                 "INSERT INTO {table}
-                 SELECT i, 'marker ' || (SELECT string_agg(md5(g::text), ' ') FROM generate_series(1,500) g)
+                 SELECT i, 'marker ' || (SELECT string_agg(md5(g::text), ' ') FROM generate_series(1,{INLINE_BODY_HASH_COUNT}) g)
                  FROM generate_series(1,200) i"
             ), &[]).unwrap();
                 let query = format!("SELECT count(*) FROM {table} WHERE body ||| 'marker'");

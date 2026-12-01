@@ -20,11 +20,12 @@ use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
-    CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, PgItem, STATS_EXT,
-    SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable, VECTOR_CENTROIDS_EXT,
-    VECTOR_VEC_EXT,
+    CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
+    STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable,
+    SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
 };
 use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::utils::vacuum_delay_point;
 use anyhow::Result;
 use pgrx::pg_sys;
 use std::path::PathBuf;
@@ -34,6 +35,8 @@ use tantivy::{
     index::{IndexSettings, SegmentId, SegmentMetaInventory},
     schema::Schema,
 };
+
+const MUTABLE_CTID_WRITE_BATCH_SIZE: usize = 1024;
 
 pub fn save_schema(indexrel: &PgSearchRelation, tantivy_schema: &Schema) -> Result<()> {
     let schema = MetaPage::open(indexrel).schema_bytes();
@@ -62,6 +65,7 @@ pub unsafe fn save_new_metas(
     new_meta: &IndexMeta,
     prev_meta: &IndexMeta,
     directory_entries: &mut HashMap<PathBuf, FileEntry>,
+    deferred_ctids: &[u64],
 ) -> Result<()> {
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
@@ -129,7 +133,7 @@ pub unsafe fn save_new_metas(
     // xmin is set to the current transaction id
     // and xmax is set to InvalidTransactionId
     //
-    let created_entries = created_ids
+    let mut created_entries = created_ids
         .into_iter()
         .filter_map(|id| {
             let created_segment = incoming_segments.get(id).unwrap();
@@ -173,6 +177,27 @@ pub unsafe fn save_new_metas(
             Some(meta_entry)
         })
         .collect::<Vec<_>>();
+
+    // Deferred rows stay mutable and become visible atomically with the indexed output.
+    if !deferred_ctids.is_empty() {
+        let (mut content, mut items) = SegmentMetaEntryMutable::create(indexrel);
+        content.frozen = true;
+        for chunk in deferred_ctids.chunks(MUTABLE_CTID_WRITE_BATCH_SIZE) {
+            vacuum_delay_point();
+            let additions = chunk
+                .iter()
+                .copied()
+                .map(MutableSegmentEntry::Add)
+                .collect::<Vec<_>>();
+            items.add_items(&additions, None);
+        }
+        created_entries.push(SegmentMetaEntry::new_mutable(
+            SegmentId::generate_random(),
+            deferred_ctids.len().try_into()?,
+            pg_sys::InvalidTransactionId,
+            content,
+        ));
+    }
 
     //
     // process the modified segments

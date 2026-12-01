@@ -6406,8 +6406,7 @@ mod tests {
         assert!(
             merger
                 .merge_segments(&segment_ids)
-                .expect("foreground merge")
-                .is_some(),
+                .expect("foreground merge"),
             "the test must replace the original segment generation"
         );
         unsafe { pgrx::pg_sys::CommandCounterIncrement() };

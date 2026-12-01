@@ -876,7 +876,7 @@ impl SearchIndexMerger {
             return Ok(unsupported);
         }
         for segment in self.index.searchable_segments()? {
-            if !candidates.contains_key(&segment.id()) {
+            if !candidates.contains_key(&segment.id()) || self.directory.is_mutable(&segment.id()) {
                 continue;
             }
             match segment.validate_vector_format() {
@@ -925,23 +925,34 @@ pub trait Mergeable {
     /// Once the segments are merged, we drop the pin held on each one which allows for subsequent
     /// merges to potentially use their previously-occupied space.
     ///
+    /// Returns whether the input segments were replaced, even if no indexed rows remain.
+    /// An ordinary merge returns false when its only input contains entirely deferred CTIDs.
+    ///
     /// It is your responsibility to ensure any necessary locking is handled externally
     ///
     /// # Panics
     ///
     /// Will panic if a segment_id has already been merged or if our internal tantivy communications
     /// channels fail for some reason.
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<Option<SegmentMeta>>;
+    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool>;
 }
 
 impl Mergeable for SearchIndexMerger {
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<Option<SegmentMeta>> {
+    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool> {
         assert!(
             segment_ids
                 .iter()
                 .all(|segment_id| !self.merged_segment_ids.contains(segment_id)),
             "segment was already merged by this merger instance"
         );
+
+        // Materialization determines how many documents can be merged and which CTIDs must wait.
+        for segment_id in segment_ids {
+            self.directory.memory_directory(segment_id)?;
+        }
+        if self.directory.merge_would_make_no_progress(segment_ids) {
+            return Ok(false);
+        }
 
         let mut writer: IndexWriter = self.index.writer_with_options(
             IndexWriterOptions::builder()
@@ -995,7 +1006,7 @@ impl Mergeable for SearchIndexMerger {
             self.merged_segment_ids.extend(segment_ids.iter().cloned());
         }
 
-        Ok(new_segment)
+        Ok(true)
     }
 }
 

@@ -29,6 +29,7 @@ pub mod insert;
 pub mod merge;
 mod merge_progress;
 pub mod mutable_sweep;
+mod status_line;
 pub mod vacuum;
 
 /// Install PostgreSQL's termination handler before a worker unblocks signals.

@@ -92,17 +92,17 @@ impl BuildPhase {
     }
 
     /// The phase in one word, for the process title and a worker's activity line.
-    pub(super) fn label(self) -> &'static CStr {
+    pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Indexing => c"indexing",
-            Self::Sampling => c"sampling",
-            Self::Training => c"training",
-            Self::Clustering => c"clustering",
-            Self::Merging => c"merging",
-            Self::Waiting => c"waiting",
-            Self::Finalizing => c"finalizing",
-            Self::Scanning => c"scanning",
-            Self::Committing => c"committing",
+            Self::Indexing => "indexing",
+            Self::Sampling => "sampling",
+            Self::Training => "training",
+            Self::Clustering => "clustering",
+            Self::Merging => "merging",
+            Self::Waiting => "waiting",
+            Self::Finalizing => "finalizing",
+            Self::Scanning => "scanning",
+            Self::Committing => "committing",
         }
     }
 }

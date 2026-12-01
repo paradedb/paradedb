@@ -618,7 +618,13 @@ pub unsafe fn merge_index(
             pgrx::debug1!("merging candidate with {} segments", candidate.0.len());
 
             let progress = (mode == MergeMode::Background).then(|| {
-                MergeProgress::start(batch + 1, ncandidates, *layer_size, candidate.0.len())
+                MergeProgress::start(
+                    indexrel.name(),
+                    batch + 1,
+                    ncandidates,
+                    *layer_size,
+                    candidate.0.len(),
+                )
             });
             merge_result = merger.merge_segments_with_progress(&candidate.0, &mut |phase| {
                 if let Some(progress) = &progress {

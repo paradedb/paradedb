@@ -19,21 +19,22 @@
 //! final segments it made.
 //!
 //! The leader's record lives from the top of `build_index` to the end of `ambuild`; a parallel
-//! worker's lives through its share of the build. [`BuildStatus::enter`] is the only writer of the
-//! process title, of the leader's `pg_stat_progress_create_index` subphase and of a worker's
-//! `pg_stat_activity.query` during a build, so the three always name the same phase. A worker's
+//! worker's lives through its share of the build. A phase entry writes the leader's
+//! `pg_stat_progress_create_index` subphase, and every status write goes through
+//! [`report_status`], so the process title, the progress view and a worker's
+//! `pg_stat_activity.query` always name the same phase. A worker's
 //! record ends as a [`ParticipantReport`] in its response message, and the leader renders every
 //! report into one [`BuildSummary`] NOTICE.
 
 use crate::gucs;
 use crate::index::writer::index::BuiltSegment;
 use crate::postgres::build::BuildPhase;
-use crate::postgres::ps_status::{set_ps_display_remove_suffix, set_ps_display_suffix};
+use crate::postgres::ps_status::set_ps_display_remove_suffix;
+use crate::postgres::status_line::report_status;
 use crate::postgres::utils::format_bytes;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use serde::{Deserialize, Serialize};
-use std::ffi::CString;
 use std::fmt;
 use std::time::{Duration, Instant};
 use tantivy::index::SegmentId;
@@ -182,25 +183,22 @@ impl BuildStatus {
         self.started.elapsed()
     }
 
-    /// Leaves the current phase and starts `phase`. The only place that sets the process title,
-    /// the leader's progress subphase and a worker's activity line during a build.
+    /// Leaves the current phase and starts `phase`: sets the leader's progress subphase and
+    /// writes the status.
     pub fn enter(&mut self, phase: BuildPhase) {
         let now = Instant::now();
         self.clock.enter(phase, now);
-        // SAFETY: the label is a NUL-terminated static string, which Postgres copies into its
-        // title buffer.
-        unsafe { set_ps_display_suffix(phase.label().as_ptr()) };
-        match self.role {
+        if self.is_leader() {
             // SAFETY: SUBPHASE is one of the backend's progress parameter slots, and updating it
             // only writes this backend's own status entry.
-            Role::Leader => unsafe {
+            unsafe {
                 pg_sys::pgstat_progress_update_param(
                     pg_sys::PROGRESS_CREATEIDX_SUBPHASE as i32,
                     phase as i64,
                 )
-            },
-            Role::Worker { .. } => self.write_line(now),
+            };
         }
+        self.write_status(now);
     }
 
     /// Starts making a final segment of `rows` rows: enters `phase`, Clustering or Merging.
@@ -291,23 +289,27 @@ impl BuildStatus {
         }
     }
 
-    /// Rewrites the line when a second has passed since the last write.
+    /// Rewrites the status when a second has passed since the last write.
     fn refresh_line(&mut self, now: Instant) {
         if self
             .line_written
             .is_none_or(|written| now.duration_since(written) >= LINE_INTERVAL)
         {
-            self.write_line(now);
+            self.write_status(now);
         }
     }
 
-    fn write_line(&mut self, now: Instant) {
-        let line = CString::new(self.activity_line()).expect("the line has no NUL byte");
-        // SAFETY: `line` is NUL-terminated and outlives the call, which copies it into this
-        // backend's status entry.
-        unsafe {
-            pg_sys::pgstat_report_activity(pg_sys::BackendState::STATE_RUNNING, line.as_ptr())
+    /// Writes the phase as the process title and, for a worker, its line as its `query`. The
+    /// leader's `query` is the user's statement.
+    fn write_status(&mut self, now: Instant) {
+        let Some(phase) = self.clock.phase() else {
+            return;
         };
+        let line = match self.role {
+            Role::Leader => None,
+            Role::Worker { .. } => Some(self.activity_line()),
+        };
+        report_status(phase.label(), line.as_deref());
         self.line_written = Some(now);
     }
 
@@ -326,7 +328,7 @@ impl BuildStatus {
             ));
         }
         if let Some(phase) = self.clock.phase() {
-            parts.push(phase.label().to_string_lossy().into_owned());
+            parts.push(phase.label().to_owned());
             let rows = match phase {
                 BuildPhase::Scanning => Some(format!("{} rows", format_count(self.scanned))),
                 BuildPhase::Indexing | BuildPhase::Committing => Some(match self.partition {
@@ -510,7 +512,7 @@ impl BuildSummary {
         .map(|phase| {
             format!(
                 "{} {}",
-                phase.label().to_string_lossy(),
+                phase.label(),
                 format_duration(self.leader.time_in(phase))
             )
         })

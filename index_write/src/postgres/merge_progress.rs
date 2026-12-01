@@ -15,20 +15,24 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+//! A background merge worker's status: the index, the batch and its target, then the merge phase
+//! or the state around it.
+
 use crate::index::merge_policy::MUTABLE_SEGMENT_LAYER;
-use crate::postgres::ps_status::set_ps_display_suffix;
-use crate::postgres::storage::block::{CTID_MAP_EXT, STATS_EXT};
+use crate::postgres::status_line::{merge_phase_label, report_status};
 use crate::postgres::utils::format_bytes;
-use pgrx::pg_sys::{self, BackendState};
-use std::ffi::CString;
 use tantivy::MergePhase;
 
+/// The status of one merge batch in a process with no user statement.
 pub(super) struct MergeProgress {
-    status: String,
+    /// The line up to the phase or state.
+    prefix: String,
 }
 
 impl MergeProgress {
-    pub fn start(batch: usize, batches: usize, layer: u64, segments: usize) -> Self {
+    /// Starts batch `batch` of `batches`, merging `segments` segments into `layer`, and reports
+    /// it as preparing.
+    pub fn start(index: &str, batch: usize, batches: usize, layer: u64, segments: usize) -> Self {
         let target = if layer == MUTABLE_SEGMENT_LAYER {
             "mutable conversion".to_owned()
         } else {
@@ -36,8 +40,8 @@ impl MergeProgress {
         };
         let segment_label = if segments == 1 { "segment" } else { "segments" };
         let progress = Self {
-            status: format!(
-                "merging batch {batch}/{batches}: {segments} {segment_label}; {target}"
+            prefix: format!(
+                "pg_search merge \"{index}\": batch {batch}/{batches}, {segments} {segment_label}, {target}"
             ),
         };
         progress.report("preparing");
@@ -45,25 +49,13 @@ impl MergeProgress {
     }
 
     pub fn report_merge_phase(&self, phase: MergePhase<'_>) {
-        let phase = match phase {
-            MergePhase::DocIdMapping => "document mapping",
-            MergePhase::InvertedIndex => "inverted index",
-            MergePhase::FastFields => "fast fields",
-            MergePhase::Store => "document store",
-            MergePhase::Vectors => "vectors",
-            MergePhase::Custom([STATS_EXT]) => "statistics",
-            MergePhase::Custom([CTID_MAP_EXT]) => "tuple map",
-            _ => "custom components",
-        };
-        self.report(phase);
+        self.report(merge_phase_label(phase));
     }
 
-    pub fn report(&self, phase: &str) {
-        let status = CString::new(format!("{}; phase={phase}", self.status)).expect("merge status");
-        unsafe {
-            set_ps_display_suffix(status.as_ptr());
-            pg_sys::pgstat_report_activity(BackendState::STATE_RUNNING, status.as_ptr());
-        }
+    /// Reports a state around the merge: preparing, reclaiming space, complete.
+    pub fn report(&self, state: &str) {
+        let line = format!("{}, {state}", self.prefix);
+        report_status(&line, Some(&line));
     }
 }
 
@@ -74,6 +66,7 @@ mod tests {
     use crate::index::mvcc::MvccSatisfies;
     use crate::index::writer::index::{Mergeable, SearchIndexMerger};
     use crate::postgres::PgSearchRelation;
+    use crate::postgres::storage::block::{CTID_MAP_EXT, STATS_EXT};
     use pgrx::pg_sys::Oid;
     use pgrx::prelude::*;
     use std::ffi::CStr;
@@ -94,19 +87,21 @@ mod tests {
 
     #[pg_test]
     fn test_merge_progress_activity() {
-        let progress = MergeProgress::start(2, 5, TARGET_LAYER_BYTES, 8);
-        let prefix = "merging batch 2/5: 8 segments; target layer 1024 kB";
-        assert_eq!(activity(), format!("{prefix}; phase=preparing"));
+        let progress = MergeProgress::start("items_idx", 2, 5, TARGET_LAYER_BYTES, 8);
+        let prefix = "pg_search merge \"items_idx\": batch 2/5, 8 segments, target layer 1024 kB";
+        assert_eq!(activity(), format!("{prefix}, preparing"));
         progress.report_merge_phase(MergePhase::FastFields);
-        assert_eq!(activity(), format!("{prefix}; phase=fast fields"));
+        assert_eq!(activity(), format!("{prefix}, fast fields"));
+        progress.report_merge_phase(MergePhase::VectorAssign);
+        assert_eq!(activity(), format!("{prefix}, assigning"));
 
         progress.report("complete");
-        assert_eq!(activity(), format!("{prefix}; phase=complete"));
+        assert_eq!(activity(), format!("{prefix}, complete"));
 
-        let _progress = MergeProgress::start(1, 1, MUTABLE_SEGMENT_LAYER, 1);
+        let _progress = MergeProgress::start("items_idx", 1, 1, MUTABLE_SEGMENT_LAYER, 1);
         assert_eq!(
             activity(),
-            "merging batch 1/1: 1 segment; mutable conversion; phase=preparing"
+            "pg_search merge \"items_idx\": batch 1/1, 1 segment, mutable conversion, preparing"
         );
     }
 
@@ -131,7 +126,8 @@ mod tests {
             .into_iter()
             .collect::<Vec<_>>();
         assert_eq!(segments.len(), 2);
-        let progress = MergeProgress::start(1, 1, TARGET_LAYER_BYTES, segments.len());
+        let progress =
+            MergeProgress::start("phase_merge_idx", 1, 1, TARGET_LAYER_BYTES, segments.len());
         let caller = thread::current().id();
         let mut expected = [
             MergePhase::DocIdMapping,
@@ -152,6 +148,6 @@ mod tests {
             .unwrap();
         assert!(replaced, "both input segments are replaced by the merge");
         assert!(expected.next().is_none());
-        assert!(activity().ends_with("; phase=tuple map"));
+        assert!(activity().ends_with(", tuple map"));
     }
 }

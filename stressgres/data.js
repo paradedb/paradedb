@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796113035152,
+  "lastUpdate": 1796113062543,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -187508,6 +187508,65 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414710831-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8",
+          "message": "chore: update OpenCC, Tantivy, and FST pins (#7728)\n\n## What\n\n- Update `opencc-jieba-rs` to `83075f7f`.\n- Update `tantivy-fst` to `d725da8` and lock Tantivy to `13f1e518`,\nwhich uses the same FST revision.\n\n## Why\n\nPick up the latest upstream rebases. ParadeDB and Tantivy share FST\ntypes in the regex query path, so their revisions need to match.\n\n## Tests\n\n- `cargo tree --locked --offline -i tantivy-fst` resolves a single FST\nrevision.",
+          "timestamp": "2026-12-01T04:04:58Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8"
+        },
+        "date": 1796113059520,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 214.85485285982756,
+            "unit": "median tps",
+            "extra": "avg tps: 214.10039218936936, max tps: 221.824732020196, count: 59113"
+          },
+          {
+            "name": "Delete value - Primary - tps",
+            "value": 544.3766341872696,
+            "unit": "median tps",
+            "extra": "avg tps: 557.8836898053347, max tps: 5226.436497433137, count: 59113"
+          },
+          {
+            "name": "Insert value - Primary - tps",
+            "value": 3032.242734309336,
+            "unit": "median tps",
+            "extra": "avg tps: 3040.046497919777, max tps: 3124.7935669333006, count: 59113"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - tps",
+            "value": 228.50499735420377,
+            "unit": "median tps",
+            "extra": "avg tps: 227.7171214376273, max tps: 234.17354339452368, count: 59113"
+          },
+          {
+            "name": "Update random values - Primary - tps",
+            "value": 270.6319163776109,
+            "unit": "median tps",
+            "extra": "avg tps: 374.8885858597327, max tps: 2760.028969208583, count: 118226"
+          },
+          {
+            "name": "Vacuum - Primary - tps",
+            "value": 30.620412736830136,
+            "unit": "median tps",
+            "extra": "avg tps: 29.758982577632864, max tps: 48.610252329986615, count: 59113"
+          }
+        ],
+        "publication_id": "15464880400-tps"
       }
     ],
     "pg_search background-merge.toml Performance - Other Metrics": [
@@ -239892,6 +239951,125 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414710831-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8",
+          "message": "chore: update OpenCC, Tantivy, and FST pins (#7728)\n\n## What\n\n- Update `opencc-jieba-rs` to `83075f7f`.\n- Update `tantivy-fst` to `d725da8` and lock Tantivy to `13f1e518`,\nwhich uses the same FST revision.\n\n## Why\n\nPick up the latest upstream rebases. ParadeDB and Tantivy share FST\ntypes in the regex query path, so their revisions need to match.\n\n## Tests\n\n- `cargo tree --locked --offline -i tantivy-fst` resolves a single FST\nrevision.",
+          "timestamp": "2026-12-01T04:04:58Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e4a5ae6e556bb913e01d609d7cdde5c00d62bcd8"
+        },
+        "date": 1796113062419,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 4.628737,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.608842579093588, max cpu: 28.614008, count: 59113"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 51.44921875,
+            "unit": "median mem",
+            "extra": "avg mem: 51.44095458592019, max mem: 51.44921875, count: 59113"
+          },
+          {
+            "name": "Delete value - Primary - cpu",
+            "value": 4.597701,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.382838737013766, max cpu: 42.415318, count: 59113"
+          },
+          {
+            "name": "Delete value - Primary - mem",
+            "value": 32.42578125,
+            "unit": "median mem",
+            "extra": "avg mem: 32.42456668002385, max mem: 32.42578125, count: 59113"
+          },
+          {
+            "name": "Insert value - Primary - cpu",
+            "value": 4.5933013,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.78529511788867, max cpu: 18.216318, count: 59113"
+          },
+          {
+            "name": "Insert value - Primary - mem",
+            "value": 50.65625,
+            "unit": "median mem",
+            "extra": "avg mem: 48.345652275620424, max mem: 50.65625, count: 59113"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - block_count",
+            "value": 2516,
+            "unit": "median block_count",
+            "extra": "avg block_count: 2515.9225212728165, max block_count: 2539.0, count: 59113"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - cpu",
+            "value": 4.513399,
+            "unit": "median cpu",
+            "extra": "avg cpu: 3.949080964894458, max cpu: 4.513399, count: 59113"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - mem",
+            "value": 29.46875,
+            "unit": "median mem",
+            "extra": "avg mem: 29.390981573427165, max mem: 29.46875, count: 59113"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - segment_count",
+            "value": 26,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 26.379425845414715, max segment_count: 36.0, count: 59113"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - cpu",
+            "value": 9.17782,
+            "unit": "median cpu",
+            "extra": "avg cpu: 9.128549329953026, max cpu: 27.586206, count: 59113"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - mem",
+            "value": 62.6328125,
+            "unit": "median mem",
+            "extra": "avg mem: 62.59701387596637, max mem: 62.6328125, count: 59113"
+          },
+          {
+            "name": "Update random values - Primary - cpu",
+            "value": 4.692082,
+            "unit": "median cpu",
+            "extra": "avg cpu: 7.476913481948465, max cpu: 37.702503, count: 118226"
+          },
+          {
+            "name": "Update random values - Primary - mem",
+            "value": 48.4140625,
+            "unit": "median mem",
+            "extra": "avg mem: 48.85048220674809, max mem: 57.83203125, count: 118226"
+          },
+          {
+            "name": "Vacuum - Primary - cpu",
+            "value": 9.138506,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.436144703175549, max cpu: 18.399616, count: 59113"
+          },
+          {
+            "name": "Vacuum - Primary - mem",
+            "value": 48.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 48.01337956540863, max mem: 48.3125, count: 59113"
+          }
+        ],
+        "publication_id": "15464880400-other"
       }
     ],
     "pg_search logical-replication.toml Performance - TPS": [

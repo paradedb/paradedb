@@ -33,6 +33,7 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::SegmentMetaEntry;
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::vacuum_delay_point;
+use common::dst;
 
 use anyhow::Result;
 use pgrx::pg_sys;
@@ -298,6 +299,13 @@ fn flush_mutable_segments(
             // into an internal error panic.
             pgrx::check_for_interrupts();
             return Err(error);
+        }
+        for segment_id in segment_ids {
+            crate::postgres::storage::mutable_cache::invalidate_segment(
+                unsafe { pg_sys::MyDatabaseId },
+                indexrel.oid(),
+                segment_id.uuid_bytes(),
+            );
         }
     }
     Ok(())

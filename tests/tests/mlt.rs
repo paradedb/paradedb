@@ -150,39 +150,32 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
     .fetch_collect(&mut conn);
     assert_eq!(results.id, [1, 2]);
 
-    // Boost
-    let results: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search
-    WHERE id @@@
-    paradedb.boost(
-        factor => 1.5,
-        query => pdb.more_like_this(
-            min_doc_frequency => 2,
-            min_term_frequency => 1,
-            document => '{"description": "keyboard"}'
+    let mlt = r#"pdb.more_like_this(
+        min_doc_frequency => 2,
+        min_term_frequency => 1,
+        document => '{"description": "keyboard"}'
+    )"#;
+    let score_query = |query: &str| {
+        format!(
+            "SELECT id, pdb.score(id) FROM paradedb.bm25_search
+             WHERE bm25_search @@@ {query} ORDER BY id"
         )
-    )
-    ORDER BY id
-    "#
-    .fetch_collect(&mut conn);
-    assert_eq!(results.id, [1, 2]);
+    };
+    let scores: Vec<(i32, f32)> = score_query(mlt).fetch(&mut conn);
+    assert_eq!(scores.iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2]);
+    assert!(scores.iter().all(|row| row.1 > 0.0));
 
-    // ConstScore
-    let results: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search
-    WHERE id @@@
-    paradedb.const_score(
-        score => 5,
-        query => pdb.more_like_this(
-            min_doc_frequency => 2,
-            min_term_frequency => 1,
-            document => '{"description": "keyboard"}'
-        )
-    )
-    ORDER BY id
-    "#
-    .fetch_collect(&mut conn);
-    assert_eq!(results.id, [1, 2]);
+    let boosted: Vec<(i32, f32)> =
+        score_query(&format!("paradedb.boost(1.5, {mlt})")).fetch(&mut conn);
+    assert_eq!(boosted.len(), scores.len());
+    for ((id, boosted_score), (expected_id, score)) in boosted.iter().zip(&scores) {
+        assert_eq!(id, expected_id);
+        approx::assert_relative_eq!(*boosted_score, score * 1.5, max_relative = 1e-6);
+    }
+
+    let constant: Vec<(i32, f32)> =
+        score_query(&format!("paradedb.const_score(5, {mlt})")).fetch(&mut conn);
+    assert_eq!(constant, [(1, 5.0), (2, 5.0)]);
 
     // DisjunctionMax
     let results: SimpleProductsTableVec = r#"

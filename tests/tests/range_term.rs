@@ -594,7 +594,7 @@ where
     format!(
         "
         SELECT delivery_id FROM {table}
-        WHERE delivery_id @@@ paradedb.range_term('{field}', '{range}'::{range_type}, 'Contains')
+        WHERE {field} @@@ pdb.range_term('{range}'::{range_type}, 'Contains')
         ORDER BY delivery_id"
     )
 }
@@ -803,7 +803,7 @@ where
     format!(
         "
         SELECT delivery_id FROM {table}
-        WHERE delivery_id @@@ paradedb.range_term('{field}', '{range}'::{range_type}, 'Within')
+        WHERE {field} @@@ pdb.range_term('{range}'::{range_type}, 'Within')
         ORDER BY delivery_id"
     )
 }
@@ -820,7 +820,7 @@ where
     format!(
         "
         SELECT delivery_id FROM {table}
-        WHERE delivery_id @@@ paradedb.range_term('{field}', '{range}'::{range_type}, 'Intersects')
+        WHERE {field} @@@ pdb.range_term('{range}'::{range_type}, 'Intersects')
         ORDER BY delivery_id"
     )
 }

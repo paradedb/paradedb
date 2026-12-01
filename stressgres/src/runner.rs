@@ -18,7 +18,7 @@
 use crate::fault_tolerance::{GraceWindow, is_transient_connection_error, tolerate_transient};
 use crate::sqlscanner::StatementDestination;
 use crate::suite::{Job, Server, ServerStyle, Suite};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use cursive_core::style::{BaseColor, Color};
 use parking_lot::{Mutex, RwLock};
 use postgres::Row;
@@ -221,7 +221,10 @@ impl Conn {
             .into_iter()
             .flatten()
             .map(|(conn, server)| {
-                let pid: BackendPid = conn.query_one("SELECT pg_backend_pid();", &[])?.get(0);
+                let pid: BackendPid = conn
+                    .query_one("SELECT pg_backend_pid();", &[])
+                    .with_context(|| format!("reading backend PID from server `{}`", server.name))?
+                    .get(0);
                 Ok((conn, server, pid))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -300,10 +303,13 @@ impl Conn {
             ServerStyle::With { .. } => server.connstr(),
             _ => format!("{} application_name={}", server.connstr(), sanitized),
         };
-        let conn = WorkerClient::connect(&connstr, policy)?;
+        let conn = WorkerClient::connect(&connstr, policy)
+            .with_context(|| format!("connecting to server `{}`", server.name))?;
 
         for query in job.on_connect() {
-            conn.io.run(conn.client.execute(query.sql, &[]))?;
+            conn.io
+                .run(conn.client.execute(query.sql, &[]))
+                .with_context(|| format!("running on_connect SQL on server `{}`", server.name))?;
         }
 
         if !job.sql_plan_contains.is_empty() {
@@ -317,7 +323,8 @@ impl Conn {
             let explain = format!("EXPLAIN (VERBOSE) {}", statements[0].sql);
             let plan = conn
                 .io
-                .run(conn.client.query(explain.as_str(), &[]))?
+                .run(conn.client.query(explain.as_str(), &[]))
+                .with_context(|| format!("checking the query plan on server `{}`", server.name))?
                 .into_iter()
                 .map(|row| row.get::<_, String>(0))
                 .collect::<Vec<_>>()
@@ -604,7 +611,7 @@ impl SuiteRunner {
     /// Create a new SuiteRunner in the given [`SetupMode`], run whatever startup that mode
     /// needs (setup and/or the version probe), then spawn a thread per job and monitor.
     ///
-    /// Antithesis builds the schema before fault injection. Its `SkipSetup` driver
+    /// The DST setup builds the schema before fault injection. Its `SkipSetup` driver
     /// starts workers without waiting for a version probe or schema setup.
     pub fn new(
         suite: Suite,
@@ -1006,7 +1013,7 @@ impl SuiteRunner {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => {
                     let job_title = thread_handle.runner.title();
-                    let error_with_title = Arc::new(anyhow!("Job '{}' failed: {}", job_title, e));
+                    let error_with_title = Arc::new(anyhow!("Job '{job_title}' failed: {e:#}"));
                     all_errors.push(error_with_title);
                 }
                 Err(e) => {

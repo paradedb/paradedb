@@ -751,7 +751,7 @@ fn top_k_completes_issue2511(mut conn: PgConnection) {
     "#.execute(&mut conn);
 
     let results = r#"
-        select * from loop where id @@@ paradedb.all() order by id desc limit 25 offset 0;
+        select * from loop where id @@@ pdb.all()::pdb.const(0) order by id desc limit 25 offset 0;
     "#
     .fetch::<(i64, String)>(&mut conn);
     assert_eq!(results.len(), 25);
@@ -1150,7 +1150,7 @@ fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ paradedb.all()"
+        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
             .fetch_one::<(Value,)>(&mut conn);
     let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
     eprintln!("{plan:#?}");
@@ -1163,7 +1163,7 @@ fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
     "SET enable_indexonlyscan = off".execute(&mut conn);
 
     let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ paradedb.all()"
+        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
             .fetch_one::<(Value,)>(&mut conn);
     let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
     eprintln!("{plan:#?}");
@@ -1249,7 +1249,7 @@ fn planned_and_visible_segments(conn: &mut PgConnection) -> (i64, i64) {
     }
 
     let (plan,) =
-        "EXPLAIN (FORMAT JSON) SELECT id FROM planned_segments WHERE id @@@ paradedb.all()"
+        "EXPLAIN (FORMAT JSON) SELECT id FROM planned_segments WHERE id @@@ pdb.all()::pdb.const(0)"
             .fetch_one::<(Value,)>(conn);
     let planned = segment_count(&plan[0]["Plan"]).expect("a ParadeDB scan with a segment count");
     let (visible,) =

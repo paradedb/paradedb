@@ -64,7 +64,6 @@ runs:
         allowed-account-ids: "858265286872"
         unset-current-credentials: true
         aws-region: us-east-1
-        # S3 needs bucket-level ListBucket to return 404 for a missing cache marker.
         inline-session-policy: >-
           {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:ListBucket"],"Resource":"arn:aws:s3:::paradedb-benchmark"},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":"arn:aws:s3:::paradedb-benchmark/index-cache/*"}]}
 

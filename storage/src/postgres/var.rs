@@ -259,7 +259,14 @@ impl VarContext {
         Self::Exec(heaprelid)
     }
 
-    pub fn var_relation(&self, var: *mut pg_sys::Var) -> (pg_sys::Oid, pg_sys::AttrNumber) {
+    /// Resolve a variable to its relation and attribute number.
+    ///
+    /// # Safety
+    /// A non-null `var` must point to a live PostgreSQL Var. When resolving it,
+    /// a planner context must contain a live planner with a valid query, and a
+    /// non-null query context must contain a live query. All nodes consulted
+    /// during lookup must remain valid.
+    pub unsafe fn var_relation(&self, var: *mut pg_sys::Var) -> (pg_sys::Oid, pg_sys::AttrNumber) {
         if var.is_null() {
             return (
                 pg_sys::InvalidOid,
@@ -662,7 +669,7 @@ mod tests {
     fn var_relation_returns_invalid_oid_for_null_var() {
         let context = VarContext::from_query(std::ptr::null_mut());
         assert_eq!(
-            context.var_relation(std::ptr::null_mut()),
+            unsafe { context.var_relation(std::ptr::null_mut()) },
             (
                 pg_sys::InvalidOid,
                 pg_sys::InvalidAttrNumber as pg_sys::AttrNumber,

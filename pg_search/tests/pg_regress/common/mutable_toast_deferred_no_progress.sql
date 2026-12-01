@@ -27,7 +27,9 @@ SELECT format('INSERT INTO toast_no_progress VALUES (%s, %L)', id, 'token newest
 FROM generate_series(:target + 9, 5 * :target + 16) id \gexec
 CREATE TEMP TABLE toast_no_progress_before AS
 SELECT count(*) AS immutable_segments FROM paradedb.index_info('toast_no_progress_idx') WHERE NOT mutable;
-ALTER INDEX toast_no_progress_idx SET (background_layer_sizes = '100mb');
+SELECT format('ALTER INDEX toast_no_progress_idx SET (background_layer_sizes = %L)',
+              max(byte_size)::bigint || ' bytes')
+FROM paradedb.index_info('toast_no_progress_idx') WHERE NOT mutable \gexec
 INSERT INTO toast_no_progress VALUES (5 * :target + 17, 'token newest');
 DO $$
 DECLARE

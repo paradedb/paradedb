@@ -114,19 +114,7 @@ cargo run -- --help
 
 ## Benchmarking a PR
 
-The `benchmark-stackoverflow` label runs every Stack Overflow query on a PR. To run only some of them, add a conversation comment (not a review comment) with a regex. The workflow passes it to `--query-filter`:
-
-```text
-@paradedb stackoverflow ^count_filter
-```
-
-With a size before the regex, the workflow runs only that dataset size. The `20m` size takes most of a full run, so `100k` or `1m` gives a faster result:
-
-```text
-@paradedb stackoverflow 1m ^count_filter
-```
-
-The commenter needs write access, and the PR branch must be in `paradedb/paradedb`. The workflow replies with a link to the run. Then it posts the results to the PR, one comment for each dataset size.
+The `benchmark-stackoverflow` label runs every Stack Overflow query on a PR. To run a subset, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset size. The `20m` size takes most of a full run, so `100k` or `1m` gives a faster result. Turn off `publish_baseline` for PR comparisons.
 
 ## Datasets
 

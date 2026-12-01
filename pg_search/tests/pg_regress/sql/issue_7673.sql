@@ -30,7 +30,7 @@ RESET paradedb.enable_custom_scan;
 
 -- 2) A BM25 index and a window function. The scan cannot run the list without filter pushdown,
 --    so PostgreSQL keeps its own `WindowAgg`.
-CREATE INDEX issue_7673_items_idx ON issue_7673_items USING bm25 (id, doc);
+CREATE INDEX issue_7673_items_idx ON issue_7673_items USING paradedb (id, doc);
 
 SET paradedb.enable_filter_pushdown = off;
 
@@ -48,12 +48,12 @@ $$;
 
 SELECT pg_temp.issue_7673_plan_nodes(format(
     'SELECT id, count(*) OVER () FROM issue_7673_items
-     WHERE doc @@@ ''doc1'' AND (doc, edition, seq) IN (%s)
+     WHERE doc ||| ''doc1'' AND (doc, edition, seq) IN (%s)
      ORDER BY id LIMIT 3',
     :'issue_7673_rows'));
 
 SELECT id, count(*) OVER () FROM issue_7673_items
-WHERE doc @@@ 'doc1' AND (doc, edition, seq) IN (:issue_7673_rows)
+WHERE doc ||| 'doc1' AND (doc, edition, seq) IN (:issue_7673_rows)
 ORDER BY id LIMIT 3;
 
 RESET paradedb.enable_filter_pushdown;

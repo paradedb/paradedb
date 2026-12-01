@@ -195,7 +195,11 @@ pub trait NodeExt: Copy {
     }
 
     /// Correlated PARAM_EXEC values are not supplied by an init plan.
-    fn contains_correlated_param(self, root: *mut pg_sys::PlannerInfo) -> bool {
+    ///
+    /// # Safety
+    /// The receiver must be null or a live PostgreSQL expression tree. A non-null
+    /// `root` must point to a live planner with valid init plans. A null root panics.
+    unsafe fn contains_correlated_param(self, root: *mut pg_sys::PlannerInfo) -> bool {
         assert!(!root.is_null(), "planner root must not be null");
         let root = unsafe { &*root };
         self.any(|node| {
@@ -623,7 +627,9 @@ mod tests {
 
     #[pg_test(error = "planner root must not be null")]
     fn node_walk_rejects_null_planner_root() {
-        std::ptr::null_mut::<pg_sys::Node>().contains_correlated_param(std::ptr::null_mut());
+        unsafe {
+            std::ptr::null_mut::<pg_sys::Node>().contains_correlated_param(std::ptr::null_mut())
+        };
     }
 
     #[pg_test]

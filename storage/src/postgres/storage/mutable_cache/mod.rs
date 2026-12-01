@@ -283,7 +283,9 @@ impl SlotState {
 pub struct CacheSlot {
     /// Key identifying the database, index, segment UUID, and snapshot bound.
     pub key: MutableCacheKey,
-    /// Build identity, preserved while readers pin this slot after invalidation.
+    /// Identifies this cached build so parallel workers can use their leader's exact
+    /// contents, even after cache invalidation. Rebuilding with the TOAST fallback can
+    /// change term numbers without changing the segment ID.
     pub generation: u64,
     /// Location and power-of-two order of the packed segment data in the arena.
     pub span: ArenaSpan,

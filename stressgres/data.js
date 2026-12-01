@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796113173451,
+  "lastUpdate": 1796113203944,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -565022,6 +565022,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414328268-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796113199701,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - tps",
+            "value": 3876.0880816027543,
+            "unit": "median tps",
+            "extra": "avg tps: 3895.1862068809305, max tps: 4474.632533710763, count: 58899"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - tps",
+            "value": 4556.143673495756,
+            "unit": "median tps",
+            "extra": "avg tps: 4563.018621010065, max tps: 6016.739601011087, count: 58899"
+          },
+          {
+            "name": "Replicated Updates - Publisher - tps",
+            "value": 77.7271444233767,
+            "unit": "median tps",
+            "extra": "avg tps: 165.62123339002991, max tps: 2894.7700020093107, count: 58899"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - tps",
+            "value": 25.59032498945271,
+            "unit": "median tps",
+            "extra": "avg tps: 43.79475056960281, max tps: 836.9664047264919, count: 58899"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - tps",
+            "value": 14.443504562054658,
+            "unit": "median tps",
+            "extra": "avg tps: 37.856621594370516, max tps: 822.8623348604355, count: 58899"
+          }
+        ],
+        "publication_id": "15465995038-tps"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - Other Metrics": [
@@ -582742,6 +582795,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15414328268-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796113203816,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - cpu",
+            "value": 4.5714283,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.5716892473194495, max cpu: 9.17782, count: 58899"
+          },
+          {
+            "name": "Replicated Deletes - Publisher - mem",
+            "value": 22.1171875,
+            "unit": "median mem",
+            "extra": "avg mem: 22.089490589823257, max mem: 22.1796875, count: 58899"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - cpu",
+            "value": 4.569253,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.312094995906984, max cpu: 4.7058825, count: 58899"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - mem",
+            "value": 21.2421875,
+            "unit": "median mem",
+            "extra": "avg mem: 21.237859646386188, max mem: 21.2421875, count: 58899"
+          },
+          {
+            "name": "Replicated Updates - Publisher - cpu",
+            "value": 9.191,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.411608508008834, max cpu: 32.479458, count: 58899"
+          },
+          {
+            "name": "Replicated Updates - Publisher - mem",
+            "value": 22.39453125,
+            "unit": "median mem",
+            "extra": "avg mem: 22.390950437931885, max mem: 22.39453125, count: 58899"
+          },
+          {
+            "name": "Subscriber A Documents - SubscriberA - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10001.046808944126, max document_count: 10002.0, count: 58899"
+          },
+          {
+            "name": "Subscriber B Documents - SubscriberB - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.839793544881, max document_count: 10002.0, count: 58899"
+          },
+          {
+            "name": "Subscriber Lag - Publisher - subscriber_count",
+            "value": 2,
+            "unit": "median subscriber_count",
+            "extra": "avg subscriber_count: 2.0, max subscriber_count: 2.0, count: 58899"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - cpu",
+            "value": 13.760153,
+            "unit": "median cpu",
+            "extra": "avg cpu: 15.373476210445235, max cpu: 39.06409, count: 58899"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - mem",
+            "value": 96.734375,
+            "unit": "median mem",
+            "extra": "avg mem: 94.9731754120401, max mem: 144.73828125, count: 58899"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - cpu",
+            "value": 22.824535,
+            "unit": "median cpu",
+            "extra": "avg cpu: 20.29327538712442, max cpu: 39.06409, count: 58899"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - mem",
+            "value": 82.60546875,
+            "unit": "median mem",
+            "extra": "avg mem: 91.43852207539602, max mem: 164.61328125, count: 58899"
+          }
+        ],
+        "publication_id": "15465995038-other"
       }
     ]
   }

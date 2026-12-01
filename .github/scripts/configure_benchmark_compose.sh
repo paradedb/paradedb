@@ -13,4 +13,4 @@ docker compose config --format json | jq \
         .target = $pgdata
       else . end
     )
-  ' > "$output"
+  ' >"$output"

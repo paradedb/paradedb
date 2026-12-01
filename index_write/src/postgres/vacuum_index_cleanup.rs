@@ -25,7 +25,9 @@ use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::spi::quote_qualified_identifier;
-use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, Spi, function_name, pg_guard, pg_sys};
+use pgrx::{
+    PgBox, PgList, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, function_name, pg_guard, pg_sys,
+};
 use std::ffi::{CStr, c_char};
 use std::ptr::null_mut;
 
@@ -242,9 +244,36 @@ unsafe fn set_option(table: pg_sys::Oid, row: &PgClassRow) {
     .set_hint("Set paradedb.auto_set_vacuum_index_cleanup = off to leave table options unchanged.")
     .report(PgLogLevel::NOTICE);
 
-    // Through SPI, event triggers and Citus see the `ALTER TABLE`. `AlterTableInternal` hides it,
-    // and without `EventTriggerAlterTableStart` it can write through a NULL `currentCommand`.
-    Spi::run(&sql).unwrap_or_else(|e| pgrx::error!("could not set {OPTION} for {name}: {e}"));
+    run_subcommand(&sql);
+}
+
+/// Runs `sql` as a part of the user's statement, as `CREATE TABLE` runs the statements for a
+/// `SERIAL` column. No event trigger fires for it, so a trigger can't change the rest of the
+/// statement. Utility hooks such as Citus still see it, with `sql` as the query text.
+unsafe fn run_subcommand(sql: &str) {
+    let sql = PgMemoryContexts::CurrentMemoryContext.pstrdup(sql);
+    let parsed = PgList::<pg_sys::RawStmt>::from_pg(pg_sys::raw_parser(
+        sql,
+        pg_sys::RawParseMode::RAW_PARSE_DEFAULT,
+    ));
+    let raw = parsed.get_ptr(0).expect("the statement should parse");
+    let mut wrapper = PgBox::<pg_sys::PlannedStmt>::alloc_node(pg_sys::NodeTag::T_PlannedStmt);
+    wrapper.commandType = pg_sys::CmdType::CMD_UTILITY;
+    wrapper.canSetTag = false;
+    wrapper.utilityStmt = (*raw).stmt;
+    wrapper.stmt_location = (*raw).stmt_location;
+    wrapper.stmt_len = (*raw).stmt_len;
+    pg_sys::ProcessUtility(
+        wrapper.into_pg(),
+        sql,
+        false,
+        pg_sys::ProcessUtilityContext::PROCESS_UTILITY_SUBCOMMAND,
+        null_mut(),
+        null_mut(),
+        pg_sys::None_Receiver,
+        null_mut(),
+    );
+    pg_sys::CommandCounterIncrement();
 }
 
 /// The relation that `relation` names, locked with `lockmode`. It checks no privilege, so a

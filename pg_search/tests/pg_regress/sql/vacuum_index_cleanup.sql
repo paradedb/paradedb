@@ -95,6 +95,27 @@ CREATE INDEX ON "Vic Schema"."Vic ""Table""" USING paradedb (id, body);
 SET client_min_messages = warning;
 SELECT reloptions FROM pg_class WHERE relnamespace = '"Vic Schema"'::regnamespace AND relkind = 'r';
 
+-- No event trigger fires for the ALTER TABLE of the hook. Such a trigger could change what the
+-- rest of the statement does, here the table that the name finds.
+CREATE TABLE vic_trigger_log (tag text, object text);
+CREATE FUNCTION vic_log_alter() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO vic_trigger_log
+    SELECT command_tag, object_identity FROM pg_event_trigger_ddl_commands();
+    PERFORM set_config('search_path', '"Vic Schema"', true);
+END
+$$;
+CREATE EVENT TRIGGER vic_log_alter ON ddl_command_end WHEN TAG IN ('ALTER TABLE')
+    EXECUTE FUNCTION vic_log_alter();
+CREATE TABLE vic_trigger (id int, body text);
+CREATE TABLE "Vic Schema".vic_trigger (id int, body text);
+CREATE INDEX vic_trigger_idx ON vic_trigger USING paradedb (id, body);
+DROP EVENT TRIGGER vic_log_alter;
+SELECT * FROM vic_trigger_log;
+SELECT c.relnamespace::regnamespace, c.reloptions, i.indexrelid IS NOT NULL AS has_index
+FROM pg_class c LEFT JOIN pg_index i ON i.indrelid = c.oid
+WHERE c.relname = 'vic_trigger' ORDER BY c.relnamespace::regnamespace::text;
+
 -- A role that does not own the table gets the error of CREATE INDEX, and no notice before it.
 CREATE TABLE vic_owned (id int, body text);
 BEGIN;
@@ -165,6 +186,6 @@ SELECT reloptions FROM pg_class WHERE relname = 'vic_plain_1';
 
 DROP MATERIALIZED VIEW vic_matview;
 DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_other, vic_owned, vic_parts, vic_plain,
-    vic_ref;
-DROP FUNCTION vic_wait_for_snapshots();
+    vic_ref, vic_trigger, vic_trigger_log;
+DROP FUNCTION vic_wait_for_snapshots(), vic_log_alter();
 DROP SCHEMA "Vic Schema" CASCADE;

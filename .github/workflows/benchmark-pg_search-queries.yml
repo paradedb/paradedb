@@ -28,6 +28,12 @@ on:
         type: choice
         options: [all, 100k, 1m, 20m]
         default: all
+      index:
+        description: "Stack Overflow index layout to benchmark. A vector layout runs the vector queries only."
+        type: choice
+        options:
+          [bm25, vector_by_join_key, vector_by_embedding, vector_unpartitioned]
+        default: bm25
       query_filter:
         description: "Optional regex matching the query names to benchmark."
         type: string
@@ -244,7 +250,7 @@ jobs:
         with:
           source_directory: source
           dataset: stackoverflow
-          index: bm25
+          index: ${{ inputs.index || 'bm25' }}
           size: 100k
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}
@@ -260,7 +266,7 @@ jobs:
         with:
           source_directory: source
           dataset: stackoverflow
-          index: bm25
+          index: ${{ inputs.index || 'bm25' }}
           size: 1m
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}
@@ -276,7 +282,7 @@ jobs:
         with:
           source_directory: source
           dataset: stackoverflow
-          index: bm25
+          index: ${{ inputs.index || 'bm25' }}
           size: 20m
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}

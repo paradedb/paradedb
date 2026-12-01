@@ -160,6 +160,7 @@ jobs:
         uses: ./.github/actions/build-paradedb-image
         with:
           ref: ${{ env.COMMIT_SHA }}
+          base_image: paradedb/paradedb:latest-pg${{ env.PG_VERSION }}
           dst: "true"
           platforms: linux/amd64
           push: "true"

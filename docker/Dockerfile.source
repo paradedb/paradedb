@@ -4,7 +4,7 @@
 # runner OS. Only the extension is copied into the final released ParadeDB image.
 # The build context is the repository source at the selected revision.
 
-ARG BASE_IMAGE=paradedb/paradedb:latest-pg18
+ARG BASE_IMAGE=paradedb/paradedb:latest-pg19
 FROM ${BASE_IMAGE} AS base
 
 FROM base AS builder

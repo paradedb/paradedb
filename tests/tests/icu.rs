@@ -126,10 +126,7 @@ fn test_icu_czech_content_tokenizer(mut conn: PgConnection) {
 
     let columns: IcuCzechPostsTableVec = r#"
         SELECT * FROM icu_czech_posts
-        WHERE icu_czech_posts @@@ paradedb.phrase(
-            field => 'message',
-            phrases => ARRAY['šla', 'sbírat']
-        ) ORDER BY id;"#
+        WHERE message ### ARRAY['šla', 'sbírat'] ORDER BY id;"#
         .fetch_collect(&mut conn);
 
     assert_eq!(columns.id, vec![1]);

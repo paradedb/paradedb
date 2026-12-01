@@ -18,10 +18,10 @@ SET paradedb.planner_warnings = 'off';
 SET paradedb.enable_custom_scan = on;
 
 -- Integer bounds on a JSON path that also holds fractional values keep their kind
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '[5,5]'::numrange);
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '(5,6]'::numrange);
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '(5,6)'::numrange);
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '[5,6)'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('[5,5]'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('(5,6]'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('(5,6)'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('[5,6)'::numrange);
 SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ '{
     "range": {
         "field": "payload.n",
@@ -38,9 +38,9 @@ SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE '[5,6)'::numrange @> (pay
 
 -- Same results with the Custom Scan off
 SET paradedb.enable_custom_scan = off;
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '[5,5]'::numrange);
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '(5,6]'::numrange);
-SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE id @@@ paradedb.range('payload.n', '(5,6)'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('[5,5]'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('(5,6]'::numrange);
+SELECT array_agg(id ORDER BY id) FROM issue_7166 WHERE (payload -> 'n') @@@ pdb.range('(5,6)'::numrange);
 RESET paradedb.enable_custom_scan;
 RESET paradedb.planner_warnings;
 

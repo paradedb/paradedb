@@ -44,6 +44,7 @@ use datafusion::logical_expr::{
 use pgrx::PgMemoryContexts;
 
 use crate::postgres::customscan::datafusion::pdb_agg_udaf::debug_assert_single_document;
+use crate::postgres::node::NodeExt;
 use crate::postgres::types_arrow::udf_pg_type_to_arrow;
 use pgrx::pg_sys;
 use serde::{Deserialize, Serialize};
@@ -136,15 +137,32 @@ struct PgExprState {
     estate: *mut pg_sys::EState,
     econtext: *mut pg_sys::ExprContext,
     slot: *mut pg_sys::TupleTableSlot,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
     json_doc_datums: RefCell<HashMap<usize, (pg_sys::Datum, bool)>>,
 }
 
 crate::impl_safe_drop!(PgExprState, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            pg_sys::ExecDropSingleTupleTableSlot(self.slot);
-            pg_sys::FreeExprContext(self.econtext, true);
-            pg_sys::FreeExecutorState(self.estate);
+    let slot = self.slot;
+    let econtext = self.econtext;
+    let estate = self.estate;
+    let mut cleaned = false;
+    self.owner.run_if_live(|| unsafe {
+        pg_sys::ExecDropSingleTupleTableSlot(slot);
+        pg_sys::FreeExprContext(econtext, true);
+        pg_sys::FreeExecutorState(estate);
+        cleaned = true;
+    });
+    // We intentionally call `IsTransactionState()` here (rather than `ResourceOwnerStamp`) because
+    // this fallback only runs after `self.owner.run_if_live(...)` saw that the originating
+    // `ResourceOwner` was already released (e.g. a subtransaction or cursor failed), while
+    // `TopTransactionContext` is still live: reclaim the `TopTransactionContext` allocations
+    // without running `isCommit=true` `ExprContext` callbacks or `ResourceOwner` tupledesc
+    // release.
+    if !cleaned && unsafe { crate::postgres::utils::IsTransactionState() } {
+        unsafe {
+            pg_sys::FreeExprContext(econtext, false);
+            pg_sys::MemoryContextDelete((*estate).es_query_cxt);
+            pg_sys::pfree(slot.cast());
         }
     }
 });
@@ -179,31 +197,23 @@ impl PgExprUdf {
     pub unsafe fn stable_name(tag: &str, expr: *mut pg_sys::Node) -> String {
         use std::hash::{Hash, Hasher};
 
-        #[pgrx::pg_guard]
-        unsafe extern "C-unwind" fn hash_constants(
-            node: *mut pg_sys::Node,
-            context: *mut core::ffi::c_void,
-        ) -> bool {
+        let mut hasher = rustc_hash::FxHasher::default();
+        let expr = pg_sys::copyObjectImpl(expr.cast()).cast::<pg_sys::Node>();
+        expr.visit(|node| {
             if let Some(constant) = crate::nodecast!(Const, node) {
                 let constant = &mut *constant;
-                let hasher = &mut *context.cast::<rustc_hash::FxHasher>();
-                constant.constisnull.hash(hasher);
+                constant.constisnull.hash(&mut hasher);
                 if !constant.constisnull {
                     pg_sys::datum_image_hash(
                         constant.constvalue,
                         constant.constbyval,
                         constant.constlen,
                     )
-                    .hash(hasher);
+                    .hash(&mut hasher);
                     constant.constisnull = true;
                 }
             }
-            pg_sys::expression_tree_walker(node, Some(hash_constants), context)
-        }
-
-        let mut hasher = rustc_hash::FxHasher::default();
-        let expr = pg_sys::copyObjectImpl(expr.cast()).cast::<pg_sys::Node>();
-        hash_constants(expr, std::ptr::from_mut(&mut hasher).cast());
+        });
         crate::postgres::deparse::node_to_string_owned(expr).hash(&mut hasher);
         let short_hash = hasher.finish() as u32;
         format!("{PG_EXPR_UDF_PREFIX}{tag}_{short_hash:08x}")
@@ -266,12 +276,14 @@ impl PgExprUdf {
                         let expr_state =
                             pg_sys::ExecInitExpr(prepared.as_ptr(), std::ptr::null_mut());
 
+                        let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
                         let json_doc_datums = RefCell::new(HashMap::new());
                         crate::postgres::customscan::mpp::MainThread::new(PgExprState {
                             expr_state,
                             estate,
                             econtext,
                             slot,
+                            owner,
                             json_doc_datums,
                         })
                     })

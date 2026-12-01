@@ -229,47 +229,65 @@ impl QueryCalls {
     }
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn walk_query(node: *mut pg_sys::Node, context: *mut c_void) -> bool {
-    if node.is_null() {
-        return false;
+unsafe fn walk_query(query: *mut pg_sys::Query, calls: &mut QueryCalls) {
+    #[pg_guard]
+    unsafe extern "C-unwind" fn push_child(node: *mut pg_sys::Node, context: *mut c_void) -> bool {
+        if !node.is_null() {
+            (*context.cast::<Vec<*mut pg_sys::Node>>()).push(node);
+        }
+        false
     }
-    let calls = &mut *context.cast::<QueryCalls>();
-    match (*node).type_ {
-        pg_sys::NodeTag::T_Query => {
-            return pg_sys::query_tree_walker(node.cast(), Some(walk_query), context, 0);
-        }
-        pg_sys::NodeTag::T_FuncExpr => {
-            let function = &*node.cast::<pg_sys::FuncExpr>();
-            calls.function(function.funcid);
-            let args = PgList::<pg_sys::Node>::from_pg(function.args);
-            if let Some(query_arg) = args.get_ptr(1)
-                && let Some(query) = nodecast!(Const, query_arg)
-                && calls.is_legacy_query_type((*query).consttype)
-                && is_search_with_query_input_exec_procoid(function.funcid)
-            {
-                // Skip the planner's query literal when replaying a scan filter.
-                pg_sys::check_stack_depth();
-                return args
-                    .iter_ptr()
-                    .enumerate()
-                    .any(|(position, arg)| position != 1 && walk_query(arg, context));
+
+    // Row-value IN lists can be deeply nested before planner rewrites.
+    let mut pending = vec![query.cast::<pg_sys::Node>()];
+    while let Some(node) = pending.pop() {
+        match (*node).type_ {
+            pg_sys::NodeTag::T_Query => {
+                pg_sys::query_tree_walker(
+                    node.cast(),
+                    Some(push_child),
+                    std::ptr::from_mut(&mut pending).cast(),
+                    0,
+                );
+                continue;
             }
-        }
-        // Parsed V1 literals can be constants. V2 builders can return the same type.
-        pg_sys::NodeTag::T_Const => calls.input_type((*node.cast::<pg_sys::Const>()).consttype),
-        pg_sys::NodeTag::T_Param => {
-            let param = &*node.cast::<pg_sys::Param>();
-            if param.paramkind == pg_sys::ParamKind::PARAM_EXTERN {
-                calls.input_type(param.paramtype);
+            pg_sys::NodeTag::T_FuncExpr => {
+                let function = &*node.cast::<pg_sys::FuncExpr>();
+                calls.function(function.funcid);
+                let args = PgList::<pg_sys::Node>::from_pg(function.args);
+                if let Some(query_arg) = args.get_ptr(1)
+                    && let Some(query) = nodecast!(Const, query_arg)
+                    && calls.is_legacy_query_type((*query).consttype)
+                    && is_search_with_query_input_exec_procoid(function.funcid)
+                {
+                    // Skip the planner's query literal when replaying a scan filter.
+                    pending.extend(
+                        args.iter_ptr()
+                            .enumerate()
+                            .filter_map(|(i, arg)| (i != 1).then_some(arg)),
+                    );
+                    continue;
+                }
             }
+            // Parsed V1 literals can be constants. V2 builders can return the same type.
+            pg_sys::NodeTag::T_Const => calls.input_type((*node.cast::<pg_sys::Const>()).consttype),
+            pg_sys::NodeTag::T_Param => {
+                let param = &*node.cast::<pg_sys::Param>();
+                if param.paramkind == pg_sys::ParamKind::PARAM_EXTERN {
+                    calls.input_type(param.paramtype);
+                }
+            }
+            pg_sys::NodeTag::T_CoerceViaIO => {
+                calls.input_type((*node.cast::<pg_sys::CoerceViaIO>()).resulttype)
+            }
+            _ => {}
         }
-        pg_sys::NodeTag::T_CoerceViaIO => {
-            calls.input_type((*node.cast::<pg_sys::CoerceViaIO>()).resulttype)
-        }
-        _ => {}
+        pg_sys::expression_tree_walker(
+            node,
+            Some(push_child),
+            std::ptr::from_mut(&mut pending).cast(),
+        );
     }
-    pg_sys::expression_tree_walker(node, Some(walk_query), context)
 }
 
 /// Check V1 usage before the planner adds internal calls.
@@ -291,7 +309,7 @@ pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oi
         seen_functions: HashSet::new(),
         found: BTreeMap::new(),
     };
-    walk_query(query.cast(), std::ptr::from_mut(&mut calls).cast());
+    walk_query(query, &mut calls);
     for (name, hint) in calls.found {
         report(mode, &name, hint);
     }
@@ -423,16 +441,18 @@ unsafe extern "C-unwind" fn process_utility(
 ) {
     warn_index_utility((*plan).utilityStmt);
     if let Some(previous) = PREV_PROCESS_UTILITY_HOOK {
-        previous(
-            plan,
-            query_string,
-            read_only_tree,
-            context,
-            params,
-            query_env,
-            dest,
-            qc,
-        );
+        pg_sys::ffi::pg_guard_ffi_boundary(|| {
+            previous(
+                plan,
+                query_string,
+                read_only_tree,
+                context,
+                params,
+                query_env,
+                dest,
+                qc,
+            )
+        });
     } else {
         pg_sys::standard_ProcessUtility(
             plan,

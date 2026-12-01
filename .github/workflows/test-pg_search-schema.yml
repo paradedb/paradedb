@@ -9,26 +9,28 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
+      - ".cargo/config.toml"
       - ".github/actions/setup-pg-search-toolchain/**"
+      - ".github/actions/setup-postgres/**"
       - ".github/workflows/test-pg_search-schema.yml"
-      - "Cargo.lock"
-      - "Cargo.toml"
       - "basescan/**"
       - "common/**"
       - "index_read/**"
       - "index_write/**"
       - "joinscan/**"
+      - "macros/**"
       - "pg_search/**"
       - "!pg_search/README.md"
       - "planner/**"
-      - "rust-toolchain.toml"
       - "scan/**"
       - "schemabot/**"
       - "storage/**"
-  workflow_dispatch:
+      - "tokenizers/**"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
 
 concurrency:
-  group: test-pg_search-schema-${{ github.head_ref || github.ref }}
+  group: test-pg_search-schema-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
@@ -61,8 +63,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
@@ -100,20 +103,18 @@ jobs:
 
       - name: Switch to Base git rev and Generate Schema Again
         env:
-          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
-          BASE_REF: ${{ github.event.pull_request.base.ref || github.ref_name }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Switch to the base git rev
           git checkout .
 
-          # Fetch the base ref from the upstream repository (the repo the PR
-          # targets), not from the PR head's repo. For fork-based PRs the head
-          # repo's `main` branch is often stale, which would otherwise produce
-          # a misleading schema diff (and pull in a stale pgrx version below).
+          # Fetch the event's base commit from the upstream repository.
+          # A fork may have a stale copy of the base branch.
           git remote remove upstream 2>/dev/null || true
           git remote add upstream "https://github.com/${BASE_REPO}.git"
-          git fetch --depth=1 upstream "${BASE_REF}"
-          git checkout FETCH_HEAD
+          git fetch --depth=1 upstream "${BASE_SHA}"
+          git checkout --detach FETCH_HEAD
 
           # See if we need a different cargo-pgrx and install it if so
           THIS_PGRX_VERSION=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)
@@ -128,17 +129,19 @@ jobs:
           # Generate schema
           cargo pgrx schema -p pg_search pg${{ matrix.pg_version }} > ~/old.sql
 
-      - name: Switch Back to PR Branch
+      - name: Switch Back to Tested Commit
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # Switch back to the PR branch to check the migration file
-          git checkout "$HEAD_REF"
+          # Switch back to the tested commit to check the migration file
+          git checkout --detach "$HEAD_SHA"
 
       - name: Check Schema Diff and Validate Migration Fragment
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           shopt -s nullglob
-          mapfile -t RELEASED_FILES < <(git diff --name-only --diff-filter=AM FETCH_HEAD HEAD -- 'pg_search/sql/pg_search--*--*.sql')
+          mapfile -t RELEASED_FILES < <(git diff --name-only --diff-filter=AM "$BASE_SHA" HEAD -- 'pg_search/sql/pg_search--*--*.sql')
           MATCHING_FILES=(pg_search/sql/unreleased/*.sql "${RELEASED_FILES[@]}")
 
           if ! "$RUNNER_TEMP/schemabot" check ~/old.sql ~/this.sql "${MATCHING_FILES[@]}"; then

@@ -2342,7 +2342,11 @@ pub fn assign_tagged_queries<'a>(
 /// Strip expression wrappers (`RelabelType`, `PlaceHolderVar`) to get the
 /// underlying node. Used when extracting `Var` nodes from join conditions
 /// that may have implicit type casts.
-pub fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+///
+/// # Safety
+/// `node` and each child followed through a wrapper must be null or point to
+/// a live PostgreSQL node whose layout matches its tag.
+pub unsafe fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     loop {
         if node.is_null() {
             return node;
@@ -2430,7 +2434,10 @@ pub unsafe fn try_extract_equi_key(
 /// When an equivalence class contains a constant (`ec_has_const == true`), PostgreSQL's
 /// optimizer generates a `var = const` restriction for the base relation, pushing it down
 /// to the scan level (see `generate_base_implied_equalities_const` in `equivclass.c`).
-pub fn var_in_const_ec(
+///
+/// # Safety
+/// A non-null `root` must point to a live planner with valid equivalence classes.
+unsafe fn var_in_const_ec(
     root: *mut pg_sys::PlannerInfo,
     target_rti: pg_sys::Index,
     target_attno: pg_sys::AttrNumber,

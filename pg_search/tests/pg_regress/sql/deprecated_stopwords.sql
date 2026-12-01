@@ -36,7 +36,7 @@ ORDER BY name;
 -- stopword is filtered out hence when trying to search for it, the result is empty
 SELECT pdb.score(id) AS score, name
 FROM test_stopwords
-WHERE name ||| 'and'
+WHERE name === 'stopword'
 ORDER BY name;
 
 DROP TABLE test_stopwords CASCADE;

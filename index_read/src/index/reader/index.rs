@@ -67,7 +67,6 @@ use tantivy::collector::sort_key::{
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
-use tantivy::directory::error::Incompatibility;
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
     ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
@@ -272,17 +271,7 @@ impl TopKSearch {
     }
 }
 
-/// Whether this build must rebuild the index before it can read the vectors `error` came from.
-pub fn needs_rebuild(error: &tantivy::TantivyError) -> bool {
-    matches!(
-        error,
-        tantivy::TantivyError::IncompatibleIndex(
-            Incompatibility::VectorFormatMismatch { .. }
-                | Incompatibility::CentroidFormatMismatch { .. }
-                | Incompatibility::VectorRouterMismatch { .. },
-        )
-    )
-}
+pub use crate::index::needs_rebuild;
 
 /// Builds the PostgreSQL error for vector storage this build can't read without a rebuild.
 pub fn vector_format_error_report(

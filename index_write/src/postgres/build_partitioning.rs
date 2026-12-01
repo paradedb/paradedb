@@ -1217,8 +1217,8 @@ mod tests {
         assert_eq!(tree.partition_count(), 4, "{tree}");
 
         // Split values come from the expression, so they are even numbers inside its range.
-        let rp = tree.to_range_partitioning().unwrap();
-        for sp in &rp.split_points {
+        let split_points = tree.single_dim_split_points().unwrap();
+        for sp in &split_points {
             let PdbOwnedValue::I64(v) = sp else {
                 panic!("expected an I64 split point, got {sp:?}");
             };

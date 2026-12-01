@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796128236436,
+  "lastUpdate": 1796128267407,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -42097,6 +42097,104 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15374231080-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796128265981,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p50 latency",
+            "value": 1.292,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p95 latency",
+            "value": 3.647,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p99 latency",
+            "value": 10.849,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p50 latency",
+            "value": 1.579,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p95 latency",
+            "value": 4.034,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p99 latency",
+            "value": 6.007,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p50 latency",
+            "value": 6.9,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p95 latency",
+            "value": 7.191,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p99 latency",
+            "value": 10.182,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p50 latency",
+            "value": 2.566,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p95 latency",
+            "value": 7.065,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p99 latency",
+            "value": 9.788,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p50 latency",
+            "value": 1.929,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p95 latency",
+            "value": 6.31,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p99 latency",
+            "value": 10.449,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "15484278014-latency"
       }
     ],
     "benchmarker wikipedia (throughput)": [
@@ -49222,6 +49320,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15374231080-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796128267391,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) QPS",
+            "value": 537.24,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) QPS",
+            "value": 492.4,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) QPS",
+            "value": 140.56,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) QPS",
+            "value": 250.8,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) QPS",
+            "value": 361.88,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "15484278014-throughput"
       }
     ],
     "benchmarker stackexchange (throughput)": [

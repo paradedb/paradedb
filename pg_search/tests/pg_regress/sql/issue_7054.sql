@@ -126,26 +126,6 @@ ORDER BY lower(category) COLLATE "C", id LIMIT 2;
 SELECT * FROM pg_temp.check_7054_order('lower(category) COLLATE "C", id', 2);
 SELECT * FROM pg_temp.check_7054_order('lower(category) COLLATE "C", id', 1);
 EXPLAIN (COSTS OFF)
-SELECT id FROM issue_7054
-WHERE body ||| 'wireless' AND lower(category) >= 'ä' ORDER BY id;
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) >= 'ä' ORDER BY id
-$q$);
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) > 'ä' ORDER BY id
-$q$);
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) <= 'ä' ORDER BY id
-$q$);
-SELECT pg_temp.check_7054_query($q$
-    SELECT id FROM issue_7054
-    WHERE body ||| 'wireless' AND lower(category) < 'ä' ORDER BY id
-$q$);
-
-EXPLAIN (COSTS OFF)
 SELECT a.id, lower(a.category)
 FROM issue_7054 a JOIN issue_7054_other b ON a.id = b.bug_id
 WHERE a.body ||| 'wireless' AND b.note ||| 'wireless'
@@ -164,6 +144,40 @@ SELECT pg_temp.check_7054_query($q$
     SELECT lower(category) AS lc, count(*) AS n
     FROM issue_7054 WHERE body ||| 'wireless'
     GROUP BY lower(category) ORDER BY lc
+$q$);
+DROP INDEX issue_7054_idx;
+
+CREATE INDEX issue_7054_idx ON issue_7054 USING bm25 (id, body, category)
+WITH (text_fields = '{"category":{"tokenizer":{"type":"keyword"},"normalizer":"lowercase"}}');
+EXPLAIN (COSTS OFF)
+SELECT id FROM issue_7054
+WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id;
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id
+$q$);
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category > 'ä' ORDER BY id
+$q$);
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category <= 'ä' ORDER BY id
+$q$);
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category < 'ä' ORDER BY id
+$q$);
+DROP INDEX issue_7054_idx;
+
+CREATE INDEX issue_7054_idx ON issue_7054 USING bm25 (id, body, category)
+WITH (text_fields = '{"category":{"tokenizer":{"type":"keyword"},"fast":false}}');
+EXPLAIN (COSTS OFF)
+SELECT id FROM issue_7054
+WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id;
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category >= 'ä' ORDER BY id
 $q$);
 DROP INDEX issue_7054_idx;
 
@@ -305,6 +319,24 @@ SELECT pg_temp.check_7054_query($q$
 $q$);
 DROP VIEW issue_7054_docs_v;
 DROP TABLE issue_7054_docs;
+
+CREATE TABLE issue_7054_vec (id integer PRIMARY KEY, label text, emb vector(3));
+INSERT INTO issue_7054_vec
+SELECT i, 'foo', ARRAY[i, 0, 0]::vector FROM generate_series(1, 50) i;
+CREATE INDEX issue_7054_vec_idx ON issue_7054_vec USING paradedb (id, label, emb vector_l2_ops);
+EXPLAIN (COSTS OFF)
+SELECT id, count(*) OVER () FROM issue_7054_vec WHERE label ||| 'foo'
+ORDER BY emb <-> '[7.2,0,0]' DESC LIMIT 3;
+SELECT pg_temp.check_7054_query($q$
+    SELECT id, count(*) OVER () FROM issue_7054_vec WHERE label ||| 'foo'
+    ORDER BY emb <-> '[7.2,0,0]' DESC LIMIT 3
+$q$);
+INSERT INTO issue_7054_vec VALUES (51, 'foo', NULL);
+SELECT pg_temp.check_7054_query($q$
+    SELECT id, count(*) OVER () FROM issue_7054_vec WHERE label ||| 'foo'
+    ORDER BY emb <-> '[7.2,0,0]' NULLS FIRST LIMIT 3
+$q$);
+DROP TABLE issue_7054_vec;
 
 DROP TABLE issue_7054;
 DROP TABLE issue_7054_other;

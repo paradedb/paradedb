@@ -23,16 +23,25 @@ let
   ) (builtins.tail blocks);
 
   importLock = args: rustPlatform.importCargoLock ({ allowBuiltinFetchGit = true; } // args);
+  # These locked revisions are outside the forks' current main histories.
+  workspaceOutputHashes = {
+    "opencc-jieba-rs-0.9.1" = "sha256-7b2+niKXlt2rNDZSGIRxcRMzGWLglzeqOTO9/sZgnb8=";
+    "tantivy-fst-0.5.0" = "sha256-SSDzSSmnAwIFWh1u3YoSOpm7HmyqLepULn12xidzRYU=";
+  };
   selectPackages = blocks: lib.concatStringsSep "\n[[package]]\n" ([ header ] ++ blocks);
   workspaceVendor = importLock {
     lockFileContents = selectPackages packages.wrong;
+    outputHashes = workspaceOutputHashes;
   };
   dstVendor = importLock {
     lockFileContents = selectPackages packages.right;
   };
 in
 if packages.right == [ ] then
-  importLock { inherit lockFile; }
+  importLock {
+    inherit lockFile;
+    outputHashes = workspaceOutputHashes;
+  }
 else
   runCommand "cargo-vendor-dir" { } ''
     mkdir -p "$out/.cargo" "$out/dst"

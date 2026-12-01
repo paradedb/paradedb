@@ -36,6 +36,11 @@ jobs:
 
       - name: Verify Generated Dockerfiles Are In Sync With Template
         run: |
-          version="$(sed -nE 's|.*releases/download/v([^/]+)/postgresql-[0-9]+-pg-search_.*|\1|p' docker/Dockerfile.paradedb-18 | head -n1)"
-          docker/generate-dockerfiles.sh "$version"
+          # PG19 snapshots can only be generated after the first PG19 .debs are published.
+          for dockerfile in docker/Dockerfile.paradedb-*; do
+            [[ "$dockerfile" =~ -([0-9]+)$ ]] || continue
+            pg_version="${BASH_REMATCH[1]}"
+            version="$(sed -nE 's|.*releases/download/v([^/]+)/postgresql-[0-9]+-pg-search_.*|\1|p' "$dockerfile" | head -n1)"
+            docker/generate-dockerfiles.sh "$version" "$pg_version"
+          done
           git diff --exit-code -- docker

@@ -104,19 +104,20 @@ Setting `autovacuum_vacuum_scale_factor` to `0` and `autovacuum_vacuum_threshold
 
 By default, Postgres can skip removing dead index entries when fewer than 2% of heap pages contain dead entries. Those entries stay in the ParadeDB index, and their heap pages stay out of the visibility map.
 
-The `vacuum_index_cleanup = on` table setting makes every vacuum remove them. `CREATE INDEX` sets it when it builds a ParadeDB index, and prints a `NOTICE`. A table that already sets `vacuum_index_cleanup` keeps its value, so set it to `auto` first to keep the Postgres default. To turn this off, set `paradedb.auto_set_vacuum_index_cleanup = off`.
+The `vacuum_index_cleanup = on` table setting stops vacuum from skipping them. `CREATE INDEX` sets it when it builds a ParadeDB index, and prints a `NOTICE`. A table that already sets `vacuum_index_cleanup` keeps its value, so set it to `auto` first to keep the Postgres default. To turn this off, set `paradedb.auto_set_vacuum_index_cleanup = off`. A session that adds a partition later needs the same setting.
 
-- The setting is on the table, so it applies to all of its indexes and stays after `DROP INDEX`.
+- The setting is on the table. Vacuum then cleans up all of its indexes each time, and the setting stays after `DROP INDEX`.
 - On a partitioned table, the leaf partitions get the setting, including the ones you add later.
-- To change the setting, `CREATE INDEX` takes a `SHARE UPDATE EXCLUSIVE` lock, so another index build on the same table waits until it commits.
-- If `CREATE INDEX CONCURRENTLY` fails, the setting stays.
+- The change commits with `CREATE INDEX`. Until then, another index build on the table waits, and a `GRANT` on the table waits and then fails.
+- A failed `CREATE INDEX CONCURRENTLY` can leave the setting on the table.
 
-An upgrade does not change your existing tables. This query writes the `ALTER TABLE` statement for each table that still needs the setting. In `psql`, end it with `\gexec` to run them:
+An upgrade does not change your existing tables. This query writes the `ALTER TABLE` statement for each table that has a ParadeDB index and does not set `vacuum_index_cleanup`. In `psql`, end it with `\gexec` to run them:
 
 ```sql
 SELECT format('ALTER TABLE %s SET (vacuum_index_cleanup = on);', c.oid::regclass)
 FROM pg_class c
 WHERE c.relkind IN ('r', 'm')
+  AND c.relpersistence <> 't'
   AND EXISTS (
     SELECT FROM pg_index i
     JOIN pg_class ic ON ic.oid = i.indexrelid

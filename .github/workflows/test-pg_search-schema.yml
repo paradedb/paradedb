@@ -28,10 +28,9 @@ on:
       - "tokenizers/**"
       - "Cargo.toml"
       - "rust-toolchain.toml"
-  workflow_dispatch:
 
 concurrency:
-  group: test-pg_search-schema-${{ github.head_ref || github.ref }}
+  group: test-pg_search-schema-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
@@ -64,9 +63,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
@@ -104,8 +103,8 @@ jobs:
 
       - name: Switch to Base git rev and Generate Schema Again
         env:
-          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name || github.repository }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           # Switch to the base git rev
           git checkout .
@@ -132,14 +131,14 @@ jobs:
 
       - name: Switch Back to Tested Commit
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Switch back to the tested commit to check the migration file
           git checkout --detach "$HEAD_SHA"
 
       - name: Check Schema Diff and Validate Migration Fragment
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           shopt -s nullglob
           mapfile -t RELEASED_FILES < <(git diff --name-only --diff-filter=AM "$BASE_SHA" HEAD -- 'pg_search/sql/pg_search--*--*.sql')

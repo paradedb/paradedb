@@ -2382,22 +2382,15 @@ pub unsafe fn try_extract_equi_key(
         return None;
     }
 
+    let left_arg = args.get_ptr(0)?;
+    let left_var = nodecast!(Var, strip_node_wrappers(left_arg))?;
+    let right_var = nodecast!(Var, strip_node_wrappers(args.get_ptr(1)?))?;
+
     // For `array_eq` and `record_eq`, `op_mergejoinable` looks up the type
-    // cache with the input type, so it needs the operand type.
-    if !pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(args.get_ptr(0)?)) {
+    // cache with the input type, so it needs the original operand type.
+    if !pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(left_arg)) {
         return None;
     }
-
-    let left_node = strip_node_wrappers(args.get_ptr(0)?);
-    let right_node = strip_node_wrappers(args.get_ptr(1)?);
-
-    if (*left_node).type_ != pg_sys::NodeTag::T_Var || (*right_node).type_ != pg_sys::NodeTag::T_Var
-    {
-        return None;
-    }
-
-    let left_var = left_node as *mut pg_sys::Var;
-    let right_var = right_node as *mut pg_sys::Var;
 
     let left_rti = (*left_var).varno as pg_sys::Index;
     let right_rti = (*right_var).varno as pg_sys::Index;

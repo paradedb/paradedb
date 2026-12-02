@@ -221,6 +221,9 @@ struct ParallelScanPayloadLayout {
     /// One `u8` per segment (all sources, `all_ids` order): which [`SegmentViewDocs`] variant
     /// the two count slots hold.
     all_docs_flags: Range<usize>,
+    /// One `u64` per segment (all sources, `all_ids` order): the leader's pinned cache
+    /// generation, so workers open the same mutable contents even after invalidation.
+    /// Zero means no shared generation; mutable segments use the query snapshot instead.
     all_mutable_generations: Range<usize>,
     /// One `i32` per segment in the partitioning source: which worker claimed it.
     /// Sized to `primary_nsegments` (the first source), so subsequent sources

@@ -26,7 +26,6 @@ use crate::postgres::storage::block::{
     SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use crate::postgres::utils::vacuum_delay_point;
 use anyhow::Result;
 use pgrx::pg_sys;
 use std::path::PathBuf;
@@ -187,7 +186,6 @@ pub unsafe fn save_new_metas(
         let (mut content, mut items) = SegmentMetaEntryMutable::create(indexrel);
         content.frozen = true;
         for chunk in deferred_ctids.chunks(MUTABLE_CTID_WRITE_BATCH_SIZE) {
-            vacuum_delay_point();
             let additions = chunk
                 .iter()
                 .copied()

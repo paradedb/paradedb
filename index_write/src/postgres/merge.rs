@@ -626,6 +626,11 @@ pub unsafe fn merge_index(
                     candidate.0.len(),
                 )
             });
+            let report = |state: &str| {
+                if let Some(progress) = &progress {
+                    progress.report(state);
+                }
+            };
             merge_result = merger.merge_segments_with_progress(&candidate.0, &mut |phase| {
                 if let Some(progress) = &progress {
                     progress.report_merge_phase(phase);
@@ -634,9 +639,7 @@ pub unsafe fn merge_index(
             match &merge_result {
                 Err(_) => break,
                 Ok(false) => {
-                    if let Some(progress) = &progress {
-                        progress.report("skipped");
-                    }
+                    report("skipped");
                     continue;
                 }
                 Ok(true) => did_merge = true,
@@ -648,10 +651,10 @@ pub unsafe fn merge_index(
                     segment_id.uuid_bytes(),
                 );
             }
-            if let Some(progress) = &progress {
-                progress.report("reclaiming space");
+            if mode == MergeMode::Background {
+                report("reclaiming space");
                 garbage_collect_index(indexrel, current_xid, next_xid);
-                progress.report("complete");
+                report("complete");
             }
         }
 

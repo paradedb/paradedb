@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796207479024,
+  "lastUpdate": 1796207510456,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search 'stackoverflow (bm25)' (100k rows)": [
@@ -261574,6 +261574,1387 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15558124702-queries"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "dependabot[bot]",
+            "username": "dependabot[bot]",
+            "email": "49699333+dependabot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0043e8e92c2695d8fdaacbb2bce75765bdebedda",
+          "message": "build(deps): bump the cargo-dependencies group across 1 directory with 12 updates (#7753)\n\nBumps the cargo-dependencies group with 12 updates in the / directory:\n\n| Package | From | To |\n| --- | --- | --- |\n| [arrow-array](https://github.com/apache/arrow-rs) | `59.3.2` |\n`60.1.0` |\n| [arrow-buffer](https://github.com/apache/arrow-rs) | `59.3.2` |\n`59.3.3` |\n| [arrow-schema](https://github.com/apache/arrow-rs) | `59.3.2` |\n`59.3.3` |\n| [arrow-select](https://github.com/apache/arrow-rs) | `59.3.2` |\n`60.1.0` |\n| [postcard](https://github.com/jamesmunns/postcard) | `1.1.3` | `1.2.0`\n|\n| [rstest](https://github.com/la10736/rstest) | `0.28.0` | `0.29.0` |\n| [duckdb](https://github.com/duckdb/duckdb-rs) | `1.20000.1` |\n`1.20001.0` |\n| [sha2](https://github.com/RustCrypto/hashes) | `0.10.9` | `0.11.0` |\n| [antithesis_sdk](https://github.com/antithesishq/antithesis-sdk-rust)\n| `0.2.9` | `0.4.0` |\n| [syn](https://github.com/dtolnay/syn) | `3.0.6` | `3.0.10` |\n| [pg_query](https://github.com/pganalyze/pg_query.rs) | `6.2.1` |\n`18.1.0` |\n| [lindera-analysis](https://github.com/lindera/lindera) | `6.2.0` |\n`7.1.0` |\n\n\nUpdates `arrow-array` from 59.3.2 to 60.1.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/releases\">arrow-array's\nreleases</a>.</em></p>\n<blockquote>\n<h2>arrow 60.1.0</h2>\n<!-- raw HTML omitted -->\n<h1>Changelog</h1>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/60.1.0\">60.1.0</a>\n- (2026-10-23)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/60.0.0...60.1.0\">Full\nChangelog</a></p>\n<h3>Security fixes</h3>\n<ul>\n<li>Redact Parquet encryption keys from Debug output by <a\nhref=\"https://github.com/autoCAT6\"><code>@\u200bautoCAT6</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11614\">#11614</a></li>\n</ul>\n<h3>Enhancements</h3>\n<ul>\n<li>Implement <code>BatchCoalescer::push_batch_interleaved</code> by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11519\">#11519</a></li>\n<li>feat(parquet): convert INT96 timestamp statistics by <a\nhref=\"https://github.com/Seanium\"><code>@\u200bSeanium</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11348\">#11348</a></li>\n<li>feat: Introduce <code>ArrayReader</code> and\n<code>ArrayIterator</code> concepts by <a\nhref=\"https://github.com/kylebarron\"><code>@\u200bkylebarron</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11161\">#11161</a></li>\n<li>feat: Add separate Parquet <code>PageIndex</code> decoder to\n<code>ParquetMetaDataPushDecoder</code> and\n<code>ParquetMetaDataReader</code> by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11438\">#11438</a></li>\n<li>feat: add GapInfo to timezone by <a\nhref=\"https://github.com/mhilton\"><code>@\u200bmhilton</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11535\">#11535</a></li>\n<li>Make ByteStreamSplit and Alp Encoder/Decoder and their constructors\nexperimentally public by <a\nhref=\"https://github.com/jhorstmann\"><code>@\u200bjhorstmann</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11481\">#11481</a></li>\n<li>Sync Arrow format documentation and Go metadata by <a\nhref=\"https://github.com/Phoenix500526\"><code>@\u200bPhoenix500526</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11499\">#11499</a></li>\n<li>Add <code>ArrayData::sliced</code> to avoid allocations when slicing\nowned ArrayData by <a\nhref=\"https://github.com/memosmorgan\"><code>@\u200bmemosmorgan</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11433\">#11433</a></li>\n<li>feat(parquet): add ParquetPushDecoder::scan_plan for read-ahead\nplanning by <a\nhref=\"https://github.com/adriangb\"><code>@\u200badriangb</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/10555\">#10555</a></li>\n<li>feat(arrow-buffer): add <code>i256::wrapping_div_rem</code> and\n<code>i256::checked_div_rem</code> by <a\nhref=\"https://github.com/mbutrovich\"><code>@\u200bmbutrovich</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11425\">#11425</a></li>\n<li>feat(parquet): Support per-column data page row count limit (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11339\">#11339</a>)\nby <a href=\"https://github.com/DKER2\"><code>@\u200bDKER2</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11349\">#11349</a></li>\n<li>Allow configuring DELTA_BINARY_PACKED block layout by <a\nhref=\"https://github.com/emecii\"><code>@\u200bemecii</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11051\">#11051</a></li>\n<li>feature: add safe version of <code>ArrayData::from_pyarrow</code> by\n<a href=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/10894\">#10894</a></li>\n<li>[Arrow] Move parquet-variant-compute StructArrayAssembler to\narrow-array by <a\nhref=\"https://github.com/cakeni\"><code>@\u200bcakeni</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/10636\">#10636</a></li>\n<li>feat(parquet): expose RowSelection::force_mask by <a\nhref=\"https://github.com/haohuaijin\"><code>@\u200bhaohuaijin</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11337\">#11337</a></li>\n<li>fix(parquet): support non-primitive map keys in record reader by <a\nhref=\"https://github.com/hsdfat\"><code>@\u200bhsdfat</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11229\">#11229</a></li>\n<li>feat(arrow-schema): expose FixedShapeTensor logical shape by <a\nhref=\"https://github.com/yongster\"><code>@\u200byongster</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11249\">#11249</a></li>\n<li>feat(arrow-schema): expose FixedShapeTensor shape by <a\nhref=\"https://github.com/yongster\"><code>@\u200byongster</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11247\">#11247</a></li>\n<li>perf: Add APIs for filter with known selected-row count by <a\nhref=\"https://github.com/neilconway\"><code>@\u200bneilconway</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11206\">#11206</a></li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/blob/main/CHANGELOG.md\">arrow-array's\nchangelog</a>.</em></p>\n<blockquote>\n<!-- raw HTML omitted -->\n<h1>Changelog</h1>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/60.2.0\">60.2.0</a>\n- (2026-11-18)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/60.1.0...60.2.0\">Full\nChangelog</a></p>\n<h3>Breaking changes</h3>\n<ul>\n<li>fix(parquet): error when writing bloom filters for encrypted columns\nby <a href=\"https://github.com/alamb\"><code>@\u200balamb</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12165\">#12165</a></li>\n</ul>\n<h3>Enhancements</h3>\n<ul>\n<li>fix(parquet): accept empty Thrift lists regardless of declared\nelement type by <a\nhref=\"https://github.com/bharadwaj-pendyala\"><code>@\u200bbharadwaj-pendyala</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12266\">#12266</a></li>\n<li>feat(arrow-array): add GenericByteArray::try_new_repeated (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/12143\">#12143</a>)\nby <a\nhref=\"https://github.com/Ayush-CS-89112521\"><code>@\u200bAyush-CS-89112521</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12149\">#12149</a></li>\n<li>[Variant] Remove <code>TopLevelRowSink</code> by <a\nhref=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12092\">#12092</a></li>\n<li>feat(parquet): allow updating cached file key-value metadata by <a\nhref=\"https://github.com/manuzhang\"><code>@\u200bmanuzhang</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12117\">#12117</a></li>\n<li>Add Sbbf::check_hashes and Sbbf::union, make Sbbf::insert_hash\npublic by <a\nhref=\"https://github.com/adriangb\"><code>@\u200badriangb</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11641\">#11641</a></li>\n<li>feat(arrow-string): support run-end encoded operands in like kernels\nby <a href=\"https://github.com/asubiotto\"><code>@\u200basubiotto</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12154\">#12154</a></li>\n<li>feat(parquet): Improved back-end storage for <code>PageIndex</code>\nby <a href=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11475\">#11475</a></li>\n<li>feat: support casting strings to durations by <a\nhref=\"https://github.com/miguelcorderopamphile\"><code>@\u200bmiguelcorderopamphile</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11572\">#11572</a></li>\n<li>Add <code>ArrowSbbf</code> to check Arrow arrays against Parquet\nbloom filters by <a\nhref=\"https://github.com/bhaskargurram-ai\"><code>@\u200bbhaskargurram-ai</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11549\">#11549</a></li>\n<li>feat(parquet): Add Bloom filter access to\n<code>ParquetMetaDataReader</code> by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12090\">#12090</a></li>\n<li>Optimize byte-array dictionary gathering in arrow-row by <a\nhref=\"https://github.com/JonSnow1807\"><code>@\u200bJonSnow1807</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12113\">#12113</a></li>\n<li>feat(arrow-cast): Distinguish unsupported casts from value\nconversion failures by <a\nhref=\"https://github.com/ZENOTME\"><code>@\u200bZENOTME</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11507\">#11507</a></li>\n<li>Perf: Improve dictionary slice concatenation by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12008\">#12008</a></li>\n<li>Use fallible MutableBuffer methods in fallible APIs by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11912\">#11912</a></li>\n<li>feat(json): add opt-in non-finite float parsing to JSON reader by <a\nhref=\"https://github.com/dentiny\"><code>@\u200bdentiny</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11725\">#11725</a></li>\n<li>parquet: Enforce <code>PackedDecoder</code> invariant upon\nconstruction by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11981\">#11981</a></li>\n<li>Parquet: map the FILE logical type to the arrow.parquet.file\nextension type by <a\nhref=\"https://github.com/dejankrak-db\"><code>@\u200bdejankrak-db</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11877\">#11877</a></li>\n<li>feat(parquet): Consolidate bloom filter reads with a push decoder by\n<a href=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11975\">#11975</a></li>\n<li>[Variant] Move VariantType into arrow-schema canonical extensions by\n<a href=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12033\">#12033</a></li>\n<li>docs: add README to published crates missing one by <a\nhref=\"https://github.com/EaswarKilari\"><code>@\u200bEaswarKilari</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12022\">#12022</a></li>\n<li>feat(parquet): Add async\n<code>Sbbf::read_from_column_chunk_async</code> Bloom filter API by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11953\">#11953</a></li>\n<li>feat(parquet): Make ParquetMetaData more easily clonable by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11297\">#11297</a></li>\n<li>[Variant] Move <code>VariantType</code> from\n<code>parquet-variant-compute</code> to <code>parquet-variant</code> by\n<a href=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12005\">#12005</a></li>\n<li>feat(arrow-array): support Date32/Date64 in\nrecord_batch!/create_array! macros by <a\nhref=\"https://github.com/gabotechs\"><code>@\u200bgabotechs</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11962\">#11962</a></li>\n<li>fix(arrow-array): make <code>record_batch!</code> usable without a\ndirect <code>arrow_schema</code> dependency by <a\nhref=\"https://github.com/tz70s\"><code>@\u200btz70s</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11734\">#11734</a></li>\n<li>fix(arrow-cast): parse ISO 8601 timestamps without seconds by <a\nhref=\"https://github.com/amitvijapur\"><code>@\u200bamitvijapur</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11179\">#11179</a></li>\n<li>docs(flight): document Flight SQL schema listing by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11897\">#11897</a></li>\n<li>feat(parquet): expose encryption key metadata by column name by <a\nhref=\"https://github.com/autoCAT6\"><code>@\u200bautoCAT6</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11733\">#11733</a></li>\n<li>Re-export <code>GetTableTypesBuilder</code>,\n<code>GetSqlInfoBuilder</code> and <code>GetXdbcTypeInfoBuilder</code>\nfrom <code>arrow_flight::sql::metadata</code> by <a\nhref=\"https://github.com/morristai\"><code>@\u200bmorristai</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11846\">#11846</a></li>\n<li>fix(arrow-select): include column name in BatchCoalescer errors by\n<a href=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11870\">#11870</a></li>\n</ul>\n<h3>Bug fixes</h3>\n<ul>\n<li>[Variant] Validate storage fields in <code>VariantType</code> by <a\nhref=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12245\">#12245</a></li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/b391e5af7dff9f6909af45c01f7dddb68ba08c0f\"><code>b391e5a</code></a>\nUpdate version to <code>60.1.0</code> and add CHANGELOG (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11750\">#11750</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/a1eb45012234fe577090f2fa81c41388da0117ad\"><code>a1eb450</code></a>\nRun fork PR test suites in contributor forks (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11788\">#11788</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/afb3d77bda3581c44285cf9227ce483affdf3e22\"><code>afb3d77</code></a>\nbench: Add 0.5% selectivity to coalesce benchmarks (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11772\">#11772</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/46a4abb8bc242dc898246f8c3a4829d2d6f14bfc\"><code>46a4abb</code></a>\nFix BatchCoalescer::is_empty documentation (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11790\">#11790</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/f1a5016241134c198522a40eb98778dc4666ebf5\"><code>f1a5016</code></a>\nperf(arrow-buffer): divide <code>i256</code> by a single word with a\nreciprocal on 64-bi...</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/31caa38f5a63a66b5cbce4049da5deb6d91778c0\"><code>31caa38</code></a>\nci: move several jobs to <code>ubuntu-slim</code> runner (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11774\">#11774</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/9c9b6a0ce5ab1db804fde77c5be745774ace19e1\"><code>9c9b6a0</code></a>\nfix(arrow-select): reject nulls in non-nullable columns in\ntake_record_batch ...</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/2a22dd74387f818e1aa52ebc66a24f577db6f55f\"><code>2a22dd7</code></a>\n[Variant] Restore object field offsets after failed append (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11403\">#11403</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/df4dc3ede59bd43b5f71847231212381d068bb72\"><code>df4dc3e</code></a>\nRun Miri on a daily schedule, require it before releases (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11631\">#11631</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/3db18f75b40921b8abf17daed32999ec58064f7d\"><code>3db18f7</code></a>\nbench: improve <code>concat</code>, <code>coalesce_kernels</code>\nbenchmarks (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11768\">#11768</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...60.1.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `arrow-buffer` from 59.3.2 to 59.3.3\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/releases\">arrow-buffer's\nreleases</a>.</em></p>\n<blockquote>\n<h2>arrow 59.3.3</h2>\n<!-- raw HTML omitted -->\n<h1>Changelog</h1>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/59.3.3\">59.3.3</a>\n- (2026-11-13)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...59.3.3\">Full\nChangelog</a></p>\n<h3>Bug fixes</h3>\n<ul>\n<li>[59_maintenance] fix(parquet): error when writing bloom filters for\nencrypted columns by <a\nhref=\"https://github.com/Jefffrey\"><code>@\u200bJefffrey</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12191\">#12191</a></li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/blob/59.3.3/CHANGELOG.md\">arrow-buffer's\nchangelog</a>.</em></p>\n<blockquote>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/59.3.3\">59.3.3</a>\n- (2026-11-13)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...59.3.3\">Full\nChangelog</a></p>\n<h3>Bug fixes</h3>\n<ul>\n<li>[59_maintenance] fix(parquet): error when writing bloom filters for\nencrypted columns by <a\nhref=\"https://github.com/Jefffrey\"><code>@\u200bJefffrey</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12191\">#12191</a></li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/a508d48da8525ed0f7f4c3e45a8f47ead80839b0\"><code>a508d48</code></a>\n[59_maintenance] Bump version &amp; add changelog for 59.3.3 release (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/12225\">#12225</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/ad3855ca5ba8db4cbfe3668007e22cb5503e980a\"><code>ad3855c</code></a>\n[59_maintenance] chore: bump versions to fix audit (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/12201\">#12201</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/1e678e6a3e5c48b9305aefdd9e1361d2f71bf874\"><code>1e678e6</code></a>\n[59_maintenance] fix(parquet): error when writing bloom filters for\nencrypted...</li>\n<li>See full diff in <a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...59.3.3\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `arrow-schema` from 59.3.2 to 59.3.3\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/releases\">arrow-schema's\nreleases</a>.</em></p>\n<blockquote>\n<h2>arrow 59.3.3</h2>\n<!-- raw HTML omitted -->\n<h1>Changelog</h1>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/59.3.3\">59.3.3</a>\n- (2026-11-13)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...59.3.3\">Full\nChangelog</a></p>\n<h3>Bug fixes</h3>\n<ul>\n<li>[59_maintenance] fix(parquet): error when writing bloom filters for\nencrypted columns by <a\nhref=\"https://github.com/Jefffrey\"><code>@\u200bJefffrey</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12191\">#12191</a></li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/blob/59.3.3/CHANGELOG.md\">arrow-schema's\nchangelog</a>.</em></p>\n<blockquote>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/59.3.3\">59.3.3</a>\n- (2026-11-13)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...59.3.3\">Full\nChangelog</a></p>\n<h3>Bug fixes</h3>\n<ul>\n<li>[59_maintenance] fix(parquet): error when writing bloom filters for\nencrypted columns by <a\nhref=\"https://github.com/Jefffrey\"><code>@\u200bJefffrey</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12191\">#12191</a></li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/a508d48da8525ed0f7f4c3e45a8f47ead80839b0\"><code>a508d48</code></a>\n[59_maintenance] Bump version &amp; add changelog for 59.3.3 release (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/12225\">#12225</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/ad3855ca5ba8db4cbfe3668007e22cb5503e980a\"><code>ad3855c</code></a>\n[59_maintenance] chore: bump versions to fix audit (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/12201\">#12201</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/1e678e6a3e5c48b9305aefdd9e1361d2f71bf874\"><code>1e678e6</code></a>\n[59_maintenance] fix(parquet): error when writing bloom filters for\nencrypted...</li>\n<li>See full diff in <a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...59.3.3\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `arrow-select` from 59.3.2 to 60.1.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/releases\">arrow-select's\nreleases</a>.</em></p>\n<blockquote>\n<h2>arrow 60.1.0</h2>\n<!-- raw HTML omitted -->\n<h1>Changelog</h1>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/60.1.0\">60.1.0</a>\n- (2026-10-23)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/60.0.0...60.1.0\">Full\nChangelog</a></p>\n<h3>Security fixes</h3>\n<ul>\n<li>Redact Parquet encryption keys from Debug output by <a\nhref=\"https://github.com/autoCAT6\"><code>@\u200bautoCAT6</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11614\">#11614</a></li>\n</ul>\n<h3>Enhancements</h3>\n<ul>\n<li>Implement <code>BatchCoalescer::push_batch_interleaved</code> by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11519\">#11519</a></li>\n<li>feat(parquet): convert INT96 timestamp statistics by <a\nhref=\"https://github.com/Seanium\"><code>@\u200bSeanium</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11348\">#11348</a></li>\n<li>feat: Introduce <code>ArrayReader</code> and\n<code>ArrayIterator</code> concepts by <a\nhref=\"https://github.com/kylebarron\"><code>@\u200bkylebarron</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11161\">#11161</a></li>\n<li>feat: Add separate Parquet <code>PageIndex</code> decoder to\n<code>ParquetMetaDataPushDecoder</code> and\n<code>ParquetMetaDataReader</code> by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11438\">#11438</a></li>\n<li>feat: add GapInfo to timezone by <a\nhref=\"https://github.com/mhilton\"><code>@\u200bmhilton</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11535\">#11535</a></li>\n<li>Make ByteStreamSplit and Alp Encoder/Decoder and their constructors\nexperimentally public by <a\nhref=\"https://github.com/jhorstmann\"><code>@\u200bjhorstmann</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11481\">#11481</a></li>\n<li>Sync Arrow format documentation and Go metadata by <a\nhref=\"https://github.com/Phoenix500526\"><code>@\u200bPhoenix500526</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11499\">#11499</a></li>\n<li>Add <code>ArrayData::sliced</code> to avoid allocations when slicing\nowned ArrayData by <a\nhref=\"https://github.com/memosmorgan\"><code>@\u200bmemosmorgan</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11433\">#11433</a></li>\n<li>feat(parquet): add ParquetPushDecoder::scan_plan for read-ahead\nplanning by <a\nhref=\"https://github.com/adriangb\"><code>@\u200badriangb</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/10555\">#10555</a></li>\n<li>feat(arrow-buffer): add <code>i256::wrapping_div_rem</code> and\n<code>i256::checked_div_rem</code> by <a\nhref=\"https://github.com/mbutrovich\"><code>@\u200bmbutrovich</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11425\">#11425</a></li>\n<li>feat(parquet): Support per-column data page row count limit (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11339\">#11339</a>)\nby <a href=\"https://github.com/DKER2\"><code>@\u200bDKER2</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11349\">#11349</a></li>\n<li>Allow configuring DELTA_BINARY_PACKED block layout by <a\nhref=\"https://github.com/emecii\"><code>@\u200bemecii</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11051\">#11051</a></li>\n<li>feature: add safe version of <code>ArrayData::from_pyarrow</code> by\n<a href=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/10894\">#10894</a></li>\n<li>[Arrow] Move parquet-variant-compute StructArrayAssembler to\narrow-array by <a\nhref=\"https://github.com/cakeni\"><code>@\u200bcakeni</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/10636\">#10636</a></li>\n<li>feat(parquet): expose RowSelection::force_mask by <a\nhref=\"https://github.com/haohuaijin\"><code>@\u200bhaohuaijin</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11337\">#11337</a></li>\n<li>fix(parquet): support non-primitive map keys in record reader by <a\nhref=\"https://github.com/hsdfat\"><code>@\u200bhsdfat</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11229\">#11229</a></li>\n<li>feat(arrow-schema): expose FixedShapeTensor logical shape by <a\nhref=\"https://github.com/yongster\"><code>@\u200byongster</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11249\">#11249</a></li>\n<li>feat(arrow-schema): expose FixedShapeTensor shape by <a\nhref=\"https://github.com/yongster\"><code>@\u200byongster</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11247\">#11247</a></li>\n<li>perf: Add APIs for filter with known selected-row count by <a\nhref=\"https://github.com/neilconway\"><code>@\u200bneilconway</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11206\">#11206</a></li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/apache/arrow-rs/blob/main/CHANGELOG.md\">arrow-select's\nchangelog</a>.</em></p>\n<blockquote>\n<!-- raw HTML omitted -->\n<h1>Changelog</h1>\n<h2><a href=\"https://github.com/apache/arrow-rs/tree/60.2.0\">60.2.0</a>\n- (2026-11-18)</h2>\n<p><a\nhref=\"https://github.com/apache/arrow-rs/compare/60.1.0...60.2.0\">Full\nChangelog</a></p>\n<h3>Breaking changes</h3>\n<ul>\n<li>fix(parquet): error when writing bloom filters for encrypted columns\nby <a href=\"https://github.com/alamb\"><code>@\u200balamb</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12165\">#12165</a></li>\n</ul>\n<h3>Enhancements</h3>\n<ul>\n<li>fix(parquet): accept empty Thrift lists regardless of declared\nelement type by <a\nhref=\"https://github.com/bharadwaj-pendyala\"><code>@\u200bbharadwaj-pendyala</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12266\">#12266</a></li>\n<li>feat(arrow-array): add GenericByteArray::try_new_repeated (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/12143\">#12143</a>)\nby <a\nhref=\"https://github.com/Ayush-CS-89112521\"><code>@\u200bAyush-CS-89112521</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12149\">#12149</a></li>\n<li>[Variant] Remove <code>TopLevelRowSink</code> by <a\nhref=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12092\">#12092</a></li>\n<li>feat(parquet): allow updating cached file key-value metadata by <a\nhref=\"https://github.com/manuzhang\"><code>@\u200bmanuzhang</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12117\">#12117</a></li>\n<li>Add Sbbf::check_hashes and Sbbf::union, make Sbbf::insert_hash\npublic by <a\nhref=\"https://github.com/adriangb\"><code>@\u200badriangb</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11641\">#11641</a></li>\n<li>feat(arrow-string): support run-end encoded operands in like kernels\nby <a href=\"https://github.com/asubiotto\"><code>@\u200basubiotto</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12154\">#12154</a></li>\n<li>feat(parquet): Improved back-end storage for <code>PageIndex</code>\nby <a href=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11475\">#11475</a></li>\n<li>feat: support casting strings to durations by <a\nhref=\"https://github.com/miguelcorderopamphile\"><code>@\u200bmiguelcorderopamphile</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11572\">#11572</a></li>\n<li>Add <code>ArrowSbbf</code> to check Arrow arrays against Parquet\nbloom filters by <a\nhref=\"https://github.com/bhaskargurram-ai\"><code>@\u200bbhaskargurram-ai</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11549\">#11549</a></li>\n<li>feat(parquet): Add Bloom filter access to\n<code>ParquetMetaDataReader</code> by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12090\">#12090</a></li>\n<li>Optimize byte-array dictionary gathering in arrow-row by <a\nhref=\"https://github.com/JonSnow1807\"><code>@\u200bJonSnow1807</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12113\">#12113</a></li>\n<li>feat(arrow-cast): Distinguish unsupported casts from value\nconversion failures by <a\nhref=\"https://github.com/ZENOTME\"><code>@\u200bZENOTME</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11507\">#11507</a></li>\n<li>Perf: Improve dictionary slice concatenation by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12008\">#12008</a></li>\n<li>Use fallible MutableBuffer methods in fallible APIs by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11912\">#11912</a></li>\n<li>feat(json): add opt-in non-finite float parsing to JSON reader by <a\nhref=\"https://github.com/dentiny\"><code>@\u200bdentiny</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11725\">#11725</a></li>\n<li>parquet: Enforce <code>PackedDecoder</code> invariant upon\nconstruction by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11981\">#11981</a></li>\n<li>Parquet: map the FILE logical type to the arrow.parquet.file\nextension type by <a\nhref=\"https://github.com/dejankrak-db\"><code>@\u200bdejankrak-db</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11877\">#11877</a></li>\n<li>feat(parquet): Consolidate bloom filter reads with a push decoder by\n<a href=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11975\">#11975</a></li>\n<li>[Variant] Move VariantType into arrow-schema canonical extensions by\n<a href=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12033\">#12033</a></li>\n<li>docs: add README to published crates missing one by <a\nhref=\"https://github.com/EaswarKilari\"><code>@\u200bEaswarKilari</code></a>\nin <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12022\">#12022</a></li>\n<li>feat(parquet): Add async\n<code>Sbbf::read_from_column_chunk_async</code> Bloom filter API by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11953\">#11953</a></li>\n<li>feat(parquet): Make ParquetMetaData more easily clonable by <a\nhref=\"https://github.com/etseidl\"><code>@\u200betseidl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11297\">#11297</a></li>\n<li>[Variant] Move <code>VariantType</code> from\n<code>parquet-variant-compute</code> to <code>parquet-variant</code> by\n<a href=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12005\">#12005</a></li>\n<li>feat(arrow-array): support Date32/Date64 in\nrecord_batch!/create_array! macros by <a\nhref=\"https://github.com/gabotechs\"><code>@\u200bgabotechs</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11962\">#11962</a></li>\n<li>fix(arrow-array): make <code>record_batch!</code> usable without a\ndirect <code>arrow_schema</code> dependency by <a\nhref=\"https://github.com/tz70s\"><code>@\u200btz70s</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11734\">#11734</a></li>\n<li>fix(arrow-cast): parse ISO 8601 timestamps without seconds by <a\nhref=\"https://github.com/amitvijapur\"><code>@\u200bamitvijapur</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11179\">#11179</a></li>\n<li>docs(flight): document Flight SQL schema listing by <a\nhref=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11897\">#11897</a></li>\n<li>feat(parquet): expose encryption key metadata by column name by <a\nhref=\"https://github.com/autoCAT6\"><code>@\u200bautoCAT6</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11733\">#11733</a></li>\n<li>Re-export <code>GetTableTypesBuilder</code>,\n<code>GetSqlInfoBuilder</code> and <code>GetXdbcTypeInfoBuilder</code>\nfrom <code>arrow_flight::sql::metadata</code> by <a\nhref=\"https://github.com/morristai\"><code>@\u200bmorristai</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11846\">#11846</a></li>\n<li>fix(arrow-select): include column name in BatchCoalescer errors by\n<a href=\"https://github.com/Rich-T-kid\"><code>@\u200bRich-T-kid</code></a> in\n<a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/11870\">#11870</a></li>\n</ul>\n<h3>Bug fixes</h3>\n<ul>\n<li>[Variant] Validate storage fields in <code>VariantType</code> by <a\nhref=\"https://github.com/sdf-jkl\"><code>@\u200bsdf-jkl</code></a> in <a\nhref=\"https://redirect.github.com/apache/arrow-rs/pull/12245\">#12245</a></li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/b391e5af7dff9f6909af45c01f7dddb68ba08c0f\"><code>b391e5a</code></a>\nUpdate version to <code>60.1.0</code> and add CHANGELOG (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11750\">#11750</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/a1eb45012234fe577090f2fa81c41388da0117ad\"><code>a1eb450</code></a>\nRun fork PR test suites in contributor forks (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11788\">#11788</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/afb3d77bda3581c44285cf9227ce483affdf3e22\"><code>afb3d77</code></a>\nbench: Add 0.5% selectivity to coalesce benchmarks (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11772\">#11772</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/46a4abb8bc242dc898246f8c3a4829d2d6f14bfc\"><code>46a4abb</code></a>\nFix BatchCoalescer::is_empty documentation (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11790\">#11790</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/f1a5016241134c198522a40eb98778dc4666ebf5\"><code>f1a5016</code></a>\nperf(arrow-buffer): divide <code>i256</code> by a single word with a\nreciprocal on 64-bi...</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/31caa38f5a63a66b5cbce4049da5deb6d91778c0\"><code>31caa38</code></a>\nci: move several jobs to <code>ubuntu-slim</code> runner (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11774\">#11774</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/9c9b6a0ce5ab1db804fde77c5be745774ace19e1\"><code>9c9b6a0</code></a>\nfix(arrow-select): reject nulls in non-nullable columns in\ntake_record_batch ...</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/2a22dd74387f818e1aa52ebc66a24f577db6f55f\"><code>2a22dd7</code></a>\n[Variant] Restore object field offsets after failed append (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11403\">#11403</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/df4dc3ede59bd43b5f71847231212381d068bb72\"><code>df4dc3e</code></a>\nRun Miri on a daily schedule, require it before releases (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11631\">#11631</a>)</li>\n<li><a\nhref=\"https://github.com/apache/arrow-rs/commit/3db18f75b40921b8abf17daed32999ec58064f7d\"><code>3db18f7</code></a>\nbench: improve <code>concat</code>, <code>coalesce_kernels</code>\nbenchmarks (<a\nhref=\"https://redirect.github.com/apache/arrow-rs/issues/11768\">#11768</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/apache/arrow-rs/compare/59.3.2...60.1.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `postcard` from 1.1.3 to 1.2.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/jamesmunns/postcard/releases\">postcard's\nreleases</a>.</em></p>\n<blockquote>\n<h2>postcard/v1.2.0</h2>\n<h2>What's Changed</h2>\n<ul>\n<li>Implement Schema for Arguments by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/263\">jamesmunns/postcard#263</a></li>\n<li>Release update to schema to support Arguments by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/264\">jamesmunns/postcard#264</a></li>\n<li>Allow using postcard without serde derive by <a\nhref=\"https://github.com/dtolnay\"><code>@\u200bdtolnay</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/219\">jamesmunns/postcard#219</a></li>\n<li>Schema: Add heapless 0.9 impls by <a\nhref=\"https://github.com/CBJamo\"><code>@\u200bCBJamo</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/266\">jamesmunns/postcard#266</a></li>\n<li>Prep for schema release by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/267\">jamesmunns/postcard#267</a></li>\n<li>Make varint serialization faster by <a\nhref=\"https://github.com/ldm0\"><code>@\u200bldm0</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/270\">jamesmunns/postcard#270</a></li>\n<li>Add heapless v0.8 and v0.9 MaxSize impls for postcard 1.x by <a\nhref=\"https://github.com/guineawheek\"><code>@\u200bguineawheek</code></a> in\n<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/269\">jamesmunns/postcard#269</a></li>\n<li>Implement schema for nalgebra v0.34. by <a\nhref=\"https://github.com/rosslannen\"><code>@\u200brosslannen</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/271\">jamesmunns/postcard#271</a></li>\n<li>chore: fix some minor issues in comments by <a\nhref=\"https://github.com/black5box\"><code>@\u200bblack5box</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/281\">jamesmunns/postcard#281</a></li>\n<li>[postcard2]: Begin extracting <code>heapless</code> and\n<code>embedded-io</code> into dedicated side crates by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/274\">jamesmunns/postcard#274</a></li>\n<li>[postcard2]: Prepare for p2 0.2.0 release by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/283\">jamesmunns/postcard#283</a></li>\n<li>[postcard2]: Fix some missed things in the p2-0.2.0 release by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/284\">jamesmunns/postcard#284</a></li>\n<li>[postcard-core]: Introduce postcard-core by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/285\">jamesmunns/postcard#285</a></li>\n<li>Fix version numbers in the readme by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/289\">jamesmunns/postcard#289</a></li>\n<li>[postcard-derive] Ignore zeroes in enum size calculation to avoid\nlarge if blocks by <a\nhref=\"https://github.com/thealtofwar\"><code>@\u200bthealtofwar</code></a> in\n<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/291\">jamesmunns/postcard#291</a></li>\n<li>Implement MaxSize and Schema for enum_map::EnumMap by <a\nhref=\"https://github.com/sugar700\"><code>@\u200bsugar700</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/300\">jamesmunns/postcard#300</a></li>\n<li>postcard-schema-ng: Implement bounding on types by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/306\">jamesmunns/postcard#306</a></li>\n<li>postcard-schema-ng: Fix deser lifetimes by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/309\">jamesmunns/postcard#309</a></li>\n<li>Implement <code>std::error::Error</code> for\n<code>postcard-dyn-ng</code>'s Error types by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/312\">jamesmunns/postcard#312</a></li>\n<li>Prep for <code>postcard-core</code> 1.0 release by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/314\">jamesmunns/postcard#314</a></li>\n<li>spec: clarify defects by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/316\">jamesmunns/postcard#316</a></li>\n<li>docs: Fix copy-paste-o (heapless::Vec -&gt; std::vec::Vec). by <a\nhref=\"https://github.com/tim-seoss\"><code>@\u200btim-seoss</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/273\">jamesmunns/postcard#273</a></li>\n<li>Implement schema for nalgebra point type. by <a\nhref=\"https://github.com/rosslannen\"><code>@\u200brosslannen</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/290\">jamesmunns/postcard#290</a></li>\n<li>Prepare postcard v1.2 release by <a\nhref=\"https://github.com/jamesmunns\"><code>@\u200bjamesmunns</code></a> in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/320\">jamesmunns/postcard#320</a></li>\n</ul>\n<h2>New Contributors</h2>\n<ul>\n<li><a href=\"https://github.com/ldm0\"><code>@\u200bldm0</code></a> made their\nfirst contribution in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/270\">jamesmunns/postcard#270</a></li>\n<li><a\nhref=\"https://github.com/guineawheek\"><code>@\u200bguineawheek</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/269\">jamesmunns/postcard#269</a></li>\n<li><a href=\"https://github.com/black5box\"><code>@\u200bblack5box</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/281\">jamesmunns/postcard#281</a></li>\n<li><a\nhref=\"https://github.com/thealtofwar\"><code>@\u200bthealtofwar</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/291\">jamesmunns/postcard#291</a></li>\n<li><a href=\"https://github.com/sugar700\"><code>@\u200bsugar700</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/300\">jamesmunns/postcard#300</a></li>\n<li><a href=\"https://github.com/tim-seoss\"><code>@\u200btim-seoss</code></a>\nmade their first contribution in <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/pull/273\">jamesmunns/postcard#273</a></li>\n</ul>\n<p><strong>Full Changelog</strong>: <a\nhref=\"https://github.com/jamesmunns/postcard/compare/postcard/v1.1.3...postcard/v1.2.0\">https://github.com/jamesmunns/postcard/compare/postcard/v1.1.3...postcard/v1.2.0</a></p>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/f02e1047fb7fcab023000aa63ffca06fea44836e\"><code>f02e104</code></a>\nPrepare postcard v1.2 release (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/320\">#320</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/f73dda428ec3ddf1f1664a7752ba571a0c3b3544\"><code>f73dda4</code></a>\nImplement schema for nalgebra point type. (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/290\">#290</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/39039a93d8f063b103b517305c05c7c2f8cf51fd\"><code>39039a9</code></a>\ndocs: Fix copy paste errors heapless::Vec -&gt; [std|alloc]::vec::Vec\n(<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/273\">#273</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/9b1c18fb5f7ec2ed0bc06eb74bef9a34be862155\"><code>9b1c18f</code></a>\nspec: clarify defects (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/316\">#316</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/b22427ead9727982343b303f8c546a74f0a0990f\"><code>b22427e</code></a>\nPrep for <code>postcard-core</code> 1.0 release (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/314\">#314</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/7fdd14028b51a5ff7480c48843999f6209eee735\"><code>7fdd140</code></a>\nImplement <code>std::error::Error</code> for\n<code>postcard-dyn-ng</code>'s Error types (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/312\">#312</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/ea583e40ea63994859e7a38da77797fc53fdc6a1\"><code>ea583e4</code></a>\nFix lifetimes (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/309\">#309</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/872b9082589ebd1384a1b95ca232b1727bcddd29\"><code>872b908</code></a>\npostcard-schema-ng: Implement bounding on types (<a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/306\">#306</a>)</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/118d274cf46ee8097e7a4aae0c12a801c7aea8cc\"><code>118d274</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/jamesmunns/postcard/issues/300\">#300</a>\nfrom sugar700/enum-map-v2_0</li>\n<li><a\nhref=\"https://github.com/jamesmunns/postcard/commit/074f228f6570f04e4ce6d9feaa071ec9b189190e\"><code>074f228</code></a>\nImplement Schema for enum_map::EnumMap</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/jamesmunns/postcard/compare/postcard/v1.1.3...postcard/v1.2.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `rstest` from 0.28.0 to 0.29.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/la10736/rstest/releases\">rstest's\nreleases</a>.</em></p>\n<blockquote>\n<h2>0.29.0</h2>\n<h3>Changed</h3>\n<ul>\n<li>Upgrade <code>syn</code> to 3.0 in <code>rstest_macros</code> and\n<code>rstest_reuse</code>. Expressions like <code>a &lt;-b</code> are\nnow\nrejected, as rustc does: write <code>a &lt; -b</code>. The error for\n<code>#[timeout(a -&gt; b)]</code> is now\n<code>unexpected token</code> instead of <code>expected an\nexpression</code>.\nSee <a\nhref=\"https://redirect.github.com/la10736/rstest/pull/350\">#350</a>,\nthanks to <a\nhref=\"https://github.com/wojciech-graj\"><code>@\u200bwojciech-graj</code></a>.</li>\n</ul>\n<h3>Added</h3>\n<ul>\n<li><code>rstest_reuse</code> 0.7.2: link a destructured argument of the\napplied test to its template\nargument with <code>#[from(...)]</code>, so it gets the template\nattributes.\nSee <a\nhref=\"https://redirect.github.com/la10736/rstest/issues/273\">#273</a>\nand\n<a href=\"https://redirect.github.com/la10736/rstest/pull/348\">#348</a>,\nthanks to <a\nhref=\"https://github.com/ChrisJr404\"><code>@\u200bChrisJr404</code></a>.</li>\n</ul>\n<h3>Fixed</h3>\n<ul>\n<li>Fix <code>#[with(...)]</code> ignored on <code>mut</code> arguments\nwith <code>#[future]</code>: the fixture was resolved\nwith its default arguments.</li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/la10736/rstest/blob/master/CHANGELOG.md\">rstest's\nchangelog</a>.</em></p>\n<blockquote>\n<h2>[0.29.0] 2026/11/22</h2>\n<h3>Changed</h3>\n<ul>\n<li>Upgrade <code>syn</code> to 3.0 in <code>rstest_macros</code> and\n<code>rstest_reuse</code>. Expressions like <code>a &lt;-b</code> are\nnow\nrejected, as rustc does: write <code>a &lt; -b</code>. The error for\n<code>#[timeout(a -&gt; b)]</code> is now\n<code>unexpected token</code> instead of <code>expected an\nexpression</code>.\nSee <a\nhref=\"https://redirect.github.com/la10736/rstest/pull/350\">#350</a>,\nthanks to <a\nhref=\"https://github.com/wojciech-graj\"><code>@\u200bwojciech-graj</code></a>.</li>\n</ul>\n<h3>Added</h3>\n<ul>\n<li><code>rstest_reuse</code> 0.7.2: link a destructured argument of the\napplied test to its template\nargument with <code>#[from(...)]</code>, so it gets the template\nattributes.\nSee <a\nhref=\"https://redirect.github.com/la10736/rstest/issues/273\">#273</a>\nand\n<a href=\"https://redirect.github.com/la10736/rstest/pull/348\">#348</a>,\nthanks to <a\nhref=\"https://github.com/ChrisJr404\"><code>@\u200bChrisJr404</code></a>.</li>\n</ul>\n<h3>Fixed</h3>\n<ul>\n<li>Fix <code>#[with(...)]</code> ignored on <code>mut</code> arguments\nwith <code>#[future]</code>: the fixture was resolved\nwith its default arguments.</li>\n</ul>\n</blockquote>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/la10736/rstest/commit/a8dbd773633c73a7a7f3c9231bbe2c6c413da99f\"><code>a8dbd77</code></a>\nRelease 0.29.0</li>\n<li><a\nhref=\"https://github.com/la10736/rstest/commit/ec24bb8abca18aa96e3501751b50d4eaca9794d4\"><code>ec24bb8</code></a>\nSupport destructured arguments in reused templates (continues <a\nhref=\"https://redirect.github.com/la10736/rstest/issues/348\">#348</a>)\n(<a\nhref=\"https://redirect.github.com/la10736/rstest/issues/356\">#356</a>)</li>\n<li><a\nhref=\"https://github.com/la10736/rstest/commit/47d3b80096deaf38d583d785e5071aabbf2f0bec\"><code>47d3b80</code></a>\nUpgrade syn to v3 (continues <a\nhref=\"https://redirect.github.com/la10736/rstest/issues/350\">#350</a>)\n(<a\nhref=\"https://redirect.github.com/la10736/rstest/issues/355\">#355</a>)</li>\n<li><a\nhref=\"https://github.com/la10736/rstest/commit/8a7f5d1c0903768e9b541b9881d247d2fce65188\"><code>8a7f5d1</code></a>\nfix: <code>#[with(...)]</code> on <code>mut</code> arguments with\n<code>#[future]</code> (<a\nhref=\"https://redirect.github.com/la10736/rstest/issues/354\">#354</a>)</li>\n<li><a\nhref=\"https://github.com/la10736/rstest/commit/5bcfae89a7a94963ba34d391e1f0b0d5c26f6293\"><code>5bcfae8</code></a>\nPrepare next development cycle (0.28.1-dev)</li>\n<li>See full diff in <a\nhref=\"https://github.com/la10736/rstest/compare/v0.28.0...v0.29.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `duckdb` from 1.20000.1 to 1.20001.0\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/duckdb/duckdb-rs/releases\">duckdb's\nreleases</a>.</em></p>\n<blockquote>\n<h2>v1.20001.0</h2>\n<h2>What's Changed</h2>\n<ul>\n<li>Add icu to bundled builds by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/952\">duckdb/duckdb-rs#952</a></li>\n<li>Added repl for duckdb-neo by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/953\">duckdb/duckdb-rs#953</a></li>\n<li>duckdb-neo: refactor BindArguments by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/954\">duckdb/duckdb-rs#954</a></li>\n<li>duckdb-neo: refactor datachunk by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/958\">duckdb/duckdb-rs#958</a></li>\n<li>duckdb-neo: Jiff support by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/959\">duckdb/duckdb-rs#959</a></li>\n<li>Prepare 2.0.1 by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/960\">duckdb/duckdb-rs#960</a></li>\n<li>Release to 2.0.1 by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/961\">duckdb/duckdb-rs#961</a></li>\n</ul>\n<p><strong>Full Changelog</strong>: <a\nhref=\"https://github.com/duckdb/duckdb-rs/compare/v1.20000.2...v1.20001.0\">https://github.com/duckdb/duckdb-rs/compare/v1.20000.2...v1.20001.0</a></p>\n<h2>v1.20000.2</h2>\n<h2>What's Changed</h2>\n<ul>\n<li>feat(vtab): expose config lookup through BindInfo by <a\nhref=\"https://github.com/wsourabh\"><code>@\u200bwsourabh</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/912\">duckdb/duckdb-rs#912</a></li>\n<li>Fix bundled cmake extension loading by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/918\">duckdb/duckdb-rs#918</a></li>\n<li>DuckDB-neo inet porting findings by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/921\">duckdb/duckdb-rs#921</a></li>\n<li>Fix silent streaming error handling by <a\nhref=\"https://github.com/utay\"><code>@\u200butay</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/664\">duckdb/duckdb-rs#664</a></li>\n<li>Now validating the duckdb-version in ci by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/922\">duckdb/duckdb-rs#922</a></li>\n<li>declare <code>duckdb_register_static_extensions</code> inside\nlib.rs, so ld find\u2026 by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/923\">duckdb/duckdb-rs#923</a></li>\n<li>Now using own folder instead of out_dir for bundled build by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/924\">duckdb/duckdb-rs#924</a></li>\n<li>Fix chrono panic on pre-1970 timestamps with fractional seconds by\n<a\nhref=\"https://github.com/RaphaelFakhri\"><code>@\u200bRaphaelFakhri</code></a>\nin <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/926\">duckdb/duckdb-rs#926</a></li>\n<li>Derived structs by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/928\">duckdb/duckdb-rs#928</a></li>\n<li>Bumped versions to 1.20000.1 and 0.20000.1 respectively by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/930\">duckdb/duckdb-rs#930</a></li>\n<li>Bump rustls from 0.23.45 to 0.23.46 by <a\nhref=\"https://github.com/dependabot\"><code>@\u200bdependabot</code></a>[bot]\nin <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/931\">duckdb/duckdb-rs#931</a></li>\n<li>Replace incomplete bundled sources instead of failing by <a\nhref=\"https://github.com/fb64\"><code>@\u200bfb64</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/936\">duckdb/duckdb-rs#936</a></li>\n<li>Migrate upgrade.sh to upgrade.py by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/937\">duckdb/duckdb-rs#937</a></li>\n<li>Neo findings 29 10 26 by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/938\">duckdb/duckdb-rs#938</a></li>\n<li>Read NULL-typed values as NULL instead of panicking by <a\nhref=\"https://github.com/caoer\"><code>@\u200bcaoer</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/944\">duckdb/duckdb-rs#944</a></li>\n<li>duckdb-neo: Micro scalar helper function by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/940\">duckdb/duckdb-rs#940</a></li>\n<li>Fix cmake link order by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/945\">duckdb/duckdb-rs#945</a></li>\n<li>duckdb-neo: Not experimental anymore, now in beta by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/942\">duckdb/duckdb-rs#942</a></li>\n<li>duckdb-neo: Unions are now macros by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/941\">duckdb/duckdb-rs#941</a></li>\n<li>duckdb-neo: benchmarks by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/943\">duckdb/duckdb-rs#943</a></li>\n<li>duckdb-neo: Element rework by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/946\">duckdb/duckdb-rs#946</a></li>\n<li>DuckDB-neo: consistency improvements. by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/947\">duckdb/duckdb-rs#947</a></li>\n<li>Bump versions to 1.20000.2 and 0.20000.2 by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/948\">duckdb/duckdb-rs#948</a></li>\n<li>Release v1.20000.2 by <a\nhref=\"https://github.com/okruitho\"><code>@\u200bokruitho</code></a> in <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/pull/950\">duckdb/duckdb-rs#950</a></li>\n</ul>\n<h2>Neo breaking changes</h2>\n<ul>\n<li><code>VectorElement</code> is now replaced into\n<code>(Readable|Writable)NativeElement</code>.</li>\n<li><code>VectorWriter::set</code> now requires an reference. For null\nuse <code>set_null</code>, and for option <code>set_option</code></li>\n<li>Mutable child accessors now return <code>ChildVector</code></li>\n<li><code>Map</code> now represents <code>Vec&lt;(K,\nOption&lt;V&gt;)&gt;</code>. Hashmap path is removed.</li>\n<li><code>Union</code> api is replaced by an\n<code>#[derive(AsDuckDBUnion)]</code> on an enum</li>\n<li><code>#[derive(AsDuckDB)]</code> no longer generates typed row reads\nand writes by default. Use #[duckdb(reader, writer)].</li>\n<li>Orderding of parameters changed for callbacks. New callbacks for\nsetting max_threads.</li>\n<li>Minor changes..</li>\n</ul>\n<!-- raw HTML omitted -->\n</blockquote>\n<p>... (truncated)</p>\n</details>\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/e3b2d244c90e9074db5e4af635bad58ab469b672\"><code>e3b2d24</code></a>\nRelease to 2.0.1 (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/961\">#961</a>)</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/149d5c34617cdedb2c24966e85b1500891d523dd\"><code>149d5c3</code></a>\nPrepare 2.0.1 (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/960\">#960</a>)</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/1fb26b6898c0648a407913b28f882ad4ace4e3c5\"><code>1fb26b6</code></a>\nduckdb-neo: Jiff support (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/959\">#959</a>)</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/a68d71b1fa6a8b51fabba64a84824985e9203e54\"><code>a68d71b</code></a>\nduckdb-neo: refactor datachunk (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/958\">#958</a>)</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/9d540b6832e99cc043b0f4f4b207c37662baf050\"><code>9d540b6</code></a>\nduckdb-neo: refactor BindArguments (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/954\">#954</a>)</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/5409b00dad2ae3a67621d34739897c6b84320113\"><code>5409b00</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/953\">#953</a>\nfrom okruitho/neo-repl</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/ec5d7fa86a0a895bf89f8b3ba228378c9845ab72\"><code>ec5d7fa</code></a>\nMerge pull request <a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/952\">#952</a>\nfrom okruitho/add-icu</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/a8bc7f2de45d8dbaf4b9853c85481722eb4fd699\"><code>a8bc7f2</code></a>\nRelease v1.20000.2 (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/950\">#950</a>)</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/aa4fea09bf04e4cc9ce34dac8d90b111bf3acfda\"><code>aa4fea0</code></a>\nMerge branch 'v2.0-cyanoptera' into release-v1.20000.2</li>\n<li><a\nhref=\"https://github.com/duckdb/duckdb-rs/commit/b8447b5514d36f807cf225ed189662a426b6f773\"><code>b8447b5</code></a>\nBump versions to 1.20000.2 and 0.20000.2 (<a\nhref=\"https://redirect.github.com/duckdb/duckdb-rs/issues/948\">#948</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/duckdb/duckdb-rs/compare/v1.20000.1...v1.20001.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `sha2` from 0.10.9 to 0.11.0\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/ffe093984c004769747e998f77da8ff7c0e7a765\"><code>ffe0939</code></a>\nRelease sha2 0.11.0 (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/806\">#806</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/8991b65fe400c31c4cc189510f86ae642c470cd9\"><code>8991b65</code></a>\nUse the standard order of the <code>[package]</code> section fields (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/807\">#807</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/3d2bc57db40fd6aeb25d6c6da98d67e2784c2985\"><code>3d2bc57</code></a>\nsha2: refactor backends (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/802\">#802</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/faa55fb83697c8f3113636d88070e5f5edc8c335\"><code>faa55fb</code></a>\nsha3: bump <code>keccak</code> to v0.2 (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/803\">#803</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/d3e6489e56f8486d4a93ceb7a8abf4924af1de7b\"><code>d3e6489</code></a>\nsha3 v0.11.0-rc.9 (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/801\">#801</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/bbf6f51ff97f81ab15e6e5f6cf878bfbcb1f47c8\"><code>bbf6f51</code></a>\nsha2: tweak backend docs (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/800\">#800</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/155dbbf2959dbec0ec75948a82590ddaede2d3bc\"><code>155dbbf</code></a>\nsha3: add default value for the <code>DS</code> generic parameter on\n<code>TurboShake128/256</code>...</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/ed514f2b34526683b3b7c41670f1887982c3df64\"><code>ed514f2</code></a>\nUse published version of <code>keccak</code> v0.2 (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/799\">#799</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/702bcd83735a49c928c0fc24506924f5c0aa22af\"><code>702bcd8</code></a>\nMigrate to closure-based <code>keccak</code> (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/796\">#796</a>)</li>\n<li><a\nhref=\"https://github.com/RustCrypto/hashes/commit/827c043f82d57666a0b146d156e91c39535c1305\"><code>827c043</code></a>\nsha3 v0.11.0-rc.8 (<a\nhref=\"https://redirect.github.com/RustCrypto/hashes/issues/794\">#794</a>)</li>\n<li>Additional commits viewable in <a\nhref=\"https://github.com/RustCrypto/hashes/compare/sha2-v0.10.9...sha2-v0.11.0\">compare\nview</a></li>\n</ul>\n</details>\n<br />\n\nUpdates `antithesis_sdk` from 0.2.9 to 0.4.0\n<details>\n<summary>Changelog</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/antithesishq/antithesis-sdk-rust/blob/main/CHANGELOG.md\">antithesis_sdk's\nchangelog</a>.</em></p>\n<blockquote>\n<h2>0.4.0 - 2026-11-10</h2>\n<p>The minimum supported <code>serde_json</code> is now 1.0.115 (was\n1.0.25).</p>\n<p>Non-finite floats anywhere in details are now emitted as the strings\n<code>&quot;NaN&quot;</code>, <code>\u2026",
+          "timestamp": "2026-12-02T01:16:51Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0043e8e92c2695d8fdaacbb2bce75765bdebedda"
+        },
+        "date": 1796207510330,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "stackoverflow_posts_idx build time",
+            "value": 0.017461578966666665,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=32"
+          },
+          {
+            "name": "stackoverflow_posts_idx index size",
+            "value": 95,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=32"
+          },
+          {
+            "name": "badges_idx build time",
+            "value": 0.11322243263333331,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=32"
+          },
+          {
+            "name": "badges_idx index size",
+            "value": 249,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=32"
+          },
+          {
+            "name": "comments_idx build time",
+            "value": 0.006594229816666667,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=32"
+          },
+          {
+            "name": "comments_idx index size",
+            "value": 36,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=32"
+          },
+          {
+            "name": "users_idx build time",
+            "value": 0.004193358783333333,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=32"
+          },
+          {
+            "name": "users_idx index size",
+            "value": 22,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=32"
+          },
+          {
+            "name": "stackoverflow_posts_owner_user_id_idx build time",
+            "value": 0.0003674660333333333,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "stackoverflow_posts_owner_user_id_idx index size",
+            "value": 1,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "comments_post_id_idx build time",
+            "value": 0.0005035808333333333,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "comments_post_id_idx index size",
+            "value": 2,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "stackoverflow_posts_title_fts_idx build time",
+            "value": 0.0016979871,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "stackoverflow_posts_title_fts_idx index size",
+            "value": 2,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "users_about_me_fts_idx build time",
+            "value": 0.007541104416666666,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "users_about_me_fts_idx index size",
+            "value": 5,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "users_display_name_fts_idx build time",
+            "value": 0.0020827269333333334,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "users_display_name_fts_idx index size",
+            "value": 3,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "comments_text_fts_idx build time",
+            "value": 0.01804914,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "comments_text_fts_idx index size",
+            "value": 16,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "stackoverflow_posts_creation_date_idx build time",
+            "value": 0.0004198278166666667,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "stackoverflow_posts_creation_date_idx index size",
+            "value": 2,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "users_reputation_idx build time",
+            "value": 0.00030706491666666663,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "users_reputation_idx index size",
+            "value": 0,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "users_display_name_idx build time",
+            "value": 0.0005768098333333334,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "users_display_name_idx index size",
+            "value": 1,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "comments_score_idx build time",
+            "value": 0.0004467886833333333,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "comments_score_idx index size",
+            "value": 0,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "comments_creation_date_id_idx build time",
+            "value": 0.0005340630833333333,
+            "range": "",
+            "unit": "min",
+            "extra": ""
+          },
+          {
+            "name": "comments_creation_date_id_idx index size",
+            "value": 4,
+            "range": "",
+            "unit": "MB",
+            "extra": ""
+          },
+          {
+            "name": "aggregate_topk_count - aggregate_scan",
+            "value": 21.1669841,
+            "range": "\u00b10.028 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=21.334; n=10; p50=21.170; p95=21.209; p99=21.213; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SELECT p.title, COUNT(*) FROM stackoverflow_posts p WHERE p.body ||| 'code' GROUP BY p.title ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "aggregate_topk_count - basescan",
+            "value": 32.8822915,
+            "range": "\u00b10.066 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=32.913; n=10; p50=32.874; p95=33.012; p99=33.030; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO off; SELECT p.title, COUNT(*) FROM stackoverflow_posts p WHERE p.body ||| 'code' GROUP BY p.title ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "bucket_expr_filter - aggregate_scan",
+            "value": 3.9447786000000002,
+            "range": "\u00b10.016 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.195; n=10; p50=3.942; p95=3.977; p99=3.993; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT date_trunc('year', creation_date) as year, COUNT(*) FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY year ORDER BY year"
+          },
+          {
+            "name": "bucket_numeric_filter - aggregate_scan",
+            "value": 2.3496540999999995,
+            "range": "\u00b10.007 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.373; n=10; p50=2.350; p95=2.364; p99=2.367; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT post_type_id, COUNT(*) FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY post_type_id"
+          },
+          {
+            "name": "bucket_numeric_filter - aggregate_scan_count_col",
+            "value": 2.6481376999999995,
+            "range": "\u00b10.011 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.660; n=10; p50=2.643; p95=2.671; p99=2.676; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT post_type_id, COUNT(post_type_id) FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY post_type_id"
+          },
+          {
+            "name": "bucket_numeric_filter - pdb_agg_no_mvcc",
+            "value": 2.5045186999999998,
+            "range": "\u00b10.011 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.531; n=10; p50=2.505; p95=2.528; p99=2.531; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT post_type_id, pdb.agg('{\"value_count\": {\"field\": \"post_type_id\"}}', false) FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY post_type_id"
+          },
+          {
+            "name": "bucket_numeric_nofilter - aggregate_scan",
+            "value": 1.58402,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1.606; n=10; p50=1.583; p95=1.595; p99=1.599; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT post_type_id, COUNT(*) FROM stackoverflow_posts WHERE id @@@ pdb.all() GROUP BY post_type_id"
+          },
+          {
+            "name": "bucket_numeric_nofilter - aggregate_scan_count_col",
+            "value": 2.6610612,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.686; n=10; p50=2.660; p95=2.681; p99=2.683; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT post_type_id, COUNT(post_type_id) FROM stackoverflow_posts WHERE id @@@ pdb.all() GROUP BY post_type_id"
+          },
+          {
+            "name": "bucket_numeric_nofilter - pdb_agg_no_mvcc",
+            "value": 2.5258516,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.548; n=10; p50=2.527; p95=2.536; p99=2.536; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT post_type_id, pdb.agg('{\"value_count\": {\"field\": \"post_type_id\"}}', false) FROM stackoverflow_posts WHERE id @@@ pdb.all() GROUP BY post_type_id"
+          },
+          {
+            "name": "bucket_string_filter - aggregate_scan",
+            "value": 9.1316372,
+            "range": "\u00b10.051 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.484; n=10; p50=9.151; p95=9.213; p99=9.219; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT name, COUNT(*) FROM badges WHERE name ||| 'Question' GROUP BY name"
+          },
+          {
+            "name": "bucket_string_filter - aggregate_scan_count_col",
+            "value": 9.0630293,
+            "range": "\u00b10.031 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.167; n=10; p50=9.069; p95=9.125; p99=9.127; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT name, COUNT(name) FROM badges WHERE name ||| 'Question' GROUP BY name"
+          },
+          {
+            "name": "bucket_string_filter - pdb_agg_no_mvcc",
+            "value": 11.1521678,
+            "range": "\u00b10.071 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=11.499; n=10; p50=11.156; p95=11.289; p99=11.324; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT name, pdb.agg('{\"value_count\": {\"field\": \"name\"}}', false) FROM badges WHERE name ||| 'Question' GROUP BY name"
+          },
+          {
+            "name": "bucket_string_nofilter - aggregate_scan",
+            "value": 14.3993313,
+            "range": "\u00b10.052 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=14.326; n=10; p50=14.382; p95=14.501; p99=14.531; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT name, COUNT(*) FROM badges WHERE id @@@ pdb.all() GROUP BY name"
+          },
+          {
+            "name": "bucket_string_nofilter - aggregate_scan_count_col",
+            "value": 14.401904300000002,
+            "range": "\u00b10.072 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=14.370; n=10; p50=14.389; p95=14.535; p99=14.541; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT name, COUNT(name) FROM badges WHERE id @@@ pdb.all() GROUP BY name"
+          },
+          {
+            "name": "bucket_string_nofilter - pdb_agg_no_mvcc",
+            "value": 39.0858874,
+            "range": "\u00b10.064 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=39.299; n=10; p50=39.109; p95=39.168; p99=39.173; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT name, pdb.agg('{\"value_count\": {\"field\": \"name\"}}', false) FROM badges WHERE id @@@ pdb.all() GROUP BY name"
+          },
+          {
+            "name": "cardinality - aggregate_scan_count_col",
+            "value": 2.3414503,
+            "range": "\u00b10.007 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.377; n=10; p50=2.338; p95=2.357; p99=2.362; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SELECT COUNT(post_type_id) FROM stackoverflow_posts WHERE body ||| 'javascript'"
+          },
+          {
+            "name": "cardinality - aggregate_scan_group_by",
+            "value": 2.3645801000000004,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.356; n=10; p50=2.366; p95=2.376; p99=2.377; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SELECT COUNT(*) FROM (SELECT post_type_id FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY post_type_id)"
+          },
+          {
+            "name": "cardinality - aggregate_scan_high_cardinality_group_by",
+            "value": 8.897715700000001,
+            "range": "\u00b10.049 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.878; n=10; p50=8.882; p95=9.000; p99=9.073; query=SET paradedb.enable_aggregate_custom_scan TO on; SET work_mem = '4GB'; SELECT tags, COUNT(tags), MIN(score), MAX(score), SUM(score) FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY tags LIMIT 65000"
+          },
+          {
+            "name": "cardinality - basescan_distinct",
+            "value": 2.8772435,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.942; n=10; p50=2.877; p95=2.904; p99=2.908; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO off; SELECT COUNT(DISTINCT post_type_id) FROM stackoverflow_posts WHERE body ||| 'javascript'"
+          },
+          {
+            "name": "cardinality - pdb_agg_high_cardinality_group_by_no_mvcc",
+            "value": 21.4497952,
+            "range": "\u00b10.175 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=21.566; n=10; p50=21.402; p95=21.863; p99=22.007; query=SET paradedb.enable_aggregate_custom_scan TO off; SET work_mem = '4GB'; SELECT tags, pdb.agg('{\"value_count\": {\"field\": \"tags\"}}', false) as count, pdb.agg('{\"min\": {\"field\": \"score\"}}', false) as min, pdb.agg('{\"max\": {\"field\": \"score\"}}', false) as max, pdb.agg('{\"sum\": {\"field\": \"score\"}}', false) as sum FROM stackoverflow_posts WHERE body ||| 'javascript' GROUP BY tags LIMIT 65000"
+          },
+          {
+            "name": "cardinality - pdb_agg_value_count_no_mvcc",
+            "value": 2.1778418000000004,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.205; n=10; p50=2.181; p95=2.196; p99=2.196; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO off; SELECT pdb.agg('{\"value_count\": {\"field\": \"post_type_id\"}}', false) FROM stackoverflow_posts WHERE body ||| 'javascript'"
+          },
+          {
+            "name": "cardinality - tantivy_cardinality_mvcc",
+            "value": 4.4779602999999994,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.545; n=10; p50=4.480; p95=4.495; p99=4.497; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO off; SELECT pdb.agg('{\"cardinality\": {\"field\": \"tags\"}}', true) FROM stackoverflow_posts WHERE body ||| 'javascript'"
+          },
+          {
+            "name": "cardinality - tantivy_cardinality_no_mvcc",
+            "value": 4.2530502,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.530; n=10; p50=4.254; p95=4.266; p99=4.266; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO off; SELECT pdb.agg('{\"cardinality\": {\"field\": \"tags\"}}', false) FROM stackoverflow_posts WHERE body ||| 'javascript'"
+          },
+          {
+            "name": "count_filter - aggregate_scan",
+            "value": 2.0989272,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.140; n=10; p50=2.096; p95=2.116; p99=2.118; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT COUNT(*) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "count_filter - aggregate_scan (99.5% visible)",
+            "value": 2.9493455,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.974; n=10; p50=2.950; p95=2.960; p99=2.962; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT COUNT(*) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "count_filter - basescan",
+            "value": 2.4914289,
+            "range": "\u00b10.019 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.514; n=10; p50=2.486; p95=2.535; p99=2.551; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT COUNT(*) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "count_filter - pdb_agg_no_mvcc",
+            "value": 1.8186534,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1.841; n=10; p50=1.818; p95=1.830; p99=1.830; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT pdb.agg('{\"value_count\": {\"field\": \"ctid\"}}', false) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "count_nofilter - aggregate_scan",
+            "value": 0.7916599999999999,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=0.811; n=10; p50=0.792; p95=0.801; p99=0.803; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT COUNT(*) FROM stackoverflow_posts WHERE id @@@ pdb.all()"
+          },
+          {
+            "name": "count_nofilter - aggregate_scan (99.5% visible)",
+            "value": 1.7137252999999997,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1.730; n=10; p50=1.711; p95=1.731; p99=1.739; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT COUNT(*) FROM stackoverflow_posts WHERE id @@@ pdb.all()"
+          },
+          {
+            "name": "count_nofilter - pdb_agg_no_mvcc",
+            "value": 0.5296498000000001,
+            "range": "\u00b10.007 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=0.542; n=10; p50=0.528; p95=0.543; p99=0.546; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT pdb.agg('{\"value_count\": {\"field\": \"ctid\"}}', false) FROM stackoverflow_posts WHERE id @@@ pdb.all()"
+          },
+          {
+            "name": "date_histogram_range_filter - aggregate_scan",
+            "value": 3.722237400000001,
+            "range": "\u00b10.013 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3.750; n=10; p50=3.717; p95=3.751; p99=3.763; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT pdb.agg('{\"date_histogram\": {\"field\": \"creation_date\", \"fixed_interval\": \"1d\"}}') FROM stackoverflow_posts WHERE body ||| 'code' AND post_type_id = 1 AND creation_date >= '2015-01-01'"
+          },
+          {
+            "name": "date_histogram_range_filter - aggregate_scan (99.5% visible)",
+            "value": 4.073189600000001,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.102; n=10; p50=4.075; p95=4.081; p99=4.082; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT pdb.agg('{\"date_histogram\": {\"field\": \"creation_date\", \"fixed_interval\": \"1d\"}}') FROM stackoverflow_posts WHERE body ||| 'code' AND post_type_id = 1 AND creation_date >= '2015-01-01'"
+          },
+          {
+            "name": "date_histogram_range_filter - pdb_agg_no_mvcc",
+            "value": 3.6511784,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3.691; n=10; p50=3.652; p95=3.669; p99=3.671; query=SET paradedb.enable_aggregate_custom_scan TO off; SELECT pdb.agg('{\"date_histogram\": {\"field\": \"creation_date\", \"fixed_interval\": \"1d\"}}', false) FROM stackoverflow_posts WHERE body ||| 'code' AND post_type_id = 1 AND creation_date >= '2015-01-01'"
+          },
+          {
+            "name": "filtered_highcard",
+            "value": 2.5421553,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.571; n=10; p50=2.544; p95=2.561; p99=2.564; query=SELECT * FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' AND creation_date >= '2012-01-01T00:00:00Z' LIMIT 10"
+          },
+          {
+            "name": "filtered_lowcard",
+            "value": 2.8024031999999997,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.835; n=10; p50=2.806; p95=2.811; p99=2.811; query=SELECT * FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' AND post_type_id < 3 LIMIT 10"
+          },
+          {
+            "name": "highlighting",
+            "value": 2.2468594000000004,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.271; n=10; p50=2.246; p95=2.262; p99=2.263; query=SELECT id, pdb.snippet(body), pdb.snippet(tags) FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_count - basescan",
+            "value": 23.1367795,
+            "range": "\u00b10.063 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=23.378; n=10; p50=23.112; p95=23.280; p99=23.296; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO off; SELECT COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_count - hash_partitioned",
+            "value": 11.093553499999999,
+            "range": "\u00b10.026 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=11.199; n=10; p50=11.088; p95=11.145; p99=11.157; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_count - hash_partitioned (99.5% visible)",
+            "value": 12.384893100000001,
+            "range": "\u00b10.027 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.562; n=10; p50=12.380; p95=12.437; p99=12.438; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_count - range_partitioned",
+            "value": 11.088341699999999,
+            "range": "\u00b10.023 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=11.237; n=10; p50=11.081; p95=11.135; p99=11.150; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_count - range_partitioned (99.5% visible)",
+            "value": 12.4247518,
+            "range": "\u00b10.026 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.629; n=10; p50=12.429; p95=12.472; p99=12.474; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_date_histogram - hash_partitioned",
+            "value": 13.563914800000001,
+            "range": "\u00b10.075 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.595; n=10; p50=13.587; p95=13.707; p99=13.707; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.creation_date::date AS day, COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' GROUP BY day ORDER BY day ASC LIMIT 30"
+          },
+          {
+            "name": "join_aggregate_date_histogram - range_partitioned",
+            "value": 13.5236538,
+            "range": "\u00b10.047 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.648; n=10; p50=13.506; p95=13.638; p99=13.657; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT p.creation_date::date AS day, COUNT(*) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' GROUP BY day ORDER BY day ASC LIMIT 30"
+          },
+          {
+            "name": "join_aggregate_disjunctive_count - hash_partitioned",
+            "value": 22.780596799999998,
+            "range": "\u00b10.045 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=23.298; n=10; p50=22.757; p95=22.887; p99=22.890; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT COUNT(*) FROM users u JOIN stackoverflow_posts p ON u.id = p.owner_user_id JOIN comments c ON p.id = c.post_id WHERE u.about_me ||| 'python' OR p.title ||| 'python' OR c.text ||| 'python'"
+          },
+          {
+            "name": "join_aggregate_disjunctive_count - range_partitioned",
+            "value": 22.7739069,
+            "range": "\u00b10.056 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=23.301; n=10; p50=22.755; p95=22.909; p99=22.928; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT COUNT(*) FROM users u JOIN stackoverflow_posts p ON u.id = p.owner_user_id JOIN comments c ON p.id = c.post_id WHERE u.about_me ||| 'python' OR p.title ||| 'python' OR c.text ||| 'python'"
+          },
+          {
+            "name": "join_aggregate_groupby - hash_partitioned",
+            "value": 14.173149,
+            "range": "\u00b10.044 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=14.145; n=10; p50=14.182; p95=14.228; p99=14.231; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.post_type_id, COUNT(*), SUM(c.score) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' GROUP BY p.post_type_id ORDER BY SUM(c.score) DESC"
+          },
+          {
+            "name": "join_aggregate_groupby - range_partitioned",
+            "value": 14.098718,
+            "range": "\u00b10.039 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=14.143; n=10; p50=14.076; p95=14.181; p99=14.191; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT p.post_type_id, COUNT(*), SUM(c.score) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' GROUP BY p.post_type_id ORDER BY SUM(c.score) DESC"
+          },
+          {
+            "name": "join_aggregate_multi - hash_partitioned",
+            "value": 12.3133148,
+            "range": "\u00b10.040 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.464; n=10; p50=12.308; p95=12.397; p99=12.432; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT COUNT(*), MIN(c.score), MAX(c.score) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_multi - range_partitioned",
+            "value": 12.275952200000003,
+            "range": "\u00b10.021 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.372; n=10; p50=12.271; p95=12.315; p99=12.323; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT COUNT(*), MIN(c.score), MAX(c.score) FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code'"
+          },
+          {
+            "name": "join_aggregate_sort - hash_partitioned",
+            "value": 19.5172126,
+            "range": "\u00b10.116 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=19.699; n=10; p50=19.524; p95=19.719; p99=19.722; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.id, p.title, MAX(c.creation_date) as last_activity FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' GROUP BY p.id, p.title ORDER BY last_activity DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_sort - range_partitioned",
+            "value": 19.6217547,
+            "range": "\u00b10.130 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=19.696; n=10; p50=19.663; p95=19.863; p99=19.886; query=SET work_mem TO '4GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT p.id, p.title, MAX(c.creation_date) as last_activity FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' GROUP BY p.id, p.title ORDER BY last_activity DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_high_selectivity - hash_partitioned",
+            "value": 22.831729,
+            "range": "\u00b10.125 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=23.226; n=10; p50=22.796; p95=23.046; p99=23.051; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_id = p.owner_user_id WHERE p.body ||| 'postgres' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_high_selectivity - range_partitioned",
+            "value": 26.9947905,
+            "range": "\u00b11.377 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=28.319; n=10; p50=28.005; p95=28.573; p99=28.616; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_id = p.owner_user_id WHERE p.body ||| 'postgres' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_high_selectivity_uuid - hash_partitioned",
+            "value": 23.7252018,
+            "range": "\u00b10.157 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=24.009; n=10; p50=23.673; p95=24.031; p99=24.052; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_uuid = p.owner_user_uuid WHERE p.body ||| 'postgres' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_low_selectivity - hash_partitioned",
+            "value": 41.8182323,
+            "range": "\u00b10.166 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=41.840; n=10; p50=41.907; p95=42.037; p99=42.052; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_id = p.owner_user_id WHERE p.body ||| 'javascript' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_low_selectivity - range_partitioned",
+            "value": 33.461843200000004,
+            "range": "\u00b12.266 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=36.166; n=10; p50=34.383; p95=37.096; p99=37.496; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_id = p.owner_user_id WHERE p.body ||| 'javascript' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_low_selectivity_uuid - hash_partitioned",
+            "value": 52.10533300000001,
+            "range": "\u00b10.112 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=51.948; n=10; p50=52.085; p95=52.344; p99=52.411; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_uuid = p.owner_user_uuid WHERE p.body ||| 'javascript' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_medium_selectivity - hash_partitioned",
+            "value": 25.132675,
+            "range": "\u00b10.174 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=25.456; n=10; p50=25.119; p95=25.477; p99=25.524; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_id = p.owner_user_id WHERE p.body ||| 'regex' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_medium_selectivity - range_partitioned",
+            "value": 30.528429999999997,
+            "range": "\u00b11.793 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=26.205; n=10; p50=31.388; p95=33.130; p99=33.664; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_id = p.owner_user_id WHERE p.body ||| 'regex' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_topk_count_medium_selectivity_uuid - hash_partitioned",
+            "value": 28.4639838,
+            "range": "\u00b10.105 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=29.317; n=10; p50=28.432; p95=28.673; p99=28.679; query=SET work_mem TO '8GB'; SET paradedb.enable_aggregate_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT b.name, COUNT(*) FROM stackoverflow_posts p JOIN badges b ON b.user_uuid = p.owner_user_uuid WHERE p.body ||| 'regex' GROUP BY b.name ORDER BY COUNT(*) DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_window_facet - hash_partitioned",
+            "value": 36.221615099999994,
+            "range": "\u00b10.313 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=36.254; n=10; p50=36.347; p95=36.749; p99=36.841; query=SET work_mem TO '8GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT c.id, p.post_type_id, p.owner_user_id, pdb.agg('{\"terms\": {\"field\": \"post_type_id\"}}') OVER () as post_type_facet, pdb.agg('{\"terms\": {\"field\": \"owner_user_id\"}}') OVER () as user_facet FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' ORDER BY c.score DESC LIMIT 10"
+          },
+          {
+            "name": "join_aggregate_window_facet - range_partitioned",
+            "value": 35.823242699999994,
+            "range": "\u00b10.149 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=36.049; n=10; p50=35.799; p95=36.150; p99=36.262; query=SET work_mem TO '8GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT c.id, p.post_type_id, p.owner_user_id, pdb.agg('{\"terms\": {\"field\": \"post_type_id\"}}') OVER () as post_type_facet, pdb.agg('{\"terms\": {\"field\": \"owner_user_id\"}}') OVER () as user_facet FROM stackoverflow_posts p JOIN comments c ON p.id = c.post_id WHERE p.body ||| 'code' ORDER BY c.score DESC LIMIT 10"
+          },
+          {
+            "name": "join_conjunctive_score_sort - hash_partitioned",
+            "value": 11.909259699999998,
+            "range": "\u00b10.023 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.070; n=10; p50=11.904; p95=11.958; p99=11.961; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'java' AND stackoverflow_posts.title ||| 'error' AND comments.text ||| 'question' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_conjunctive_score_sort - postgres",
+            "value": 4.4302907,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.626; n=10; p50=4.430; p95=4.466; p99=4.469; query=SET work_mem TO '4GB'; SELECT users.id, stackoverflow_posts.id, comments.id, ts_rank(to_tsvector('english', users.about_me), plainto_tsquery('english', 'java')) + ts_rank(to_tsvector('english', stackoverflow_posts.title), plainto_tsquery('english', 'error')) + ts_rank(to_tsvector('english', comments.text), plainto_tsquery('english', 'question')) AS score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE to_tsvector('english', users.about_me) @@ plainto_tsquery('english', 'java') AND to_tsvector('english', stackoverflow_posts.title) @@ plainto_tsquery('english', 'error') AND to_tsvector('english', comments.text) @@ plainto_tsquery('english', 'question') ORDER BY score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_conjunctive_score_sort - range_partitioned",
+            "value": 11.818115100000002,
+            "range": "\u00b10.021 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=11.957; n=10; p50=11.821; p95=11.858; p99=11.868; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'java' AND stackoverflow_posts.title ||| 'error' AND comments.text ||| 'question' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_local_sort - hash_partitioned",
+            "value": 26.873208800000004,
+            "range": "\u00b10.043 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=27.844; n=10; p50=26.879; p95=26.949; p99=26.974; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'python' OR stackoverflow_posts.title ||| 'python' OR comments.text ||| 'python' ORDER BY comments.creation_date DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_local_sort - postgres",
+            "value": 14.534959599999999,
+            "range": "\u00b10.033 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=14.704; n=10; p50=14.529; p95=14.605; p99=14.622; query=SET work_mem TO '4GB'; SELECT users.id, stackoverflow_posts.id, comments.id FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE to_tsvector('english', users.about_me) @@ plainto_tsquery('english', 'python') OR to_tsvector('english', stackoverflow_posts.title) @@ plainto_tsquery('english', 'python') OR to_tsvector('english', comments.text) @@ plainto_tsquery('english', 'python') ORDER BY comments.creation_date DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_local_sort - range_partitioned",
+            "value": 26.9588264,
+            "range": "\u00b10.062 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=27.750; n=10; p50=26.960; p95=27.093; p99=27.093; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'python' OR stackoverflow_posts.title ||| 'python' OR comments.text ||| 'python' ORDER BY comments.creation_date DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_local_sort - rank_join",
+            "value": 25.9840997,
+            "range": "\u00b10.243 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=25.263; n=10; p50=26.019; p95=26.387; p99=26.443; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT users.id, stackoverflow_posts.id, comments.id FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'python' OR stackoverflow_posts.title ||| 'python' OR comments.text ||| 'python' ORDER BY comments.creation_date DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_high_selectivity - hash_partitioned",
+            "value": 8.438229,
+            "range": "\u00b10.019 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.504; n=10; p50=8.443; p95=8.472; p99=8.485; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.score >= (SELECT 50) AND p.score < (SELECT 51) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_high_selectivity - postgres_union_agg",
+            "value": 8.8991866,
+            "range": "\u00b10.016 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.986; n=10; p50=8.899; p95=8.929; p99=8.933; query=SET work_mem TO '4GB'; SET enable_indexonlyscan TO off;  SELECT p_id AS id, c_id AS id, SUM(part_score) AS pdb_score FROM ( SELECT p.id AS p_id, c.id AS c_id, p.p_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, ts_rank(to_tsvector('english', title), plainto_tsquery('english', 'welcome')) AS p_score FROM stackoverflow_posts WHERE to_tsvector('english', title) @@ plainto_tsquery('english', 'welcome') AND score >= (SELECT 50) AND score < (SELECT 51) ) p JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT p.id AS p_id, c.id AS c_id, c.c_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, post_id, ts_rank(to_tsvector('english', text), plainto_tsquery('english', 'welcome')) AS c_score FROM comments WHERE to_tsvector('english', text) @@ plainto_tsquery('english', 'welcome') ) c JOIN stackoverflow_posts p ON p.id = c.post_id WHERE p.score >= (SELECT 50) AND p.score < (SELECT 51) ) sub GROUP BY p_id, c_id ORDER BY pdb_score DESC, c_id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_high_selectivity - range_partitioned",
+            "value": 8.44107,
+            "range": "\u00b10.018 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.531; n=10; p50=8.435; p95=8.478; p99=8.481; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.score >= (SELECT 50) AND p.score < (SELECT 51) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_high_selectivity - rank_join",
+            "value": 8.5115832,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.536; n=10; p50=8.511; p95=8.544; p99=8.552; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.score >= (SELECT 50) AND p.score < (SELECT 51) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_high_selectivity - rank_join_range_partitioned",
+            "value": 8.515096699999999,
+            "range": "\u00b10.016 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.604; n=10; p50=8.512; p95=8.550; p99=8.559; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO on; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.score >= (SELECT 50) AND p.score < (SELECT 51) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_low_selectivity - hash_partitioned",
+            "value": 13.802715699999998,
+            "range": "\u00b10.051 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.902; n=10; p50=13.803; p95=13.914; p99=13.961; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 150) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_low_selectivity - postgres_union_agg",
+            "value": 8.9687963,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.002; n=10; p50=8.976; p95=8.994; p99=8.997; query=SET work_mem TO '4GB'; SET enable_indexonlyscan TO off;  SELECT p_id AS id, c_id AS id, SUM(part_score) AS pdb_score FROM ( SELECT p.id AS p_id, c.id AS c_id, p.p_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, ts_rank(to_tsvector('english', title), plainto_tsquery('english', 'welcome')) AS p_score FROM stackoverflow_posts WHERE to_tsvector('english', title) @@ plainto_tsquery('english', 'welcome') AND view_count >= (SELECT 42) AND view_count < (SELECT 150) ) p JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT p.id AS p_id, c.id AS c_id, c.c_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, post_id, ts_rank(to_tsvector('english', text), plainto_tsquery('english', 'welcome')) AS c_score FROM comments WHERE to_tsvector('english', text) @@ plainto_tsquery('english', 'welcome') ) c JOIN stackoverflow_posts p ON p.id = c.post_id WHERE p.view_count >= (SELECT 42) AND p.view_count < (SELECT 150) ) sub GROUP BY p_id, c_id ORDER BY pdb_score DESC, c_id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_low_selectivity - range_partitioned",
+            "value": 13.7525236,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.927; n=10; p50=13.754; p95=13.785; p99=13.786; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 150) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_low_selectivity - rank_join",
+            "value": 12.4084964,
+            "range": "\u00b10.071 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.763; n=10; p50=12.361; p95=12.584; p99=12.589; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 150) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_low_selectivity - rank_join_range_partitioned",
+            "value": 12.475559500000001,
+            "range": "\u00b10.092 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12.480; n=10; p50=12.432; p95=12.670; p99=12.732; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO on; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 150) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_medium_selectivity - hash_partitioned",
+            "value": 13.798244299999999,
+            "range": "\u00b10.175 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.851; n=10; p50=13.821; p95=14.093; p99=14.107; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 43) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_medium_selectivity - postgres_union_agg",
+            "value": 8.9279823,
+            "range": "\u00b10.016 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.965; n=10; p50=8.925; p95=8.959; p99=8.964; query=SET work_mem TO '4GB'; SET enable_indexonlyscan TO off;  SELECT p_id AS id, c_id AS id, SUM(part_score) AS pdb_score FROM ( SELECT p.id AS p_id, c.id AS c_id, p.p_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, ts_rank(to_tsvector('english', title), plainto_tsquery('english', 'welcome')) AS p_score FROM stackoverflow_posts WHERE to_tsvector('english', title) @@ plainto_tsquery('english', 'welcome') AND view_count >= (SELECT 42) AND view_count < (SELECT 43) ) p JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT p.id AS p_id, c.id AS c_id, c.c_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, post_id, ts_rank(to_tsvector('english', text), plainto_tsquery('english', 'welcome')) AS c_score FROM comments WHERE to_tsvector('english', text) @@ plainto_tsquery('english', 'welcome') ) c JOIN stackoverflow_posts p ON p.id = c.post_id WHERE p.view_count >= (SELECT 42) AND view_count < (SELECT 43) ) sub GROUP BY p_id, c_id ORDER BY pdb_score DESC, c_id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_medium_selectivity - range_partitioned",
+            "value": 13.8601642,
+            "range": "\u00b10.164 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.910; n=10; p50=13.872; p95=14.118; p99=14.127; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 43) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_medium_selectivity - rank_join",
+            "value": 13.774394000000001,
+            "range": "\u00b10.072 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.542; n=10; p50=13.730; p95=13.934; p99=13.937; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 43) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_permissioned_score_sort_medium_selectivity - rank_join_range_partitioned",
+            "value": 13.717388,
+            "range": "\u00b10.181 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.584; n=10; p50=13.818; p95=13.975; p99=14.004; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO on; SELECT p.id, c.id, pdb.score(p.id) + pdb.score(c.id) AS pdb_score FROM stackoverflow_posts p JOIN comments c ON c.post_id = p.id WHERE (p.title ||| 'welcome' OR c.text ||| 'welcome') AND p.view_count >= (SELECT 42) AND p.view_count < (SELECT 43) ORDER BY pdb_score DESC, c.id ASC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_high_selectivity - hash_partitioned",
+            "value": 26.672155299999996,
+            "range": "\u00b10.055 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=26.717; n=10; p50=26.676; p95=26.781; p99=26.794; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'ocaml' OR stackoverflow_posts.title ||| 'ocaml' OR comments.text ||| 'ocaml' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_high_selectivity - postgres_union_agg",
+            "value": 2.3928113,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.450; n=10; p50=2.393; p95=2.409; p99=2.412; query=SET work_mem TO '4GB'; SET enable_indexonlyscan TO off;  SELECT u_id AS id, p_id AS id, c_id AS id, SUM(part_score) AS score FROM ( SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, u.u_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, ts_rank(to_tsvector('english', about_me), plainto_tsquery('english', 'ocaml')) AS u_score FROM users WHERE to_tsvector('english', about_me) @@ plainto_tsquery('english', 'ocaml') ) u JOIN stackoverflow_posts p ON p.owner_user_id = u.id JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, p.p_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, owner_user_id, ts_rank(to_tsvector('english', title), plainto_tsquery('english', 'ocaml')) AS p_score FROM stackoverflow_posts WHERE to_tsvector('english', title) @@ plainto_tsquery('english', 'ocaml') ) p JOIN users u ON u.id = p.owner_user_id JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, c.c_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, post_id, ts_rank(to_tsvector('english', text), plainto_tsquery('english', 'ocaml')) AS c_score FROM comments WHERE to_tsvector('english', text) @@ plainto_tsquery('english', 'ocaml') ) c JOIN stackoverflow_posts p ON p.id = c.post_id JOIN users u ON u.id = p.owner_user_id ) t GROUP BY u_id, p_id, c_id ORDER BY score DESC, c_id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_high_selectivity - range_partitioned",
+            "value": 26.417965399999996,
+            "range": "\u00b10.078 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=26.792; n=10; p50=26.394; p95=26.584; p99=26.683; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'ocaml' OR stackoverflow_posts.title ||| 'ocaml' OR comments.text ||| 'ocaml' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_high_selectivity - rank_join",
+            "value": 14.033383700000002,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=14.158; n=10; p50=14.031; p95=14.056; p99=14.057; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'ocaml' OR stackoverflow_posts.title ||| 'ocaml' OR comments.text ||| 'ocaml' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_low_selectivity - hash_partitioned",
+            "value": 30.407601600000003,
+            "range": "\u00b10.074 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=30.705; n=10; p50=30.389; p95=30.572; p99=30.585; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'code' OR stackoverflow_posts.title ||| 'code' OR comments.text ||| 'code' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_low_selectivity - postgres_union_agg",
+            "value": 144.842079,
+            "range": "\u00b10.125 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=145.026; n=10; p50=144.818; p95=145.109; p99=145.173; query=SET work_mem TO '4GB'; SET enable_indexonlyscan TO off;  SELECT u_id AS id, p_id AS id, c_id AS id, SUM(part_score) AS score FROM ( SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, u.u_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, ts_rank(to_tsvector('english', about_me), plainto_tsquery('english', 'code')) AS u_score FROM users WHERE to_tsvector('english', about_me) @@ plainto_tsquery('english', 'code') ) u JOIN stackoverflow_posts p ON p.owner_user_id = u.id JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, p.p_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, owner_user_id, ts_rank(to_tsvector('english', title), plainto_tsquery('english', 'code')) AS p_score FROM stackoverflow_posts WHERE to_tsvector('english', title) @@ plainto_tsquery('english', 'code') ) p JOIN users u ON u.id = p.owner_user_id JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, c.c_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, post_id, ts_rank(to_tsvector('english', text), plainto_tsquery('english', 'code')) AS c_score FROM comments WHERE to_tsvector('english', text) @@ plainto_tsquery('english', 'code') ) c JOIN stackoverflow_posts p ON p.id = c.post_id JOIN users u ON u.id = p.owner_user_id ) t GROUP BY u_id, p_id, c_id ORDER BY score DESC, c_id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_low_selectivity - range_partitioned",
+            "value": 30.5201438,
+            "range": "\u00b10.048 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=30.947; n=10; p50=30.526; p95=30.607; p99=30.628; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'code' OR stackoverflow_posts.title ||| 'code' OR comments.text ||| 'code' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_low_selectivity - rank_join",
+            "value": 32.3087203,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=32.528; n=10; p50=32.311; p95=32.342; p99=32.357; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'code' OR stackoverflow_posts.title ||| 'code' OR comments.text ||| 'code' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_medium_selectivity - hash_partitioned",
+            "value": 28.750670399999997,
+            "range": "\u00b10.084 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=28.955; n=10; p50=28.798; p95=28.883; p99=28.892; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'python' OR stackoverflow_posts.title ||| 'python' OR comments.text ||| 'python' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_medium_selectivity - postgres_union_agg",
+            "value": 48.962865900000004,
+            "range": "\u00b10.056 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=49.343; n=10; p50=48.959; p95=49.087; p99=49.131; query=SET work_mem TO '4GB'; SET enable_indexonlyscan TO off;  SELECT u_id AS id, p_id AS id, c_id AS id, SUM(part_score) AS score FROM ( SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, u.u_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, ts_rank(to_tsvector('english', about_me), plainto_tsquery('english', 'python')) AS u_score FROM users WHERE to_tsvector('english', about_me) @@ plainto_tsquery('english', 'python') ) u JOIN stackoverflow_posts p ON p.owner_user_id = u.id JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, p.p_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, owner_user_id, ts_rank(to_tsvector('english', title), plainto_tsquery('english', 'python')) AS p_score FROM stackoverflow_posts WHERE to_tsvector('english', title) @@ plainto_tsquery('english', 'python') ) p JOIN users u ON u.id = p.owner_user_id JOIN comments c ON c.post_id = p.id  UNION ALL  SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, c.c_score AS part_score FROM ( WITH _ AS (SELECT 1) SELECT id, post_id, ts_rank(to_tsvector('english', text), plainto_tsquery('english', 'python')) AS c_score FROM comments WHERE to_tsvector('english', text) @@ plainto_tsquery('english', 'python') ) c JOIN stackoverflow_posts p ON p.id = c.post_id JOIN users u ON u.id = p.owner_user_id ) t GROUP BY u_id, p_id, c_id ORDER BY score DESC, c_id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_medium_selectivity - range_partitioned",
+            "value": 28.3308042,
+            "range": "\u00b10.062 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=28.816; n=10; p50=28.311; p95=28.475; p99=28.506; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'python' OR stackoverflow_posts.title ||| 'python' OR comments.text ||| 'python' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_disjunctive_score_sort_medium_selectivity - rank_join",
+            "value": 29.338419599999998,
+            "range": "\u00b10.033 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=29.577; n=10; p50=29.330; p95=29.409; p99=29.435; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT users.id, stackoverflow_posts.id, comments.id, pdb.score(users.id) + pdb.score(stackoverflow_posts.id) + pdb.score(comments.id) AS pdb_score FROM users JOIN stackoverflow_posts ON users.id = stackoverflow_posts.owner_user_id JOIN comments ON comments.post_id = stackoverflow_posts.id WHERE users.about_me ||| 'python' OR stackoverflow_posts.title ||| 'python' OR comments.text ||| 'python' ORDER BY pdb_score DESC, comments.id DESC LIMIT 20"
+          },
+          {
+            "name": "join_distinct_parent_sort - hash_partitioned",
+            "value": 40.7370447,
+            "range": "\u00b10.070 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=40.745; n=10; p50=40.709; p95=40.891; p99=40.966; query=SET work_mem TO '8GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT DISTINCT u.id, u.display_name, u.about_me FROM users u JOIN stackoverflow_posts p ON u.id = p.owner_user_id JOIN comments c ON p.id = c.post_id WHERE c.score > 0 AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY u.display_name ASC LIMIT 50"
+          },
+          {
+            "name": "join_distinct_parent_sort - postgres",
+            "value": 3.2688096,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3.306; n=10; p50=3.270; p95=3.291; p99=3.301; query=SET work_mem TO '8GB'; SELECT DISTINCT u.id, u.display_name, u.about_me FROM users u JOIN stackoverflow_posts p ON u.id = p.owner_user_id JOIN comments c ON p.id = c.post_id WHERE c.score > 0 AND u.reputation > 100 ORDER BY u.display_name ASC LIMIT 50"
+          },
+          {
+            "name": "join_distinct_parent_sort - range_partitioned",
+            "value": 40.64332040000001,
+            "range": "\u00b10.080 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=40.696; n=10; p50=40.676; p95=40.759; p99=40.761; query=SET work_mem TO '8GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT DISTINCT u.id, u.display_name, u.about_me FROM users u JOIN stackoverflow_posts p ON u.id = p.owner_user_id JOIN comments c ON p.id = c.post_id WHERE c.score > 0 AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY u.display_name ASC LIMIT 50"
+          },
+          {
+            "name": "join_foreign_filter_local_sort - hash_partitioned",
+            "value": 8.669176599999998,
+            "range": "\u00b10.034 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.751; n=10; p50=8.654; p95=8.740; p99=8.766; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, p.creation_date, u.display_name as user_display_name, u.about_me as user_about_me FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE u.id @@@ pdb.all() AND u.reputation > 100 AND p.title ||| 'error' ORDER BY p.creation_date DESC LIMIT 20"
+          },
+          {
+            "name": "join_foreign_filter_local_sort - postgres",
+            "value": 4.736467500000001,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.776; n=10; p50=4.737; p95=4.753; p99=4.756; query=SET work_mem TO '4GB'; SELECT p.id, p.title, p.creation_date, u.display_name as user_display_name, u.about_me as user_about_me FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE u.reputation > 100 AND to_tsvector('english', p.title) @@ plainto_tsquery('english', 'error') ORDER BY p.creation_date DESC LIMIT 20"
+          },
+          {
+            "name": "join_foreign_filter_local_sort - range_partitioned",
+            "value": 8.690387399999999,
+            "range": "\u00b10.027 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.732; n=10; p50=8.680; p95=8.752; p99=8.755; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, p.creation_date, u.display_name as user_display_name, u.about_me as user_about_me FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE u.id @@@ pdb.all() AND u.reputation > 100 AND p.title ||| 'error' ORDER BY p.creation_date DESC LIMIT 20"
+          },
+          {
+            "name": "join_foreign_filter_local_sort - rank_join",
+            "value": 8.793854,
+            "range": "\u00b10.022 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.820; n=10; p50=8.795; p95=8.842; p99=8.847; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, p.creation_date, u.display_name as user_display_name, u.about_me as user_about_me FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE u.id @@@ pdb.all() AND u.reputation > 100 AND p.title ||| 'error' ORDER BY p.creation_date DESC LIMIT 20"
+          },
+          {
+            "name": "join_foreign_filter_local_sort - rank_join_range_partitioned",
+            "value": 8.7743779,
+            "range": "\u00b10.025 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.819; n=10; p50=8.765; p95=8.830; p99=8.844; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, p.creation_date, u.display_name as user_display_name, u.about_me as user_about_me FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE u.id @@@ pdb.all() AND u.reputation > 100 AND p.title ||| 'error' ORDER BY p.creation_date DESC LIMIT 20"
+          },
+          {
+            "name": "join_permissioned_search_high_selectivity - hash_partitioned",
+            "value": 8.9562865,
+            "range": "\u00b10.011 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.068; n=10; p50=8.957; p95=8.979; p99=8.984; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.about_me ||| 'security' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_high_selectivity - range_partitioned",
+            "value": 8.947951699999999,
+            "range": "\u00b10.016 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.067; n=10; p50=8.947; p95=8.982; p99=8.983; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.about_me ||| 'security' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_high_selectivity_uuid - hash_partitioned",
+            "value": 19.0470531,
+            "range": "\u00b10.019 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=19.205; n=10; p50=19.043; p95=19.092; p99=19.094; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_uuid = u.user_uuid WHERE p.title ||| 'how using get create' AND u.about_me ||| 'security' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_low_selectivity - hash_partitioned",
+            "value": 10.334189,
+            "range": "\u00b10.015 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=10.409; n=10; p50=10.326; p95=10.362; p99=10.362; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_low_selectivity - range_partitioned",
+            "value": 10.3584477,
+            "range": "\u00b10.025 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=10.507; n=10; p50=10.346; p95=10.410; p99=10.412; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_low_selectivity - rank_join",
+            "value": 10.346817,
+            "range": "\u00b10.021 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=10.434; n=10; p50=10.351; p95=10.387; p99=10.395; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_low_selectivity - rank_join_range_partitioned",
+            "value": 10.4290759,
+            "range": "\u00b10.044 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=10.458; n=10; p50=10.411; p95=10.530; p99=10.580; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_low_selectivity_uuid - hash_partitioned",
+            "value": 34.906584,
+            "range": "\u00b10.062 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=35.133; n=10; p50=34.918; p95=35.009; p99=35.014; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_uuid = u.user_uuid WHERE p.title ||| 'how using get create' AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_low_selectivity_uuid - rank_join",
+            "value": 34.997827,
+            "range": "\u00b10.075 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=35.057; n=10; p50=34.982; p95=35.119; p99=35.131; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_uuid = u.user_uuid WHERE p.title ||| 'how using get create' AND u.id @@@ pdb.all() AND u.reputation > 100 ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_medium_selectivity - hash_partitioned",
+            "value": 9.1266246,
+            "range": "\u00b10.018 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.257; n=10; p50=9.123; p95=9.162; p99=9.164; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.about_me ||| 'software' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_medium_selectivity - range_partitioned",
+            "value": 9.1252088,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.260; n=10; p50=9.128; p95=9.149; p99=9.152; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.about_me ||| 'software' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_medium_selectivity - rank_join",
+            "value": 9.1551771,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.235; n=10; p50=9.156; p95=9.173; p99=9.175; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.about_me ||| 'software' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_medium_selectivity - rank_join_range_partitioned",
+            "value": 9.172516599999998,
+            "range": "\u00b10.015 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.292; n=10; p50=9.172; p95=9.200; p99=9.203; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.title ||| 'how using get create' AND u.about_me ||| 'software' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_medium_selectivity_uuid - hash_partitioned",
+            "value": 27.1418,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=27.286; n=10; p50=27.146; p95=27.173; p99=27.176; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET paradedb.enable_rank_join TO off; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_uuid = u.user_uuid WHERE p.title ||| 'how using get create' AND u.about_me ||| 'software' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_permissioned_search_medium_selectivity_uuid - rank_join",
+            "value": 27.180399400000006,
+            "range": "\u00b10.024 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=27.580; n=10; p50=27.175; p95=27.235; p99=27.255; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SET max_parallel_workers_per_gather TO 0; SET paradedb.enable_rank_join TO on; SELECT p.id, p.title, pdb.score(p.id) as relevance FROM stackoverflow_posts p JOIN users u ON p.owner_user_uuid = u.user_uuid WHERE p.title ||| 'how using get create' AND u.about_me ||| 'software' ORDER BY relevance DESC LIMIT 10"
+          },
+          {
+            "name": "join_semi_filter - hash_partitioned",
+            "value": 10.8449757,
+            "range": "\u00b10.101 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=11.083; n=10; p50=10.841; p95=11.069; p99=11.123; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.id, p.title, p.creation_date FROM stackoverflow_posts p WHERE p.owner_user_id IN ( SELECT id FROM users WHERE about_me ||| 'java' AND display_name ||| 'David John Alex' ) ORDER BY p.title ASC LIMIT 25"
+          },
+          {
+            "name": "join_semi_filter - postgres",
+            "value": 0.4295869,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=0.446; n=10; p50=0.430; p95=0.439; p99=0.440; query=SET work_mem TO '4GB'; SELECT p.id, p.title, p.creation_date FROM stackoverflow_posts p WHERE p.owner_user_id IN ( SELECT id FROM users WHERE to_tsvector('english', about_me) @@ plainto_tsquery('english', 'java') AND to_tsvector('english', display_name) @@ plainto_tsquery('english', 'David John Alex') ) ORDER BY p.title ASC LIMIT 25"
+          },
+          {
+            "name": "join_semi_filter - range_partitioned",
+            "value": 10.849594999999999,
+            "range": "\u00b10.092 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=11.086; n=10; p50=10.833; p95=11.063; p99=11.097; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT p.id, p.title, p.creation_date FROM stackoverflow_posts p WHERE p.owner_user_id IN ( SELECT id FROM users WHERE about_me ||| 'java' AND display_name ||| 'David John Alex' ) ORDER BY p.title ASC LIMIT 25"
+          },
+          {
+            "name": "join_semi_filter - term_set",
+            "value": 13.4921619,
+            "range": "\u00b10.075 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=13.668; n=10; p50=13.486; p95=13.645; p99=13.672; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO off; SELECT p.id, p.title, p.creation_date FROM stackoverflow_posts p WHERE p.owner_user_id @@@ pdb.term_set(( SELECT array_agg(id) FROM users WHERE about_me ||| 'java' AND display_name ||| 'David John Alex' )) ORDER BY p.title ASC LIMIT 25"
+          },
+          {
+            "name": "join_top_k_score_desc_low_selectivity - hash_partitioned",
+            "value": 8.986479200000002,
+            "range": "\u00b10.024 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.125; n=10; p50=8.976; p95=9.038; p99=9.044; query=SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO off; SELECT p.id, pdb.score(p.id) AS score, p.title FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' ORDER BY score DESC LIMIT 5"
+          },
+          {
+            "name": "join_top_k_score_desc_low_selectivity - range_partitioned",
+            "value": 8.907655000000002,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.976; n=10; p50=8.915; p95=8.937; p99=8.943; query=SET paradedb.enable_join_custom_scan TO on; SET paradedb.enable_range_partitioned_join TO on; SELECT p.id, pdb.score(p.id) AS score, p.title FROM stackoverflow_posts p JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' ORDER BY score DESC LIMIT 5"
+          },
+          {
+            "name": "paging_string_max",
+            "value": 8.7392072,
+            "range": "\u00b10.097 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.668; n=10; p50=8.762; p95=8.925; p99=8.987; query=SELECT * FROM comments WHERE id @@@ pdb.all() AND user_display_name >= (SELECT value FROM stackoverflow_schema_metadata WHERE name = 'comments-user-display-name-max') ORDER BY user_display_name LIMIT 100"
+          },
+          {
+            "name": "paging_string_median",
+            "value": 8.451118,
+            "range": "\u00b10.082 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.448; n=10; p50=8.426; p95=8.633; p99=8.634; query=SELECT * FROM comments WHERE id @@@ pdb.all() AND user_display_name >= (SELECT value FROM stackoverflow_schema_metadata WHERE name = 'comments-user-display-name-median') ORDER BY user_display_name LIMIT 100"
+          },
+          {
+            "name": "paging_string_min",
+            "value": 8.4551489,
+            "range": "\u00b10.061 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.468; n=10; p50=8.447; p95=8.577; p99=8.580; query=SELECT * FROM comments WHERE id @@@ pdb.all() AND user_display_name >= (SELECT value FROM stackoverflow_schema_metadata WHERE name = 'comments-user-display-name-min') ORDER BY user_display_name LIMIT 100"
+          },
+          {
+            "name": "regex_and_heap",
+            "value": 9.4580509,
+            "range": "\u00b10.050 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9.538; n=10; p50=9.471; p95=9.549; p99=9.566; query=SELECT COUNT(*) FROM stackoverflow_posts WHERE (tags @@@ pdb.regex('java.*') AND tags ILIKE '%script%')"
+          },
+          {
+            "name": "sum_int_filter - aggregate_scan",
+            "value": 2.5752763,
+            "range": "\u00b10.013 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.660; n=10; p50=2.574; p95=2.603; p99=2.611; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT SUM(view_count) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "sum_numeric15_filter - aggregate_scan",
+            "value": 3.8306599000000006,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3.904; n=10; p50=3.832; p95=3.853; p99=3.856; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT SUM(amount15) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "sum_numeric78_filter - aggregate_scan",
+            "value": 6.271596700000001,
+            "range": "\u00b10.015 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=6.324; n=10; p50=6.269; p95=6.300; p99=6.307; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT SUM(amount78) FROM stackoverflow_posts WHERE body ||| 'error'"
+          },
+          {
+            "name": "synonyms_count_two_terms - no_synonyms",
+            "value": 2.793138,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.832; n=10; p50=2.790; p95=2.810; p99=2.813; query=SELECT count(*) FROM stackoverflow_posts WHERE body ||| 'python exception'"
+          },
+          {
+            "name": "synonyms_count_two_terms - synonyms",
+            "value": 8.5034923,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.540; n=10; p50=8.505; p95=8.519; p99=8.519; query=SELECT count(*) FROM stackoverflow_posts WHERE body ||| (SELECT pdb.expand('python exception', rule) FROM bench_synonyms)"
+          },
+          {
+            "name": "synonyms_count_two_terms - synonyms_serial",
+            "value": 8.4698822,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.540; n=10; p50=8.469; p95=8.498; p99=8.498; query=SET max_parallel_workers_per_gather TO 0; SELECT count(*) FROM stackoverflow_posts WHERE body ||| (SELECT pdb.expand('python exception', rule) FROM bench_synonyms)"
+          },
+          {
+            "name": "synonyms_topk_single - no_synonyms",
+            "value": 1.8525668000000004,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1.876; n=10; p50=1.850; p95=1.866; p99=1.866; query=SELECT id FROM stackoverflow_posts WHERE body ||| 'exception' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "synonyms_topk_single - synonyms",
+            "value": 8.226848500000001,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.291; n=10; p50=8.225; p95=8.246; p99=8.247; query=SELECT id FROM stackoverflow_posts WHERE body ||| (SELECT pdb.expand('exception', rule) FROM bench_synonyms) ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "synonyms_topk_single - synonyms_serial",
+            "value": 8.257022300000001,
+            "range": "\u00b10.015 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.350; n=10; p50=8.256; p95=8.291; p99=8.293; query=SET max_parallel_workers_per_gather TO 0; SELECT id FROM stackoverflow_posts WHERE body ||| (SELECT pdb.expand('exception', rule) FROM bench_synonyms) ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "synonyms_topk_two_terms - no_synonyms",
+            "value": 2.5749326,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.613; n=10; p50=2.573; p95=2.594; p99=2.595; query=SELECT id FROM stackoverflow_posts WHERE body ||| 'python exception' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "synonyms_topk_two_terms - synonyms",
+            "value": 8.3511697,
+            "range": "\u00b10.017 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.417; n=10; p50=8.353; p95=8.385; p99=8.394; query=SELECT id FROM stackoverflow_posts WHERE body ||| (SELECT pdb.expand('python exception', rule) FROM bench_synonyms) ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "synonyms_topk_two_terms - synonyms_serial",
+            "value": 8.338265499999999,
+            "range": "\u00b10.024 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8.399; n=10; p50=8.331; p95=8.390; p99=8.402; query=SET max_parallel_workers_per_gather TO 0; SELECT id FROM stackoverflow_posts WHERE body ||| (SELECT pdb.expand('python exception', rule) FROM bench_synonyms) ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_agg_avg",
+            "value": 2.3852503,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.411; n=10; p50=2.387; p95=2.403; p99=2.404; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT id, title, tags, score, creation_date, AVG(score) OVER () FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY creation_date DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_agg_bucket_string",
+            "value": 2.3779840000000005,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.413; n=10; p50=2.383; p95=2.394; p99=2.395; query=SET paradedb.enable_aggregate_custom_scan TO on; SELECT id, title, tags, post_type_id, creation_date, COUNT(owner_display_name) OVER () FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY creation_date DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_agg_count",
+            "value": 2.2512552,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.270; n=10; p50=2.247; p95=2.268; p99=2.268; query=SELECT id, title, tags, post_type_id, creation_date, COUNT(*) OVER () FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY creation_date DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_compound",
+            "value": 2.5387135,
+            "range": "\u00b10.012 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.577; n=10; p50=2.543; p95=2.558; p99=2.560; query=SELECT * FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' ORDER BY score, creation_date LIMIT 10"
+          },
+          {
+            "name": "top_k_numeric_highcard",
+            "value": 2.4266895,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.478; n=10; p50=2.426; p95=2.437; p99=2.440; query=SELECT * FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' ORDER BY creation_date LIMIT 10"
+          },
+          {
+            "name": "top_k_numeric_lowcard",
+            "value": 2.4034097,
+            "range": "\u00b10.011 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.441; n=10; p50=2.401; p95=2.427; p99=2.431; query=SELECT * FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' ORDER BY post_type_id LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_high_selectivity - default",
+            "value": 1.8716305000000002,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1.893; n=10; p50=1.867; p95=1.894; p99=1.897; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_high_selectivity - single_worker",
+            "value": 1.8388898,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1.868; n=10; p50=1.843; p95=1.849; p99=1.849; query=SET max_parallel_workers_per_gather=0; SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_low_selectivity - default",
+            "value": 2.1281673999999997,
+            "range": "\u00b10.003 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.163; n=10; p50=2.129; p95=2.133; p99=2.134; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'code' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_low_selectivity - single_worker",
+            "value": 2.1195670000000004,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.160; n=10; p50=2.123; p95=2.133; p99=2.134; query=SET max_parallel_workers_per_gather=0; SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'code' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_medium_selectivity - default",
+            "value": 2.0276080999999997,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.045; n=10; p50=2.032; p95=2.035; p99=2.036; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'use' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_medium_selectivity - single_worker",
+            "value": 2.0178812,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.041; n=10; p50=2.017; p95=2.034; p99=2.035; query=SET max_parallel_workers_per_gather=0; SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'use' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_range_filter_high_selectivity - default",
+            "value": 2.2496403000000003,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.284; n=10; p50=2.250; p95=2.263; p99=2.265; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript' AND creation_date >= '2015-01-01' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_range_filter_high_selectivity - single_worker",
+            "value": 2.271644,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.294; n=10; p50=2.272; p95=2.283; p99=2.289; query=SET max_parallel_workers_per_gather = 0;  SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript' AND creation_date >= '2015-01-01' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_range_filter_low_selectivity - default",
+            "value": 2.4482835,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.486; n=10; p50=2.448; p95=2.469; p99=2.472; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'code' AND creation_date >= '2015-01-01' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_range_filter_low_selectivity - single_worker",
+            "value": 2.4546073,
+            "range": "\u00b10.005 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.467; n=10; p50=2.455; p95=2.464; p99=2.464; query=SET max_parallel_workers_per_gather = 0;  SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'code' AND creation_date >= '2015-01-01' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_range_filter_medium_selectivity - default",
+            "value": 2.3889273,
+            "range": "\u00b10.009 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.427; n=10; p50=2.393; p95=2.400; p99=2.400; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'use' AND creation_date >= '2015-01-01' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_range_filter_medium_selectivity - single_worker",
+            "value": 2.3800666,
+            "range": "\u00b10.011 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.406; n=10; p50=2.380; p95=2.403; p99=2.407; query=SET max_parallel_workers_per_gather = 0;  SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'use' AND creation_date >= '2015-01-01' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_tiebreaker - default",
+            "value": 2.1703192000000002,
+            "range": "\u00b10.006 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.203; n=10; p50=2.167; p95=2.186; p99=2.187; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY pdb.score(id) DESC, id LIMIT 10"
+          },
+          {
+            "name": "top_k_score_desc_tiebreaker - single_worker",
+            "value": 2.1615584999999995,
+            "range": "\u00b10.010 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.183; n=10; p50=2.160; p95=2.181; p99=2.186; query=SET max_parallel_workers_per_gather=0; SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript' ORDER BY pdb.score(id) DESC, id LIMIT 10"
+          },
+          {
+            "name": "top_k_score_multi_term_desc - default",
+            "value": 4.2303692,
+            "range": "\u00b10.008 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.280; n=10; p50=4.229; p95=4.247; p99=4.252; query=SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript python react angular typescript' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_score_multi_term_desc - single_worker",
+            "value": 4.224141899999999,
+            "range": "\u00b10.007 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=4.267; n=10; p50=4.227; p95=4.237; p99=4.238; query=SET max_parallel_workers_per_gather=0; SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'javascript python react angular typescript' ORDER BY pdb.score(id) DESC LIMIT 10"
+          },
+          {
+            "name": "top_k_string",
+            "value": 2.4139124999999995,
+            "range": "\u00b10.007 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2.477; n=10; p50=2.413; p95=2.427; p99=2.431; query=SELECT * FROM stackoverflow_posts WHERE body ||| 'javascript' AND tags ||| 'python' ORDER BY tags LIMIT 10"
+          }
+        ],
+        "publication_id": "15590659104-queries"
       }
     ],
     "pg_search 'stackoverflow (bm25)' (1m rows)": [

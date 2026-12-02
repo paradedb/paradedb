@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796189983276,
+  "lastUpdate": 1796190011530,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -127547,6 +127547,119 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15422541515-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796190007826,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top100_unfiltered@r90) p50 latency",
+            "value": 6.817,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r90) p95 latency",
+            "value": 8.793,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r90) p99 latency",
+            "value": 9.921,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r95) p50 latency",
+            "value": 22.123,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r95) p95 latency",
+            "value": 28.767,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r95) p99 latency",
+            "value": 32.062,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r99) p50 latency",
+            "value": 429.958,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r99) p95 latency",
+            "value": 2319.93,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r99) p99 latency",
+            "value": 3038.587,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p50 latency",
+            "value": 3.494,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p95 latency",
+            "value": 4.397,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p99 latency",
+            "value": 4.881,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p50 latency",
+            "value": 6.918,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p95 latency",
+            "value": 19.103,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p99 latency",
+            "value": 20.101,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p50 latency",
+            "value": 288.83,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p95 latency",
+            "value": 1005.47,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p99 latency",
+            "value": 2108.706,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "15537451388-latency"
       }
     ],
     "benchmarker msmarco-113m-8cpu-32gb (throughput)": [
@@ -128132,6 +128245,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15422541515-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796190009284,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top100_unfiltered@r90) QPS",
+            "value": 142.29284743436503,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r95) QPS",
+            "value": 52.1885837502393,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top100_unfiltered@r99) QPS",
+            "value": 1.379443420175101,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) QPS",
+            "value": 278.1898069516047,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) QPS",
+            "value": 106.64789517843843,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) QPS",
+            "value": 2.359124716349747,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "15537451388-throughput"
       }
     ],
     "benchmarker msmarco-113m-8cpu-32gb (buffers)": [
@@ -128717,6 +128883,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15422541515-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796190010422,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top100_unfiltered@r90 shared hits/query",
+            "value": 2315.15,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r95 shared hits/query",
+            "value": 7059.25,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r99 shared hits/query",
+            "value": 54904.72,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 965.67,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 3394.71,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 47973.28,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "15537451388-buffers"
       }
     ],
     "benchmarker msmarco-113m-8cpu-32gb (index build)": [
@@ -129137,6 +129356,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15422541515-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796190011511,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "msmarco_bm25_idx build time",
+            "value": 117.99833341098334,
+            "unit": "min"
+          },
+          {
+            "name": "msmarco_bm25_idx index size",
+            "value": 509691.46875,
+            "unit": "MiB"
+          },
+          {
+            "name": "msmarco_bm25_idx peak container memory",
+            "value": 28.685020446777344,
+            "unit": "GiB"
+          }
+        ],
+        "publication_id": "15537451388-index"
       }
     ]
   }

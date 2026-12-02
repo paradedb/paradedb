@@ -1749,8 +1749,8 @@ async fn generated_rank_join(database: Db) {
         Ok::<(), proptest::test_runner::TestCaseError>(())
     };
 
-    // Antithesis forces generated cases to use parallel workers. Exercise both serial
-    // plan assertions once with a vector-ordered equijoin before running those cases.
+    // The Antithesis driver forces parallel workers for the general generator.
+    // Generate serial vector joins separately so both plan assertions are reached.
     let mut serial_gucs = PgGucs::pg_search_disabled();
     serial_gucs.custom_scan = true;
     serial_gucs.join_custom_scan = true;
@@ -1765,13 +1765,31 @@ async fn generated_rank_join(database: Db) {
             "{serial_settings}SET debug_parallel_query TO off; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 0;"
         ),
     };
-    let serial_vector_query = "
-        SELECT users.id, users.name
-        FROM users JOIN products ON users.id = products.id
-        WHERE users.name @@@ 'alice' AND products.name @@@ 'bob'
-        ORDER BY users.embedding <=> '[1,2,3]'::vector, users.id
-        LIMIT 5";
-    check_plans(&serial_sides, serial_vector_query, true).expect("serial vector join plans");
+    let order_tables: &[&str] = &["users", "products"];
+    let names: &[&str] = &[
+        "alice", "bob", "cloe", "sally", "brandy", "brisket", "anchovy",
+    ];
+    let mut serial_config = qgen_proptest_config();
+    serial_config.cases = serial_config.cases.clamp(1, 16);
+    proptest!(serial_config, |(
+        user_name in proptest::sample::select(names),
+        product_name in proptest::sample::select(names),
+        order_table in proptest::sample::select(order_tables),
+        x in 1..=5u8,
+        y in 1..=5u8,
+        z in 1..=5u8,
+        limit in 1..=25usize,
+        offset in 0..=10usize,
+    )| {
+        let query = format!(
+            "SELECT {order_table}.id, {order_table}.name
+             FROM users JOIN products ON users.id = products.id
+             WHERE users.name ||| '{user_name}' AND products.name ||| '{product_name}'
+             ORDER BY {order_table}.embedding <=> '[{x},{y},{z}]'::vector, {order_table}.id
+             LIMIT {limit} OFFSET {offset}"
+        );
+        check_plans(&serial_sides, &query, true)?;
+    });
 
     let where_columns = columns_named(vec!["name", "color"]);
     let base_where_columns = columns_named(vec!["name", "color", "age", "quantity"]);

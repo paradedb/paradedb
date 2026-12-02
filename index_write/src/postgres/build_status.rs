@@ -648,12 +648,18 @@ fn table(header: &[(&str, Align)], rows: impl Iterator<Item = Vec<String>>) -> V
 
 /// `n` with one decimal in thousands (K), millions (M) or billions (B); exact below a thousand.
 fn format_count(n: u64) -> String {
-    for (scale, unit) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
-        if n >= scale {
-            return format!("{:.1}{unit}", n as f64 / scale as f64);
-        }
+    const UNITS: [(u64, &str); 3] = [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")];
+    let Some(at) = UNITS.iter().position(|&(scale, _)| n >= scale) else {
+        return n.to_string();
+    };
+    let in_unit = |(scale, unit): (u64, &str)| format!("{:.1}{unit}", n as f64 / scale as f64);
+    // Rounding to one decimal can reach 1000 of a unit, which reads as 1.0 of the next.
+    let text = in_unit(UNITS[at]);
+    if at > 0 && text.starts_with("1000.") {
+        in_unit(UNITS[at - 1])
+    } else {
+        text
     }
-    n.to_string()
 }
 
 /// `duration` in seconds, with one decimal.
@@ -707,6 +713,21 @@ mod unit_tests {
             at(1_010) - at(0),
             "the phases partition the span"
         );
+    }
+
+    #[test]
+    fn counts_round_into_the_next_unit() {
+        for (n, text) in [
+            (999, "999"),
+            (1_000, "1.0K"),
+            (999_949, "999.9K"),
+            (999_960, "1.0M"),
+            (1_000_000, "1.0M"),
+            (999_999_960, "1.0B"),
+            (1_234_567_890_123, "1234.6B"),
+        ] {
+            assert_eq!(format_count(n), text, "{n}");
+        }
     }
 
     #[test]

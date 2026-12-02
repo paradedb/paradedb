@@ -67,12 +67,13 @@ async fn add_rows(conn: &mut PgConnection, first: i64, last: i64) {
 }
 
 /// Builds the index on `builder` while `watcher` reads the lines of the builder's workers until the
-/// build returns. Returns the lines and the build's time.
+/// build returns. Returns the lines, the builder's `query` each time a line was read, and the
+/// build's time.
 async fn watched_build(
     builder: &mut PgConnection,
     watcher: &mut PgConnection,
     builder_pid: i32,
-) -> (Vec<String>, Duration) {
+) -> (Vec<String>, Vec<String>, Duration) {
     let done = Cell::new(false);
     let build = async {
         let started = Instant::now();
@@ -88,22 +89,28 @@ async fn watched_build(
     };
     let watch = async {
         let mut lines = Vec::new();
+        let mut leader_queries = Vec::new();
         while !done.get() {
-            let rows: Vec<(String,)> = sqlx::query_as(
-                "SELECT query FROM pg_stat_activity
-                 WHERE leader_pid = $1 AND query LIKE 'pg_search build:%';",
+            let rows: Vec<(String, String)> = sqlx::query_as(
+                "SELECT worker.query, leader.query
+                 FROM pg_stat_activity worker
+                 JOIN pg_stat_activity leader ON leader.pid = worker.leader_pid
+                 WHERE worker.leader_pid = $1 AND worker.query LIKE 'pg_search build:%';",
             )
             .bind(builder_pid)
             .fetch_all(&mut *watcher)
             .await
             .expect("read pg_stat_activity");
-            lines.extend(rows.into_iter().map(|(line,)| line));
+            for (line, leader_query) in rows {
+                lines.push(line);
+                leader_queries.push(leader_query);
+            }
             async_std::task::sleep(Duration::from_millis(10)).await;
         }
-        lines
+        (lines, leader_queries)
     };
-    let (elapsed, lines) = futures::join!(build, watch);
-    (lines, elapsed)
+    let (elapsed, (lines, leader_queries)) = futures::join!(build, watch);
+    (lines, leader_queries, elapsed)
 }
 
 /// A count as the line prints it: exact below a thousand, else one decimal and K, M or B.
@@ -203,9 +210,16 @@ async fn workers_report_their_build_status(database: Db) -> Result<()> {
     for size in SIZES {
         add_rows(&mut builder, rows + 1, size).await;
         rows = size;
-        let (lines, elapsed) = watched_build(&mut builder, &mut watcher, builder_pid).await;
+        let (lines, leader_queries, elapsed) =
+            watched_build(&mut builder, &mut watcher, builder_pid).await;
         if let Some(line) = lines.iter().find(|line| !is_build_line(line)) {
             panic!("malformed build line: {line:?}");
+        }
+        if let Some(query) = leader_queries
+            .iter()
+            .find(|query| !query.starts_with("CREATE INDEX build_status_idx"))
+        {
+            panic!("the leader's query is not its statement: {query:?}");
         }
         if !lines.is_empty() {
             return Ok(());

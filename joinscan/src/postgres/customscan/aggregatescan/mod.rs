@@ -1244,8 +1244,10 @@ impl CustomScan for AggregateScan {
 
             // Create a reusable tuple slot for aggregate results
             // This avoids per-row MakeTupleTableSlot calls which leak memory
-            let scan_slot =
-                pg_sys::MakeTupleTableSlot((*planstate).ps_ResultTupleDesc, &pg_sys::TTSOpsVirtual);
+            let scan_slot = crate::postgres::utils::make_tuple_table_slot(
+                (*planstate).ps_ResultTupleDesc,
+                &pg_sys::TTSOpsVirtual,
+            );
             state.custom_state_mut().scan_slot = Some(scan_slot);
 
             // Set up the projection for wrapped aggregate expressions.
@@ -1434,7 +1436,7 @@ impl AggregateScan {
         });
         let groups = max_source_idx.map_or(1, |m| m / manifests.len() + 1);
         let all_sources: Vec<SegmentView> = (0..groups * manifests.len())
-            .map(|i| manifests[i % manifests.len()].segment_view())
+            .map(|i| manifests[i % manifests.len()].segment_view_for_parallel_workers())
             .collect();
         let args = ParallelScanArgs {
             all_sources,

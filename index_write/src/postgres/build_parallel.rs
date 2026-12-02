@@ -321,7 +321,19 @@ impl ParallelWorker for BuildWorker<'_> {
                 PgSearchRelation::with_lock(config.heaprelid, heap_lock as pg_sys::LOCKMODE);
             let mut indexrel =
                 PgSearchRelation::with_lock(config.indexrelid, index_lock as pg_sys::LOCKMODE);
+            #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
             let table_scan_desc = pg_sys::table_beginscan_parallel(heaprel.as_ptr(), scandesc);
+            #[cfg(not(any(
+                feature = "pg15",
+                feature = "pg16",
+                feature = "pg17",
+                feature = "pg18"
+            )))]
+            let table_scan_desc = pg_sys::table_beginscan_parallel(
+                heaprel.as_ptr(),
+                scandesc,
+                pg_sys::ScanOptions::SO_NONE,
+            );
 
             indexrel.set_is_create_index();
             indexrel.set_need_wal(config.need_wal());
@@ -1185,7 +1197,7 @@ impl<'a> WorkerBuildState<'a> {
                 // per-row context; the insert runs outside the closure because both the writer
                 // and the context live on `self`, and the doc's values are Rust-owned by then
                 // anyway.
-                let doc = unsafe { self.per_row_context.switch_to(|_| fetcher.fetch_doc(ctid)) };
+                let doc = unsafe { self.per_row_context.switch_to(|_| fetcher.fetch_doc(ctid)) }?;
                 if let Some(doc) = doc {
                     let segment_meta = self
                         .writer

@@ -31,15 +31,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{CTID_FIELD_NAME, FieldName};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
-use crate::scan::range_partitioning::RangePartitioning;
 
 /// One row projected onto the `partition_by` fields, in the same order as [`KdTree::dims`].
 pub type Point = Vec<PdbOwnedValue>;
 
 /// A binary tree of single-dimension splits whose leaves are the partitions.
 ///
-/// Routing rules, shared with [`RangePartitioning::partition_bounds`] so that a one-dimensional
-/// tree and a `RangePartitioning` over the same split points agree on every row:
+/// Routing rules, matching single-dimension range partitioning so that a one-dimensional
+/// tree and range partitioning over the same split points agree on every row:
 ///
 /// - at a split on `dim` with value `v`, a row goes left when its value is NULL or `< v`,
 ///   and right when it is `>= v`;
@@ -249,19 +248,15 @@ impl KdTree {
         BoundsListing(self)
     }
 
-    /// For a tree over a single field, the equivalent [`RangePartitioning`]: its split points
-    /// are this tree's split values in ascending order, and both route every row identically.
-    #[allow(dead_code)]
-    pub fn to_range_partitioning(&self) -> Option<RangePartitioning> {
+    /// For a tree over a single field without ctid fallback splits, returns its split values in
+    /// ascending order.
+    pub fn single_dim_split_points(&self) -> Option<Vec<PdbOwnedValue>> {
         if self.dims.len() != 1 {
             return None;
         }
         let mut split_points = Vec::with_capacity(self.partitions.saturating_sub(1));
         collect_split_values(&self.root, &mut split_points)?;
-        Some(RangePartitioning {
-            partition_by: self.dims[0].clone(),
-            split_points,
-        })
+        Some(split_points)
     }
 }
 
@@ -363,7 +358,6 @@ fn first_partition(mut node: &KdNode) -> usize {
     }
 }
 
-#[allow(dead_code)] // reached through `to_range_partitioning`
 fn collect_split_values(node: &KdNode, out: &mut Vec<PdbOwnedValue>) -> Option<()> {
     if let KdNode::Split {
         dim,
@@ -372,12 +366,12 @@ fn collect_split_values(node: &KdNode, out: &mut Vec<PdbOwnedValue>) -> Option<(
         right,
     } = node
     {
-        collect_split_values(left, out);
+        collect_split_values(left, out)?;
         match dim {
             DimHandle::Index(_) => out.push(value.clone()),
             DimHandle::Ctid => return None,
         }
-        collect_split_values(right, out);
+        collect_split_values(right, out)?;
     }
     Some(())
 }
@@ -631,9 +625,9 @@ mod tests {
         assert_eq!(tree.partition_count(), 4);
         check_invariants(&tree, &sample, None);
 
-        let rp = tree.to_range_partitioning().unwrap();
+        let split_points = tree.single_dim_split_points().unwrap();
         assert_eq!(
-            rp.split_points,
+            split_points,
             vec![
                 PdbOwnedValue::I64(250),
                 PdbOwnedValue::I64(500),
@@ -711,9 +705,9 @@ mod tests {
         assert_eq!(tree.partition_count(), 4);
         check_invariants(&tree, &sample, None);
         assert_eq!(tree.route(&[PdbOwnedValue::Null], 0), 0);
-        let rp = tree.to_range_partitioning().unwrap();
+        let split_points = tree.single_dim_split_points().unwrap();
         assert!(
-            rp.split_points
+            split_points
                 .iter()
                 .all(|v| !matches!(v, PdbOwnedValue::Null))
         );
@@ -724,8 +718,8 @@ mod tests {
         let mut sample = i64s((0..500).map(|i| i * 3));
         sample.extend(std::iter::repeat_n(vec![PdbOwnedValue::Null], 20));
         let tree = KdTree::from_sample(dims(&["k"]), sample, 5, None);
-        let rp = tree.to_range_partitioning().unwrap();
-        assert_eq!(rp.split_points.len(), tree.partition_count() - 1);
+        let split_points = tree.single_dim_split_points().unwrap();
+        assert_eq!(split_points.len(), tree.partition_count() - 1);
 
         // Probe values on, around, and away from every split point, plus NULL.
         let mut probes = vec![
@@ -733,7 +727,7 @@ mod tests {
             PdbOwnedValue::I64(-1),
             PdbOwnedValue::I64(10_000),
         ];
-        for sp in &rp.split_points {
+        for sp in &split_points {
             let PdbOwnedValue::I64(v) = sp else {
                 unreachable!()
             };
@@ -744,7 +738,7 @@ mod tests {
                 0
             } else {
                 // Partition i holds [split[i-1], split[i]).
-                rp.split_points
+                split_points
                     .iter()
                     .take_while(|sp| probe.total_cmp(sp) != Ordering::Less)
                     .count()
@@ -765,7 +759,7 @@ mod tests {
         let tree = KdTree::from_sample(dims(&["x", "y"]), sample.clone(), 4, None);
         assert_eq!(tree.partition_count(), 4);
         check_invariants(&tree, &sample, None);
-        assert!(tree.to_range_partitioning().is_none());
+        assert!(tree.single_dim_split_points().is_none());
 
         // Each quadrant is bounded on both dimensions.
         for p in 0..4 {

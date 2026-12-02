@@ -67,7 +67,6 @@ use tantivy::collector::sort_key::{
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
-use tantivy::directory::error::Incompatibility;
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
     ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
@@ -272,17 +271,7 @@ impl TopKSearch {
     }
 }
 
-/// Whether this build must rebuild the index before it can read the vectors `error` came from.
-pub fn needs_rebuild(error: &tantivy::TantivyError) -> bool {
-    matches!(
-        error,
-        tantivy::TantivyError::IncompatibleIndex(
-            Incompatibility::VectorFormatMismatch { .. }
-                | Incompatibility::CentroidFormatMismatch { .. }
-                | Incompatibility::VectorRouterMismatch { .. },
-        )
-    )
-}
+pub use crate::index::needs_rebuild;
 
 /// Builds the PostgreSQL error for vector storage this build can't read without a rebuild.
 pub fn vector_format_error_report(
@@ -1443,10 +1432,14 @@ impl SearchIndexReader {
         self.scan_init_ns = self.scan_init_ns.saturating_add(elapsed_ns);
     }
 
-    /// This reader's segment view, for other readers to replay through
-    /// [`MvccSatisfies::ParallelWorker`].
+    /// This reader's segment metadata, without selecting a mutable representation.
     pub fn segment_view(&self) -> SegmentView {
         SegmentView::capture(self.searcher.segment_readers(), &self.directory)
+    }
+
+    /// Freeze this reader's mutable representation for [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
+        self.segment_view().for_parallel_workers(&self.directory)
     }
 
     /// Take over this reader's pins on its segments, so they outlive the reader. See
@@ -3871,13 +3864,18 @@ impl SearchIndexManifest {
         Ok(Self(Rc::new(SearchIndexManifestInner { components })))
     }
 
-    /// This manifest's segment view, for other readers to replay through
-    /// [`MvccSatisfies::ParallelWorker`].
+    /// This manifest's segment metadata, without selecting a mutable representation.
     pub fn segment_view(&self) -> SegmentView {
         SegmentView::capture(
             self.components().searcher.segment_readers(),
             &self.components().directory,
         )
+    }
+
+    /// Freeze this manifest's mutable representation for [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
+        self.segment_view()
+            .for_parallel_workers(&self.components().directory)
     }
 }
 
@@ -5890,8 +5888,9 @@ mod tests {
                 0,
                 true,
             ),
-            // A negative `minimum_should_match` compiles to a huge `usize`; the compiled shape
-            // stays authoritative under NOT.
+            // A negative `minimum_should_match` compiles to `usize::MAX`, which exceeds the
+            // single `should` clause so Tantivy rewrites the negated branch to an empty weight
+            // (leaving `id` unexcluded). Pruning must stay sound under NOT.
             (
                 boolean(
                     vec![id.clone()],
@@ -5903,7 +5902,7 @@ mod tests {
                         minimum_should_match: Some(-1),
                     }],
                 ),
-                0,
+                10,
                 true,
             ),
         ];
@@ -6295,6 +6294,7 @@ mod tests {
             "EXPLAIN must not pin or heat mutable slots"
         );
         let manifest = SearchIndexManifest::capture(&index_rel, MvccSatisfies::Snapshot).unwrap();
+        assert_eq!(manifest.segment_view().len(), 2);
         assert_eq!(
             cache_state(),
             before,
@@ -6310,6 +6310,17 @@ mod tests {
         );
 
         let reader = open_snapshot_reader(&index_rel, SearchQueryInput::All, false);
+        let _fast_fields = FFHelper::for_ctid(&reader);
+        assert_eq!(
+            cache_state(),
+            before,
+            "reading segment metadata must not pin or heat mutable slots"
+        );
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable_id),
+            Some(false),
+            "constructing a fast-field helper must not open cached mutable contents"
+        );
         let field = reader.schema().search_field("id").unwrap();
         assert_eq!(reader.segment_ids().len(), 2);
         let snapshot = reader.segment_stats_snapshot();
@@ -6417,8 +6428,7 @@ mod tests {
         assert!(
             merger
                 .merge_segments(&segment_ids)
-                .expect("foreground merge")
-                .is_some(),
+                .expect("foreground merge"),
             "the test must replace the original segment generation"
         );
         unsafe { pgrx::pg_sys::CommandCounterIncrement() };

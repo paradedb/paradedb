@@ -550,6 +550,27 @@ unsafe fn errno_ptr() -> *mut libc::c_int {
 /// [`super::interrupt::PgTokioRuntime`] is currently parking or parked in `mio::Poll::poll`.
 #[cfg(not(test))]
 extern "C" fn pg_tokio_signal_trampoline(signo: libc::c_int) {
+    forward_signal_and_wake(signo, |orig| unsafe {
+        let handler: extern "C" fn(libc::c_int) = std::mem::transmute(orig);
+        handler(signo);
+    });
+}
+
+#[cfg(not(test))]
+extern "C" fn pg_tokio_siginfo_trampoline(
+    signo: libc::c_int,
+    info: *mut libc::siginfo_t,
+    context: *mut libc::c_void,
+) {
+    forward_signal_and_wake(signo, |orig| unsafe {
+        let handler: extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void) =
+            std::mem::transmute(orig);
+        handler(signo, info, context);
+    });
+}
+
+#[cfg(not(test))]
+fn forward_signal_and_wake(signo: libc::c_int, invoke_handler: impl FnOnce(usize)) {
     unsafe {
         let saved_errno = *errno_ptr();
         let orig = match signo {
@@ -559,8 +580,7 @@ extern "C" fn pg_tokio_signal_trampoline(signo: libc::c_int) {
             _ => 0,
         };
         if orig != 0 && orig != libc::SIG_DFL && orig != libc::SIG_IGN {
-            let handler: extern "C" fn(libc::c_int) = std::mem::transmute(orig);
-            handler(signo);
+            invoke_handler(orig);
         }
         let fd = TOKIO_PARKED_WAKEUP_FD.load(Ordering::SeqCst);
         if fd >= 0 {
@@ -578,7 +598,6 @@ pub(crate) fn ensure_signal_wakeup_hooks_installed() {
     if SIGNAL_HOOKS_PID.load(Ordering::Acquire) == pid {
         return;
     }
-    let trampoline_addr = pg_tokio_signal_trampoline as *const () as usize;
     for (signo, slot) in [
         (libc::SIGINT, &ORIG_SIGINT_HANDLER),
         (libc::SIGTERM, &ORIG_SIGTERM_HANDLER),
@@ -593,14 +612,18 @@ pub(crate) fn ensure_signal_wakeup_hooks_installed() {
             if cur == 0
                 || cur == libc::SIG_DFL
                 || cur == libc::SIG_IGN
-                || cur == trampoline_addr
-                || (old_act.sa_flags & libc::SA_SIGINFO) != 0
+                || cur == pg_tokio_signal_trampoline as *const () as usize
+                || cur == pg_tokio_siginfo_trampoline as *const () as usize
             {
                 continue;
             }
             slot.store(cur, Ordering::SeqCst);
             let mut new_act = old_act;
-            new_act.sa_sigaction = trampoline_addr;
+            new_act.sa_sigaction = if old_act.sa_flags & libc::SA_SIGINFO != 0 {
+                pg_tokio_siginfo_trampoline as *const () as usize
+            } else {
+                pg_tokio_signal_trampoline as *const () as usize
+            };
             let _ = libc::sigaction(signo, &new_act, std::ptr::null_mut());
         }
     }
@@ -964,5 +987,105 @@ impl WakeupDispatcher {
 impl Drop for WakeupDispatcher {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    #[cfg(not(test))]
+    use super::*;
+
+    #[cfg(not(test))]
+    static SIGNAL_SEEN: AtomicI32 = AtomicI32::new(0);
+    #[cfg(not(test))]
+    static SIGINFO_SEEN: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(not(test))]
+    extern "C" fn one_arg_handler(signo: libc::c_int) {
+        SIGNAL_SEEN.store(signo, Ordering::SeqCst);
+        unsafe { *errno_ptr() = libc::EINVAL };
+    }
+
+    #[cfg(not(test))]
+    extern "C" fn siginfo_handler(
+        signo: libc::c_int,
+        info: *mut libc::siginfo_t,
+        context: *mut libc::c_void,
+    ) {
+        SIGINFO_SEEN.store(
+            !info.is_null() && unsafe { (*info).si_signo == signo } && !context.is_null(),
+            Ordering::SeqCst,
+        );
+        one_arg_handler(signo);
+    }
+
+    #[pgrx::pg_test]
+    fn signal_wakeup_handles_both_handler_signatures() {
+        #[cfg(not(test))]
+        unsafe {
+            let mut actions: [libc::sigaction; 3] = std::mem::zeroed();
+            let signals = [libc::SIGINT, libc::SIGTERM, libc::SIGUSR1];
+            for (signo, action) in signals.into_iter().zip(&mut actions) {
+                assert_eq!(libc::sigaction(signo, std::ptr::null(), action), 0);
+            }
+            let saved_pid = SIGNAL_HOOKS_PID.load(Ordering::Acquire);
+            let saved_handlers = [
+                ORIG_SIGINT_HANDLER.load(Ordering::SeqCst),
+                ORIG_SIGTERM_HANDLER.load(Ordering::SeqCst),
+                ORIG_SIGUSR1_HANDLER.load(Ordering::SeqCst),
+            ];
+            let pair = WakeupSocketPair::new().unwrap();
+            let saved_fd = TOKIO_PARKED_WAKEUP_FD.load(Ordering::SeqCst);
+            // We intentionally do NOT use `impl_safe_drop!` here because this libc-only
+            // cleanup must restore signal handlers even when a test assertion panics.
+            let _restore = std::mem::DropGuard::new((), move |_| {
+                TOKIO_PARKED_WAKEUP_FD.store(saved_fd, Ordering::SeqCst);
+                for (signo, action) in signals.into_iter().zip(&actions) {
+                    libc::sigaction(signo, action, std::ptr::null_mut());
+                }
+                ORIG_SIGINT_HANDLER.store(saved_handlers[0], Ordering::SeqCst);
+                ORIG_SIGTERM_HANDLER.store(saved_handlers[1], Ordering::SeqCst);
+                ORIG_SIGUSR1_HANDLER.store(saved_handlers[2], Ordering::SeqCst);
+                SIGNAL_HOOKS_PID.store(saved_pid, Ordering::Release);
+                pair.close();
+            });
+
+            for siginfo in [false, true] {
+                let mut action: libc::sigaction = std::mem::zeroed();
+                libc::sigemptyset(&mut action.sa_mask);
+                action.sa_flags = libc::SA_RESTART;
+                action.sa_sigaction = if siginfo {
+                    action.sa_flags |= libc::SA_SIGINFO;
+                    siginfo_handler as *const () as usize
+                } else {
+                    one_arg_handler as *const () as usize
+                };
+                assert_eq!(
+                    libc::sigaction(libc::SIGUSR1, &action, std::ptr::null_mut()),
+                    0
+                );
+                SIGNAL_HOOKS_PID.store(0, Ordering::Release);
+                SIGNAL_SEEN.store(0, Ordering::SeqCst);
+                SIGINFO_SEEN.store(false, Ordering::SeqCst);
+                ensure_signal_wakeup_hooks_installed();
+                ensure_signal_wakeup_hooks_installed();
+                TOKIO_PARKED_WAKEUP_FD.store(pair.write_fd, Ordering::SeqCst);
+                *errno_ptr() = libc::EINTR;
+                assert_eq!(libc::raise(libc::SIGUSR1), 0);
+                assert_eq!(*errno_ptr(), libc::EINTR);
+                TOKIO_PARKED_WAKEUP_FD.store(-1, Ordering::SeqCst);
+                assert_eq!(SIGNAL_SEEN.load(Ordering::SeqCst), libc::SIGUSR1);
+                assert_eq!(SIGINFO_SEEN.load(Ordering::SeqCst), siginfo);
+                let mut descriptor = libc::pollfd {
+                    fd: pair.read_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                assert_eq!(libc::poll(&mut descriptor, 1, 0), 1);
+                assert_ne!(descriptor.revents & libc::POLLIN, 0);
+                drain_fd(pair.read_fd);
+            }
+        }
     }
 }

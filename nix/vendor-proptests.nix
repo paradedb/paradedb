@@ -25,8 +25,8 @@ let
   importLock = args: rustPlatform.importCargoLock ({ allowBuiltinFetchGit = true; } // args);
   # These locked revisions are outside the forks' current main histories.
   workspaceOutputHashes = {
-    "opencc-jieba-rs-0.9.1" = "sha256-7b2+niKXlt2rNDZSGIRxcRMzGWLglzeqOTO9/sZgnb8=";
-    "tantivy-fst-0.5.0" = "sha256-SSDzSSmnAwIFWh1u3YoSOpm7HmyqLepULn12xidzRYU=";
+    "opencc-jieba-rs-0.9.1" = "sha256-vSsc7oy7vjvJ0A91zksn8wIGS+GW7sjXGpzMg/JnZLM=";
+    "tantivy-fst-0.5.0" = "sha256-5Iouyn4YTqu6HhwXRWy/mPXi0HuSrJvzvekJHLwnDg8=";
   };
   selectPackages = blocks: lib.concatStringsSep "\n[[package]]\n" ([ header ] ++ blocks);
   workspaceVendor = importLock {

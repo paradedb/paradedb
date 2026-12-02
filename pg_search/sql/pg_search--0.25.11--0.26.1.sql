@@ -1,6 +1,11 @@
 \echo Use "ALTER EXTENSION pg_search UPDATE TO '0.26.1'" to load this file. \quit
 
--- Bypass the legacy migration's reliance on requires='vector' for its search path.
+-- Direct upgrades from older releases run historical scripts using the newly
+-- installed control file. Removing requires='vector' means PostgreSQL no longer
+-- adds pgvector's schema to the migration search_path, so the unqualified vector[]
+-- below would fail to resolve. This shortcut sets that path explicitly, then runs
+-- the existing 0.25.11 -> 0.26.0 migration; 0.26.0 -> 0.26.1 is empty. The original
+-- released scripts remain unchanged.
 DO $migration$
 DECLARE vector_schema text;
 BEGIN

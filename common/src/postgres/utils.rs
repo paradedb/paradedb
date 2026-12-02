@@ -81,6 +81,72 @@ pub fn vacuum_delay_point() {
     }
 }
 
+/// Create a tuple slot with PostgreSQL's default flags.
+///
+/// # Safety
+///
+/// `desc` and `ops` must be valid for `MakeTupleTableSlot`.
+pub unsafe fn make_tuple_table_slot(
+    desc: pg_sys::TupleDesc,
+    ops: *const pg_sys::TupleTableSlotOps,
+) -> *mut pg_sys::TupleTableSlot {
+    unsafe {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        return pg_sys::MakeTupleTableSlot(desc, ops);
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        return pg_sys::MakeTupleTableSlot(desc, ops, 0);
+    }
+}
+
+/// Begin heap fetching with the read-only hint from [`scan_rel_is_read_only`].
+/// Pass `false` outside a single-relation scan. PG19+ may use the hint to mark
+/// pruned pages all-visible.
+///
+/// # Safety
+///
+/// `rel` must be an open heap relation.
+pub unsafe fn table_index_fetch_begin(
+    rel: pg_sys::Relation,
+    rel_read_only: bool,
+) -> *mut pg_sys::IndexFetchTableData {
+    unsafe {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        {
+            let _ = rel_read_only;
+            pg_sys::table_index_fetch_begin(rel)
+        }
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        {
+            let flags = if rel_read_only {
+                pg_sys::ScanOptions::SO_HINT_REL_READ_ONLY
+            } else {
+                pg_sys::ScanOptions::SO_NONE
+            };
+            pg_sys::table_index_fetch_begin(rel, flags)
+        }
+    }
+}
+
+/// Read-only classification from `ScanRelIsReadOnly`; false before PG19.
+///
+/// Only for single-relation scans: `scanrelid = 0` is reported read-only even
+/// when the query writes to a relation.
+///
+/// # Safety
+///
+/// `ss` must be a scan state whose plan and executor state are set.
+pub unsafe fn scan_rel_is_read_only(ss: *mut pg_sys::ScanState) -> bool {
+    debug_assert!(unsafe { (*(*ss).ps.plan.cast::<pg_sys::Scan>()).scanrelid } != 0);
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+    {
+        false
+    }
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+    unsafe {
+        pg_sys::ScanRelIsReadOnly(ss)
+    }
+}
+
 /// Implements `Drop` for a Postgres resource that must be cleaned up on the Postgres main thread,
 /// skipping cleanup during panic unwinding or process exit.
 ///

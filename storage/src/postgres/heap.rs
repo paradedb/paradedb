@@ -115,11 +115,17 @@ pub struct HeapFetchState {
 impl HeapFetchState {
     /// Create a HeapFetchState which will fetch the entire content of the given relation.
     pub fn new(heaprel: &PgSearchRelation) -> Self {
+        Self::for_scan(heaprel, false)
+    }
+
+    /// As [`Self::new`], for a scan node that knows whether its query modifies `heaprel`. See
+    /// [`utils::table_index_fetch_begin`] for `rel_read_only`.
+    pub fn for_scan(heaprel: &PgSearchRelation, rel_read_only: bool) -> Self {
         let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         unsafe {
-            let scan = pg_sys::table_index_fetch_begin(heaprel.as_ptr());
-            let slot = pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsBufferHeapTuple);
-            let virtual_slot = pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsVirtual);
+            let scan = utils::table_index_fetch_begin(heaprel.as_ptr(), rel_read_only);
+            let slot = utils::make_tuple_table_slot(heaprel.rd_att, &pg_sys::TTSOpsBufferHeapTuple);
+            let virtual_slot = utils::make_tuple_table_slot(heaprel.rd_att, &pg_sys::TTSOpsVirtual);
             let nblocks =
                 pg_sys::RelationGetNumberOfBlocksInFork(heaprel.as_ptr(), heaprel.fork_number());
             Self {
@@ -697,7 +703,7 @@ impl<'a> HeapDocFetcher<'a> {
                             (*tuple).t_data,
                             &mut self.snapshot_conflict_horizon,
                         );
-                        #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+                        #[cfg(not(feature = "pg15"))]
                         pg_sys::HeapTupleHeaderAdvanceConflictHorizon(
                             (*tuple).t_data,
                             &mut self.snapshot_conflict_horizon,

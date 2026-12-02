@@ -162,6 +162,7 @@ impl VisibilityStats {
 ///    resolving the CTID only when necessary (e.g. in cardinality aggregations).
 pub struct VisibilityChecker {
     scan: *mut pg_sys::IndexFetchTableData,
+    rel_read_only: bool,
     snapshot: pg_sys::Snapshot,
     tid: pg_sys::ItemPointerData,
     owner: crate::postgres::resowner::ResourceOwnerStamp,
@@ -205,7 +206,7 @@ pub struct VisibilityChecker {
 // TODO: Use of clone results in new metrics in the clone. Should put them in `Rc<RefCell<usize>>`.
 impl Clone for VisibilityChecker {
     fn clone(&self) -> Self {
-        let mut checker = Self::with_rel_and_snap(&self.heaprel, self.snapshot);
+        let mut checker = Self::for_scan(&self.heaprel, self.snapshot, self.rel_read_only);
         checker.check_visibility = self.check_visibility;
         checker.ffhelper = self.ffhelper.clone();
         checker.visibility_stats = self.visibility_stats.clone();
@@ -348,12 +349,23 @@ impl VisibilityChecker {
     /// Construct a new [`VisibilityChecker`] that can validate ctid visibility against the specified
     /// `relation` and `snapshot`
     pub fn with_rel_and_snap(heaprel: &PgSearchRelation, snapshot: pg_sys::Snapshot) -> Self {
+        Self::for_scan(heaprel, snapshot, false)
+    }
+
+    /// As [`Self::with_rel_and_snap`], for a scan node that knows whether its query modifies
+    /// `heaprel`. See [`utils::table_index_fetch_begin`] for `rel_read_only`.
+    pub fn for_scan(
+        heaprel: &PgSearchRelation,
+        snapshot: pg_sys::Snapshot,
+        rel_read_only: bool,
+    ) -> Self {
         let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         unsafe {
             let nblocks =
                 pg_sys::RelationGetNumberOfBlocksInFork(heaprel.as_ptr(), heaprel.fork_number());
             Self {
-                scan: pg_sys::table_index_fetch_begin(heaprel.as_ptr()),
+                scan: utils::table_index_fetch_begin(heaprel.as_ptr(), rel_read_only),
+                rel_read_only,
                 snapshot,
                 tid: pg_sys::ItemPointerData::default(),
                 owner,

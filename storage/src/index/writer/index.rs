@@ -495,6 +495,8 @@ impl SerialIndexWriter {
         {
             build.directory.delete(&path)?;
         }
+        // SAFETY: the lookup only reads the entry just committed; its size goes to the build's
+        // report and no write to the list depends on it.
         let bytes = unsafe {
             MetaPage::open(&self.indexrel)
                 .segment_metas()

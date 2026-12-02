@@ -76,6 +76,8 @@ mod tests {
     const TARGET_LAYER_BYTES: u64 = 1024 * 1024;
 
     fn activity() -> String {
+        // SAFETY: for this backend's own pid the call returns its NUL-terminated activity string,
+        // which is copied before any other call can change it.
         unsafe {
             CStr::from_ptr(pg_sys::pgstat_get_backend_current_activity(
                 pg_sys::MyProcPid,

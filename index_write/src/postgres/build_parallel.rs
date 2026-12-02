@@ -360,6 +360,9 @@ impl ParallelWorker for BuildWorker<'_> {
             self.do_build(worker_number, &mut status)?;
             mq_sender.send(serde_json::to_vec(&status.finish())?)?;
         } else if let Some(scan) = self.table_scan_desc.take() {
+            // SAFETY: `scan` is the parallel heap scan `new_parallel_worker` began. A worker that
+            // does not build never passes it to `table_index_build_scan`, the other place that
+            // ends it, and `take` leaves nothing behind to end twice.
             unsafe { pg_sys::table_endscan(scan.as_ptr()) };
         }
         Ok(())

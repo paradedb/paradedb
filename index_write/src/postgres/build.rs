@@ -41,7 +41,7 @@ use tantivy::schema::Schema;
 use tantivy::schema::VectorOptions;
 
 /// The steps of an index build. A variant's number is its `pg_stat_progress_create_index`
-/// subphase, so new variants are appended.
+/// subphase, so variants are added only at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i64)]
 pub(super) enum BuildPhase {

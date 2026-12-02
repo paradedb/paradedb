@@ -21,12 +21,15 @@ pub mod build;
 pub mod build_logging;
 pub mod build_parallel;
 pub mod build_partitioning;
+mod build_status;
 pub mod delete;
 #[cfg(any(feature = "pg15", feature = "pg16"))]
 pub mod fake_aminsertcleanup;
 pub mod insert;
 pub mod merge;
+mod merge_progress;
 pub mod mutable_sweep;
+mod status_line;
 pub mod vacuum;
 
 /// Install PostgreSQL's termination handler before a worker unblocks signals.

@@ -1434,7 +1434,7 @@ impl AggregateScan {
         });
         let groups = max_source_idx.map_or(1, |m| m / manifests.len() + 1);
         let all_sources: Vec<SegmentView> = (0..groups * manifests.len())
-            .map(|i| manifests[i % manifests.len()].segment_view())
+            .map(|i| manifests[i % manifests.len()].segment_view_for_parallel_workers())
             .collect();
         let args = ParallelScanArgs {
             all_sources,

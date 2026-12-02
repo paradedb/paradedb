@@ -487,6 +487,10 @@ unsafe fn detoast_recently_dead(
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("cannot safely read a recently dead tuple with external TOAST data")]
+pub struct RecentlyDeadExternalToast;
+
 impl<'a> HeapDocFetcher<'a> {
     pub fn new(
         fetch_state: &'a HeapFetchState,
@@ -538,7 +542,10 @@ impl<'a> HeapDocFetcher<'a> {
     /// nothing to index at `ctid`: its block was truncated by a previous VACUUM, the tuple is
     /// not visible to the active snapshot (query-visible mode), or every version in its HOT
     /// chain is dead (maintenance mode).
-    pub unsafe fn fetch_doc(&mut self, ctid: u64) -> Option<TantivyDocument> {
+    pub unsafe fn fetch_doc(
+        &mut self,
+        ctid: u64,
+    ) -> Result<Option<TantivyDocument>, RecentlyDeadExternalToast> {
         unsafe {
             // Guard against stale ctids referencing heap blocks truncated by VACUUM.
             if !utils::ctid_satisfies_nblocks(
@@ -546,7 +553,7 @@ impl<'a> HeapDocFetcher<'a> {
                 self.heaprel.as_ptr(),
                 self.heaprel.fork_number(),
             ) {
-                return None;
+                return Ok(None);
             }
 
             let mut ipd = pg_sys::ItemPointerData::default();
@@ -579,11 +586,11 @@ impl<'a> HeapDocFetcher<'a> {
                     // Either the tuple is not visible to `fetch_snapshot` (query-visible mode) or
                     // heap page pruning removed it (SnapshotAny mode). In both cases there is no
                     // content to index for this ctid.
-                    return None;
+                    return Ok(None);
                 }
 
-                let (mut htsv_result, hot_updated) = if self.query_visible {
-                    (pg_sys::HTSV_Result::HEAPTUPLE_LIVE, false)
+                let (mut htsv_result, hot_updated, has_external) = if self.query_visible {
+                    (pg_sys::HTSV_Result::HEAPTUPLE_LIVE, false, false)
                 } else {
                     let buffer = (*self.fetch_state.buffer_heap_slot()).buffer;
                     let _lock = BorrowedBuffer::from_pg(buffer);
@@ -591,6 +598,7 @@ impl<'a> HeapDocFetcher<'a> {
                     (
                         pg_sys::HeapTupleSatisfiesVacuum(tuple, self.oldest_xmin, buffer),
                         u32::from((*(*tuple).t_data).t_infomask2) & pg_sys::HEAP_HOT_UPDATED != 0,
+                        u32::from((*(*tuple).t_data).t_infomask) & pg_sys::HEAP_HASEXTERNAL != 0,
                     )
                 };
 
@@ -609,6 +617,15 @@ impl<'a> HeapDocFetcher<'a> {
                     {
                         htsv_result = pg_sys::HTSV_Result::HEAPTUPLE_DEAD;
                     }
+                }
+
+                // Exact index CTIDs can retain historical versions whose TOAST is unsafe to read.
+                if !self.root_ctids
+                    && has_external
+                    && htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD
+                {
+                    pg_sys::ExecClearTuple(self.fetch_state.slot());
+                    return Err(RecentlyDeadExternalToast);
                 }
 
                 // The raw HOT bit is enough here. `HeapTupleHeaderIsHotUpdated` also wants a
@@ -698,7 +715,7 @@ impl<'a> HeapDocFetcher<'a> {
                     if hot_updated {
                         continue 'next_hot_chain;
                     } else {
-                        return None;
+                        return Ok(None);
                     }
                 }
 
@@ -754,7 +771,7 @@ impl<'a> HeapDocFetcher<'a> {
             // end-of-query, unnecessarily blocking VACUUM on this buffer.
             pg_sys::ExecClearTuple(self.fetch_state.slot());
 
-            Some(doc)
+            Ok(Some(doc))
         }
     }
 }

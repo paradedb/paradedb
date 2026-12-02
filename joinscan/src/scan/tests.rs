@@ -24,6 +24,7 @@ mod tests {
     use crate::index::reader::index::SearchIndexReader;
     use crate::postgres::heap::VisibilityChecker as HeapVisibilityChecker;
     use crate::postgres::rel::PgSearchRelation;
+    use crate::postgres::test_support::parallel_state_for_view;
     use crate::query::SearchQueryInput;
     use crate::scan::execution_plan::{PgSearchScanPlan, ReceivedClassification};
     use crate::schema::SearchFieldType;
@@ -228,7 +229,7 @@ mod tests {
             );
             let stamped = serial;
             let parallel_state =
-                crate::postgres::test_support::parallel_state_for_view(state.reader.segment_view());
+                parallel_state_for_view(state.reader.segment_view_for_parallel_workers());
             unsafe { stamped.set_parallel_state(parallel_state) };
             let mut shared_plans = vec![assigned, Arc::new(stamped)];
             if range {
@@ -1438,8 +1439,7 @@ mod tests {
         drop(unassigned);
 
         // Under the leader's parallel state the worker replays the leader's view.
-        let parallel_state =
-            crate::postgres::test_support::parallel_state_for_view(reader.segment_view());
+        let parallel_state = parallel_state_for_view(reader.segment_view_for_parallel_workers());
         let mut stale_plan = (*plan).clone();
         stale_plan.partition_segments = Some(stale);
         let stale_encoded = stale_plan

@@ -35,10 +35,11 @@ use tantivy::{
 use crate::api::CTID_FIELD_NAME;
 use crate::index::ctid_map;
 use crate::index::directory::build::BuildDirectory;
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies};
+use crate::index::mvcc::{LoadedSegmentMetaEntry, MVCCDirectory, MvccSatisfies};
 use crate::index::needs_rebuild;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartition};
+use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
 use crate::postgres::utils::format_u64_ctid;
@@ -876,7 +877,7 @@ impl SearchIndexMerger {
             return Ok(unsupported);
         }
         for segment in self.index.searchable_segments()? {
-            if !candidates.contains_key(&segment.id()) {
+            if !candidates.contains_key(&segment.id()) || self.directory.is_mutable(&segment.id()) {
                 continue;
             }
             match segment.validate_vector_format() {
@@ -925,23 +926,65 @@ pub trait Mergeable {
     /// Once the segments are merged, we drop the pin held on each one which allows for subsequent
     /// merges to potentially use their previously-occupied space.
     ///
+    /// Returns whether the input segments were replaced, even if no indexed rows remain.
+    /// An ordinary merge returns false when entirely deferred inputs cannot be consolidated.
+    ///
     /// It is your responsibility to ensure any necessary locking is handled externally
     ///
     /// # Panics
     ///
     /// Will panic if a segment_id has already been merged or if our internal tantivy communications
     /// channels fail for some reason.
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<Option<SegmentMeta>>;
+    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool>;
 }
 
 impl Mergeable for SearchIndexMerger {
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<Option<SegmentMeta>> {
+    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool> {
         assert!(
             segment_ids
                 .iter()
                 .all(|segment_id| !self.merged_segment_ids.contains(segment_id)),
             "segment was already merged by this merger instance"
         );
+
+        // Materialize mutable inputs to discover deferred CTIDs; immutable inputs are unchanged.
+        for segment_id in segment_ids {
+            self.directory.memory_directory(segment_id)?;
+        }
+        // Skip unchanged deferred inputs unless VACUUM can remove CTIDs or consolidation helps.
+        if matches!(&*self.directory.mvcc_style, MvccSatisfies::Mergeable) {
+            let mutable_segment_rows = self
+                .directory
+                .indexrel()
+                .mutable_segment_rows()
+                .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
+            let entries = self.directory.all_entries.lock();
+            let mut deferred_count = 0;
+            let entirely_deferred = segment_ids.iter().all(|segment_id| {
+                let Some(LoadedSegmentMetaEntry::Memory {
+                    tantivy_meta,
+                    directory,
+                    ..
+                }) = entries.get(segment_id)
+                else {
+                    return false;
+                };
+                let count = directory
+                    .get()
+                    .expect("mutable input was materialized")
+                    .deferred_ctids
+                    .len();
+                deferred_count += count;
+                count > 0
+                    && count <= mutable_segment_rows
+                    && count == tantivy_meta.num_docs() as usize
+            });
+            if entirely_deferred
+                && deferred_count.div_ceil(mutable_segment_rows) >= segment_ids.len()
+            {
+                return Ok(false);
+            }
+        }
 
         let mut writer: IndexWriter = self.index.writer_with_options(
             IndexWriterOptions::builder()
@@ -995,7 +1038,7 @@ impl Mergeable for SearchIndexMerger {
             self.merged_segment_ids.extend(segment_ids.iter().cloned());
         }
 
-        Ok(new_segment)
+        Ok(true)
     }
 }
 

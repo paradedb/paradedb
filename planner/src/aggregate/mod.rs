@@ -784,7 +784,7 @@ pub fn execute_aggregate(
             memory_limit,
             bucket_limit,
             segment_ids,
-            reader.segment_view(),
+            reader.segment_view_for_parallel_workers(),
             ambulkdelete_epoch,
             bitmap_handle,
         )?;
@@ -894,7 +894,7 @@ pub fn execute_aggregate(
                 agg_req.clone(),
                 query,
                 segment_ids,
-                reader.segment_view(),
+                reader.segment_view_for_parallel_workers(),
                 ambulkdelete_epoch,
                 index.oid(),
                 solve_mvcc,

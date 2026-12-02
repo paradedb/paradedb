@@ -33,6 +33,7 @@ use std::ptr::addr_of_mut;
 use std::sync::Arc;
 
 use crate::postgres::build::BuildPhase;
+use crate::postgres::build_status::BuildStatus;
 use crate::postgres::utils::item_pointer_set_all;
 use pgrx::cmacros::c::Pointer;
 use pgrx::{FromDatum, PgMemoryContexts, check_for_interrupts, pg_sys};
@@ -327,8 +328,9 @@ impl VectorPartitioning {
 /// `snapshot` is the one the build scan itself uses: `SnapshotAny` for a plain build, or the
 /// registered MVCC snapshot of a `CONCURRENTLY` build. The sample then covers the same rows the
 /// workers are about to index. `target_partitions` is the number of leaves to aim for (see
-/// [`KdTree::from_sample`]).
+/// [`KdTree::from_sample`]). The leader's `status` enters Sampling and Training.
 pub(super) fn plan_partition_boundaries(
+    status: &mut BuildStatus,
     heaprel: &PgSearchRelation,
     indexrel: &PgSearchRelation,
     snapshot: pg_sys::Snapshot,
@@ -353,7 +355,7 @@ pub(super) fn plan_partition_boundaries(
         }));
     }
 
-    BuildPhase::Sampling.report(true);
+    status.enter(BuildPhase::Sampling);
     let sample_rows = vector.map_or(MAX_SAMPLE_ROWS, |(dimensions, _)| {
         let budget = (unsafe { pg_sys::maintenance_work_mem } as usize).saturating_mul(1024);
         vector_training_sample_rows(dimensions, target_partitions, budget)
@@ -372,7 +374,7 @@ pub(super) fn plan_partition_boundaries(
                 |row, vector, _| sample.insert(row, vector),
             )?
         };
-        BuildPhase::Training.report(true);
+        status.enter(BuildPhase::Training);
         return Ok(Some(BuildPartitioning::Vector(VectorPartitioning::train(
             partition_by[0].clone(),
             metric,
@@ -1042,7 +1044,14 @@ mod tests {
             let (heaprel, indexrel) =
                 open_rels("vector_partition_options", "vector_partition_options_idx");
             assert_eq!(indexrel.options().partition_by(), expected);
-            let model = plan_partition_boundaries(&heaprel, &indexrel, snapshot_any(), 4).unwrap();
+            let model = plan_partition_boundaries(
+                &mut BuildStatus::leader(),
+                &heaprel,
+                &indexrel,
+                snapshot_any(),
+                4,
+            )
+            .unwrap();
             match expected.first() {
                 Some(field) if field.as_ref() == "emb" => {
                     assert!(matches!(model, Some(BuildPartitioning::Vector(_))));
@@ -1111,11 +1120,15 @@ mod tests {
     /// Plans range partitioning for `index` on `table` the way a plain build would.
     fn plan_tree(table: &str, index: &str, target_partitions: usize) -> KdTree {
         let (heaprel, indexrel) = open_rels(table, index);
-        let BuildPartitioning::Range(tree) =
-            plan_partition_boundaries(&heaprel, &indexrel, snapshot_any(), target_partitions)
-                .unwrap()
-                .expect("index declares partition_by")
-        else {
+        let BuildPartitioning::Range(tree) = plan_partition_boundaries(
+            &mut BuildStatus::leader(),
+            &heaprel,
+            &indexrel,
+            snapshot_any(),
+            target_partitions,
+        )
+        .unwrap()
+        .expect("index declares partition_by") else {
             panic!("expected range partitioning")
         };
         tree
@@ -1232,9 +1245,15 @@ mod tests {
 
         let (heaprel, indexrel) = open_rels("sample_plain", "sample_plain_idx");
         assert!(
-            plan_partition_boundaries(&heaprel, &indexrel, snapshot_any(), 8)
-                .unwrap()
-                .is_none()
+            plan_partition_boundaries(
+                &mut BuildStatus::leader(),
+                &heaprel,
+                &indexrel,
+                snapshot_any(),
+                8
+            )
+            .unwrap()
+            .is_none()
         );
 
         let tree = plan_tree("sample_empty", "sample_empty_idx", 8);

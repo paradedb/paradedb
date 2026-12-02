@@ -24,10 +24,10 @@ use tantivy::index::SegmentId;
 use tantivy::indexer::merger::IndexMerger;
 use tantivy::indexer::{AddOperation, IndexWriterOptions, SegmentWriter};
 use tantivy::schema::{Field, Value};
-use tantivy::vector::VectorRowsWriter;
+use tantivy::vector::{VectorBuildReport, VectorRowsWriter};
 use tantivy::{
-    Directory, DocId, Index, IndexMeta, IndexSortByField, IndexWriter, Opstamp, Order, Segment,
-    SegmentMeta, TantivyDocument,
+    Directory, DocId, Index, IndexMeta, IndexSortByField, IndexWriter, MergePhase, Opstamp, Order,
+    Segment, SegmentMeta, TantivyDocument,
     directory::{ManagedDirectory, RamDirectory, TerminatingWrite},
 };
 
@@ -41,10 +41,11 @@ use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartiti
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
-use crate::postgres::utils::format_u64_ctid;
+use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::utils::{format_bytes, format_u64_ctid};
 use crate::schema::SearchIndexSchema;
 use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{IntoDatum, PgLogLevel, PgSqlErrorCode, direct_function_call, function_name};
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
 use std::io::Write;
 
 struct PendingSegment {
@@ -233,12 +234,13 @@ impl DiskSpaceGuard {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    let bytes = bytes.min(i64::MAX as u64) as i64;
-    unsafe {
-        direct_function_call::<String>(pg_sys::pg_size_pretty, &[bytes.into_datum()])
-            .expect("pg_size_pretty should not return NULL")
-    }
+/// A final segment an index build wrote.
+pub struct BuiltSegment {
+    pub meta: SegmentMeta,
+    /// The segment's size, from its metadata entry.
+    pub bytes: u64,
+    /// The report of the segment's IVF build; `None` for a flat or non-vector segment.
+    pub vector: Option<VectorBuildReport>,
 }
 
 /// Unlike Tantivy's IndexWriter, the SerialIndexWriter does not spin up any threads.
@@ -393,7 +395,16 @@ impl SerialIndexWriter {
         });
     }
 
-    pub fn persist_build_segments(&mut self, metas: &[SegmentMeta]) -> Result<Option<SegmentMeta>> {
+    /// Makes `metas`, staged by this build, into one final segment of the index: copied when it is a
+    /// single segment that needs no clustering, merged otherwise. `None` when `metas` is empty.
+    ///
+    /// A merge reports each of its phases to `progress` before it begins, on this thread; a copy
+    /// reports none.
+    pub fn persist_build_segments(
+        &mut self,
+        metas: &[SegmentMeta],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<Option<BuiltSegment>> {
         if metas.is_empty() {
             return Ok(None);
         }
@@ -404,7 +415,7 @@ impl SerialIndexWriter {
             // A streamed partition's rows are in the index relation already.
             disk_guard.check_written(streamed.as_ref().map_or(0, |s| s.bytes_written()))?;
         }
-        let segment = if let Some(StreamedPartition {
+        let (segment, vector) = if let Some(StreamedPartition {
             target: Some((target, rows)),
             next_doc,
             ..
@@ -430,8 +441,11 @@ impl SerialIndexWriter {
                 Box::new(move || directory.wants_cancel()),
                 true,
             )?;
-            let num_docs = merger.write_with_vector_rows(&target, rows)?;
-            target.with_max_doc(num_docs)
+            let num_docs = merger.write_with_progress(&target, Some(rows), progress)?;
+            (
+                target.with_max_doc(num_docs),
+                merger.take_vector_build_report(),
+            )
         } else if let [meta] = metas
             && (!self.schema.has_vector_field()
                 || (meta.num_docs() as usize) < self.index.settings().vector_clustering_threshold())
@@ -451,7 +465,7 @@ impl SerialIndexWriter {
                 }
                 target.terminate()?;
             }
-            self.index.segment(meta.clone())
+            (self.index.segment(meta.clone()), None)
         } else {
             let segments: Vec<_> = metas
                 .iter()
@@ -466,8 +480,11 @@ impl SerialIndexWriter {
                 true,
             )?;
             let target = self.index.new_segment();
-            let num_docs = merger.write(&target)?;
-            target.with_max_doc(num_docs)
+            let num_docs = merger.write_with_progress(&target, None, progress)?;
+            (
+                target.with_max_doc(num_docs),
+                merger.take_vector_build_report(),
+            )
         };
         let meta = self.commit_segment(segment)?;
         let build = self.build.as_ref().unwrap();
@@ -477,7 +494,25 @@ impl SerialIndexWriter {
         {
             build.directory.delete(&path)?;
         }
-        Ok(Some(meta))
+        // SAFETY: the lookup only reads the entry just committed; its size goes to the build's
+        // report and no write to the list depends on it.
+        let bytes = unsafe {
+            MetaPage::open(&self.indexrel)
+                .segment_metas()
+                .lookup(|entry| entry.segment_id() == meta.id())?
+                .byte_size()
+        };
+        Ok(Some(BuiltSegment {
+            meta,
+            bytes,
+            vector,
+        }))
+    }
+
+    /// The final segment a streamed partition is filling, from its first row on.
+    pub fn build_target(&self) -> Option<SegmentId> {
+        let (target, _) = self.build.as_ref()?.streamed.as_ref()?.target.as_ref()?;
+        Some(target.id())
     }
 
     /// Attach separate guards for temporary staging and final writes to the index tablespace.
@@ -934,11 +969,24 @@ pub trait Mergeable {
     ///
     /// Will panic if a segment_id has already been merged or if our internal tantivy communications
     /// channels fail for some reason.
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool>;
+    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool> {
+        self.merge_segments_with_progress(segment_ids, &mut |_| {})
+    }
+
+    /// Merge while reporting typed phases synchronously on the calling thread.
+    fn merge_segments_with_progress(
+        &mut self,
+        segment_ids: &[SegmentId],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<bool>;
 }
 
 impl Mergeable for SearchIndexMerger {
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool> {
+    fn merge_segments_with_progress(
+        &mut self,
+        segment_ids: &[SegmentId],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<bool> {
         assert!(
             segment_ids
                 .iter()
@@ -999,7 +1047,7 @@ impl Mergeable for SearchIndexMerger {
         // `MergeEntry` before unwinding (see https://github.com/paradedb/paradedb/issues/6962).
         // The block writers underneath do check for interrupts; an entry orphaned by such an
         // ERROR is retired by `MergeEntry::is_live` once its xmin is no longer in progress.
-        let new_segment = writer.merge_foreground(segment_ids, true)?;
+        let new_segment = writer.merge_foreground_with_progress(segment_ids, true, progress)?;
 
         if let Some(new_segment) = new_segment.as_ref() {
             // Use the same cached Tantivy metas as the merger, including VACUUM's filtered counts.
@@ -1179,10 +1227,24 @@ mod tests {
         assert_eq!(before.index.searchable_segment_metas().unwrap().len(), 1);
         drop(before);
 
-        let merged = writer.persist_build_segments(&metas[..2]).unwrap().unwrap();
-        assert_eq!(merged.num_docs(), 4);
-        let promoted = writer.persist_build_segments(&metas[2..]).unwrap().unwrap();
-        assert_eq!(promoted.id(), metas[2].id());
+        let mut phases = Vec::new();
+        let merged = writer
+            .persist_build_segments(&metas[..2], &mut |phase| phases.push(format!("{phase:?}")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(merged.meta.num_docs(), 4);
+        assert_eq!(phases.first().map(String::as_str), Some("DocIdMapping"));
+        assert!(phases.iter().any(|phase| phase == "Vectors"), "{phases:?}");
+        phases.clear();
+        let promoted = writer
+            .persist_build_segments(&metas[2..], &mut |phase| phases.push(format!("{phase:?}")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(promoted.meta.id(), metas[2].id());
+        assert!(
+            phases.is_empty(),
+            "a copied segment runs no merge: {phases:?}"
+        );
         assert!(
             writer
                 .build

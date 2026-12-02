@@ -487,6 +487,16 @@ pub fn format_u64_ctid(value: u64) -> String {
     format!("({blockno},{offno})")
 }
 
+/// `bytes` as `pg_size_pretty` prints it.
+pub fn format_bytes(bytes: u64) -> String {
+    let bytes = bytes.min(i64::MAX as u64) as i64;
+    // SAFETY: `pg_size_pretty` takes one `int8` datum, which `bytes` is, and returns text.
+    unsafe {
+        direct_function_call::<String>(pg_sys::pg_size_pretty, &[bytes.into_datum()])
+            .expect("pg_size_pretty should not return NULL")
+    }
+}
+
 /// Returns `true` if the block referenced by `ctid` (u64-packed form) exists
 /// in `rel`. A `false` result means VACUUM has truncated the page.
 #[inline(always)]

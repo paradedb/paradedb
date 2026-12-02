@@ -52,7 +52,8 @@ impl MergeProgress {
         self.report(merge_phase_label(phase));
     }
 
-    /// Reports a state around the merge: preparing, reclaiming space, complete.
+    /// Reports a state around the merge: preparing, skipped when its inputs stay as they are,
+    /// reclaiming space, complete.
     pub fn report(&self, state: &str) {
         let line = format!("{}, {state}", self.prefix);
         report_status(&line, Some(&line));

@@ -633,7 +633,12 @@ pub unsafe fn merge_index(
             });
             match &merge_result {
                 Err(_) => break,
-                Ok(false) => continue,
+                Ok(false) => {
+                    if let Some(progress) = &progress {
+                        progress.report("skipped");
+                    }
+                    continue;
+                }
                 Ok(true) => did_merge = true,
             }
             for segment_id in &candidate.0 {

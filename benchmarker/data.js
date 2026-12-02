@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796146660899,
+  "lastUpdate": 1796189983276,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -124640,6 +124640,104 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15469820070-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796189976374,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p50 latency",
+            "value": 9.41,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p95 latency",
+            "value": 14.645,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p99 latency",
+            "value": 15.801,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p50 latency",
+            "value": 22.561,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p95 latency",
+            "value": 33.751,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p99 latency",
+            "value": 37.477,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p50 latency",
+            "value": 3.31,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p95 latency",
+            "value": 5.515,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p99 latency",
+            "value": 6.077,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p50 latency",
+            "value": 13.408,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p95 latency",
+            "value": 21.212,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p99 latency",
+            "value": 23.802,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) p50 latency",
+            "value": 334.495,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) p95 latency",
+            "value": 496.585,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) p99 latency",
+            "value": 543.04,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "15540925438-latency"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (throughput)": [
@@ -125145,6 +125243,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15469820070-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796189979309,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) QPS",
+            "value": 102.76455063019726,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) QPS",
+            "value": 42.86671928939839,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) QPS",
+            "value": 287.2756946005835,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) QPS",
+            "value": 70.57967158710858,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) QPS",
+            "value": 2.885544105224437,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "15540925438-throughput"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (buffers)": [
@@ -125650,6 +125796,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15469820070-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796189981303,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top100_unfiltered@r90 shared hits/query",
+            "value": 5362.51,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r95 shared hits/query",
+            "value": 9430.66,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 1385.04,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 4398.07,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 18300.96,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "15540925438-buffers"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (index build)": [
@@ -126070,6 +126264,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15469820070-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "7f704117a27ae89c8dc94b78c1f9bd267181af7b",
+          "message": "fix: check join operands before reading node tags (#7730)\n\n## What\n\nUse null-aware node casts when extracting join keys from subplans and\nordinary equality expressions. Decline key extraction if an operand is\nmissing or has the wrong type.\n\n## Why\n\nThe wrapper helpers can return null. Join key extraction must check the\nresult before reading its node tag.\n\n## Tests\n\n- cargo fmt --all -- --check\n- git diff --check\n- CI and CodeQL pending",
+          "timestamp": "2026-12-01T07:56:52Z",
+          "url": "https://github.com/paradedb/paradedb/commit/7f704117a27ae89c8dc94b78c1f9bd267181af7b"
+        },
+        "date": 1796189983255,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "msmarco_prism_idx build time",
+            "value": 177.68721654418331,
+            "unit": "min"
+          },
+          {
+            "name": "msmarco_prism_idx index size",
+            "value": 34142.5859375,
+            "unit": "MiB"
+          },
+          {
+            "name": "msmarco_prism_idx peak container memory",
+            "value": 17.651561737060547,
+            "unit": "GiB"
+          }
+        ],
+        "publication_id": "15540925438-index"
       }
     ],
     "benchmarker msmarco-113m-8cpu-32gb (latency)": [

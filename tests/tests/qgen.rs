@@ -1713,6 +1713,66 @@ async fn generated_rank_join(database: Db) {
         .map(|(table, _)| table.to_string())
         .collect();
     let setup_sql = generated_queries_setup(&pool, &tables_and_sizes, COLUMNS);
+    let check_plans = |sides: &Sides, query: &str, is_vector_order| {
+        let forbidden_candidate: &[&str] = if is_vector_order { &["Sort Key:"] } else { &[] };
+        qgen_oracle!(
+            "qgen: generated_rank_join - RankJoinExec planned",
+            compare_plan_retrying_on(
+                sides,
+                query,
+                query,
+                &pool,
+                &setup_sql,
+                &["RankJoinExec"],
+                forbidden_candidate,
+            )
+        )?;
+
+        if is_vector_order {
+            let baseline_plan_sides = Sides {
+                baseline: sides.candidate.clone(),
+                candidate: sides.baseline.clone(),
+            };
+            qgen_oracle!(
+                "qgen: generated_rank_join - vector HashJoinExec + lazy_sort planned",
+                compare_plan_retrying_on(
+                    &baseline_plan_sides,
+                    query,
+                    query,
+                    &pool,
+                    &setup_sql,
+                    &["lazy_sort="],
+                    &["Sort Key:", "RankJoinExec"],
+                )
+            )?;
+        }
+        Ok::<(), proptest::test_runner::TestCaseError>(())
+    };
+
+    // Antithesis forces generated cases to use parallel workers. Exercise both serial
+    // plan assertions once with a vector-ordered equijoin before running those cases.
+    let mut serial_gucs = PgGucs::pg_search_disabled();
+    serial_gucs.custom_scan = true;
+    serial_gucs.join_custom_scan = true;
+    serial_gucs.filter_pushdown = true;
+    serial_gucs.parallel_workers = false;
+    let serial_settings = serial_gucs.set();
+    let serial_sides = Sides {
+        baseline: format!(
+            "{serial_settings}SET debug_parallel_query TO off; SET paradedb.enable_rank_join TO off;"
+        ),
+        candidate: format!(
+            "{serial_settings}SET debug_parallel_query TO off; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 0;"
+        ),
+    };
+    let serial_vector_query = "
+        SELECT users.id, users.name
+        FROM users JOIN products ON users.id = products.id
+        WHERE users.name @@@ 'alice' AND products.name @@@ 'bob'
+        ORDER BY users.embedding <=> '[1,2,3]'::vector, users.id
+        LIMIT 5";
+    check_plans(&serial_sides, serial_vector_query, true).expect("serial vector join plans");
+
     let where_columns = columns_named(vec!["name", "color"]);
     let base_where_columns = columns_named(vec!["name", "color", "age", "quantity"]);
     let join_key_columns = columns_named(vec!["id", "age", "name", "price", "big_numeric", "uuid"]);
@@ -1956,42 +2016,7 @@ async fn generated_rank_join(database: Db) {
             && gucs.filter_pushdown
             && wheres_eligible
         {
-            let forbidden_candidate: &[&str] = if is_vector_order {
-                &["Sort Key:"]
-            } else {
-                &[]
-            };
-            qgen_oracle!(
-                "qgen: generated_rank_join - RankJoinExec planned",
-                compare_plan_retrying_on(
-                    &sides,
-                    &bm25_query,
-                    &bm25_query,
-                    &pool,
-                    &setup_sql,
-                    &["RankJoinExec"],
-                    forbidden_candidate,
-                )
-            )?;
-
-            if is_vector_order {
-                let baseline_plan_sides = Sides {
-                    baseline: sides.candidate.clone(),
-                    candidate: sides.baseline.clone(),
-                };
-                qgen_oracle!(
-                    "qgen: generated_rank_join - vector HashJoinExec + lazy_sort planned",
-                    compare_plan_retrying_on(
-                        &baseline_plan_sides,
-                        &bm25_query,
-                        &bm25_query,
-                        &pool,
-                        &setup_sql,
-                        &["lazy_sort="],
-                        &["Sort Key:", "RankJoinExec"],
-                    )
-                )?;
-            }
+            check_plans(&sides, &bm25_query, is_vector_order)?;
         }
     });
 }

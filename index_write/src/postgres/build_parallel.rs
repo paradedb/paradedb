@@ -32,7 +32,7 @@ use crate::postgres::build::BuildPhase;
 use crate::postgres::build_partitioning::{
     BuildPartitioning, PartitionRouter, plan_partition_boundaries,
 };
-use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport};
+use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport, Partition};
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::{ExpressionState, HeapDocFetcher, HeapFetchState, PrefetchWindow};
 use crate::postgres::locks::Spinlock;
@@ -1213,10 +1213,11 @@ impl<'a> WorkerBuildState<'a> {
             };
             let ctids = spilled.ctids();
             // The line names the partition while its ctids are gathered and sorted.
-            self.status.set_partition(
-                Some((partition, model.partition_count())),
-                Some(ctids as u64),
-            );
+            self.status.set_partition(Some(Partition {
+                index: partition,
+                count: model.partition_count(),
+                rows: ctids as u64,
+            }));
             // SAFETY: `open` handed over the files positioned at their start, and nothing else
             // reads or closes them.
             let mut sorter = unsafe { spilled.gather(self.gather_budget)? };
@@ -1276,7 +1277,7 @@ impl<'a> WorkerBuildState<'a> {
             drop(sorter);
             self.finish_partition(&mut partition_metas)?;
         }
-        self.status.set_partition(None, None);
+        self.status.set_partition(None);
         pgrx::debug1!(
             "build_worker {}: drained {owned_partitions} partitions in {:.3}s",
             self.worker_number,

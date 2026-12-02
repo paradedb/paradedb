@@ -106,13 +106,12 @@ impl PhaseClock {
 
 /// The partition a drain works on.
 #[derive(Clone, Copy, Debug)]
-struct Partition {
+pub(super) struct Partition {
     /// Counted from 0.
-    index: usize,
-    count: usize,
-    rows: u64,
-    /// `indexed` when the partition began.
-    indexed_before: u64,
+    pub index: usize,
+    /// The build's partition count.
+    pub count: usize,
+    pub rows: u64,
 }
 
 /// The record of one build process.
@@ -123,6 +122,8 @@ pub(super) struct BuildStatus {
     scanned: u64,
     indexed: u64,
     partition: Option<Partition>,
+    /// `indexed` when the partition began.
+    partition_start: u64,
     /// The final segment this process is filling or building, while it exists.
     segment: Option<SegmentId>,
     /// Rows of the final segment being built, while Clustering or Merging.
@@ -166,6 +167,7 @@ impl BuildStatus {
             scanned: 0,
             indexed: 0,
             partition: None,
+            partition_start: 0,
             segment: None,
             segment_rows: 0,
             merge: None,
@@ -222,16 +224,11 @@ impl BuildStatus {
         }
     }
 
-    /// Sets the partition a drain works on, counted from 0, of the build's partition count, with
-    /// its rows; `None` outside a drain. Writes the status, so the line names the partition from
-    /// before its rows are gathered.
-    pub fn set_partition(&mut self, partition: Option<(usize, usize)>, rows: Option<u64>) {
-        self.partition = partition.map(|(index, count)| Partition {
-            index,
-            count,
-            rows: rows.unwrap_or(0),
-            indexed_before: self.indexed,
-        });
+    /// Sets the partition a drain works on; `None` outside a drain. Writes the status, so the
+    /// line names the partition from before its rows are gathered.
+    pub fn set_partition(&mut self, partition: Option<Partition>) {
+        self.partition = partition;
+        self.partition_start = self.indexed;
         self.segment = None;
         if !self.is_leader() {
             // A streamed partition's segment exists from its first row: read it there.
@@ -357,7 +354,7 @@ impl BuildStatus {
                 BuildPhase::Indexing | BuildPhase::Committing => Some(match self.partition {
                     Some(partition) => format!(
                         "{} of {} rows",
-                        format_count(self.indexed - partition.indexed_before),
+                        format_count(self.indexed - self.partition_start),
                         format_count(partition.rows)
                     ),
                     None => format!("{} rows", format_count(self.indexed)),
@@ -909,15 +906,10 @@ mod unit_tests {
             status.segment = shape
                 .segment
                 .map(|id| SegmentId::from_uuid_string(id).unwrap());
-            status.partition =
-                shape
-                    .partition
-                    .map(|(index, count, rows, indexed_before)| Partition {
-                        index,
-                        count,
-                        rows,
-                        indexed_before,
-                    });
+            if let Some((index, count, rows, start)) = shape.partition {
+                status.partition = Some(Partition { index, count, rows });
+                status.partition_start = start;
+            }
             status.scanned = shape.scanned;
             status.indexed = shape.indexed;
             status.segment_rows = shape.segment_rows;

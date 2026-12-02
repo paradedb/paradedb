@@ -1462,6 +1462,8 @@ pub(super) fn build_index(
         snapshot.0,
         plan::adjusted_target_segment_count(&heaprel, &indexrel),
     )?;
+    // The leader's share starts here: launching the workers counts toward its indexing.
+    status.enter(BuildPhase::Indexing);
     let target_segment_count = partitioning.as_ref().map_or_else(
         || plan::adjusted_target_segment_count(&heaprel, &indexrel),
         BuildPartitioning::partition_count,

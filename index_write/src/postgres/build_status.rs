@@ -56,6 +56,14 @@ pub(super) enum Role {
     Worker { number: usize, of: usize },
 }
 
+impl Role {
+    /// Whether the process shows its line as its `query`. The leader's `query` is the user's
+    /// statement.
+    fn writes_query(self) -> bool {
+        matches!(self, Role::Worker { .. })
+    }
+}
+
 impl fmt::Display for Role {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -133,7 +141,8 @@ pub(super) struct BuildStatus {
     segments: Vec<SegmentRow>,
     reltuples: f64,
     nmerges: usize,
-    /// The row counts at which the row loops next read the clock. Never, for the leader.
+    /// The row counts at which the row loops next read the clock. Never, for a process that writes
+    /// no line.
     next_scan_read: u64,
     next_index_read: u64,
     line_written: Option<Instant>,
@@ -155,10 +164,10 @@ impl BuildStatus {
     }
 
     fn new(role: Role) -> Self {
-        // The leader's query is the user's statement, so only a worker writes a line.
-        let first_read = match role {
-            Role::Leader => u64::MAX,
-            Role::Worker { .. } => ROWS_PER_CLOCK_READ,
+        let first_read = if role.writes_query() {
+            ROWS_PER_CLOCK_READ
+        } else {
+            u64::MAX
         };
         Self {
             role,
@@ -230,7 +239,7 @@ impl BuildStatus {
         self.partition = partition;
         self.partition_start = self.indexed;
         self.segment = None;
-        if !self.is_leader() {
+        if self.role.writes_query() {
             // A streamed partition's segment exists from its first row: read it there.
             self.next_index_read = self.indexed + 1;
         }
@@ -314,18 +323,19 @@ impl BuildStatus {
         }
     }
 
-    /// Writes the phase as the process title and, for a worker, its line as its `query`. The
-    /// leader's `query` is the user's statement, so its title also carries the merge phase.
+    /// Writes the phase as the process title and, for a process that writes its `query`, its
+    /// line there. Otherwise the title also carries the merge phase.
     fn write_status(&mut self, now: Instant) {
         let Some(phase) = self.clock.phase() else {
             return;
         };
-        match self.role {
-            Role::Leader => match self.merge {
+        if self.role.writes_query() {
+            report_status(phase.label(), Some(&self.activity_line()));
+        } else {
+            match self.merge {
                 Some(merge) => report_status(&format!("{}: {merge}", phase.label()), None),
                 None => report_status(phase.label(), None),
-            },
-            Role::Worker { .. } => report_status(phase.label(), Some(&self.activity_line())),
+            }
         }
         self.line_written = Some(now);
     }

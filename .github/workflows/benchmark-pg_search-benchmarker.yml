@@ -107,7 +107,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Build ParadeDB Image
         id: build_image
@@ -268,7 +268,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker

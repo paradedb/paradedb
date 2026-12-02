@@ -78,13 +78,14 @@ quantized members before the global `router_k` selection.
 Wider selection compensates for errors in quantized centroid ordering;
 retaining more members cannot recover members in unopened lists.
 
-1. Restore the existing Cohere heap snapshot, refresh the installed pg_search
-   extension, and run `pdbench-load finalize` with pdbench's
-   `configs/load/cohere-<size>-paradedb.yaml`. The index definition, its options,
-   and the Postgres settings it is built under come from that config and
-   pdbench's `datasets/cohere/`. Build time is the whole finalize run: dropping
-   any old index, the build, and `VACUUM ANALYZE`. Snapshot generation continues
-   to use `datasets/cohere/config.toml` and `create_tables.sql`.
+1. Restore a cached indexed snapshot from `s3://paradedb-benchmark/index-cache/` when
+   the index-affecting fingerprint matches, verifying the installed `pg_search` extension
+   without dropping indexes. On a cache miss (or when `rebuild_index=true`), restore the
+   Cohere heap snapshot, refresh `pg_search`, run `pdbench-load finalize` with pdbench's
+   `configs/load/cohere-<size>-paradedb.yaml`, apply `after_create_index.sql` +
+   `VACUUM (FREEZE, ANALYZE); CHECKPOINT;`, and publish the indexed snapshot to the S3
+   cache. Index build time and size are published on cache misses and omitted on cache hits.
+   Snapshot generation continues to use `datasets/cohere/config.toml` and `create_tables.sql`.
 2. Import the published ground-truth Parquets into pdbench's fixture table.
    `pdbench search` loads the query vectors and sweeps
    `paradedb.vector_cluster_max_probe` in absolute cluster-work units separately
@@ -123,8 +124,9 @@ retaining more members cannot recover members in unopened lists.
 The workflow runs daily on main and via `benchmarks`, `benchmark-cohere-pg_search`,
 `benchmark-benchmarker-cohere`, or `benchmark-cohere-router-quality`; only the
 daily run and `benchmark-cohere-router-quality` add the router-quality section.
-Manual runs can select a size, pg_search commit, and tool refs, and add the
-router-quality section with `router_quality`. Manual runs also accept
+Manual runs can select a size, pg_search commit, and tool refs, add the
+router-quality section with `router_quality`, and bypass the index snapshot cache with
+`rebuild_index`. Manual runs also accept
 `engine=pg_vectorsearch`, `vectorchord`, or `vectorchord-prefilter` with `size=10m`
 and `router_quality=false`. `runner_type=on-demand` selects an on-demand runner;
 `benchmark-nonspot` controls PR-triggered pg_search runs.

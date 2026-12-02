@@ -100,7 +100,8 @@ pub unsafe fn transform_to_search_expr(
         if node.is_null() {
             return false;
         }
-        node = super::build::strip_node_wrappers(node);
+        // The caller supplies an expression tree owned by the planner.
+        node = unsafe { super::build::strip_node_wrappers(node) };
         if node.is_null() {
             return false;
         }

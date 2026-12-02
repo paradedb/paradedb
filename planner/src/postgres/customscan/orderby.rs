@@ -256,7 +256,7 @@ pub unsafe fn analyze_sort_expression(
 /// travels via the index attribute's opclass (see
 /// `VectorMetric::from_index_attr`); the column type itself
 /// is just plain `vector`, so there is no cast wrapper to unwrap.
-fn resolve_vector_expr(
+unsafe fn resolve_vector_expr(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
@@ -680,7 +680,7 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
             }
         } else {
             // Initialize target relation info
-            let (relid, _) = VarContext::from_query(parse).var_relation(var);
+            let (relid, _) = unsafe { VarContext::from_query(parse).var_relation(var) };
             if relid == pg_sys::InvalidOid {
                 return false;
             }

@@ -73,7 +73,7 @@ poke "$((RECOVER_SECONDS * 1000))"
 sleep "$((RECOVER_SECONDS + OBSERVE_SECONDS))"
 restore
 
-echo "Recovery liveness: Stressgres survived the quiet period"
+echo "Recovery liveness: observation window ended. The Stressgres driver reports the result."
 
 # A nonzero exit here would report *this* command as the failure. The assertion
 # belongs to the driver: if it could not reconnect inside the window, it exits

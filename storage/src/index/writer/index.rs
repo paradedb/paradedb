@@ -36,7 +36,7 @@ use crate::api::CTID_FIELD_NAME;
 use crate::index::ctid_map;
 use crate::index::directory::build::BuildDirectory;
 use crate::index::mvcc::{MVCCDirectory, MvccSatisfies};
-use crate::index::reader::index::needs_rebuild;
+use crate::index::needs_rebuild;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartition};
 use crate::postgres::rel::PgSearchRelation;

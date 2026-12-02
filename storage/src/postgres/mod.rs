@@ -31,6 +31,7 @@ pub mod customscan {
 pub mod access;
 pub mod cost;
 pub mod deparse;
+pub mod heap;
 pub mod index;
 pub mod options;
 pub mod pgstat;

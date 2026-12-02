@@ -45,6 +45,10 @@ on:
         description: "Add the router-quality section"
         type: boolean
         default: false
+      rebuild_index:
+        description: "Force rebuilding indexes from heap snapshots instead of restoring cached index snapshots"
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -125,12 +129,12 @@ jobs:
         run: python3 -m unittest discover -s benchmarks/cohere -p 'test_*.py'
 
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # pdbench comes first: it holds the compose file the cluster starts with.
       - name: Create pdbench Checkout Token
         id: pdbench_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -148,6 +152,7 @@ jobs:
           persist-credentials: false
 
       - name: Set Up Docker Benchmark Cluster
+        id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
           ref: ${{ env.BENCHMARK_REF }}
@@ -158,6 +163,13 @@ jobs:
           max_parallel_workers: "8"
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
+          index_name: pg_search
+          force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+          backfill: ${{ inputs.commit != '' }}
+          index_inputs: |
+            pdbench/configs/load/cohere-${{ matrix.size }}-paradedb.yaml
+            benchmarks/datasets/cohere/after_create_index.sql
+            pdbench/datasets/cohere/docker-compose.yml
 
       - name: Build pdbench
         uses: ./.github/actions/build-pdbench
@@ -168,12 +180,11 @@ jobs:
           ref: ${{ env.BENCHMARKER_REF }}
 
       - name: Refresh pg_search
-        run: |
-          set -euo pipefail
-          psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 --single-transaction \
-            -c 'DROP EXTENSION IF EXISTS pg_search;' -c 'CREATE EXTENSION pg_search;'
+        if: steps.cluster.outputs.cache_hit != 'true'
+        run: (cd benchmarks && cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL")
 
       - name: Build Index and Report Metrics
+        if: steps.cluster.outputs.cache_hit != 'true'
         uses: ./.github/actions/build-vector-benchmark-index
         with:
           config: configs/load/cohere-${{ matrix.size }}-paradedb.yaml
@@ -182,12 +193,25 @@ jobs:
           report_memory: "false"
 
       - name: Vacuum Benchmark Index
+        if: steps.cluster.outputs.cache_hit != 'true'
         run: |
           set -euo pipefail
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
             -f benchmarks/datasets/cohere/after_create_index.sql \
-            -c 'VACUUM FULL ANALYZE;' -c 'VACUUM ANALYZE;' \
+            -c 'VACUUM (FREEZE, ANALYZE);' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+
+      - name: Publish Index Snapshot to S3 Cache
+        if: steps.cluster.outputs.needs_snapshot == 'true'
+        uses: ./.github/actions/publish-index-snapshot
+        with:
+          state_file: ${{ steps.cluster.outputs.cache_state_file }}
+          pgdata: ${{ env.PARADEDB_DATA_DIR }}
+          builder_commit: ${{ steps.commit_info.outputs.commit_sha }}
+          build_metrics: benchmark-artifacts/index-metrics.json
+          docker_container: paradedb
+          docker_image: ${{ env.PARADEDB_IMAGE }}
+          postgres_url: ${{ env.PARADEDB_URL }}
 
       - name: Verify Default Boundary Replication
         run: |
@@ -429,9 +453,15 @@ jobs:
           if-no-files-found: warn
 
       - name: Write PR Comment Context
+        env:
+          CACHE_SUMMARY: ${{ steps.cluster.outputs.cache_summary }}
         run: |
           set -euo pipefail
-          printf 'Database resources: 8 CPUs on cores 0-7, 32 GiB RAM, seven parallel maintenance workers, four query workers, and eight global parallel workers. k6 runs on cores 64-67.\n\n' > benchmark-artifacts/context.md
+          {
+            printf 'Database resources: 8 CPUs on cores 0-7, 32 GiB RAM, seven parallel maintenance workers, four query workers, and eight global parallel workers. k6 runs on cores 64-67.\n\n'
+            printf '%s\n\n' "$CACHE_SUMMARY"
+          } > benchmark-artifacts/context.md
+          printf '%s\n\n' "$CACHE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           cat benchmark-artifacts/operating_points.md >> benchmark-artifacts/context.md
           if [ -f benchmark-artifacts/plan-modes.md ]; then
             cat benchmark-artifacts/plan-modes.md >> benchmark-artifacts/context.md
@@ -451,7 +481,7 @@ jobs:
              "context_file":"benchmark-artifacts/context.md",
              "sweep_reports_dir":"benchmark-artifacts/comparison",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
-             "index_metrics_file":"benchmark-artifacts/index-metrics.json",
+             "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}",
              "router_metrics_file":"${{ env.ROUTER_QUALITY == 'true' && 'benchmark-artifacts/router/router-metrics.json' || '' }}",
              "router_detail_metrics_file":"${{ env.ROUTER_QUALITY == 'true' && 'benchmark-artifacts/router/router-detail-metrics.json' || '' }}"}
 
@@ -548,12 +578,12 @@ jobs:
           python3 -m unittest discover -s benchmarks/cohere -p 'test_*.py'
 
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # pdbench comes first: it holds the compose file the cluster starts with.
       - name: Create pdbench Checkout Token
         id: pdbench_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -571,6 +601,7 @@ jobs:
           persist-credentials: false
 
       - name: Set Up Docker Benchmark Cluster
+        id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
           ref: ${{ env.BENCHMARK_REF }}
@@ -582,6 +613,15 @@ jobs:
           max_parallel_workers: "8"
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
+          index_name: ${{ matrix.engine }}
+          use_paradedb_closure: "false"
+          force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+          index_inputs: |
+            benchmarks/cohere/10m-${{ matrix.engine }}.toml
+            pdbench/datasets/cohere/docker-compose.yml
+          build_settings: |
+            engine=${{ matrix.engine }}
+            engine_rev=${{ matrix.engine == 'pg_vectorsearch' && env.PG_VECTORSEARCH_REF || env.VECTORCHORD_REF }}
 
       - name: Set Up pg_vectorsearch
         if: matrix.engine == 'pg_vectorsearch'
@@ -667,6 +707,7 @@ jobs:
           PYTHON
 
       - name: Build Comparison Index
+        if: steps.cluster.outputs.cache_hit != 'true'
         run: |
           set -euo pipefail
           if [[ "$BENCHMARK_ENGINE" == pg_vectorsearch ]]; then
@@ -686,27 +727,53 @@ jobs:
             {name: (.index.name + " parallel workers"), unit: "workers", value: .metrics.workers.max_parallel_workers}
           ]' benchmark-artifacts/search/"$profile"/*_build.json > benchmark-artifacts/index-metrics.json
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
-            -c 'VACUUM (ANALYZE) cohere_wiki;' \
+            -c 'VACUUM (FREEZE, ANALYZE) cohere_wiki;' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+
+      - name: Publish Comparison Index Snapshot to S3 Cache
+        if: steps.cluster.outputs.needs_snapshot == 'true'
+        uses: ./.github/actions/publish-index-snapshot
+        with:
+          state_file: ${{ steps.cluster.outputs.cache_state_file }}
+          pgdata: ${{ env.PARADEDB_DATA_DIR }}
+          builder_commit: ${{ steps.commit_info.outputs.commit_sha }}
+          build_metrics: benchmark-artifacts/index-metrics.json
+          docker_container: paradedb
+          docker_image: ${{ env.PARADEDB_IMAGE }}
+          postgres_url: ${{ env.PARADEDB_URL }}
 
       - name: Verify PRISM Index and Parallel Build
         if: matrix.engine == 'pg_vectorsearch'
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
         run: |
           set -euo pipefail
-          profile="$(basename "$COHERE_CONFIG" .toml)"
-          jq -e '.data.index.access_method == "prism" and .data.metrics.workers.max_parallel_workers > 0' \
-            benchmark-artifacts/search/"$profile"/*_build.json
+          if [ "$CACHE_HIT" != "true" ]; then
+            profile="$(basename "$COHERE_CONFIG" .toml)"
+            jq -e '.data.index.access_method == "prism" and .data.metrics.workers.max_parallel_workers > 0' \
+              benchmark-artifacts/search/"$profile"/*_build.json
+          fi
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
             -c "SELECT json_agg(s) FROM prism_index_settings('cohere_wiki_prism_idx') AS s" \
             > benchmark-artifacts/prism-settings.json
 
       - name: Verify VectorChord Index and Parallel Build
         if: matrix.engine == 'vectorchord'
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
         run: |
           set -euo pipefail
-          profile="$(basename "$COHERE_CONFIG" .toml)"
-          jq -e '.data.index.access_method == "vchordrq" and .data.metrics.workers.max_parallel_workers > 0' \
-            benchmark-artifacts/search/"$profile"/*_build.json
+          if [ "$CACHE_HIT" != "true" ]; then
+            profile="$(basename "$COHERE_CONFIG" .toml)"
+            jq -e '.data.index.access_method == "vchordrq" and .data.metrics.workers.max_parallel_workers > 0' \
+              benchmark-artifacts/search/"$profile"/*_build.json
+          fi
+          psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                JOIN pg_am am ON am.oid = c.relam
+                WHERE i.indrelid = 'cohere_wiki'::regclass
+                  AND i.indisvalid AND i.indisready AND am.amname = 'vchordrq'" \
+            | jq -e '. > 0'
 
       - name: Sweep Recall with pdbench
         run: |
@@ -734,11 +801,14 @@ jobs:
           } > benchmark-artifacts/tool-commits.txt
 
       - name: Write Comparison Context
+        env:
+          CACHE_SUMMARY: ${{ steps.cluster.outputs.cache_summary }}
         run: |
           {
             printf 'Cohere 10M: the existing snapshot, 100 held-out vectors, published ground truth, and unfiltered/year/battle top-10 workloads.\n\n'
             printf 'Engine: %s. pg_search source: %s. pdbench: %s. Benchmarker: %s.\n\n' \
               "$BENCHMARK_ENGINE" "$BENCHMARK_REF" "$PDBENCH_REF" "$BENCHMARKER_REF"
+            printf '%s\n\n' "$CACHE_SUMMARY"
             if [[ "$BENCHMARK_ENGINE" == vectorchord ]]; then
               printf 'VectorChord revision: %s; prefilter=%s. Build and sweep settings are recorded in config.toml.\n\n' "$VECTORCHORD_REF" "$VECTORCHORD_PREFILTER"
             else
@@ -748,6 +818,7 @@ jobs:
             printf 'All engines use the shared paradedb Docker service: 8 CPUs on 0-7, 32 GiB RAM, 16 GiB shared memory, 8 GiB shared buffers and maintenance memory, 24 GiB effective cache, 256 MiB work_mem, 7 parallel maintenance workers, 4 query workers, 8 parallel workers, and a 32-process pool. k6 uses CPUs 64-67.\n\n'
             cat benchmark-artifacts/operating_points.md
           } > benchmark-artifacts/result-context.md
+          printf '%s\n\n' "$CACHE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           if ! jq -e 'any(.[]; .reached)' benchmark-artifacts/operating_points.json > /dev/null; then
             echo '::error::No operating point passed full 100-vector validation.'
             exit 1
@@ -775,7 +846,7 @@ jobs:
              "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' && inputs.publish_baseline }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
-             "index_metrics_file":"benchmark-artifacts/index-metrics.json"}
+             "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}
 
       - name: Save Database Log
         if: always()

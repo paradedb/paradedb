@@ -18,7 +18,7 @@
 pub mod index;
 pub use common::index::reader::io_stats;
 pub mod scorer;
-pub mod segment_component;
+pub use storage::index::segment_component;
 pub mod sort_by_range;
 pub mod vector;
 

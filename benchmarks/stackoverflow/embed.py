@@ -7,8 +7,10 @@ import json
 import os
 import re
 import struct
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -23,7 +25,13 @@ TAG = re.compile(r"<[^>]+>")
 WHITESPACE = re.compile(r"\s+")
 QUERY_NAME = re.compile(r"[a-z][a-z0-9_]*")
 RETRYABLE_STATUSES = {408, 409, 429, 500, 502, 503, 504}
+RATE_LIMITED = 429
+# The API also answers 429 when the account has no credits left. A retry cannot fix that.
+NO_CREDITS = "insufficient_quota"
 MAX_ATTEMPTS = 8
+# A rate-limited request holds this lock until it succeeds. Without the lock, the other workers
+# use the tokens that the request waits for, and a large request runs out of attempts.
+RATE_LIMIT = threading.RLock()
 # The benchmark harness splits a SQL file on ";" at a line end, so each line of the body ends
 # in "--".
 FIXTURE_FUNCTION = """\
@@ -63,23 +71,31 @@ def clean(text, max_bytes):
 
 def post_json(request, timeout):
     """Send the request. Try again after a rate limit, a server error or a network error."""
-    for attempt in range(MAX_ATTEMPTS):
-        last = attempt == MAX_ATTEMPTS - 1
-        delay = 2**attempt
-        try:
-            with urlopen(request, timeout=timeout) as response:
-                return json.load(response)
-        except HTTPError as error:
-            if last or error.code not in RETRYABLE_STATUSES:
+    with ExitStack() as rate_limited:
+        for attempt in range(MAX_ATTEMPTS):
+            last = attempt == MAX_ATTEMPTS - 1
+            delay = 2**attempt
+            with RATE_LIMIT:  # A rate-limited request goes first.
+                pass
+            try:
+                with urlopen(request, timeout=timeout) as response:
+                    return json.load(response)
+            except HTTPError as error:
                 detail = error.read().decode(errors="replace")[:500]
-                raise RuntimeError(
-                    f"Embedding request failed with HTTP {error.code}: {detail}"
-                ) from error
-            delay = float(error.headers.get("Retry-After") or delay)
-        except (URLError, TimeoutError):
-            if last:
-                raise
-        time.sleep(min(delay, 60))
+                retryable = (
+                    error.code in RETRYABLE_STATUSES and NO_CREDITS not in detail
+                )
+                if last or not retryable:
+                    raise RuntimeError(
+                        f"Embedding request failed with HTTP {error.code}: {detail}"
+                    ) from error
+                delay = float(error.headers.get("Retry-After") or delay)
+                if error.code == RATE_LIMITED:
+                    rate_limited.enter_context(RATE_LIMIT)
+            except (URLError, TimeoutError):
+                if last:
+                    raise
+            time.sleep(min(delay, 60))
     raise RuntimeError("unreachable")
 
 

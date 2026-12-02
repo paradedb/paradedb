@@ -6,6 +6,7 @@ import shutil
 import struct
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -29,6 +30,10 @@ class Api(BaseHTTPRequestHandler):
 
     texts: ClassVar[list] = []
     failures = 0
+    # The text of a request that is rate-limited once, and what happens while it waits.
+    limited = None
+    waiting = False
+    served_while_waiting = 0
 
     def log_message(self, *_):
         """Keep the test output quiet."""
@@ -42,6 +47,18 @@ class Api(BaseHTTPRequestHandler):
             self.send_header("Retry-After", "0")
             self.end_headers()
             return
+        if Api.limited in body["input"]:
+            Api.waiting = not Api.waiting
+            if Api.waiting:
+                self.send_response(429)
+                self.send_header("Retry-After", "0.2")
+                self.end_headers()
+                return
+        elif Api.waiting:
+            Api.served_while_waiting += 1
+        if Api.limited:
+            # Longer than a worker needs to see the 429 and to hold back the other workers.
+            time.sleep(0.02)
         Api.texts += body["input"]
         data = [
             {
@@ -65,6 +82,7 @@ class EmbedTest(unittest.TestCase):
 
     def setUp(self):
         Api.texts, Api.failures = [], 0
+        Api.limited, Api.waiting, Api.served_while_waiting = None, False, 0
         self.server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Api))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.shutdown)
@@ -149,6 +167,22 @@ class EmbedTest(unittest.TestCase):
         embedded = len(Api.texts)
         embed.embed_corpus(self.args)
         self.assertEqual(len(Api.texts), embedded, "a rerun embedded a finished shard")
+
+    def test_rate_limited_request_goes_before_new_requests(self):
+        """New requests would use the tokens that the rate-limited request waits for."""
+        texts = [f"text {number}" for number in range(40)]
+        Api.limited = texts[0]
+        self.args.batch_size = 1
+        self.args.concurrency = 4
+
+        vectors = embed.embed(self.args, texts)
+
+        self.assertEqual(
+            vectors,
+            [struct.pack(f"<{DIMENSIONS}f", *fake_vector(text)) for text in texts],
+        )
+        # A request that another worker had sent before the 429 arrived may still come in.
+        self.assertLess(Api.served_while_waiting, self.args.concurrency)
 
     def test_query_fixture_keeps_float32_values(self):
         """The fixture is text, so the vector literal must give back the same floats."""

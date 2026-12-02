@@ -2,7 +2,7 @@
 
 `stackoverflow_posts` and `comments` have an `embedding vector(1024)` column. `embed.py` computes it for a sampled dataset, and it writes the query vectors that the `vector` queries order by. The default model is `text-embedding-3-small` at 1,024 dimensions, the model of the Hacker News benchmark with fewer dimensions.
 
-The script needs Python 3.11+ with `duckdb` and `pyarrow`. It calls any OpenAI-compatible `/embeddings` API. Set `OPENAI_API_KEY`, and `--base-url` for another server.
+The script needs Python 3.11+ with `duckdb` and `pyarrow`. It calls any OpenAI-compatible `/embeddings` API. Set `OPENAI_API_KEY`, and `--base-url` for another server. The options go before `corpus` or `queries`.
 
 ## Embed a sampled dataset
 
@@ -17,6 +17,7 @@ python3 stackoverflow/embed.py corpus \
 - A post is embedded as its title and its body without the HTML tags. A comment is embedded as its text. A text is cut at 8,000 bytes. A row with no text gets no embedding.
 - The output is one file per 100,000 rows, so `load-heap` loads the files in parallel. `users` and `badges` are copied as they are.
 - A rerun skips the files that exist. To continue a run that stopped, run the same command again.
+- A rate limit slows the run and does not stop it. An account with no credits left stops it.
 - `manifest.json` in the output records the model and the row counts.
 
 After the upload, regenerate the heap snapshot of that size with the **Generate Benchmark Snapshots** workflow.

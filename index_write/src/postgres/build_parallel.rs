@@ -612,7 +612,7 @@ impl PartitionSpillFiles {
     }
 
     /// End phase 1. Shared files are closed so that peers can open them (the fileset keeps them
-    /// around); local ones stay open for [`Self::gather`] to rewind.
+    /// around); local ones stay open for [`Self::open`] to rewind.
     unsafe fn finish_writes(&mut self) {
         if let SpillFileset::Shared(_) = self.fileset {
             for writer in self.writers.iter_mut() {
@@ -650,31 +650,49 @@ impl PartitionSpillFiles {
         }
     }
 
-    /// Collect `partition`'s ctids from every participant into an `int8` tuplesort on `budget`
-    /// bytes, with their count, or `None` when no participant saw a row of the partition. A
-    /// packed ctid is 48 bits, so it orders the same as an `int8`.
-    unsafe fn gather(
-        &mut self,
-        partition: usize,
-        budget: usize,
-    ) -> anyhow::Result<Option<(Int8Sorter, usize)>> {
+    /// `partition`'s spill from every participant, or `None` when no participant saw a row of
+    /// the partition.
+    unsafe fn open(&mut self, partition: usize) -> Option<SpilledPartition> {
         let readers = self.readers(partition);
         if readers.is_empty() {
-            return Ok(None);
+            return None;
         }
-        let total_bytes = readers.iter().map(|&(_, bytes)| bytes).sum::<usize>();
+        let bytes = readers.iter().map(|&(_, bytes)| bytes).sum::<usize>();
         pgrx::debug1!(
-            "partition {partition}: {} of {} participants spilled rows, {total_bytes} bytes of ctids",
+            "partition {partition}: {} of {} participants spilled rows, {bytes} bytes of ctids",
             readers.len(),
             self.nparticipants
         );
+        Some(SpilledPartition {
+            files: readers.into_iter().map(|(file, _)| file).collect(),
+            bytes,
+        })
+    }
+}
+
+/// One partition's spill: every participant's file for it, positioned at its start.
+struct SpilledPartition {
+    files: Vec<*mut pg_sys::BufFile>,
+    /// Bytes across the files.
+    bytes: usize,
+}
+
+impl SpilledPartition {
+    /// The number of ctids the files hold.
+    fn ctids(&self) -> usize {
+        self.bytes / CTID_RECORD_LEN
+    }
+
+    /// Collects the ctids into an `int8` tuplesort on `budget` bytes, closing each file once read.
+    /// A packed ctid is 48 bits, so it orders the same as an `int8`.
+    unsafe fn gather(self, budget: usize) -> anyhow::Result<Int8Sorter> {
         let mut sorter = Int8Sorter::new(budget);
-        for (file, _) in readers {
+        for file in self.files {
             read_ctid_records(file, |record| sorter.put(decode_ctid_record(record) as i64))?;
             pg_sys::BufFileClose(file);
         }
         sorter.performsort();
-        Ok(Some((sorter, total_bytes / CTID_RECORD_LEN)))
+        Ok(sorter)
     }
 }
 
@@ -1187,15 +1205,21 @@ impl<'a> WorkerBuildState<'a> {
         );
         for partition in first_partition..first_partition + owned_partitions {
             check_for_interrupts();
-            let Some((mut sorter, ctids)) =
-                (unsafe { files.gather(partition, self.gather_budget)? })
-            else {
+            // SAFETY: `finish_writes` ended this participant's writes and `wait_for_spills`
+            // returned, so every participant's file for the partition is complete; only this
+            // partition's owner opens them.
+            let Some(spilled) = (unsafe { files.open(partition) }) else {
                 continue;
             };
+            let ctids = spilled.ctids();
+            // The line names the partition while its ctids are gathered and sorted.
             self.status.set_partition(
                 Some((partition, model.partition_count())),
                 Some(ctids as u64),
             );
+            // SAFETY: `open` handed over the files positioned at their start, and nothing else
+            // reads or closes them.
+            let mut sorter = unsafe { spilled.gather(self.gather_budget)? };
             if self.writer.is_none() {
                 self.open_partition_writer()?;
             }

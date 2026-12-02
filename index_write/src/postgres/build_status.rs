@@ -223,7 +223,8 @@ impl BuildStatus {
     }
 
     /// Sets the partition a drain works on, counted from 0, of the build's partition count, with
-    /// its rows; `None` outside a drain.
+    /// its rows; `None` outside a drain. Writes the status, so the line names the partition from
+    /// before its rows are gathered.
     pub fn set_partition(&mut self, partition: Option<(usize, usize)>, rows: Option<u64>) {
         self.partition = partition.map(|(index, count)| Partition {
             index,
@@ -231,10 +232,12 @@ impl BuildStatus {
             rows: rows.unwrap_or(0),
             indexed_before: self.indexed,
         });
+        self.segment = None;
         if !self.is_leader() {
             // A streamed partition's segment exists from its first row: read it there.
             self.next_index_read = self.indexed + 1;
         }
+        self.write_status(Instant::now());
     }
 
     /// Counts rows the heap scan delivered to this process.
@@ -795,6 +798,15 @@ mod unit_tests {
                     (2, 2),
                     BuildPhase::Committing,
                     "pg_search build: worker 2/2, partition 3/4, committing, 512 of 5.0K rows",
+                )
+            },
+            Shape {
+                partition: Some((1, 4, 997_400, 1_000_200)),
+                indexed: 1_000_200,
+                ..shape(
+                    (1, 3),
+                    BuildPhase::Indexing,
+                    "pg_search build: worker 1/3, partition 2/4, indexing, 0 of 997.4K rows",
                 )
             },
             Shape {

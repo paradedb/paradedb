@@ -145,7 +145,11 @@ pub unsafe fn maybe_init_parallel_scan(
             );
             return true;
         }
-        state.populate(&[searcher.segment_view()], false, false);
+        state.populate(
+            &[searcher.segment_view_for_parallel_workers()],
+            false,
+            false,
+        );
     }
     started
 }

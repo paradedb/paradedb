@@ -283,6 +283,10 @@ impl SlotState {
 pub struct CacheSlot {
     /// Key identifying the database, index, segment UUID, and snapshot bound.
     pub key: MutableCacheKey,
+    /// Identifies this cached build so parallel workers can use their leader's exact
+    /// contents, even after cache invalidation. Rebuilding with the TOAST fallback can
+    /// change term numbers without changing the segment ID.
+    pub generation: u64,
     /// Location and power-of-two order of the packed segment data in the arena.
     pub span: ArenaSpan,
     /// Count of active readers currently holding slices in this slot.
@@ -324,6 +328,7 @@ impl CacheSlot {
                 len: 0,
                 order: 0,
             },
+            generation: 0,
             active_readers: AtomicU32::new(0),
             usage_count: AtomicU32::new(0),
             state: AtomicU32::new(SlotState::Empty as u32),
@@ -444,7 +449,7 @@ impl MutableCacheHeader {
         std::ptr::addr_of_mut!((*ptr).arena_capacity).write(arena_capacity);
         (*ptr).cv.init();
         (*ptr).clock_hand.store(0, Ordering::Relaxed);
-        (*ptr).next_build_attempt.store(0, Ordering::Relaxed);
+        (*ptr).next_build_attempt.store(1, Ordering::Relaxed);
         (*(*ptr).slab_pool.get()).init(arena_capacity as usize);
         for build in &mut *(*ptr).inflight_builds.get() {
             *build = InflightBuild::empty();
@@ -780,7 +785,8 @@ fn pin_cached_directory(
     slot_index: usize,
     slot: &CacheSlot,
     guard: LWLockExclusiveGuard<'_>,
-) -> Option<Arc<dyn Directory>> {
+) -> Option<(Arc<dyn Directory>, u64)> {
+    let generation = slot.generation;
     let slice_ptr = unsafe { cache.arena_slice().as_ptr().add(slot.span.offset as usize) };
     let slice_len = slot.span.len as usize;
     slot.active_readers.fetch_add(1, Ordering::AcqRel);
@@ -793,12 +799,37 @@ fn pin_cached_directory(
     drop(guard);
     let slice = unsafe { slice::from_raw_parts(slice_ptr, slice_len) };
     let toc = pack::unpack_toc(slice)?;
-    Some(Arc::new(SharedMemoryDirectory::new(
-        slice_ptr,
-        slice_len,
-        reader_guard,
-        toc,
-    )))
+    Some((
+        Arc::new(SharedMemoryDirectory::new(
+            slice_ptr,
+            slice_len,
+            reader_guard,
+            toc,
+        )),
+        generation,
+    ))
+}
+
+/// Pin a ready entry, or an exact generation still held by another reader after invalidation.
+pub fn get(key: &MutableCacheKey, generation: Option<u64>) -> Option<(Arc<dyn Directory>, u64)> {
+    let cache = load_cache()?;
+    register_backend_exit();
+    let guard = cache.lock.acquire_exclusive();
+    let (index, slot) = unsafe { cache.slots() }
+        .iter()
+        .enumerate()
+        .find(|(_, slot)| {
+            slot.key == *key
+                && match generation {
+                    Some(generation) => {
+                        slot.generation == generation
+                            && slot.state() != SlotState::Empty
+                            && slot.active_readers.load(Ordering::Acquire) > 0
+                    }
+                    None => slot.state() == SlotState::Ready,
+                }
+        })?;
+    pin_cached_directory(cache, index, slot, guard)
 }
 
 fn cached_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
@@ -874,14 +905,14 @@ pub fn plan_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
 pub fn get_or_build(
     key: &MutableCacheKey,
     build_fn: impl FnOnce() -> anyhow::Result<RamDirectory>,
-) -> anyhow::Result<Arc<dyn Directory>> {
+) -> anyhow::Result<(Arc<dyn Directory>, Option<u64>)> {
     if !crate::gucs::enable_mutable_segment_cache() {
         let ram_dir = build_fn()?;
-        return Ok(Arc::new(ram_dir));
+        return Ok((Arc::new(ram_dir), None));
     }
     let Some(cache) = load_cache() else {
         let ram_dir = build_fn()?;
-        return Ok(Arc::new(ram_dir));
+        return Ok((Arc::new(ram_dir), None));
     };
 
     register_backend_exit();
@@ -895,8 +926,8 @@ pub fn get_or_build(
             .enumerate()
             .find(|(_, slot)| slot.state() == SlotState::Ready && slot.key == *key)
         {
-            if let Some(directory) = pin_cached_directory(cache, idx, slot, guard) {
-                return Ok(directory);
+            if let Some((directory, generation)) = pin_cached_directory(cache, idx, slot, guard) {
+                return Ok((directory, Some(generation)));
             }
             guard = cache.lock.acquire_exclusive();
         }
@@ -908,7 +939,7 @@ pub fn get_or_build(
             if !build.is_empty() && build.key == *key {
                 if build.builder_pid == unsafe { pg_sys::MyProcPid } {
                     drop(guard);
-                    return Ok(Arc::new(build_fn()?));
+                    return Ok((Arc::new(build_fn()?), None));
                 }
                 if unsafe { is_pid_alive(build.builder_pid) } {
                     in_flight_building = true;
@@ -947,7 +978,7 @@ pub fn get_or_build(
         let Some(build_idx) = claim_build_idx else {
             drop(guard);
             let ram_dir = build_fn()?;
-            return Ok(Arc::new(ram_dir));
+            return Ok((Arc::new(ram_dir), None));
         };
 
         // Claim inflight build
@@ -976,7 +1007,7 @@ pub fn get_or_build(
         let packed_bytes =
             match pack::pack_segment(&ram_dir, &segment_id, cache.arena_capacity as usize) {
                 Ok(Some(bytes)) => bytes,
-                Ok(None) | Err(_) => return Ok(Arc::new(ram_dir)),
+                Ok(None) | Err(_) => return Ok((Arc::new(ram_dir), None)),
             };
 
         let guard = cache.lock.acquire_exclusive();
@@ -986,7 +1017,7 @@ pub fn get_or_build(
         if inflights[build_idx] != build {
             build_guard.completed = true;
             drop(guard);
-            return Ok(Arc::new(ram_dir));
+            return Ok((Arc::new(ram_dir), None));
         }
 
         let span = match cache.allocate(packed_bytes.len(), &guard) {
@@ -995,7 +1026,7 @@ pub fn get_or_build(
                 build_guard.completed = true;
                 inflights[build_idx] = InflightBuild::empty();
                 cache.cv.broadcast();
-                return Ok(Arc::new(ram_dir));
+                return Ok((Arc::new(ram_dir), None));
             }
         };
 
@@ -1015,7 +1046,7 @@ pub fn get_or_build(
             let inflights = unsafe { cache.inflight_builds_mut(&guard) };
             inflights[build_idx] = InflightBuild::empty();
             cache.cv.broadcast();
-            return Ok(Arc::new(ram_dir));
+            return Ok((Arc::new(ram_dir), None));
         };
 
         // Copy packed bytes into arena
@@ -1038,6 +1069,7 @@ pub fn get_or_build(
         // Mark slot Ready
         let slots = unsafe { cache.slots_mut(&guard) };
         slots[slot_idx].key = *key;
+        slots[slot_idx].generation = build.attempt;
         slots[slot_idx].span = span;
         slots[slot_idx].set_state(SlotState::Ready);
         slots[slot_idx].active_readers.store(1, Ordering::Release);
@@ -1078,12 +1110,15 @@ pub fn get_or_build(
         drop(guard);
         let toc = pack::unpack_toc(slice).expect("packed segment must unpack valid TOC");
 
-        return Ok(Arc::new(SharedMemoryDirectory::new(
-            slice_ptr,
-            slice_len,
-            reader_guard,
-            toc,
-        )));
+        return Ok((
+            Arc::new(SharedMemoryDirectory::new(
+                slice_ptr,
+                slice_len,
+                reader_guard,
+                toc,
+            )),
+            Some(build.attempt),
+        ));
     }
 }
 

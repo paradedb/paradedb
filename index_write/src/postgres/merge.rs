@@ -38,7 +38,6 @@ use pgrx::{FromDatum, IntoDatum, PgTryBuilder, check_for_interrupts, pg_guard, p
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
-use tantivy::index::SegmentMeta;
 use tantivy::indexer::MergeCandidate;
 
 const BACKPRESSURE_MULTIPLIER: usize = 4;
@@ -616,7 +615,8 @@ pub unsafe fn merge_index(
         // `merge_entry` whether the merge worked or not (see
         // https://github.com/paradedb/paradedb/issues/6962)
 
-        let mut merge_result: anyhow::Result<Option<SegmentMeta>> = Ok(None);
+        let mut merge_result = Ok(false);
+        let mut did_merge = false;
 
         for candidate in merge_candidates {
             if mode == MergeMode::Background && VacuumSignal::new(indexrel.oid()).wants_cancel() {
@@ -627,8 +627,10 @@ pub unsafe fn merge_index(
             pgrx::debug1!("merging candidate with {} segments", candidate.0.len());
 
             merge_result = merger.merge_segments(&candidate.0);
-            if merge_result.is_err() {
-                break;
+            match &merge_result {
+                Err(_) => break,
+                Ok(false) => continue,
+                Ok(true) => did_merge = true,
             }
             for segment_id in &candidate.0 {
                 crate::postgres::storage::mutable_cache::invalidate_segment(
@@ -651,7 +653,7 @@ pub unsafe fn merge_index(
         drop(merge_lock);
 
         // we can garbage collect and return blocks back to the FSM without being under the MergeLock
-        if mode == MergeMode::Foreground {
+        if mode == MergeMode::Foreground && did_merge {
             garbage_collect_index(indexrel, current_xid, next_xid);
         }
 

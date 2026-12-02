@@ -435,6 +435,12 @@ development:
   port: 5432
 ```
 
+Set Rails' schema format to `:sql` in `config/application.rb` so `db/structure.sql` preserves ParadeDB indexes (`db/schema.rb` drops `USING paradedb` indexes on dump/load):
+
+```ruby config/application.rb
+config.active_record.schema_format = :sql
+```
+
 ParadeDB comes with a built-in test table that we'll run our queries against. Generate a migration to create it:
 
 ```bash

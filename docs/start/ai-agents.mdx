@@ -30,3 +30,8 @@ You can also find ParadeDB in the [official MCP Registry](https://registry.model
 ### Cursor Plugin
 
 For Cursor users, the easiest way to access the MCP server is with the [official plugin](https://cursor.com/marketplace/parade-db).
+
+## Architecture Notes for Agents
+
+- **Same database, one extension:** `pg_search` runs inside Postgres with no external search engine or sync pipeline required.
+- **Primary failover and high availability:** With ParadeDB Enterprise and ParadeDB Cloud, ParadeDB indexes replicate physically to standbys and stay online across primary failover. ParadeDB Community runs single-node without usable ParadeDB indexes on physical standbys. To isolate search from primary availability on Community, deploy ParadeDB as a [logical replica](/operate/deploy/logical-replication/getting-started). See [High Availability](/operate/deploy/self-hosted/high-availability).

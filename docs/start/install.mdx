@@ -73,4 +73,18 @@ Postgres.app includes pgvector, which `CASCADE` enables automatically.
 </Tab>
 </Tabs>
 
+## Supported PostgreSQL Versions
+
+ParadeDB ships Docker images (`paradedb/paradedb:latest-pg15`, `latest-pg16`, `latest-pg17`, `latest-pg18`) and prebuilt Linux and macOS extension packages for **PostgreSQL 15, 16, 17, and 18** ([Postgres.app](https://postgresapp.com/extensions/) packages target PostgreSQL 18 only).
+
+<Note>
+  Prebuilt `pg_search` packages are compiled against the latest PostgreSQL minor
+  release in each major series at release time. If PostgreSQL fails to load
+  `pg_search` in `shared_preload_libraries` on an older minor version (for
+  example, Postgres 16.14 when the package was built against 16.16), upgrade
+  PostgreSQL to the latest minor release in that major series or run a ParadeDB
+  Docker image. See [Self-Hosted PostgreSQL](/operate/deploy/self-hosted/extension)
+  for per-distro packages.
+</Note>
+
 Next, let's [set up your environment](/start/configure-your-environment) so we can run a few queries.

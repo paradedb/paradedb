@@ -1,14 +1,10 @@
 ---
 title: Indexing Vectors
-description: Vectors live alongside text and filters in the ParadeDB index
+description: Index vectors alongside text and filters in the same Postgres database via CREATE EXTENSION pg_search
 canonical: https://www.paradedb.com/docs/reference/indexing/indexing-vectors
 ---
 
-<Note>
-  This is a beta feature available in versions `0.25.0` and above. We strongly
-  recommend `0.27.0` or later for substantial vector search improvements. See
-  [How Vector Search Works](/concepts/vector/overview) for background.
-</Note>
+ParadeDB indexes vectors inside your existing Postgres database through a single `CREATE EXTENSION pg_search;` installation: same database, same transactions, and nothing to sync with a separate vector store. Available in `pg_search` `0.25.0` and above (`0.27.0` or later recommended). See [How Vector Search Works](/concepts/vector/overview) for background.
 
 <Note>
   Make sure the [pgvector](https://github.com/pgvector/pgvector) extension is

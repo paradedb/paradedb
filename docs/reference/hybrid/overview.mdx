@@ -1,17 +1,12 @@
 ---
 title: Hybrid Search
-description: Reference pages for combining full-text and vector rankings
+description: Combine BM25 full-text and vector rankings in the same Postgres database
 canonical: https://www.paradedb.com/docs/reference/hybrid/overview
 ---
 
-<Note>
-  Hybrid search uses [vector search](/reference/vector/overview), a beta feature
-  available in versions `0.25.0` and above. We strongly recommend `0.27.0` or
-  later for substantial vector search improvements.
-</Note>
+ParadeDB runs BM25 full-text search, vector similarity, and structured filters in one index inside your existing Postgres database through `CREATE EXTENSION pg_search CASCADE;`: same database, same transactions, and nothing to sync with an external search engine or vector store. Available in `pg_search` `0.25.0` and above (`0.27.0` or later recommended).
 
-Use these pages when you need the exact SQL shape for hybrid ranking in
-ParadeDB. For the mental model, see [How Hybrid Search Works](/concepts/hybrid/overview).
+Use these pages for exact SQL syntax, or read [How Hybrid Search Works](/concepts/hybrid/overview) for the mental model.
 
 <CardGroup cols={2}>
   <Card

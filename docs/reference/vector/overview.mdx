@@ -1,16 +1,12 @@
 ---
 title: Vector / Semantic Search
-description: Reference pages for indexing, querying, and tuning vector and semantic search
+description: Index vectors alongside full-text and filterable columns in one Postgres extension, with filters applied before scoring
 canonical: https://www.paradedb.com/docs/reference/vector/overview
 ---
 
-<Note>
-  This is a beta feature available in versions `0.25.0` and above. We strongly
-  recommend `0.27.0` or later for substantial vector search improvements.
-</Note>
+ParadeDB runs vector search inside your existing Postgres database through a single `CREATE EXTENSION pg_search;` installation: same database, same transactions, and nothing to sync with an external vector store. A single ParadeDB index stores dense vectors, BM25 full-text fields, and filterable scalar columns together, applying `WHERE` filters before vector scoring so recall stays high on selective queries.
 
-Use these pages when you need the exact SQL shape for vector search in
-ParadeDB. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
+Native vector search is available in `pg_search` `0.25.0` and above (`0.27.0` or later recommended). Use these pages for exact SQL syntax, or read [How Vector Search Works](/concepts/vector/overview) for the architecture.
 
 <CardGroup cols={2}>
   <Card

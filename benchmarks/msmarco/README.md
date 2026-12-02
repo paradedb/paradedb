@@ -1,10 +1,8 @@
 # MS MARCO vector benchmarks
 
 The MS MARCO workflow compares pg_search, pg_vectorsearch, and VectorChord on
-113,520,750 rows with 1,024-dimensional vectors. ParadeDB and pg_vectorsearch
-restore PG19 snapshots under `snapshots/pg19/`. VectorChord uses the PG18
-backup (`20261102-224214F`) because it lacks [PG19 support](https://github.com/supervc-stack/VectorChord/issues/464).
-Each engine loads the same corpus and runs on a `c8gd.metal-24xl`
+113,520,750 rows with 1,024-dimensional vectors. Each engine restores the same
+PostgreSQL 18 heap backup (`20261102-224214F`) and runs on a `c8gd.metal-24xl`
 runner with a 8-CPU / 32-GiB database container on cores 0–7. All engines use
 16 GiB shared memory, 8 GiB shared buffers, 8 GiB `maintenance_work_mem`,
 24 GiB `effective_cache_size`, and 256 MiB `work_mem`. k6 runs on cores 64–67.

@@ -1,9 +1,7 @@
 # Cohere vector CI
 
-Cohere restores PG19 pgBackRest heap snapshots into a source-built
-ParadeDB Docker image. The VectorChord comparison uses the legacy PG18
-snapshots because it lacks [PG19 support](https://github.com/supervc-stack/VectorChord/issues/464).
-`paradedb/pdbench` selects recall operating points;
+Cohere restores its existing pgBackRest heap snapshots into a source-built
+ParadeDB Docker image. `paradedb/pdbench` selects recall operating points;
 `paradedb/benchmarker` measures search latency and throughput.
 
 The workflow runs the 1M and 10M snapshots independently. Each uses the existing
@@ -158,7 +156,7 @@ python3 -m unittest discover -s benchmarks/cohere -p 'test_*.py'
 ## Cohere 10M comparison engines
 
 The comparison jobs install the pinned extension into the same `paradedb`
-service and load the same Cohere 10M corpus using snapshots for their PostgreSQL major. Docker inspection
+service and restore the same Cohere 10M heap as pg_search. Docker inspection
 asserts the CPU limit, CPU affinity, RAM, and shared-memory size. Both the build
 and recall profiles assert the common PostgreSQL settings before doing work.
 The comparison pdbench pin includes VectorChord support and the same Compose

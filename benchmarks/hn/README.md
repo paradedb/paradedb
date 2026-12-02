@@ -2,9 +2,7 @@
 
 The HN workflow benchmarks filtered top-10 vector search on 28.7 million rows,
 including 24.1 million 1,536-dimensional `text-embedding-3-small` embeddings.
-ParadeDB and pg_vectorsearch restore a PostgreSQL 19 heap; the VectorChord
-comparison uses PG18 because it lacks [PG19 support](https://github.com/supervc-stack/VectorChord/issues/464).
-The workflow uses the first 100 held-out query vectors
+It restores the PostgreSQL 18 heap and uses the first 100 held-out query vectors
 with published ground truth. Fixtures, row counts, and holdout exclusion are
 checked before each run.
 
@@ -35,7 +33,7 @@ on misses).
 ## Workloads and results
 
 Six workloads cover timestamp ranges at 10%, 1%, and 0.1% selectivity, and exact
-authors at 0.1%, 0.01%, and 0.001%. All engines use the same corpus, predicates,
+authors at 0.1%, 0.01%, and 0.001%. All engines use the same heap, predicates,
 query vectors, ground truth, and Docker resources: 8 CPUs on cores 0–7,
 32 GiB memory, 16 GiB shared memory, 8 GiB shared buffers, 8 GiB
 `maintenance_work_mem`, 24 GiB `effective_cache_size`, and 256 MiB `work_mem`.
@@ -69,9 +67,7 @@ Diagnostics include fixtures, plans, raw reports, k6 dashboards, and database lo
 
 ## Fixtures
 
-- PG19 heap: `s3://paradedb-benchmark/snapshots/pg19/hackernews/vector/v1/28m/pg_backrest/`
-  (stanza `bench`). Generate it with `generate-benchmark-snapshots.yml -f dataset=hackernews`.
-- VectorChord PG18 heap: `s3://paradedb-benchmark/snapshots/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
+- Heap: `s3://paradedb-benchmark/snapshots/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
   (stanza `bench`, backup `20261018-214625F`).
 - Queries and ground truth: `s3://paradedb-benchmark/datasets/hackernews/vector/v1/`.
 

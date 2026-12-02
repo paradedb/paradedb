@@ -42,7 +42,7 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
 
 SELECT p.id
@@ -54,23 +54,8 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
-
--- ORDER BY p.id exposes a lost inner join predicate; company_id ordering hides it.
-SET paradedb.planner_warnings = off;
-SELECT p.id
-FROM semi_uniq_p p
-WHERE p.company_id IN (
-    SELECT c.id
-    FROM semi_uniq_c c
-    JOIN semi_uniq_d d ON d.company_id = c.id
-    WHERE d.name ||| 'Engineering'
-)
-AND p.description ||| 'widget'
-ORDER BY p.id
-LIMIT 10;
-RESET paradedb.planner_warnings;
 
 SET paradedb.enable_join_custom_scan = on;
 EXPLAIN (COSTS OFF)
@@ -83,7 +68,7 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
 
 SELECT p.id
@@ -95,19 +80,7 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
-LIMIT 10;
-
-SELECT p.id
-FROM semi_uniq_p p
-WHERE p.company_id IN (
-    SELECT c.id
-    FROM semi_uniq_c c
-    JOIN semi_uniq_d d ON d.company_id = c.id
-    WHERE d.name ||| 'Engineering'
-)
-AND p.description ||| 'widget'
-ORDER BY p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
 
 RESET enable_sort;

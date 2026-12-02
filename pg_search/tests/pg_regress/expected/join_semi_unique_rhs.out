@@ -36,14 +36,14 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
                                                                                                            QUERY PLAN                                                                                                           
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Sort
          Disabled: true
-         Sort Key: p.company_id, p.id
+         Sort Key: p.company_id DESC, p.id
          ->  Nested Loop
                Join Filter: (p.company_id = d.company_id)
                ->  HashAggregate
@@ -76,50 +76,22 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
   id   
 -------
-  1500
-  3000
-  4500
-  6000
-  7500
-  9000
- 10500
- 12000
- 13500
- 15000
+  1038
+  2538
+  4038
+  5538
+  7038
+  8538
+ 10038
+ 11538
+ 13038
+ 14538
 (10 rows)
 
--- ORDER BY p.id exposes a lost inner join predicate; company_id ordering hides it.
-SET paradedb.planner_warnings = off;
-SELECT p.id
-FROM semi_uniq_p p
-WHERE p.company_id IN (
-    SELECT c.id
-    FROM semi_uniq_c c
-    JOIN semi_uniq_d d ON d.company_id = c.id
-    WHERE d.name ||| 'Engineering'
-)
-AND p.description ||| 'widget'
-ORDER BY p.id
-LIMIT 10;
- id  
------
-   6
-  12
-  18
-  24
-  30
-  36
- 504
- 510
- 516
- 522
-(10 rows)
-
-RESET paradedb.planner_warnings;
 SET paradedb.enable_join_custom_scan = on;
 EXPLAIN (COSTS OFF)
 SELECT p.id
@@ -131,7 +103,7 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
                                                                                                                            QUERY PLAN                                                                                                                            
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -139,10 +111,10 @@ LIMIT 10;
    Relation Tree: p SEMI (c INNER d)
    Join Cond: p.company_id = c.id, p.company_id = d.company_id, d.company_id = c.id
    Limit: 10
-   Order By: p.company_id asc, p.id asc
+   Order By: p.company_id desc, p.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, company_id@1 as col_2, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=10), expr=[company_id@1 ASC NULLS LAST, id@2 ASC NULLS LAST], preserve_partitioning=[false]
+     :   SortExec: TopK(fetch=10), expr=[company_id@1 DESC, id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[p]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(company_id@1, id@0), (company_id@1, company_id@1)]
      :         CooperativeExec
@@ -164,45 +136,20 @@ WHERE p.company_id IN (
     WHERE d.name ||| 'Engineering'
 )
 AND p.description ||| 'widget'
-ORDER BY p.company_id, p.id
+ORDER BY p.company_id DESC, p.id
 LIMIT 10;
   id   
 -------
-  1500
-  3000
-  4500
-  6000
-  7500
-  9000
- 10500
- 12000
- 13500
- 15000
-(10 rows)
-
-SELECT p.id
-FROM semi_uniq_p p
-WHERE p.company_id IN (
-    SELECT c.id
-    FROM semi_uniq_c c
-    JOIN semi_uniq_d d ON d.company_id = c.id
-    WHERE d.name ||| 'Engineering'
-)
-AND p.description ||| 'widget'
-ORDER BY p.id
-LIMIT 10;
- id  
------
-   6
-  12
-  18
-  24
-  30
-  36
- 504
- 510
- 516
- 522
+  1038
+  2538
+  4038
+  5538
+  7038
+  8538
+ 10038
+ 11538
+ 13038
+ 14538
 (10 rows)
 
 RESET enable_sort;

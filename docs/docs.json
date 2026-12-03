@@ -119,8 +119,7 @@
                         ]
                       },
                       "reference/tokenizers/multiple-per-field",
-                      "reference/tokenizers/search-tokenizer",
-                      "reference/tokenizers/synonyms"
+                      "reference/tokenizers/search-tokenizer"
                     ]
                   },
                   {
@@ -166,6 +165,14 @@
                       "reference/full-text/score",
                       "reference/full-text/relevance-tuning",
                       "reference/full-text/highlight"
+                    ]
+                  },
+                  {
+                    "group": "Synonyms",
+                    "pages": [
+                      "reference/full-text/synonyms/getting-started",
+                      "reference/full-text/synonyms/query-types",
+                      "reference/full-text/synonyms/configuration-and-debugging"
                     ]
                   }
                 ]

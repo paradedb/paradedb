@@ -148,6 +148,20 @@ and structured fields together. Any columns used for [text search](/reference/fu
 along with [join keys](/reference/joins/overview), should be included in the same
 ParadeDB index.
 
+## Field Types
+
+Choose the indexing configuration for each field:
+
+| Field                                                      | Use                                                            |
+| ---------------------------------------------------------- | -------------------------------------------------------------- |
+| [Text](/reference/indexing/field-types/text)               | Tokenizers, token filters, and BM25 scoring.                   |
+| [Vector](/reference/indexing/field-types/vector)           | Embeddings and vector distance metrics.                        |
+| [Scalar](/reference/indexing/field-types/scalar)           | Filtering, sorting, aggregates, and join keys.                 |
+| [Expressions](/reference/indexing/field-types/expressions) | Values derived from columns.                                   |
+| [JSON](/reference/indexing/field-types/json)               | Fields within JSON and JSONB objects.                          |
+| [Arrays](/reference/indexing/field-types/arrays)           | Multiple text values in a column.                              |
+| [Composite](/reference/indexing/field-types/composite)     | Groups of fields, including indexes with more than 32 columns. |
+
 ## Tracking Create Index Progress
 
 To monitor the progress of a long-running `CREATE INDEX`, open a separate Postgres connection and query `pg_stat_progress_create_index`:

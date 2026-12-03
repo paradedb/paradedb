@@ -955,6 +955,9 @@ impl pdb::Query {
 
             pdb::Query::ParseWithField { fuzzy_data, .. } => fuzzy_data.is_some(),
 
+            // A regex clause scans the term dictionary, like a regex query does.
+            pdb::Query::Proximity { clause } => clause.contains_regex(),
+
             pdb::Query::ScoreAdjusted { query, .. } => query.is_expensive_to_estimate(),
 
             _ => false,
@@ -998,6 +1001,7 @@ impl pdb::Query {
             pdb::Query::ParseWithField { .. } => Some(FUZZY_LOW_SELECTIVITY),
 
             pdb::Query::Regex { .. } | pdb::Query::RegexPhrase { .. } => Some(REGEX_SELECTIVITY),
+            pdb::Query::Proximity { clause } if clause.contains_regex() => Some(REGEX_SELECTIVITY),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.estimated_selectivity(),
 

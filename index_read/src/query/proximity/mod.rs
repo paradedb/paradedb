@@ -103,6 +103,17 @@ mod pdb {
             }
         }
 
+        pub fn contains_regex(&self) -> bool {
+            match self {
+                ProximityClause::Uninitialized | ProximityClause::Term(_) => false,
+                ProximityClause::Regex { .. } => true,
+                ProximityClause::Clauses(clauses) => clauses.iter().any(Self::contains_regex),
+                ProximityClause::Proximity { left, right, .. } => {
+                    left.contains_regex() || right.contains_regex()
+                }
+            }
+        }
+
         pub fn terms<'a>(
             &'a self,
             field: Field,

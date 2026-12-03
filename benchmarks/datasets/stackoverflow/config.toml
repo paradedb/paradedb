@@ -26,15 +26,19 @@ parent_join_col = "owner_user_id"
 join_col = "id"
 
 # A vector layout runs the `vector` query set only. It skips `pg_prewarm`, because the
-# vector indexes at 20m are larger than memory.
+# vector indexes at 20m are larger than memory. A plan that reads most of the vectors in
+# distance order takes minutes, and the job runs each query more than ten times.
 [indexes.vector_by_join_key]
 query_sets = ["vector"]
 prewarm = false
+statement_timeout_ms = 60000
 
 [indexes.vector_by_embedding]
 query_sets = ["vector"]
 prewarm = false
+statement_timeout_ms = 60000
 
 [indexes.vector_unpartitioned]
 query_sets = ["vector"]
 prewarm = false
+statement_timeout_ms = 60000

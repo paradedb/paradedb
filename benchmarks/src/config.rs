@@ -75,6 +75,10 @@ pub struct IndexConfig {
     /// Whether `prewarm.sql` runs for this index variant.
     #[serde(default = "default_prewarm")]
     pub prewarm: bool,
+    /// The `statement_timeout` of each query of this index variant. A query that reaches it is
+    /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
+    #[serde(default)]
+    pub statement_timeout_ms: Option<u64>,
 }
 
 fn default_query_sets() -> Vec<String> {
@@ -90,6 +94,7 @@ impl Default for IndexConfig {
         Self {
             query_sets: default_query_sets(),
             prewarm: default_prewarm(),
+            statement_timeout_ms: None,
         }
     }
 }
@@ -227,6 +232,7 @@ mod tests {
 
             [indexes.vector]
             query_sets = ["vector"]
+            statement_timeout_ms = 60000
             "#,
         )
         .unwrap();
@@ -236,6 +242,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec!["vector".to_owned()],
                 prewarm: true,
+                statement_timeout_ms: Some(60000),
             }
         );
         assert_eq!(
@@ -243,6 +250,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
                 prewarm: true,
+                statement_timeout_ms: None,
             }
         );
     }

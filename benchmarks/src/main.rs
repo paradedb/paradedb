@@ -386,6 +386,9 @@ pub struct QueryRunResults {
     pub cold: f64,
     pub samples: Vec<f64>,
     pub num_results: usize,
+    /// The last run reached the `statement_timeout` of the index variant, and its sample is the
+    /// timeout.
+    pub timed_out: bool,
 }
 
 enum IndexCreationResult {
@@ -480,24 +483,32 @@ impl JSONBenchmarkResult {
             .map(|(label, p)| format!("{label}={:.3}", percentile(&res.results.samples, *p)))
             .collect::<Vec<_>>()
             .join("; ");
+        let timed_out = if res.results.timed_out {
+            "timed_out=true; "
+        } else {
+            ""
+        };
         let extra = format!(
-            "cold_query_ms={:.3}; n={}; {percentiles}; query={}",
+            "cold_query_ms={:.3}; n={}; {percentiles}; {timed_out}query={}",
             res.results.cold,
             res.results.samples.len(),
             res.query
         );
 
         let mean = mean(&res.results.samples);
-        let ci_half_width = confidence_interval_half_width(&res.results.samples, 0.95);
-        println!(
-            "Query results: {}: {mean:.3} ms ±{ci_half_width:.3} ms",
-            res.query
-        );
+        // A timeout sample is a lower bound, not a measurement.
+        let range = if res.results.timed_out {
+            "timed out".to_owned()
+        } else {
+            let ci_half_width = confidence_interval_half_width(&res.results.samples, 0.95);
+            format!("±{ci_half_width:.3} ms")
+        };
+        println!("Query results: {}: {mean:.3} ms {range}", res.query);
         vec![Self {
             name: res.query_type,
             unit: Cow::Borrowed("mean ms"),
             value: mean,
-            range: format!("±{ci_half_width:.3} ms"),
+            range,
             extra,
         }]
     }
@@ -868,6 +879,7 @@ async fn execute_benchmark_query(
     query_type: &str,
     query: &str,
     clearing: CacheClearing,
+    statement_timeout_ms: Option<u64>,
 ) -> anyhow::Result<Option<QueryResult>> {
     sqlx::raw_sql("CHECKPOINT;")
         .execute(conn)
@@ -882,13 +894,21 @@ async fn execute_benchmark_query(
         args.runs,
         args.fail_on_error,
         clearing,
+        statement_timeout_ms,
     )
     .await?;
     match result {
         Some(query_results) => {
             println!(
-                "Results: [cold: {:?} ] {:?} | Rows Returned: {}\n",
-                query_results.cold, query_results.samples, query_results.num_results
+                "Results: [cold: {:?} ] {:?} | Rows Returned: {}{}\n",
+                query_results.cold,
+                query_results.samples,
+                query_results.num_results,
+                if query_results.timed_out {
+                    " | Timed out"
+                } else {
+                    ""
+                }
             );
             Ok(Some(QueryResult {
                 query_type: query_type.to_string(),
@@ -910,6 +930,7 @@ async fn execute_benchmark_query_variants(
     query_type: &str,
     query: &str,
     is_cache_sensitive: bool,
+    statement_timeout_ms: Option<u64>,
     results: &mut Vec<QueryResult>,
 ) -> anyhow::Result<()> {
     let clearing = if args.clear_caches {
@@ -917,14 +938,29 @@ async fn execute_benchmark_query_variants(
     } else {
         CacheClearing::Off
     };
-    if let Some(res) = execute_benchmark_query(conn, args, query_type, query, clearing).await? {
+    if let Some(res) = execute_benchmark_query(
+        conn,
+        args,
+        query_type,
+        query,
+        clearing,
+        statement_timeout_ms,
+    )
+    .await?
+    {
         results.push(res);
     }
     if is_cache_sensitive && args.clear_caches {
         let cold_query_type = format!("{query_type} (cold)");
-        if let Some(res) =
-            execute_benchmark_query(conn, args, &cold_query_type, query, CacheClearing::EveryRun)
-                .await?
+        if let Some(res) = execute_benchmark_query(
+            conn,
+            args,
+            &cold_query_type,
+            query,
+            CacheClearing::EveryRun,
+            statement_timeout_ms,
+        )
+        .await?
         {
             results.push(res);
         }
@@ -1099,6 +1135,7 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
             &query_item.query_type,
             &query,
             query_item.is_cache_sensitive,
+            index_config.statement_timeout_ms,
             &mut results,
         )
         .await?;
@@ -1125,6 +1162,7 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
                 &dirty_query_type,
                 &query,
                 query_item.is_cache_sensitive,
+                index_config.statement_timeout_ms,
                 &mut results,
             )
             .await?;
@@ -2110,10 +2148,19 @@ async fn execute_query_multiple_times(
     sample_count: usize,
     fail_on_error: bool,
     clearing: CacheClearing,
+    statement_timeout_ms: Option<u64>,
 ) -> anyhow::Result<Option<QueryRunResults>> {
     let mut conn = PgConnection::connect(url)
         .await
         .with_context(|| "Failed to connect to database")?;
+    if let Some(timeout_ms) = statement_timeout_ms {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "SET statement_timeout TO {timeout_ms};"
+        )))
+        .execute(&mut conn)
+        .await
+        .with_context(|| "Failed to set statement_timeout")?;
+    }
     let mut window = Window::new(3);
     let mut results = QueryRunResults::default();
 
@@ -2179,7 +2226,22 @@ async fn execute_query_multiple_times(
                     samples_taken += 1;
                 }
             }
-            Err(err) => return on_query_error(query_type, err, fail_on_error),
+            Err(err) => match statement_timeout_ms {
+                Some(timeout_ms)
+                    if err
+                        .downcast_ref::<sqlx::Error>()
+                        .is_some_and(is_statement_timeout) =>
+                {
+                    log_executed_plan(&mut conn, query_type, measured_query, false).await;
+                    return Ok(Some(record_timeout(
+                        query_type,
+                        timeout_ms,
+                        runs_completed == 0,
+                        results,
+                    )));
+                }
+                _ => return on_query_error(query_type, err, fail_on_error),
+            },
         }
 
         runs_completed += 1;
@@ -2187,7 +2249,7 @@ async fn execute_query_multiple_times(
 
     // The warm runs of the same query already logged its plan.
     if clearing != CacheClearing::EveryRun {
-        log_executed_plan(&mut conn, query_type, measured_query).await;
+        log_executed_plan(&mut conn, query_type, measured_query, true).await;
     }
 
     Ok(Some(results))
@@ -2198,13 +2260,24 @@ async fn execute_query_multiple_times(
 /// reflect the EXECUTED plan: launch-time fallbacks (the MPP size gate, a short worker launch)
 /// replan after the plain-EXPLAIN render would have shown a distributed shape.
 ///
-/// It runs after the timed runs, so it does not warm the caches for the first one.
-async fn log_executed_plan(conn: &mut PgConnection, query_type: &str, measured_query: &str) {
+/// It runs after the timed runs, so it does not warm the caches for the first one. A query that
+/// reached its statement timeout gets the plan without ANALYZE, which would run it to the
+/// timeout once more.
+async fn log_executed_plan(
+    conn: &mut PgConnection,
+    query_type: &str,
+    measured_query: &str,
+    analyze: bool,
+) {
     use sqlx::Row;
     // VERBOSE because the JoinScan renderer only includes per-node `elapsed_compute`
     // timing for verbose EXPLAINs.
-    let explain =
-        format!("EXPLAIN (ANALYZE, VERBOSE, COSTS ON, TIMING OFF, SUMMARY OFF) {measured_query}");
+    let options = if analyze {
+        "ANALYZE, VERBOSE, COSTS ON, TIMING OFF, SUMMARY OFF"
+    } else {
+        "VERBOSE, COSTS ON, SUMMARY OFF"
+    };
+    let explain = format!("EXPLAIN ({options}) {measured_query}");
     match sqlx::raw_sql(AssertSqlSafe(explain.as_str()))
         .fetch_all(conn)
         .await
@@ -2220,6 +2293,29 @@ async fn log_executed_plan(conn: &mut PgConnection, query_type: &str, measured_q
         }
         Err(e) => println!("plan for `{query_type}`: EXPLAIN failed: {e}"),
     }
+}
+
+fn record_timeout(
+    query_type: &str,
+    timeout_ms: u64,
+    cold: bool,
+    mut results: QueryRunResults,
+) -> QueryRunResults {
+    eprintln!("WARNING: `{query_type}` reached the statement_timeout of {timeout_ms} ms");
+    let timeout_ms = timeout_ms as f64;
+    if cold {
+        results.cold = timeout_ms;
+    }
+    results.samples.push(timeout_ms);
+    results.timed_out = true;
+    results
+}
+
+/// SQLSTATE `query_canceled`, which `statement_timeout` raises.
+const QUERY_CANCELED: &str = "57014";
+
+fn is_statement_timeout(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some(QUERY_CANCELED))
 }
 
 fn drop_os_page_cache() -> Result<(), String> {
@@ -2321,6 +2417,7 @@ mod tests {
                 cold: 11.108,
                 samples: vec![10.0, 12.0, 14.0],
                 num_results: 1,
+                timed_out: false,
             },
         });
 
@@ -2329,6 +2426,31 @@ mod tests {
         assert_eq!(out[0].unit, "mean ms");
         assert_eq!(out[0].value, 12.0);
         assert!(out[0].extra.contains("p50=12.000"), "{}", out[0].extra);
+        assert!(!out[0].extra.contains("timed_out"), "{}", out[0].extra);
+    }
+
+    /// A query that goes from fast to the timeout must still move its series, so a ratio alert
+    /// catches it.
+    #[test]
+    fn timed_out_query_publishes_the_timeout() {
+        let out = JSONBenchmarkResult::from_query_result(QueryResult {
+            query_type: "slow".to_owned(),
+            query: "SELECT 1".to_owned(),
+            results: QueryRunResults {
+                cold: 60000.0,
+                samples: vec![60000.0],
+                num_results: 0,
+                timed_out: true,
+            },
+        });
+
+        assert_eq!(out[0].value, 60000.0);
+        assert_eq!(out[0].range, "timed out");
+        assert!(
+            out[0].extra.contains("; timed_out=true; "),
+            "{}",
+            out[0].extra
+        );
     }
 
     #[test]

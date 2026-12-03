@@ -47,6 +47,51 @@ pub use storage::postgres::heap::*;
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
+/// Heap blocks at most this far apart share one prefetch request. Reading the few blocks between
+/// them costs less than a separate request, and the volume's IOPS limit counts requests.
+const PREFETCH_MAX_GAP: BlockNumber = 4;
+
+/// The most blocks one prefetch request covers. This is the default `io_combine_limit`.
+const PREFETCH_MAX_BLOCKS: BlockNumber = 16;
+
+/// Prefetches `blocks`, which are sorted and fewer than [`PREFETCH_MAX_BLOCKS`] apart, with one
+/// request from the first to the last.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+unsafe fn prefetch_range(
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &[BlockNumber],
+) {
+    unsafe {
+        let first = blocks[0];
+        let result = pg_sys::PrefetchBuffer(heaprel, forknum, first);
+        // A first block in shared buffers means the range was likely read recently, so the
+        // rest of it is not worth a system call.
+        if result.initiated_io && blocks.len() > 1 {
+            let last = blocks[blocks.len() - 1];
+            pg_sys::smgrprefetch(
+                pg_sys::RelationGetSmgr(heaprel),
+                forknum,
+                first + 1,
+                (last - first) as std::ffi::c_int,
+            );
+        }
+    }
+}
+
+/// Prefetches the first block of `blocks`. These versions advise one block per call, and advice
+/// for every block would split the kernel's read-ahead of the rest.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+unsafe fn prefetch_range(
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &[BlockNumber],
+) {
+    unsafe {
+        pg_sys::PrefetchBuffer(heaprel, forknum, blocks[0]);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct DirtyBlockCount(u64);
 
@@ -1249,19 +1294,23 @@ impl VisibilityChecker {
         let forknum = self.heaprel.fork_number();
         let distance = self.prefetch_distance;
         let mut prefetched = 0;
-        let mut run_start = 0;
         let mut prefetch_ahead_of = |reading: usize| {
             let end = heap_blocks.len().min(reading + 1 + distance);
             while prefetched < end {
-                if prefetched == 0 || heap_blocks[prefetched] != heap_blocks[prefetched - 1] + 1 {
-                    run_start = prefetched;
+                let first = heap_blocks[prefetched];
+                let mut next = prefetched + 1;
+                while let Some(&block) = heap_blocks.get(next)
+                    && block <= heap_blocks[next - 1].saturating_add(PREFETCH_MAX_GAP)
+                    && block < first.saturating_add(PREFETCH_MAX_BLOCKS)
+                {
+                    next += 1;
                 }
-                // Advice for single blocks slows the kernel's read-ahead of consecutive blocks. So
-                // the advice stops once the reads reach such a run, like in Postgres read streams.
-                if run_start > reading {
-                    unsafe { pg_sys::PrefetchBuffer(heaprel, forknum, heap_blocks[prefetched]) };
+                // The kernel already reads ahead in a range that the reads have reached, and
+                // advice there only splits its requests.
+                if prefetched > reading {
+                    unsafe { prefetch_range(heaprel, forknum, &heap_blocks[prefetched..next]) };
                 }
-                prefetched += 1;
+                prefetched = next;
             }
         };
 

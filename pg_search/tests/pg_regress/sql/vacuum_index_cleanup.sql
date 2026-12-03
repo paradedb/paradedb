@@ -116,6 +116,40 @@ SELECT c.relnamespace::regnamespace, c.reloptions, i.indexrelid IS NOT NULL AS h
 FROM pg_class c LEFT JOIN pg_index i ON i.indrelid = c.oid
 WHERE c.relname = 'vic_trigger' ORDER BY c.relnamespace::regnamespace::text;
 
+-- The hook and Postgres find the same table for a name, also when an event trigger of the
+-- statement changes the search path.
+CREATE FUNCTION vic_move_path() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM set_config('search_path', '"Vic Schema"', true);
+END
+$$;
+CREATE TABLE vic_moved (id int, body text);
+CREATE TABLE "Vic Schema".vic_moved (id int, body text);
+CREATE EVENT TRIGGER vic_move_path ON ddl_command_start WHEN TAG IN ('CREATE INDEX')
+    EXECUTE FUNCTION vic_move_path();
+CREATE INDEX vic_moved_idx ON vic_moved USING paradedb (id, body);
+DROP EVENT TRIGGER vic_move_path;
+CREATE TABLE vic_moved_parts (id int, body text) PARTITION BY RANGE (id);
+CREATE INDEX vic_moved_parts_idx ON vic_moved_parts USING paradedb (id, body);
+CREATE TABLE vic_moved_1 (id int, body text);
+CREATE TABLE "Vic Schema".vic_moved_1 (id int, body text);
+CREATE INDEX ON "Vic Schema".vic_moved_1 USING paradedb (id, body);
+ALTER TABLE "Vic Schema".vic_moved_1 RESET (vacuum_index_cleanup);
+CREATE TABLE "Vic Schema".vic_moved_2 (id int, body text);
+CREATE INDEX ON "Vic Schema".vic_moved_2 USING paradedb (id, body);
+ALTER TABLE "Vic Schema".vic_moved_2 RESET (vacuum_index_cleanup);
+CREATE EVENT TRIGGER vic_move_path ON ddl_command_end WHEN TAG IN ('ALTER TABLE', 'CREATE TABLE')
+    EXECUTE FUNCTION vic_move_path();
+ALTER TABLE vic_moved_parts ATTACH PARTITION vic_moved_1 FOR VALUES FROM (0) TO (100);
+DO $$ BEGIN
+    CREATE TABLE vic_moved_2 PARTITION OF vic_moved_parts FOR VALUES FROM (100) TO (200);
+END $$;
+DROP EVENT TRIGGER vic_move_path;
+SELECT c.relnamespace::regnamespace, c.relname, c.relispartition, c.reloptions,
+    (SELECT count(*) FROM pg_index i WHERE i.indrelid = c.oid) AS indexes
+FROM pg_class c WHERE c.relname LIKE 'vic\_moved%' AND c.relkind = 'r'
+ORDER BY c.relname, c.relnamespace::regnamespace::text;
+
 -- A role that does not own the table gets the error of CREATE INDEX, and no notice before it.
 CREATE TABLE vic_owned (id int, body text);
 BEGIN;
@@ -156,7 +190,7 @@ CREATE VIEW "Vic Schema".vic_parts_7 AS SELECT 1 AS id;
 SET search_path = public, "Vic Schema";
 CREATE TABLE IF NOT EXISTS vic_parts_7 PARTITION OF vic_parts FOR VALUES FROM (600) TO (700);
 RESET search_path;
--- The hook sees no schema in a statement that PL/pgSQL runs. A temporary table has the same name.
+-- From PL/pgSQL, with a temporary table of the same name earlier in the search path.
 CREATE TEMP TABLE vic_parts_8 (id int, body text);
 DO $$ BEGIN
     CREATE TABLE vic_parts_8 PARTITION OF vic_parts FOR VALUES FROM (700) TO (800);
@@ -185,7 +219,7 @@ CREATE TABLE vic_plain_1 PARTITION OF vic_plain FOR VALUES FROM (0) TO (100);
 SELECT reloptions FROM pg_class WHERE relname = 'vic_plain_1';
 
 DROP MATERIALIZED VIEW vic_matview;
-DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_other, vic_owned, vic_parts, vic_plain,
-    vic_ref, vic_trigger, vic_trigger_log;
-DROP FUNCTION vic_wait_for_snapshots(), vic_log_alter();
+DROP TABLE vic_bypass, vic_cleanup, vic_explicit, vic_moved, vic_moved_parts, vic_other, vic_owned,
+    vic_parts, vic_plain, vic_ref, vic_trigger, vic_trigger_log;
+DROP FUNCTION vic_wait_for_snapshots(), vic_log_alter(), vic_move_path();
 DROP SCHEMA "Vic Schema" CASCADE;

@@ -63,6 +63,13 @@ unsafe extern "C-unwind" fn process_utility_hook(
     dest: *mut pg_sys::DestReceiver,
     qc: *mut pg_sys::QueryCompletion,
 ) {
+    // The hook writes schemas into the statement and reads its names again after the statement.
+    // `standard_ProcessUtility` copies a read-only tree anyway, so the hook makes that copy.
+    let (pstmt, read_only_tree) = if read_only_tree && may_change((*pstmt).utilityStmt) {
+        (pg_sys::copyObjectImpl(pstmt.cast()).cast::<pg_sys::PlannedStmt>(), false)
+    } else {
+        (pstmt, read_only_tree)
+    };
     let top_level = context == pg_sys::ProcessUtilityContext::PROCESS_UTILITY_TOPLEVEL;
     let new_partition = before_statement((*pstmt).utilityStmt, top_level);
 
@@ -75,6 +82,16 @@ unsafe extern "C-unwind" fn process_utility_hook(
     if let Some(new_partition) = new_partition {
         after_statement(new_partition);
     }
+}
+
+unsafe fn may_change(stmt: *const pg_sys::Node) -> bool {
+    !stmt.is_null()
+        && matches!(
+            (*stmt).type_,
+            pg_sys::NodeTag::T_IndexStmt
+                | pg_sys::NodeTag::T_CreateStmt
+                | pg_sys::NodeTag::T_AlterTableStmt
+        )
 }
 
 unsafe fn before_statement(stmt: *mut pg_sys::Node, top_level: bool) -> Option<NewPartition> {
@@ -96,15 +113,20 @@ unsafe fn before_statement(stmt: *mut pg_sys::Node, top_level: bool) -> Option<N
             if stmt.objtype != pg_sys::ObjectType::OBJECT_TABLE {
                 return None;
             }
-            PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds)
+            let cmd = PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds)
                 .iter_ptr()
-                .find(|&cmd| (*cmd).subtype == pg_sys::AlterTableType::AT_AttachPartition)
-                .filter(|_| enabled())
-                // `ALTER TABLE IF EXISTS` does nothing when the parent does not exist.
-                .filter(|_| resolve_relation(stmt.relation, pg_sys::NoLock as _).is_some())
-                .map(|cmd| {
-                    NewPartition::Attached((*(*cmd).def.cast::<pg_sys::PartitionCmd>()).name)
-                })
+                .find(|&cmd| (*cmd).subtype == pg_sys::AlterTableType::AT_AttachPartition)?;
+            if !enabled() {
+                return None;
+            }
+            // `ALTER TABLE IF EXISTS` does nothing when the parent does not exist, and the
+            // statement fails when the partition does not exist.
+            let parent = resolve_relation(stmt.relation, pg_sys::NoLock as _)?;
+            let partition = (*(*cmd).def.cast::<pg_sys::PartitionCmd>()).name;
+            let relid = resolve_relation(partition, pg_sys::NoLock as _)?;
+            qualify(stmt.relation, parent);
+            qualify(partition, relid);
+            Some(NewPartition::Attached(partition))
         }
         _ => None,
     }
@@ -156,6 +178,7 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt, top_level: bool) {
         pg_sys::ShareRowExclusiveLock
     } as pg_sys::LOCKMODE;
     if let Some(relid) = resolve_relation(stmt.relation, lockmode) {
+        qualify(stmt.relation, relid);
         for (table, row) in tables_to_set(relid, recurse, lockmode) {
             set_option(table, &row);
         }
@@ -164,8 +187,7 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt, top_level: bool) {
 
 unsafe fn after_statement(new_partition: NewPartition) {
     let relid = match new_partition {
-        // Postgres can run the statement on a copy of the parse tree. This name then has no
-        // schema, and the search path can find another relation.
+        // `CREATE TABLE` writes the schema into this name.
         NewPartition::Created(name) => resolve_created_relation(name),
         NewPartition::Attached(name) => resolve_relation(name, pg_sys::NoLock as _),
     };
@@ -290,6 +312,14 @@ unsafe fn resolve_relation(
         null_mut(),
     );
     (relid != pg_sys::InvalidOid).then_some(relid)
+}
+
+/// Writes the schema of `relid` into `relation`. Postgres then finds the table that the hook found,
+/// also when an event trigger changes `search_path` in between.
+unsafe fn qualify(relation: *mut pg_sys::RangeVar, relid: pg_sys::Oid) {
+    if (*relation).schemaname.is_null() {
+        (*relation).schemaname = pg_sys::get_namespace_name(pg_sys::get_rel_namespace(relid));
+    }
 }
 
 /// The relation in the schema that `CREATE` puts `relation` in. `CREATE` does not look along the

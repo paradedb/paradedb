@@ -4,7 +4,7 @@
 
 Benchmark CI runs in three stages:
 
-1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled dataset files from S3 into a Postgres 18 cluster and publishes reusable heap snapshots to `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/` (or `zst` archives for Stack Exchange and Wikipedia).
+1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled dataset files from S3 into a Postgres 18 cluster and publishes reusable heap snapshots to `s3://paradedb-benchmark/snapshots/{dataset}/{version}/{size}/pg_backrest/`, where `{version}` is the data version in the size's `s3_base_path` (or `zst` archives for Stack Exchange and Wikipedia).
 2. **Benchmark runs** (nightly on `main`, PR labels, or manual `workflow_dispatch`):
    - Query suite: `.github/workflows/benchmark-pg_search-queries.yml` (Stack Overflow `100k`, `1m`, `20m`).
    - Vector suites (pdbench for recall calibration, k6 for latency and throughput):

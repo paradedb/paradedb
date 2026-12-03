@@ -71,6 +71,8 @@ enum Commands {
     LoadHeap(LoadHeapArgs),
     /// Capture a loaded heap as a pgBackRest snapshot.
     SnapshotHeap(backrest::SnapshotHeapArgs),
+    /// Print the S3 key prefix that `snapshot-heap` writes for a dataset and size.
+    HeapSnapshotPath(backrest::SnapshotHeapArgs),
     /// Restore a cached indexed snapshot when `--index` is given (falling back to the heap
     /// snapshot on a miss), or restore the heap snapshot directly when `--index` is omitted.
     RestoreSnapshot(Box<backrest::RestoreSnapshotArgs>),
@@ -224,6 +226,7 @@ async fn main() -> anyhow::Result<()> {
             args.parquet_load_workers,
         ),
         Commands::SnapshotHeap(args) => backrest::run_snapshot_heap(args),
+        Commands::HeapSnapshotPath(args) => backrest::run_heap_snapshot_path(args),
         Commands::RestoreSnapshot(args) => backrest::run_restore_snapshot(*args),
         Commands::IndexFingerprint(args) => fingerprint::run_index_fingerprint(args),
         Commands::SnapshotIndex(args) => backrest::run_snapshot_index(args),
@@ -1462,7 +1465,7 @@ fn load_external_data(
     // Determine data source path.
     let base_path = match data_source {
         Some(path) => path,
-        None => config.s3_base_path.as_deref().with_context(|| {
+        None => config.s3_base_path_for(size_label).with_context(|| {
             format!(
                 "Dataset '{dataset}' has no S3 base path. Provide --data-source or set \
                  s3_base_path in datasets/{dataset}/config.toml"

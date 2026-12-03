@@ -42,8 +42,12 @@ pub struct DatasetConfig {
     pub root_table: RootTableConfig,
     pub sampling_seed: u64,
     pub tables: Vec<TableConfig>,
+    /// Ends in the data version, such as `v2`, which also names the heap snapshot of a size.
     #[serde(default)]
     pub s3_base_path: Option<String>,
+    /// `s3_base_path` of a size whose data is not in the version of `s3_base_path` yet.
+    #[serde(default)]
+    pub s3_base_path_by_size: HashMap<String, String>,
     /// Storage format LoadHeap reads from `sampled/{size}/{load_format}/`. Defaults to CSV.
     #[serde(default)]
     pub load_format: LoadFormat,
@@ -65,6 +69,9 @@ pub struct DatasetConfig {
 
 /// The query set of a query file that has no `-- @query_set` annotation.
 pub const DEFAULT_QUERY_SET: &str = "default";
+
+/// The data version of a dataset whose `s3_base_path` does not end in a version.
+pub const DEFAULT_DATA_VERSION: &str = "v1";
 
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -102,6 +109,26 @@ impl Default for IndexConfig {
 impl DatasetConfig {
     pub(crate) fn index(&self, name: &str) -> IndexConfig {
         self.indexes.get(name).cloned().unwrap_or_default()
+    }
+
+    pub(crate) fn s3_base_path_for(&self, size: &str) -> Option<&str> {
+        self.s3_base_path_by_size
+            .get(size)
+            .or(self.s3_base_path.as_ref())
+            .map(String::as_str)
+    }
+
+    /// The data version of a size. A heap snapshot holds the data of one version, so a new
+    /// version gets new snapshots and the old ones stay for the sizes that still use them.
+    pub(crate) fn data_version(&self, size: &str) -> &str {
+        self.s3_base_path_for(size)
+            .and_then(|path| path.trim_end_matches('/').rsplit('/').next())
+            .filter(|segment| {
+                segment
+                    .strip_prefix('v')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .unwrap_or(DEFAULT_DATA_VERSION)
     }
 
     /// Returns an iterator containing the root table name, then all of the other table names
@@ -211,6 +238,7 @@ mod tests {
             sampling_seed: 42,
             tables,
             s3_base_path: None,
+            s3_base_path_by_size: HashMap::new(),
             load_format: LoadFormat::default(),
             pg_null_byte_replacement: None,
             parquet_load_workers: None,
@@ -333,5 +361,30 @@ mod tests {
             ],
         );
         assert!(validate_config_and_table_order(&config).is_err());
+    }
+
+    #[test]
+    fn data_version_follows_the_base_path_of_each_size() {
+        let mut config = make_config("posts", vec![]);
+        assert_eq!(config.data_version("100k"), "v1");
+
+        config.s3_base_path = Some("s3://bucket/datasets/posts/v2/".to_string());
+        config.s3_base_path_by_size.insert(
+            "20m".to_string(),
+            "s3://bucket/datasets/posts/v1".to_string(),
+        );
+        assert_eq!(
+            config.s3_base_path_for("100k"),
+            Some("s3://bucket/datasets/posts/v2/")
+        );
+        assert_eq!(config.data_version("100k"), "v2");
+        assert_eq!(
+            config.s3_base_path_for("20m"),
+            Some("s3://bucket/datasets/posts/v1")
+        );
+        assert_eq!(config.data_version("20m"), "v1");
+
+        config.s3_base_path = Some("benchmark-artifacts/fixtures".to_string());
+        assert_eq!(config.data_version("100k"), "v1");
     }
 }

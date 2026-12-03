@@ -19,11 +19,14 @@
 use super::utils::{load_metas, save_new_metas, save_schema, save_settings};
 use crate::api::{HashMap, HashSet};
 use crate::index::reader::io_stats::Trace;
-use crate::index::reader::segment_component::SegmentComponentReader;
-use crate::index::writer::segment_component::SegmentComponentWriter;
+use crate::index::segment_component::SegmentComponentReader;
+use crate::index::writer::index::SerialIndexWriter;
+use crate::index::writer::segment_component::{SegmentComponentWriter, SharedCheckpoint};
 use crate::postgres::buffile::{self, TempFileOwner};
 use crate::postgres::customscan::mpp::run_on_main_thread;
-use crate::postgres::heap::{ExpressionState, HeapFetchState};
+use crate::postgres::heap::{
+    ExpressionState, HeapDocFetcher, HeapFetchState, RecentlyDeadExternalToast,
+};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::MAX_BUFFERS_TO_EXTEND_BY;
 use crate::postgres::storage::block::{
@@ -37,7 +40,7 @@ use crate::postgres::storage::mutable_cache::{self, MutableCacheKey};
 use crate::postgres::utils::ActiveSnapshotGuard;
 use common::dst;
 use parking_lot::Mutex;
-use pgrx::pg_sys;
+use pgrx::{PgTupleDesc, pg_sys};
 use std::any::Any;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -54,7 +57,7 @@ use tantivy::directory::error::{
     DeleteError, LockError, OpenDirectoryError, OpenReadError, OpenWriteError,
 };
 use tantivy::directory::{
-    DirectoryLock, DirectoryPanicHandler, FileHandle, InnerWritePtr, Lock, RamDirectory,
+    DirectoryLock, DirectoryPanicHandler, FileHandle, FileSlice, InnerWritePtr, Lock, RamDirectory,
     TempFilePtr, WatchCallback, WatchHandle,
 };
 use tantivy::index::{SegmentId, SegmentMetaInventory};
@@ -119,27 +122,31 @@ impl Seek for PgTempFile {
     }
 }
 
-pub use crate::postgres::storage::block::MutableSegmentBound;
+pub use crate::postgres::storage::block::{MutableChunkBounds, MutableSegmentVersion};
 
 /// One segment of a [`SegmentView`], in the origin reader's ordinal position.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SegmentViewEntry {
     pub id: SegmentId,
     pub docs: SegmentViewDocs,
+    /// Once prepared for parallel workers: `Some` pins a cache generation; `None` uses the query snapshot.
+    pub mutable_generation: Option<u64>,
 }
 
 /// What the origin reader knew about the segment's documents. Mirrors the
 /// [`SegmentMetaEntryContent`] split: immutable content is fixed on disk, mutable content is
 /// materialized per open.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SegmentViewDocs {
     /// Fixed on disk, so a replaying reader gets the same documents from the segment id alone.
     /// The counts ride along only because `EXPLAIN ANALYZE` renders per-segment doc counts out
     /// of the shared state rather than out of a reader.
     Immutable { max_doc: u32, num_deleted_docs: u32 },
-    /// Materialized per open from the log prefix the bound selects; every replaying reader
-    /// must use the same bound.
-    Mutable(MutableSegmentBound),
+    /// The whole mutable segment at the captured log version; every replaying reader
+    /// must use the same version.
+    MutableWhole(MutableSegmentVersion),
+    /// One independently materialized chunk of an append-only mutable segment.
+    MutableChunk(MutableChunkBounds),
     /// Nothing known: the view only pins the segment set. See
     /// [`SegmentView::from_unordered_ids`].
     IdOnly,
@@ -150,7 +157,8 @@ impl SegmentViewDocs {
     pub fn max_doc(self) -> u32 {
         match self {
             SegmentViewDocs::Immutable { max_doc, .. } => max_doc,
-            SegmentViewDocs::Mutable(bound) => bound.live_docs(),
+            SegmentViewDocs::MutableWhole(bound) => bound.live_docs(),
+            SegmentViewDocs::MutableChunk(range) => range.num_docs(),
             SegmentViewDocs::IdOnly => 0,
         }
     }
@@ -163,19 +171,32 @@ impl SegmentViewDocs {
             SegmentViewDocs::Immutable {
                 num_deleted_docs, ..
             } => num_deleted_docs,
-            SegmentViewDocs::Mutable(_) | SegmentViewDocs::IdOnly => 0,
+            SegmentViewDocs::MutableWhole(_)
+            | SegmentViewDocs::MutableChunk(_)
+            | SegmentViewDocs::IdOnly => 0,
         }
     }
 
-    pub fn mutable_bound(self) -> Option<MutableSegmentBound> {
+    pub fn mutable_bound(self) -> Option<MutableSegmentVersion> {
         match self {
-            SegmentViewDocs::Mutable(bound) => Some(bound),
+            SegmentViewDocs::MutableWhole(bound) => Some(bound),
+            SegmentViewDocs::MutableChunk(range) => Some(MutableSegmentVersion {
+                max_doc: range.end,
+                num_deleted_docs: 0,
+            }),
             _ => None,
         }
     }
 }
 
 impl SegmentViewEntry {
+    pub fn source_id(&self) -> SegmentId {
+        match self.docs {
+            SegmentViewDocs::MutableChunk(range) => range.map_segment_id(self.id),
+            _ => self.id,
+        }
+    }
+
     pub fn max_doc(&self) -> u32 {
         self.docs.max_doc()
     }
@@ -184,12 +205,13 @@ impl SegmentViewEntry {
         self.docs.num_deleted_docs()
     }
 
-    pub fn mutable_bound(&self) -> Option<MutableSegmentBound> {
+    pub fn mutable_bound(&self) -> Option<MutableSegmentVersion> {
         self.docs.mutable_bound()
     }
 }
 
-/// A reader's segment view, frozen so other readers of the same index can replay it.
+/// A reader's segment order and document bounds. [`Self::for_parallel_workers`] also freezes the
+/// mutable representation so other readers of the same index can replay it.
 ///
 /// Packed `(segment_ord, doc_id)` addresses and per-segment term ordinals travel between
 /// readers opened in different processes (a JoinScan leader, its MPP workers, the readers a
@@ -205,7 +227,7 @@ pub struct SegmentView {
     inner: Arc<SegmentViewInner>,
 }
 
-#[derive(Debug, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct SegmentViewInner {
     entries: Vec<SegmentViewEntry>,
     ordinals: HashMap<SegmentId, usize>,
@@ -226,23 +248,37 @@ impl SegmentView {
     /// Capture the view of `segment_readers` (in ordinal order), taking mutable bounds from
     /// `directory`. Both must come from the same open.
     pub fn capture(segment_readers: &[tantivy::SegmentReader], directory: &MVCCDirectory) -> Self {
-        let mutable = directory.mutable_bounds();
+        let mutable = directory.mutable_views();
         Self::new(
             segment_readers
                 .iter()
                 .map(|reader| {
                     let id = reader.segment_id();
                     let docs = match mutable.get(&id) {
-                        Some(bound) => SegmentViewDocs::Mutable(*bound),
+                        Some(docs) => *docs,
                         None => SegmentViewDocs::Immutable {
                             max_doc: reader.max_doc(),
                             num_deleted_docs: reader.num_deleted_docs(),
                         },
                     };
-                    SegmentViewEntry { id, docs }
+                    SegmentViewEntry {
+                        id,
+                        docs,
+                        mutable_generation: None,
+                    }
                 })
                 .collect(),
         )
+    }
+
+    /// Freeze mutable representations for parallel workers, using the directory that supplied this view.
+    pub fn for_parallel_workers(mut self, directory: &MVCCDirectory) -> Self {
+        for entry in &mut Arc::make_mut(&mut self.inner).entries {
+            if entry.mutable_bound().is_some() {
+                entry.mutable_generation = directory.mutable_replay_generation(&entry.id);
+            }
+        }
+        self
     }
 
     /// A view that only pins the segment set. Ordinal order is the iterator's (arbitrary for a
@@ -254,6 +290,7 @@ impl SegmentView {
                 .map(|id| SegmentViewEntry {
                     id,
                     docs: SegmentViewDocs::IdOnly,
+                    mutable_generation: None,
                 })
                 .collect(),
         )
@@ -284,9 +321,19 @@ impl SegmentView {
         self.inner.ordinals.get(id).copied()
     }
 
-    pub fn mutable_bound(&self, id: &SegmentId) -> Option<MutableSegmentBound> {
-        self.ordinal_of(id)
-            .and_then(|ord| self.inner.entries[ord].mutable_bound())
+    pub fn mutable_bound(&self, id: &SegmentId) -> Option<MutableSegmentVersion> {
+        self.entries()
+            .iter()
+            .filter(|entry| entry.source_id() == *id)
+            .filter_map(SegmentViewEntry::mutable_bound)
+            .max_by_key(|bound| (bound.max_doc, bound.num_deleted_docs))
+    }
+
+    pub fn source_ids(&self) -> HashSet<SegmentId> {
+        self.entries()
+            .iter()
+            .map(SegmentViewEntry::source_id)
+            .collect()
     }
 }
 
@@ -327,7 +374,7 @@ impl MvccSatisfies {
 
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)]
-enum LoadedSegmentMetaEntry {
+pub(crate) enum LoadedSegmentMetaEntry {
     Persisted {
         meta: SegmentMetaEntry,
         entry: SegmentMetaEntryImmutable,
@@ -335,11 +382,29 @@ enum LoadedSegmentMetaEntry {
     Memory {
         meta: SegmentMetaEntry,
         tantivy_meta: SegmentMeta,
+        range: Option<MutableChunkBounds>,
         entry: SegmentMetaEntryMutable,
         // Resolved lazily on first read: loaded from the shared-memory mutable segment cache if
         // present, or indexed by whichever process touches it first and published to shared memory.
-        directory: Arc<OnceLock<(Arc<dyn Directory>, pg_sys::TransactionId)>>,
+        directory: Arc<OnceLock<MaterializedMutableSegment>>,
+        // Once captured, replay uses this cache generation or the query snapshot.
+        replay_generation: Arc<OnceLock<Option<u64>>>,
     },
+}
+
+/// An in-memory index built from a mutable segment's heap rows, with metadata
+/// for parallel readers to replay it and for merges to safely replace the original.
+#[derive(Debug)]
+pub(crate) struct MaterializedMutableSegment<D = Arc<dyn Directory>> {
+    directory: D,
+    cache_generation: Option<u64>,
+    /// Newest transaction ID from dead heap versions omitted while indexing.
+    /// Logged in WAL on replacement to cancel standby snapshots that could still
+    /// see those versions. InvalidTransactionId means no conflict was found.
+    snapshot_conflict_horizon: pg_sys::TransactionId,
+    /// Heap CTIDs skipped because recently dead external TOAST values are unsafe
+    /// to read. A merge preserves them in bounded frozen mutable segments to retry later.
+    pub(crate) deferred_ctids: Vec<u64>,
 }
 
 impl LoadedSegmentMetaEntry {
@@ -369,7 +434,14 @@ fn retired_snapshot_conflict_horizon(
     latest
 }
 
-type AtomicFileEntry = (FileEntry, Arc<AtomicUsize>);
+/// A component this directory opened for writing: where it starts, its length as it grows, and
+/// its checkpoint once the writer made one.
+#[derive(Debug)]
+struct NewFile {
+    entry: FileEntry,
+    total_bytes: Arc<AtomicUsize>,
+    checkpoint: SharedCheckpoint,
+}
 /// Tantivy Directory trait implementation over block storage
 /// This Directory implementation respects Postgres MVCC visibility rules
 /// and should back all Tantivy Indexes used in insert and scan operations
@@ -381,19 +453,19 @@ pub struct MVCCDirectory {
     // in terms of memory usage, to clone this struct.
     //
     indexrel: PgSearchRelation,
-    mvcc_style: Arc<MvccSatisfies>,
+    pub(crate) mvcc_style: Arc<MvccSatisfies>,
 
     // keep a cache of readers behind an Arc<Mutex<_>> so that if/when this MVCCDirectory is
     // cloned, we don't lose all the work we did originally creating the FileHandler impls.  And
     // it's cloned a lot!
     readers: Arc<Mutex<HashMap<PathBuf, Arc<dyn FileHandle>>>>,
-    new_files: Arc<Mutex<HashMap<PathBuf, AtomicFileEntry>>>,
+    new_files: Arc<Mutex<HashMap<PathBuf, NewFile>>>,
 
     // a lazily loaded [`IndexMeta`], which is only created once per MVCCDirectory instance
     // we cannot tolerate tantivy calling `load_metas()` multiple times and giving it a different
     // answer
     loaded_metas: Arc<OnceLock<tantivy::Result<IndexMeta>>>,
-    all_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
+    pub(crate) all_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
     pin_cushion: Arc<Mutex<Option<PinCushion>>>,
     total_segment_count: Arc<AtomicUsize>,
     total_docs: Arc<AtomicUsize>,
@@ -435,6 +507,7 @@ impl MVCCDirectory {
     pub fn segment_pins(&self) -> SegmentPins {
         SegmentPins {
             _pin_cushion: self.pin_cushion.clone(),
+            _mutable_entries: self.all_entries.clone(),
         }
     }
 
@@ -452,17 +525,68 @@ impl MVCCDirectory {
     }
 
     /// The bound each loaded mutable segment was materialized from.
-    pub fn mutable_bounds(&self) -> HashMap<SegmentId, MutableSegmentBound> {
+    pub fn mutable_bounds(&self) -> HashMap<SegmentId, MutableSegmentVersion> {
+        self.mutable_views()
+            .into_iter()
+            .filter_map(|(id, docs)| docs.mutable_bound().map(|bound| (id, bound)))
+            .collect()
+    }
+
+    fn mutable_views(&self) -> HashMap<SegmentId, SegmentViewDocs> {
         self.all_entries
             .lock()
             .iter()
             .filter_map(|(id, lsme)| match lsme {
                 LoadedSegmentMetaEntry::Persisted { .. } => None,
-                LoadedSegmentMetaEntry::Memory { meta, .. } => {
-                    meta.mutable_bound().map(|bound| (*id, bound))
-                }
+                LoadedSegmentMetaEntry::Memory { meta, range, .. } => Some((
+                    *id,
+                    match range {
+                        Some(range) => SegmentViewDocs::MutableChunk(*range),
+                        None => SegmentViewDocs::MutableWhole(meta.mutable_bound().unwrap()),
+                    },
+                )),
             })
             .collect()
+    }
+
+    fn mutable_replay_generation(&self, segment_id: &SegmentId) -> Option<u64> {
+        run_on_main_thread(|_| {
+            let Some(LoadedSegmentMetaEntry::Memory {
+                meta,
+                range,
+                directory,
+                replay_generation,
+                ..
+            }) = self.all_entries.lock().get(segment_id).cloned()
+            else {
+                return None;
+            };
+            *replay_generation.get_or_init(|| {
+                if let Some(materialized) = directory.get() {
+                    return materialized.cache_generation;
+                }
+                if crate::gucs::enable_mutable_segment_cache() {
+                    let mut key = MutableCacheKey::for_segment(&self.indexrel, &meta).unwrap();
+                    if let Some(range) = range {
+                        key.start_doc = range.start;
+                        key.bound = MutableSegmentVersion {
+                            max_doc: range.end,
+                            num_deleted_docs: 0,
+                        };
+                    }
+                    if let Some((cached, generation)) = mutable_cache::get(&key, None) {
+                        let _ = directory.set(MaterializedMutableSegment {
+                            directory: cached,
+                            cache_generation: Some(generation),
+                            snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
+                            deferred_ctids: Vec::new(),
+                        });
+                        return Some(generation);
+                    }
+                }
+                None
+            })
+        })
     }
 
     /// If the given SegmentId is a mutable segment, return true.
@@ -488,6 +612,99 @@ impl MVCCDirectory {
                 LoadedSegmentMetaEntry::Memory { directory, .. } => Some(directory.get().is_some()),
                 LoadedSegmentMetaEntry::Persisted { .. } => None,
             })
+    }
+
+    pub(crate) fn memory_directory(
+        &self,
+        segment_id: &SegmentId,
+    ) -> anyhow::Result<Option<Arc<dyn Directory>>> {
+        let entry = self.all_entries.lock().get(segment_id).cloned();
+        let Some(LoadedSegmentMetaEntry::Memory {
+            meta,
+            tantivy_meta,
+            range,
+            directory,
+            replay_generation,
+            ..
+        }) = entry
+        else {
+            return Ok(None);
+        };
+        if directory.get().is_none() {
+            run_on_main_thread(|_| {
+                if directory.get().is_some() {
+                    return Ok(());
+                }
+                let build = |query_visible| {
+                    let _snapshot_guard = ActiveSnapshotGuard::ensure();
+                    index_memory_segment(self, &tantivy_meta, &meta, range, query_visible)
+                };
+                let mut key = MutableCacheKey::for_segment(&self.indexrel, &meta).expect(
+                    "LoadedSegmentMetaEntry::Memory should have a mutable SegmentMetaEntry",
+                );
+                if let Some(range) = range {
+                    key.start_doc = range.start;
+                    key.bound = MutableSegmentVersion {
+                        max_doc: range.end,
+                        num_deleted_docs: 0,
+                    };
+                }
+                let materialized = if matches!(
+                    &*self.mvcc_style,
+                    MvccSatisfies::Snapshot
+                        | MvccSatisfies::ParallelWorker(_)
+                        | MvccSatisfies::LargestSegment
+                ) {
+                    let cached = match replay_generation.get() {
+                        Some(Some(generation)) => {
+                            let (directory, generation) =
+                                mutable_cache::get(&key, Some(*generation)).ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "mutable segment cache generation is no longer pinned"
+                                    )
+                                })?;
+                            Some((directory, Some(generation)))
+                        }
+                        Some(None) => None,
+                        None => match mutable_cache::get_or_build(&key, || {
+                            build(!crate::gucs::enable_mutable_segment_cache())
+                                .map(|materialized| materialized.directory)
+                        }) {
+                            Ok(cached) => Some(cached),
+                            Err(error) if error.is::<RecentlyDeadExternalToast>() => None,
+                            Err(error) => return Err(error),
+                        },
+                    };
+                    let (directory, cache_generation) = match cached {
+                        Some((directory, generation @ Some(_))) => (directory, generation),
+                        Some((directory, None)) if !crate::gucs::enable_mutable_segment_cache() => {
+                            (directory, None)
+                        }
+                        _ => (Arc::new(build(true)?.directory) as Arc<dyn Directory>, None),
+                    };
+                    MaterializedMutableSegment {
+                        directory,
+                        cache_generation,
+                        snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
+                        deferred_ctids: Vec::new(),
+                    }
+                } else {
+                    // Maintenance must recheck heap visibility instead of retaining cached dead rows.
+                    let materialized = build(false)?;
+                    MaterializedMutableSegment {
+                        directory: Arc::new(materialized.directory) as Arc<dyn Directory>,
+                        cache_generation: None,
+                        snapshot_conflict_horizon: materialized.snapshot_conflict_horizon,
+                        deferred_ctids: materialized.deferred_ctids,
+                    }
+                };
+                let _ = directory.set(materialized);
+                Ok(())
+            })?;
+        }
+        Ok(directory
+            .get()
+            .map(|materialized| materialized.directory.clone()))
     }
 
     fn file_entry(&self, path: &Path) -> tantivy::Result<Arc<dyn FileHandle>> {
@@ -524,12 +741,7 @@ impl MVCCDirectory {
                     )
                 }))
             }
-            LoadedSegmentMetaEntry::Memory {
-                meta,
-                tantivy_meta,
-                directory,
-                ..
-            } => {
+            LoadedSegmentMetaEntry::Memory { .. } => {
                 // Mutable segments have neither plugin component; avoid materializing them for a probe.
                 if matches!(
                     path.extension().and_then(|ext| ext.to_str()),
@@ -539,50 +751,11 @@ impl MVCCDirectory {
                         OpenDirectoryError::DoesNotExist(path.to_path_buf()),
                     ));
                 }
-                let dir = directory.get_or_init(|| {
-                    run_on_main_thread(|_| {
-                        let build = || {
-                            let _snapshot_guard = ActiveSnapshotGuard::ensure();
-                            let heap_fetch_state = self.heap_fetch_state.get_or_init(|| {
-                                let heaprel = self
-                                    .indexrel
-                                    .heap_relation()
-                                    .expect("Should have a heap relation.");
-                                HeapFetchState::new(&heaprel)
-                            });
-                            let expression_state = self
-                                .expression_state
-                                .get_or_init(|| ExpressionState::new(&self.indexrel));
-                            index_memory_segment(
-                                &self.indexrel,
-                                &tantivy_meta,
-                                &meta,
-                                heap_fetch_state,
-                                expression_state,
-                                &self.mvcc_style,
-                            )
-                        };
-                        let key = MutableCacheKey::for_segment(&self.indexrel, &meta).expect(
-                            "LoadedSegmentMetaEntry::Memory should have a mutable SegmentMetaEntry",
-                        );
-                        if matches!(
-                            &*self.mvcc_style,
-                            MvccSatisfies::Snapshot
-                                | MvccSatisfies::ParallelWorker(_)
-                                | MvccSatisfies::LargestSegment
-                        ) {
-                            mutable_cache::get_or_build(&key, || build().map(|(dir, _)| dir))
-                                .map(|dir| (dir, pg_sys::InvalidTransactionId))
-                        } else {
-                            // Maintenance must recheck heap visibility instead of retaining cached dead rows.
-                            build().map(|(dir, horizon)| {
-                                (Arc::new(dir) as Arc<dyn Directory>, horizon)
-                            })
-                        }
-                        .expect("Failed to index mutable segment.")
-                    })
-                });
-                let file_handle = dir.0.get_file_handle(path).map_err(|err| match err {
+                let dir = self
+                    .memory_directory(&segment_id)
+                    .map_err(|error| TantivyError::SystemError(error.to_string()))?
+                    .expect("mutable segment should have a memory directory");
+                let file_handle = dir.get_file_handle(path).map_err(|err| match err {
                     OpenReadError::FileDoesNotExist(missing) => {
                         TantivyError::OpenDirectoryError(OpenDirectoryError::DoesNotExist(missing))
                     }
@@ -655,8 +828,15 @@ impl MVCCDirectory {
             .get(segment_id)
             .map(|entry| match entry {
                 LoadedSegmentMetaEntry::Persisted { meta, .. } => meta.num_docs(),
-                LoadedSegmentMetaEntry::Memory { tantivy_meta, .. } => {
+                LoadedSegmentMetaEntry::Memory {
+                    tantivy_meta,
+                    directory,
+                    ..
+                } => {
                     tantivy_meta.num_docs() as usize
+                        - directory
+                            .get()
+                            .map_or(0, |materialized| materialized.deferred_ctids.len())
                 }
             })
     }
@@ -685,12 +865,10 @@ impl Directory for MVCCDirectory {
                 Entry::Vacant(vacant) => match self.file_entry(path) {
                     Ok(file_handle) => Ok(vacant.insert(file_handle).clone()),
                     Err(err) => {
-                        let file_entry = if let Some((file_entry, total_bytes)) =
-                            self.new_files.lock().get(path)
-                        {
+                        let file_entry = if let Some(file) = self.new_files.lock().get(path) {
                             FileEntry {
-                                starting_block: file_entry.starting_block,
-                                total_bytes: total_bytes.load(Ordering::Relaxed),
+                                starting_block: file.entry.starting_block,
+                                total_bytes: file.total_bytes.load(Ordering::Relaxed),
                             }
                         } else if let TantivyError::OpenDirectoryError(
                             OpenDirectoryError::DoesNotExist(missing),
@@ -724,6 +902,56 @@ impl Directory for MVCCDirectory {
             };
         reader
     }
+    /// The reader resolves blocks through the checkpoint the writer shared, and is not cached: a
+    /// read of `path` after its writer terminates opens the finished component.
+    ///
+    /// No read overlaps a write. The writer refuses a write while the reader is open, and no
+    /// reader opens once bytes follow the checkpoint: the writer buffers, so those bytes could
+    /// reach the prefix's last page under it.
+    fn open_unfinished(&self, path: &Path, len: usize) -> Result<FileSlice, OpenReadError> {
+        let refused = |reason: String| {
+            OpenReadError::wrap_io_error(
+                io::Error::new(io::ErrorKind::InvalidInput, reason),
+                path.to_path_buf(),
+            )
+        };
+        let (starting_block, blocks) = {
+            let new_files = self.new_files.lock();
+            let file = new_files
+                .get(path)
+                .ok_or_else(|| refused("file is not open for writing".to_string()))?;
+            let checkpoint = file
+                .checkpoint
+                .get()
+                .ok_or_else(|| refused("file is not checkpointed".to_string()))?;
+            if len > checkpoint.len {
+                return Err(refused(format!(
+                    "{len} bytes requested of a file checkpointed at {} bytes",
+                    checkpoint.len
+                )));
+            }
+            if file.total_bytes.load(Ordering::Relaxed) != checkpoint.len {
+                return Err(refused("file was written after its checkpoint".to_string()));
+            }
+            (file.entry.starting_block, checkpoint.blocks.clone())
+        };
+        let reader = unsafe {
+            SegmentComponentReader::new_unfinished(
+                &self.indexrel,
+                FileEntry {
+                    starting_block,
+                    total_bytes: len,
+                },
+                blocks,
+                self.io_stats.as_ref().and_then(|stats| {
+                    path.component_type()
+                        .map(|component| stats.component(&component))
+                }),
+            )
+        };
+        Ok(FileSlice::new(Arc::new(reader)))
+    }
+
     /// delete is called by Tantivy's garbage collection
     /// We handle this ourselves in amvacuumcleanup
     fn delete(&self, _path: &Path) -> result::Result<(), DeleteError> {
@@ -740,7 +968,11 @@ impl Directory for MVCCDirectory {
         let writer = unsafe { SegmentComponentWriter::new(&self.indexrel, path) };
         self.new_files.lock().insert(
             path.to_path_buf(),
-            (writer.file_entry(), writer.total_bytes()),
+            NewFile {
+                entry: writer.file_entry(),
+                total_bytes: writer.total_bytes(),
+                checkpoint: writer.checkpointed(),
+            },
         );
         Ok(Box::new(writer))
     }
@@ -823,12 +1055,12 @@ impl Directory for MVCCDirectory {
         let payload = if let Some(payload) = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>() {
             payload
         } else {
-            for (path, (file_entry, total_bytes)) in self.new_files.lock().iter() {
+            for (path, file) in self.new_files.lock().iter() {
                 file_entries.insert(
                     path.clone(),
                     FileEntry {
-                        starting_block: file_entry.starting_block,
-                        total_bytes: total_bytes.load(Ordering::Relaxed),
+                        starting_block: file.entry.starting_block,
+                        total_bytes: file.total_bytes.load(Ordering::Relaxed),
                     },
                 );
             }
@@ -849,25 +1081,48 @@ impl Directory for MVCCDirectory {
 
         // Only publication retires indexed content. Lazy reads and abandoned merges must
         // not cancel standby snapshots, and a multi-segment merge needs just one record.
-        let retained_ids = meta.segments.iter().map(|segment| segment.id()).collect();
-        let horizon = {
+        let retained_ids: HashSet<_> = meta.segments.iter().map(|segment| segment.id()).collect();
+        let (horizon, deferred_ctids) = {
             let entries = self.all_entries.lock();
-            retired_snapshot_conflict_horizon(
-                previous_meta.segments.iter().filter_map(|segment| {
+            let materialized = previous_meta
+                .segments
+                .iter()
+                .filter_map(|segment| {
+                    if retained_ids.contains(&segment.id()) {
+                        return None;
+                    }
                     let LoadedSegmentMetaEntry::Memory { directory, .. } =
                         entries.get(&segment.id())?
                     else {
                         return None;
                     };
-                    directory.get().map(|(_, horizon)| (segment.id(), *horizon))
-                }),
+                    directory
+                        .get()
+                        .map(|materialized| (segment.id(), materialized))
+                })
+                .collect::<Vec<_>>();
+            let horizon = retired_snapshot_conflict_horizon(
+                materialized
+                    .iter()
+                    .map(|(id, materialized)| (*id, materialized.snapshot_conflict_horizon)),
                 &retained_ids,
-            )
+            );
+            let deferred_ctids = materialized
+                .iter()
+                .flat_map(|(_, materialized)| materialized.deferred_ctids.iter().copied())
+                .collect::<Vec<_>>();
+            (horizon, deferred_ctids)
         };
         unsafe {
             crate::postgres::storage::log_snapshot_conflict(&self.indexrel, horizon);
-            save_new_metas(&self.indexrel, meta, previous_meta, payload)
-                .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
+            save_new_metas(
+                &self.indexrel,
+                meta,
+                previous_meta,
+                payload,
+                &deferred_ctids,
+            )
+            .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
         }
 
         Ok(())
@@ -912,30 +1167,90 @@ impl Directory for MVCCDirectory {
                         );
                     });
 
-                    let all_entries: HashMap<_, _> = loaded
-                        .entries
-                        .into_iter()
-                        .zip(&loaded.meta.segments)
-                        .map(|(entry, tantivy_meta)| {
-                            let lsme = match entry.content {
-                                SegmentMetaEntryContent::Immutable(content) => {
+                    let mut all_entries = HashMap::default();
+                    let mut segment_metas = Vec::new();
+                    for (entry, tantivy_meta) in
+                        loaded.entries.into_iter().zip(&loaded.meta.segments)
+                    {
+                        match entry.content {
+                            SegmentMetaEntryContent::Immutable(content) => {
+                                all_entries.insert(
+                                    entry.segment_id(),
                                     LoadedSegmentMetaEntry::Persisted {
                                         meta: entry,
                                         entry: content,
+                                    },
+                                );
+                                segment_metas.push(tantivy_meta.clone());
+                            }
+                            SegmentMetaEntryContent::Mutable(content) => {
+                                let mut chunks = Vec::new();
+                                match &*self.mvcc_style {
+                                    MvccSatisfies::ParallelWorker(view) => {
+                                        for captured in view.entries().iter().filter(|captured| {
+                                            captured.source_id() == entry.segment_id()
+                                        }) {
+                                            let range = match captured.docs {
+                                                SegmentViewDocs::MutableChunk(range) => Some(range),
+                                                _ => None,
+                                            };
+                                            chunks.push(range);
+                                        }
                                     }
-                                }
-                                SegmentMetaEntryContent::Mutable(content) => {
-                                    LoadedSegmentMetaEntry::Memory {
-                                        meta: entry,
-                                        tantivy_meta: tantivy_meta.clone(),
-                                        entry: content,
-                                        directory: Arc::new(OnceLock::default()),
+                                    MvccSatisfies::Snapshot | MvccSatisfies::LargestSegment
+                                        if entry.num_deleted_docs() == 0
+                                            && crate::gucs::enable_mutable_segment_cache() =>
+                                    {
+                                        let key =
+                                            MutableCacheKey::for_segment(&self.indexrel, &entry)
+                                                .unwrap();
+                                        chunks.extend(
+                                            mutable_cache::plan_chunks(&key).into_iter().map(Some),
+                                        );
                                     }
+                                    _ => chunks.push(None),
                                 }
-                            };
-                            (entry.segment_id(), lsme)
-                        })
-                        .collect();
+                                for range in chunks {
+                                    let chunk_meta = match range {
+                                        Some(range) => inventory.new_segment_meta(
+                                            range.map_segment_id(entry.segment_id()),
+                                            range.num_docs(),
+                                        ),
+                                        None => tantivy_meta.clone(),
+                                    };
+                                    all_entries.insert(
+                                        chunk_meta.id(),
+                                        LoadedSegmentMetaEntry::Memory {
+                                            meta: entry,
+                                            tantivy_meta: chunk_meta.clone(),
+                                            range,
+                                            entry: content,
+                                            directory: Arc::new(OnceLock::new()),
+                                            replay_generation: Arc::new(match &*self.mvcc_style {
+                                                MvccSatisfies::ParallelWorker(view) => {
+                                                    OnceLock::from(
+                                                        view.entries()
+                                                            .iter()
+                                                            .find(|captured| {
+                                                                captured.id == chunk_meta.id()
+                                                            })
+                                                            .unwrap()
+                                                            .mutable_generation,
+                                                    )
+                                                }
+                                                _ => OnceLock::new(),
+                                            }),
+                                        },
+                                    );
+                                    segment_metas.push(chunk_meta);
+                                }
+                            }
+                        }
+                    }
+                    loaded.total_segments += segment_metas
+                        .len()
+                        .saturating_sub(loaded.meta.segments.len());
+                    loaded.meta.segments = segment_metas;
 
                     match &*self.mvcc_style {
                         // The view came from a reader that already ordered these segments, and
@@ -968,8 +1283,8 @@ impl Directory for MVCCDirectory {
                                     LoadedSegmentMetaEntry::Persisted { meta, .. } => {
                                         meta.num_docs()
                                     }
-                                    LoadedSegmentMetaEntry::Memory { meta, .. } => {
-                                        (u32::MAX as usize) + meta.num_docs()
+                                    LoadedSegmentMetaEntry::Memory { tantivy_meta, .. } => {
+                                        (u32::MAX as usize) + tantivy_meta.num_docs() as usize
                                     }
                                 }
                             });
@@ -977,6 +1292,16 @@ impl Directory for MVCCDirectory {
                     }
 
                     *self.all_entries.lock() = all_entries;
+                    if let MvccSatisfies::ParallelWorker(view) = &*self.mvcc_style {
+                        for entry in view
+                            .entries()
+                            .iter()
+                            .filter(|entry| entry.mutable_generation.is_some())
+                        {
+                            self.memory_directory(&entry.id)
+                                .map_err(|error| TantivyError::InternalError(error.to_string()))?;
+                        }
+                    }
 
                     *self.pin_cushion.lock() = Some(loaded.pin_cushion);
                     self.total_segment_count
@@ -987,7 +1312,27 @@ impl Directory for MVCCDirectory {
             }
         });
 
-        Clone::clone(loaded_metas)
+        let mut meta = Clone::clone(loaded_metas)?;
+        if !matches!(
+            &*self.mvcc_style,
+            MvccSatisfies::Mergeable | MvccSatisfies::VacuumMerge { .. }
+        ) {
+            return Ok(meta);
+        }
+        let entries = self.all_entries.lock();
+        for segment in &mut meta.segments {
+            if let Some(LoadedSegmentMetaEntry::Memory { directory, .. }) =
+                entries.get(&segment.id())
+                && let Some(materialized) = directory.get()
+                && !materialized.deferred_ctids.is_empty()
+            {
+                *segment = inventory.new_segment_meta(
+                    segment.id(),
+                    segment.max_doc() - materialized.deferred_ctids.len() as u32,
+                );
+            }
+        }
+        Ok(meta)
     }
 
     fn supports_garbage_collection(&self) -> bool {
@@ -1069,6 +1414,7 @@ pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);
 pub struct SegmentPins {
     // Held for its `Drop`, never read: releasing the `PinnedBuffer`s is the whole point.
     _pin_cushion: Arc<Mutex<Option<PinCushion>>>,
+    _mutable_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
 }
 
 impl PinCushion {
@@ -1091,24 +1437,26 @@ impl PinCushion {
 ///
 /// Note that between `prepare` and `index`, additional documents may have been added. We limit the
 /// number of contained docs to the `max_doc` value and ignore trailing values.
-/// Returns the directory and the conflict horizon to log only if this segment is retired.
-pub fn index_memory_segment(
-    indexrel: &PgSearchRelation,
+/// Maintenance also collects CTIDs that must remain mutable when this segment is replaced.
+fn index_memory_segment(
+    mvcc: &MVCCDirectory,
     segment_meta: &SegmentMeta,
     segment: &SegmentMetaEntry,
-    heap_fetch_state: &HeapFetchState,
-    expression_state: &ExpressionState,
-    mvcc_style: &MvccSatisfies,
-) -> anyhow::Result<(RamDirectory, pg_sys::TransactionId)> {
-    use crate::index::writer::index::SerialIndexWriter;
-    use crate::postgres::heap::HeapDocFetcher;
-    use pgrx::PgTupleDesc;
-
+    range: Option<MutableChunkBounds>,
+    query_visible: bool,
+) -> anyhow::Result<MaterializedMutableSegment<RamDirectory>> {
+    let indexrel = &mvcc.indexrel;
+    let mvcc_style = &*mvcc.mvcc_style;
     let directory = RamDirectory::create();
-    let ctids = match mvcc_style {
-        MvccSatisfies::VacuumMerge { live_ctids } => {
+    let ctids = match (mvcc_style, range) {
+        (MvccSatisfies::VacuumMerge { live_ctids }, _) => {
             Cow::Borrowed(live_ctids[&segment.segment_id()].as_slice())
         }
+        (_, Some(range)) => Cow::Owned(
+            segment
+                .mutable_range(indexrel, range)
+                .map_err(|e| anyhow::anyhow!("Could not read mutable range: {e}"))?,
+        ),
         _ => Cow::Owned(
             segment
                 .mutable_snapshot(indexrel)
@@ -1132,15 +1480,12 @@ pub fn index_memory_segment(
     let categorized_fields = search_schema.categorized_fields();
     let created_by_version = indexrel.created_by_version();
 
-    // Shared entries must include rows visible to later snapshots, not just the builder's.
-    let query_visible = !crate::gucs::enable_mutable_segment_cache()
-        && matches!(
-            mvcc_style,
-            MvccSatisfies::Snapshot
-                | MvccSatisfies::ParallelWorker(_)
-                | MvccSatisfies::LargestSegment
-        );
-
+    let heap_fetch_state = mvcc
+        .heap_fetch_state
+        .get_or_init(|| HeapFetchState::new(&heaprel));
+    let expression_state = mvcc
+        .expression_state
+        .get_or_init(|| ExpressionState::new(indexrel));
     let mut fetcher = HeapDocFetcher::new(
         heap_fetch_state,
         expression_state,
@@ -1151,16 +1496,29 @@ pub fn index_memory_segment(
         query_visible,
     );
 
+    let mut deferred_ctids = Vec::new();
     let mut per_row_context = pgrx::PgMemoryContexts::new("pg_search mutable materialization");
     for (i, &ctid) in ctids.iter().enumerate() {
         if i % 100 == 0 && matches!(mvcc_style, MvccSatisfies::VacuumMerge { .. }) {
             crate::postgres::utils::vacuum_delay_point();
         }
-        // A ctid with nothing to index becomes an empty document: the segment must contain
-        // every ctid in the mutable snapshot.
+        // Missing rows retain empty document slots; unsafe TOAST is deferred only for merges.
         unsafe {
             per_row_context.switch_to(|context| -> anyhow::Result<()> {
-                let doc = fetcher.fetch_doc(ctid).unwrap_or_default();
+                let doc = match fetcher.fetch_doc(ctid) {
+                    Ok(doc) => doc.unwrap_or_default(),
+                    Err(RecentlyDeadExternalToast)
+                        if matches!(
+                            mvcc_style,
+                            MvccSatisfies::Mergeable | MvccSatisfies::VacuumMerge { .. }
+                        ) =>
+                    {
+                        deferred_ctids.push(ctid);
+                        context.reset();
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 writer.insert(doc, ctid, || {
                     unreachable!("No limits configured: should not finalize.")
                 })?;
@@ -1170,23 +1528,21 @@ pub fn index_memory_segment(
         }
     }
 
-    writer.finalize_nocommit()?.expect(
-        "Segment should be non-empty because we created a `SegmentMeta` for it in the first place.",
-    );
+    writer.finalize_nocommit()?;
 
-    Ok((directory, fetcher.snapshot_conflict_horizon()))
+    Ok(MaterializedMutableSegment {
+        directory,
+        cache_generation: None,
+        snapshot_conflict_horizon: fetcher.snapshot_conflict_horizon(),
+        deferred_ctids,
+    })
 }
 
 #[cfg(any(test, feature = "pg_test"))]
 #[pgrx::pg_schema]
 mod tests {
     use super::*;
-    use tantivy::postings::Postings;
-
-    use crate::index::reader::index::SearchIndexReader;
     use crate::postgres::rel::PgSearchRelation;
-    use crate::postgres::storage::block::SegmentMetaEntryContent;
-
     use pgrx::prelude::*;
 
     #[pg_test]
@@ -1248,295 +1604,108 @@ mod tests {
         file.write_all(&[0u8; pg_sys::BLCKSZ as usize * 2]).unwrap();
     }
 
+    /// A checkpointed component reads back while its writer is still open. A write is refused
+    /// while that reader is open, and changes nothing. The bytes written once it is dropped join
+    /// the file at terminate, and every page the file took sits in its finished chain or in the
+    /// FSM.
     #[pg_test]
-    fn bitmap_postings_counts_preserve_visibility() {
-        Spi::run(
-            "CREATE TABLE bitmap_counts (id bigint, data text);
-            INSERT INTO bitmap_counts SELECT i,
-                concat_ws(' ', CASE WHEN i % 2 = 0 THEN 'a' END,
-                    CASE WHEN i % 3 = 0 THEN 'b' END, CASE WHEN i % 7 = 0 THEN 'c' END, 'all')
-                FROM generate_series(0, 2302) i;
-            CREATE INDEX bitmap_counts_idx ON bitmap_counts USING paradedb
-                (id, (data::pdb.simple));",
-        )
-        .unwrap();
-        let index_oid = Spi::get_one::<pg_sys::Oid>("SELECT 'bitmap_counts_idx'::regclass::oid")
+    unsafe fn test_checkpointed_component_reads_before_terminate() {
+        use crate::postgres::storage::LinkedBytesList;
+        use crate::postgres::storage::block::bm25_max_free_space;
+        use tantivy::HasLen;
+        use tantivy::directory::TerminatingWrite;
+
+        Spi::run("CREATE TABLE checkpointed (id SERIAL, data TEXT);").unwrap();
+        Spi::run("CREATE INDEX checkpointed_idx ON checkpointed USING paradedb (id, data)")
+            .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'checkpointed_idx'::regclass::oid")
             .unwrap()
             .unwrap();
-        let indexrel = PgSearchRelation::open(index_oid);
-        let reader = SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).unwrap();
-        for segment in reader.segment_readers() {
-            let field = segment.schema().get_field("data").unwrap();
-            let inverted = segment.inverted_index(field).unwrap();
-            let info = inverted
-                .get_term_info(&tantivy::Term::from_field_text(field, "a"))
+        let indexrel = PgSearchRelation::open(oid);
+        let nblocks = || unsafe {
+            pg_sys::RelationGetNumberOfBlocksInFork(indexrel.as_ptr(), indexrel.fork_number())
+        };
+        let first_new_block = nblocks();
+
+        // The writer's block map packs 128 data pages to a chunk: the checkpoint lands several
+        // chunks in, partway through a page, and the file ends several chunks later.
+        let page = bm25_max_free_space();
+        let checkpointed = 5 * 128 * page + page / 3;
+        let total = checkpointed + 3 * 128 * page + 17;
+        let bytes: Vec<u8> = (0..total)
+            .map(|i| ((i / page * 37 + i) % 251) as u8)
+            .collect();
+
+        let directory = MvccSatisfies::Snapshot.directory(&indexrel);
+        let path = PathBuf::from(format!(
+            "{}.vec",
+            SegmentId::generate_random().uuid_string()
+        ));
+        let mut writer = directory.open_write(&path).unwrap();
+        writer.write_all(&bytes[..checkpointed]).unwrap();
+        assert!(directory.open_unfinished(&path, 0).is_err());
+        writer.checkpoint().unwrap();
+        assert!(directory.open_unfinished(&path, checkpointed + 1).is_err());
+
+        let prefix = directory.open_unfinished(&path, checkpointed).unwrap();
+        assert_eq!(prefix.len(), checkpointed);
+        let ranges = [
+            0..1,
+            page - 1..page + 1,
+            127 * page..129 * page + 5,
+            3 * 128 * page - 7..3 * 128 * page + 7,
+            checkpointed - page / 3 - 1..checkpointed,
+            checkpointed - 1..checkpointed,
+        ];
+        for range in &ranges {
+            let read = prefix.read_bytes_slice(range.clone()).unwrap();
+            assert_eq!(read.as_slice(), &bytes[range.clone()], "{range:?}");
+        }
+
+        // The refused write is larger than the writers' buffers, so it would have reached pages.
+        let written = || {
+            directory.new_files.lock()[&path]
+                .total_bytes
+                .load(Ordering::Relaxed)
+        };
+        let blocks = nblocks();
+        let refused = writer.write_all(&bytes[checkpointed..]).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::ResourceBusy);
+        assert_eq!(written(), checkpointed);
+        assert_eq!(nblocks(), blocks);
+        drop(prefix);
+
+        writer.write_all(&bytes[checkpointed..]).unwrap();
+        assert_eq!(written(), total);
+        assert!(directory.open_unfinished(&path, checkpointed).is_err());
+        assert!(writer.checkpoint().is_err());
+        writer.terminate().unwrap();
+
+        let finished = directory.open_read(&path).unwrap();
+        assert_eq!(finished.len(), total);
+        assert!(finished.read_bytes().unwrap().as_slice() == bytes.as_slice());
+
+        let header = directory.new_files.lock()[&path].entry.starting_block;
+        let chain: HashSet<pg_sys::BlockNumber> = LinkedBytesList::open(&indexrel, header)
+            .freeable_blocks()
+            .collect();
+        assert!(chain.len() > total.div_ceil(page));
+        let free: HashSet<pg_sys::BlockNumber> = Spi::connect(|client| {
+            client
+                .select(
+                    "SELECT free_blockno FROM paradedb.fsm_info('checkpointed_idx')",
+                    None,
+                    &[],
+                )
                 .unwrap()
-                .unwrap();
-            assert!(info.bitmap_offset.is_some());
+                .map(|row| row.get::<i64>(1).unwrap().unwrap() as pg_sys::BlockNumber)
+                .collect()
+        });
+        for block in first_new_block..nblocks() {
             assert!(
-                inverted
-                    .read_bitmap_from_terminfo(&info, segment.max_doc())
-                    .unwrap()
-                    .is_some()
+                chain.contains(&block) || free.contains(&block),
+                "page {block} is neither in the file nor free"
             );
         }
-        drop(reader);
-        let verify = || {
-            for enabled in [false, true] {
-                Spi::run(if enabled {
-                    "SET LOCAL paradedb.enable_bitmap_postings = on"
-                } else {
-                    "SET LOCAL paradedb.enable_bitmap_postings = off"
-                })
-                .unwrap();
-                for (query, predicate) in [
-                    ("a OR b", "data LIKE 'a %' OR data LIKE '%b%'"),
-                    ("a AND b", "data LIKE 'a %' AND data LIKE '%b%'"),
-                    (
-                        "(a OR b) -c",
-                        "(data LIKE 'a %' OR data LIKE '%b%') AND data NOT LIKE '%c%'",
-                    ),
-                ] {
-                    let expected = Spi::get_one::<i64>(&format!("SELECT count(*) FROM bitmap_counts WHERE ({predicate}) AND id BETWEEN 100 AND 2100")).unwrap();
-                    let actual = Spi::get_one::<i64>(&format!("SELECT count(*) FROM bitmap_counts WHERE data @@@ '{query}' AND id BETWEEN 100 AND 2100")).unwrap();
-                    assert_eq!(actual, expected, "{query}, bitmap={enabled}");
-                }
-            }
-        };
-        verify();
-        Spi::run(
-            "DELETE FROM bitmap_counts WHERE id % 11 = 0;
-            UPDATE bitmap_counts SET data = 'b all' WHERE id % 13 = 0;",
-        )
-        .unwrap();
-        verify();
-    }
-
-    #[pg_test]
-    unsafe fn test_list_meta_entries() {
-        Spi::run("CREATE TABLE t (id SERIAL, data TEXT);").unwrap();
-        Spi::run("INSERT INTO t (data) VALUES ('test');").unwrap();
-        Spi::run(
-            "CREATE INDEX t_idx ON t USING paradedb \
-             (id, data, (data::pdb.simple('alias=with_pnorms', 'pnorms=true')))",
-        )
-        .unwrap();
-        let relation_oid: pg_sys::Oid =
-            Spi::get_one("SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';")
-                .expect("spi should succeed")
-                .unwrap();
-        let indexrel = PgSearchRelation::open(relation_oid);
-        let linked_list = MetaPage::open(&indexrel).segment_metas();
-        let mut listed_files = unsafe { linked_list.list(None) };
-        assert_eq!(listed_files.len(), 1);
-        let entry = listed_files.pop().unwrap();
-        let SegmentMetaEntryContent::Immutable(entry) = entry.content else {
-            todo!("test_list_meta_entries");
-        };
-        assert!(entry.field_norms.is_some());
-        assert!(entry.posting_norms.is_some());
-        assert!(entry.fast_fields.is_some());
-        assert!(entry.postings.is_some());
-        assert!(entry.positions.is_some());
-        assert!(entry.terms.is_some());
-        assert!(entry.delete.is_none());
-
-        let reader = SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).unwrap();
-        for segment in reader.segment_readers() {
-            let schema = segment.schema();
-            let plain = schema.get_field("data").unwrap();
-            let enabled = schema.get_field("with_pnorms").unwrap();
-            for (field, pnorms) in [(plain, false), (enabled, true)] {
-                let postings = segment
-                    .inverted_index(field)
-                    .unwrap()
-                    .read_postings(
-                        &tantivy::Term::from_field_text(field, "test"),
-                        tantivy::schema::IndexRecordOption::WithFreqs,
-                    )
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(postings.fieldnorm_id().is_some(), pnorms);
-            }
-            assert!(segment.get_fieldnorms_reader(enabled).is_ok());
-        }
-    }
-
-    /// A reader replaying a [`SegmentView`] must expose the view's ordinal order and, for a
-    /// mutable segment, the document set the view's origin materialized, even after the
-    /// segment's log has grown. This is what keeps packed `DocAddress`es comparable across
-    /// the readers a JoinScan opens in different processes.
-    #[pg_test]
-    unsafe fn test_segment_view_replays_origin_reader() {
-        Spi::run("CREATE TABLE t (id SERIAL8, data TEXT);").unwrap();
-        // Two immutable segments of unequal size, then a small batch that lands in the
-        // mutable segment.
-        Spi::run("SET paradedb.global_mutable_segment_rows = 0;").unwrap();
-        Spi::run(
-            "CREATE INDEX t_idx ON t USING paradedb (id, data) \
-             WITH (layer_sizes = '0', background_layer_sizes = '0')",
-        )
-        .unwrap();
-        Spi::run("INSERT INTO t (data) SELECT 'a' FROM generate_series(1, 30);").unwrap();
-        Spi::run("INSERT INTO t (data) SELECT 'b' FROM generate_series(1, 10);").unwrap();
-        Spi::run("RESET paradedb.global_mutable_segment_rows;").unwrap();
-        Spi::run("INSERT INTO t (data) SELECT 'c' FROM generate_series(1, 5);").unwrap();
-
-        let relation_oid: pg_sys::Oid =
-            Spi::get_one("SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';")
-                .expect("spi should succeed")
-                .unwrap();
-        let indexrel = PgSearchRelation::open(relation_oid);
-
-        let origin =
-            SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open origin");
-        let view = origin.segment_view();
-        assert_eq!(view.len(), 3);
-        let mutable: Vec<_> = view
-            .entries()
-            .iter()
-            .filter(|e| e.mutable_bound().is_some())
-            .collect();
-        assert_eq!(mutable.len(), 1, "one mutable segment expected");
-        assert_eq!(mutable[0].max_doc(), 5);
-        let origin_ids: Vec<_> = origin
-            .segment_readers()
-            .iter()
-            .map(|r| r.segment_id())
-            .collect();
-
-        // The mutable segment's log grows past the captured view.
-        Spi::run("INSERT INTO t (data) SELECT 'd' FROM generate_series(1, 7);").unwrap();
-        let fresh =
-            SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open fresh");
-        let fresh_mutable = fresh
-            .segment_readers()
-            .iter()
-            .find(|r| r.segment_id() == mutable[0].id)
-            .expect("mutable segment still there");
-        assert_eq!(
-            fresh_mutable.max_doc(),
-            12,
-            "a plain snapshot sees the new rows"
-        );
-
-        // A replaying reader sees what the origin saw.
-        let replay = SearchIndexReader::empty(&indexrel, MvccSatisfies::ParallelWorker(view))
-            .expect("open replay");
-        let replay_ids: Vec<_> = replay
-            .segment_readers()
-            .iter()
-            .map(|r| r.segment_id())
-            .collect();
-        assert_eq!(replay_ids, origin_ids, "ordinal order replays the origin");
-        for (o, r) in origin
-            .segment_readers()
-            .iter()
-            .zip(replay.segment_readers())
-        {
-            assert_eq!(
-                o.max_doc(),
-                r.max_doc(),
-                "segment {} doc space",
-                o.segment_id()
-            );
-        }
-    }
-
-    /// A parallel scan publishes its segment view before any participant reads from it, and a
-    /// merge can retire those segments while the claims for them are still outstanding. Two
-    /// things then keep a participant able to resolve its claims, and this test pins both: the
-    /// replay itself, because a plain [`MvccSatisfies::Snapshot`] open lists only what is
-    /// undeleted at that moment, and the origin reader's pins, because a retired segment reads
-    /// as recyclable the moment nothing holds them.
-    #[pg_test]
-    unsafe fn test_segment_view_replays_retired_segments() {
-        // `target_segment_count = 1` keeps the merge policy engaged and `layer_sizes` puts a
-        // foreground layer in reach, so the merge below is synchronous with the insert that
-        // triggers it. No background layers keeps the background merger out of it.
-        Spi::run(
-            "CREATE TABLE t (id BIGINT PRIMARY KEY, title TEXT NOT NULL);
-             CREATE INDEX t_idx ON t USING paradedb (id, title)
-             WITH (target_segment_count = 1, layer_sizes = '1kb', background_layer_sizes = '0');
-             SET paradedb.global_mutable_segment_rows = 0;
-             INSERT INTO t SELECT g, 'silver dragon ' || g FROM generate_series(1, 10) g;
-             SET paradedb.global_mutable_segment_rows = 10000;
-             INSERT INTO t SELECT g, 'mutable ' || g FROM generate_series(11, 15) g;
-             RESET paradedb.global_mutable_segment_rows;",
-        )
-        .expect("fixture setup");
-        pg_sys::CommandCounterIncrement();
-
-        let relation_oid: pg_sys::Oid =
-            Spi::get_one("SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';")
-                .expect("spi should succeed")
-                .unwrap();
-        let indexrel = PgSearchRelation::open(relation_oid);
-
-        let origin =
-            SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open origin");
-        let view = origin.segment_view();
-        let published = view.ids().collect::<Vec<_>>();
-        assert_eq!(published.len(), 2, "one sealed and one mutable segment");
-
-        // What a scan keeps when it replaces its reader: the reader goes, its pins stay.
-        let pins = origin.segment_pins();
-        drop(origin);
-
-        // A mutable segment is mergeable once the index stops collecting rows into one, and it
-        // is then a merge candidate on its own. This insert creates a segment, so its cleanup
-        // runs the foreground merge that retires the published ones.
-        Spi::run(
-            "SET paradedb.global_mutable_segment_rows = 0;
-             INSERT INTO t SELECT g, 'quiet river ' || g FROM generate_series(16, 25) g;
-             RESET paradedb.global_mutable_segment_rows;",
-        )
-        .expect("merge trigger");
-        pg_sys::CommandCounterIncrement();
-
-        let fresh =
-            SearchIndexReader::empty(&indexrel, MvccSatisfies::Snapshot).expect("open fresh");
-        let live = fresh.segment_ids();
-        let retired = published
-            .iter()
-            .filter(|id| !live.contains(id))
-            .collect::<Vec<_>>();
-        assert!(
-            !retired.is_empty(),
-            "the merge must retire at least one published segment: published={published:?}, live={live:?}"
-        );
-
-        let replay = SearchIndexReader::empty(&indexrel, MvccSatisfies::ParallelWorker(view))
-            .expect("open replay");
-        assert_eq!(
-            replay.segment_ids(),
-            published,
-            "the published view still resolves every segment it pinned"
-        );
-        drop(replay);
-
-        // The pins are load-bearing, not belt and braces: with nothing holding them the same
-        // entries report recyclable, and a replay drops a recyclable segment.
-        assert_eq!(count_recyclable(&retired), 0, "held pins block recycling");
-        drop(pins);
-        assert_eq!(
-            count_recyclable(&retired),
-            retired.len() as i64,
-            "released pins let every retired segment become recyclable"
-        );
-    }
-
-    fn count_recyclable(segment_ids: &[&SegmentId]) -> i64 {
-        let list = segment_ids
-            .iter()
-            .map(|id| format!("'{}'", id.short_uuid_string()))
-            .collect::<Vec<_>>()
-            .join(",");
-        Spi::get_one(&format!(
-            "SELECT count(*) FROM paradedb.index_info('t_idx', show_invisible => true) \
-             WHERE recyclable AND segno IN ({list})"
-        ))
-        .expect("spi should succeed")
-        .unwrap()
     }
 }

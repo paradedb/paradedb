@@ -18,11 +18,12 @@
 
 use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion};
+use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
-    CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, PgItem, STATS_EXT,
-    SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable, VECTOR_CENTROIDS_EXT,
-    VECTOR_VEC_EXT,
+    CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
+    STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable,
+    SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
 };
 use crate::postgres::storage::metadata::MetaPage;
 use anyhow::Result;
@@ -34,6 +35,8 @@ use tantivy::{
     index::{IndexSettings, SegmentId, SegmentMetaInventory},
     schema::Schema,
 };
+
+const MUTABLE_CTID_WRITE_BATCH_SIZE: usize = 1024;
 
 pub fn save_schema(indexrel: &PgSearchRelation, tantivy_schema: &Schema) -> Result<()> {
     let schema = MetaPage::open(indexrel).schema_bytes();
@@ -62,6 +65,7 @@ pub unsafe fn save_new_metas(
     new_meta: &IndexMeta,
     prev_meta: &IndexMeta,
     directory_entries: &mut HashMap<PathBuf, FileEntry>,
+    deferred_ctids: &[u64],
 ) -> Result<()> {
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
@@ -129,7 +133,7 @@ pub unsafe fn save_new_metas(
     // xmin is set to the current transaction id
     // and xmax is set to InvalidTransactionId
     //
-    let created_entries = created_ids
+    let mut created_entries = created_ids
         .into_iter()
         .filter_map(|id| {
             let created_segment = incoming_segments.get(id).unwrap();
@@ -173,6 +177,29 @@ pub unsafe fn save_new_metas(
             Some(meta_entry)
         })
         .collect::<Vec<_>>();
+
+    // Deferred rows stay mutable and become visible atomically with the indexed output.
+    let mutable_segment_rows = indexrel
+        .mutable_segment_rows()
+        .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
+    for deferred_ctids in deferred_ctids.chunks(mutable_segment_rows) {
+        let (mut content, mut items) = SegmentMetaEntryMutable::create(indexrel);
+        content.frozen = true;
+        for chunk in deferred_ctids.chunks(MUTABLE_CTID_WRITE_BATCH_SIZE) {
+            let additions = chunk
+                .iter()
+                .copied()
+                .map(MutableSegmentEntry::Add)
+                .collect::<Vec<_>>();
+            items.add_items(&additions, None);
+        }
+        created_entries.push(SegmentMetaEntry::new_mutable(
+            SegmentId::generate_random(),
+            deferred_ctids.len().try_into()?,
+            pg_sys::InvalidTransactionId,
+            content,
+        ));
+    }
 
     //
     // process the modified segments
@@ -364,6 +391,10 @@ pub unsafe fn load_metas(
     let mut segment_metas = metapage.segment_metas();
     let mut exhausted_metas_lists = false;
 
+    let replay_ids = match solve_mvcc {
+        MvccSatisfies::ParallelWorker(view) => view.source_ids(),
+        _ => HashSet::default(),
+    };
     let is_largest_only = &MvccSatisfies::LargestSegment == solve_mvcc;
     // Prefer non-empty persisted segments over mutable segments so estimation never
     // materializes a mutable segment from the heap when any persisted segment exists.
@@ -373,8 +404,8 @@ pub unsafe fn load_metas(
         // Find all relevant segments in this list.
         segment_metas.for_each(|bman, mut entry| {
             // Skip unrelated segments before recycling checks touch their pin-test buffers.
-            if let MvccSatisfies::ParallelWorker(view) = solve_mvcc
-                && !view.contains(&entry.segment_id())
+            if matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_))
+                && !replay_ids.contains(&entry.segment_id())
             {
                 return;
             }
@@ -390,7 +421,7 @@ pub unsafe fn load_metas(
             // nobody sees recyclable segments
             let accept = !entry.recyclable(bman) && (
                 // parallel workers only see a specific set of segments.  This relies on the leader having kept a pin on them
-                matches!(solve_mvcc, MvccSatisfies::ParallelWorker(view) if view.contains(&entry.segment_id()))
+                matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_) if replay_ids.contains(&entry.segment_id()))
 
                     // vacuum sees all non-retired segments
                     || (matches!(solve_mvcc, MvccSatisfies::Vacuum) && entry.xmax() == pg_sys::InvalidTransactionId)
@@ -471,7 +502,7 @@ pub unsafe fn load_metas(
         });
 
         match solve_mvcc {
-            MvccSatisfies::ParallelWorker(view) if alive_entries.len() != view.len() => {
+            MvccSatisfies::ParallelWorker(_) if alive_entries.len() != replay_ids.len() => {
                 // If we haven't tried the `segment_metas_garbage` list, try that next.
                 if !exhausted_metas_lists
                     && let Some(garbage) = MetaPage::open(indexrel).segment_metas_garbage()
@@ -487,7 +518,7 @@ pub unsafe fn load_metas(
                 //
                 // TODO (after some testing):  This situation does indeed happen and I believe that points to a bug, but
                 //        I don't know where it's coming from.  As such, cancelling the query is the expedient decision.
-                let expected = view.ids().collect::<HashSet<SegmentId>>();
+                let expected = replay_ids.clone();
                 let missing = expected
                     .difference(&alive_entries.iter().map(|s| s.segment_id()).collect())
                     .cloned()
@@ -500,14 +531,14 @@ pub unsafe fn load_metas(
                 );
             }
             #[cfg(debug_assertions)]
-            MvccSatisfies::ParallelWorker(view) => {
+            MvccSatisfies::ParallelWorker(_) => {
                 // In debug mode only, actually do a set comparison to determine that we got the
                 // exact expected segments.
                 let actual = alive_entries
                     .iter()
                     .map(|s| s.segment_id())
                     .collect::<HashSet<_>>();
-                let expected = view.ids().collect::<HashSet<_>>();
+                let expected = replay_ids.clone();
                 assert_eq!(
                     actual, expected,
                     "Got the wrong segments in parallel worker: \
@@ -539,4 +570,4 @@ pub unsafe fn load_metas(
     })
 }
 
-pub use storage::index::utils::{load_index_schema, load_index_settings};
+pub use crate::postgres::storage::metadata::{load_index_schema, load_index_settings};

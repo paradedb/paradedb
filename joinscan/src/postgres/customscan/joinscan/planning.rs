@@ -34,7 +34,7 @@ use super::privdat::{OutputColumnInfo, PrivateData};
 use super::window_func::{WindowAggDef, WindowAggId, WindowAggList, extract_window_agg};
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::node::CustomScanNodeExt;
-use crate::postgres::node::NodeExt;
+use crate::postgres::node::{NodeExt, WalkControl};
 
 use crate::api::operator::expr_contains_search_predicate;
 use crate::api::version::VersionInfo;
@@ -887,12 +887,7 @@ pub unsafe fn can_pg_project(expr: *mut pg_sys::Node, plan: &RelNode) -> Result<
         return Err("contains a subplan".to_string());
     }
 
-    let mut deps = ExprDeps {
-        vars: Vec::new(),
-        score_rtis: Vec::new(),
-        window_funcs: Vec::new(),
-    };
-    expr_deps_walker(expr, std::ptr::addr_of_mut!(deps).cast());
+    let deps = collect_expr_deps(expr);
 
     if !deps.window_funcs.is_empty() {
         pgrx::debug1!(
@@ -1089,7 +1084,7 @@ pub(crate) unsafe fn find_live_lower_path(
 
 /// Same preference order as `set_cheapest`.
 unsafe fn cheaper_path(a: *mut pg_sys::Path, b: *mut pg_sys::Path) -> bool {
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     if (*a).disabled_nodes != (*b).disabled_nodes {
         return (*a).disabled_nodes < (*b).disabled_nodes;
     }
@@ -1373,30 +1368,23 @@ unsafe fn extract_equi_keys_from_subplan(
         let opexpr = testexpr as *mut pg_sys::OpExpr;
         let args = PgList::<pg_sys::Node>::from_pg((*opexpr).args);
         if args.len() == 2 {
-            let arg0 = args.get_ptr(0).unwrap();
-            let arg1 = args.get_ptr(1).unwrap();
+            let (Some(arg0), Some(arg1)) = (args.get_ptr(0), args.get_ptr(1)) else {
+                return equi_keys;
+            };
 
-            // Check if operator is an equality operator
             let opno = (*opexpr).opno;
-            let is_equality_op = lookup_operator(opno) == Some("=");
-
-            if is_equality_op {
-                let mut var_node = std::ptr::null_mut::<pg_sys::Var>();
-
+            if lookup_operator(opno) == Some("=") {
                 let stripped_arg0 = strip_wrappers(arg0);
                 let stripped_arg1 = strip_wrappers(arg1);
+                let var = if nodecast!(Param, stripped_arg1).is_some() {
+                    nodecast!(Var, stripped_arg0)
+                } else if nodecast!(Param, stripped_arg0).is_some() {
+                    nodecast!(Var, stripped_arg1)
+                } else {
+                    None
+                };
 
-                if (*stripped_arg0).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg1).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg0 as *mut pg_sys::Var;
-                } else if (*stripped_arg1).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg0).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg1 as *mut pg_sys::Var;
-                }
-
-                if !var_node.is_null() {
+                if let Some(var_node) = var {
                     let varno = (*var_node).varno as pg_sys::Index;
                     let attno = (*var_node).varattno;
 
@@ -2028,7 +2016,7 @@ unsafe fn pathkey_is_asc(pathkey: *const pg_sys::PathKey) -> bool {
             _ => true,
         }
     }
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     {
         match (*pathkey).pk_cmptype {
             pg_sys::CompareType::COMPARE_LT => true,
@@ -2522,44 +2510,30 @@ pub fn resolve_fast_field_from_join_sources(
     })
 }
 
+#[derive(Default)]
 struct ExprDeps {
     vars: Vec<*mut pg_sys::Var>,
     score_rtis: Vec<pg_sys::Index>,
     window_funcs: Vec<*mut pg_sys::WindowFunc>,
 }
 
-#[pgrx::pg_guard]
-unsafe extern "C-unwind" fn expr_deps_walker(
-    node: *mut pg_sys::Node,
-    context: *mut core::ffi::c_void,
-) -> bool {
-    if node.is_null() {
-        return false;
-    }
-    let deps = context.cast::<ExprDeps>();
-    let stripped = strip_wrappers(node);
-
-    // If this node is paradedb.score(var), record the score RTI and DO NOT
-    // recurse into the argument Var.
-    if let Some(rti) = get_score_func_rti(stripped.cast()) {
-        (*deps).score_rtis.push(rti);
-        return false;
-    }
-
-    // A window function is an opaque input: the scan's window step
-    // computes it, so its argument Vars are NOT expression inputs.
-    // Record the node and DO NOT recurse into it.
-    if let Some(wf) = nodecast!(WindowFunc, stripped) {
-        (*deps).window_funcs.push(wf);
-        return false;
-    }
-
-    if let Some(var) = nodecast!(Var, stripped) {
-        (*deps).vars.push(var);
-        return false;
-    }
-
-    pg_sys::expression_tree_walker(node, Some(expr_deps_walker), context)
+unsafe fn collect_expr_deps(expr: *mut pg_sys::Node) -> ExprDeps {
+    let mut deps = ExprDeps::default();
+    expr.walk(|node| {
+        let stripped = strip_wrappers(node);
+        if let Some(rti) = get_score_func_rti(stripped.cast()) {
+            deps.score_rtis.push(rti);
+        } else if let Some(wf) = nodecast!(WindowFunc, stripped) {
+            deps.window_funcs.push(wf);
+        } else if let Some(var) = nodecast!(Var, stripped) {
+            deps.vars.push(var);
+        } else {
+            return WalkControl::Continue;
+        }
+        // The scan computes scores and window results independently of their argument columns.
+        WalkControl::SkipChildren
+    });
+    deps
 }
 
 /// Check if all DISTINCT columns are fast fields in their respective ParadeDB indexes.
@@ -2682,12 +2656,7 @@ pub(crate) unsafe fn resolve_target_entry_expr(
         });
     }
 
-    let mut deps = ExprDeps {
-        vars: Vec::new(),
-        score_rtis: Vec::new(),
-        window_funcs: Vec::new(),
-    };
-    expr_deps_walker(expr, std::ptr::addr_of_mut!(deps).cast());
+    let deps = collect_expr_deps(expr);
     let has_score_deps = !deps.score_rtis.is_empty();
 
     // Each embedded window function must itself be absorbable (supported

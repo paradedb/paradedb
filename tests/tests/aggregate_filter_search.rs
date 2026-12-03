@@ -231,7 +231,7 @@ fn filter_search_predicate_on_other_join_side(mut conn: PgConnection) {
 #[rstest]
 #[case::match_disjunction("a.body ||| 'database search'")]
 #[case::match_conjunction("a.body &&& 'database query'")]
-#[case::term_query("a.body @@@ pdb.term('database')")]
+#[case::term_query("a.body === 'database'")]
 #[case::parse_query("a.id @@@ pdb.parse('body:engine*')")]
 fn filter_search_operator_variants(#[case] predicate: &str, mut conn: PgConnection) {
     setup_articles(&mut conn);

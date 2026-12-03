@@ -24,15 +24,23 @@ let
 
   importLock = args: rustPlatform.importCargoLock ({ allowBuiltinFetchGit = true; } // args);
   selectPackages = blocks: lib.concatStringsSep "\n[[package]]\n" ([ header ] ++ blocks);
+  workspaceHashes = {
+    # The fork rebases main. Fetch the exact Cargo.lock commit directly.
+    "opencc-jieba-rs-0.9.1" = "sha256-vSsc7oy7vjvJ0A91zksn8wIGS+GW7sjXGpzMg/JnZLM=";
+  };
   workspaceVendor = importLock {
     lockFileContents = selectPackages packages.wrong;
+    outputHashes = workspaceHashes;
   };
   dstVendor = importLock {
     lockFileContents = selectPackages packages.right;
   };
 in
 if packages.right == [ ] then
-  importLock { inherit lockFile; }
+  importLock {
+    inherit lockFile;
+    outputHashes = workspaceHashes;
+  }
 else
   runCommand "cargo-vendor-dir" { } ''
     mkdir -p "$out/.cargo" "$out/dst"

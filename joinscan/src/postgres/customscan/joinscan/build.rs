@@ -205,9 +205,9 @@ impl TryFrom<pg_sys::JoinType::Type> for JoinType {
             // null-aware case is constructed in `wrap_with_semi_anti` for
             // un-pulled-up `NOT IN`.
             pg_sys::JoinType::JOIN_ANTI => Ok(JoinType::Anti { null_aware: false }),
-            #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+            #[cfg(not(feature = "pg15"))]
             pg_sys::JoinType::JOIN_RIGHT_ANTI => Ok(JoinType::RightAnti),
-            #[cfg(feature = "pg18")]
+            #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
             pg_sys::JoinType::JOIN_RIGHT_SEMI => Ok(JoinType::RightSemi),
             pg_sys::JoinType::JOIN_UNIQUE_OUTER => Ok(JoinType::UniqueOuter),
             pg_sys::JoinType::JOIN_UNIQUE_INNER => Ok(JoinType::UniqueInner),
@@ -2342,7 +2342,11 @@ pub fn assign_tagged_queries<'a>(
 /// Strip expression wrappers (`RelabelType`, `PlaceHolderVar`) to get the
 /// underlying node. Used when extracting `Var` nodes from join conditions
 /// that may have implicit type casts.
-pub fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+///
+/// # Safety
+/// `node` and each child followed through a wrapper must be null or point to
+/// a live PostgreSQL node whose layout matches its tag.
+pub unsafe fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     loop {
         if node.is_null() {
             return node;
@@ -2378,22 +2382,15 @@ pub unsafe fn try_extract_equi_key(
         return None;
     }
 
+    let left_arg = args.get_ptr(0)?;
+    let left_var = nodecast!(Var, strip_node_wrappers(left_arg))?;
+    let right_var = nodecast!(Var, strip_node_wrappers(args.get_ptr(1)?))?;
+
     // For `array_eq` and `record_eq`, `op_mergejoinable` looks up the type
-    // cache with the input type, so it needs the operand type.
-    if !pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(args.get_ptr(0)?)) {
+    // cache with the input type, so it needs the original operand type.
+    if !pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(left_arg)) {
         return None;
     }
-
-    let left_node = strip_node_wrappers(args.get_ptr(0)?);
-    let right_node = strip_node_wrappers(args.get_ptr(1)?);
-
-    if (*left_node).type_ != pg_sys::NodeTag::T_Var || (*right_node).type_ != pg_sys::NodeTag::T_Var
-    {
-        return None;
-    }
-
-    let left_var = left_node as *mut pg_sys::Var;
-    let right_var = right_node as *mut pg_sys::Var;
 
     let left_rti = (*left_var).varno as pg_sys::Index;
     let right_rti = (*right_var).varno as pg_sys::Index;
@@ -2430,7 +2427,10 @@ pub unsafe fn try_extract_equi_key(
 /// When an equivalence class contains a constant (`ec_has_const == true`), PostgreSQL's
 /// optimizer generates a `var = const` restriction for the base relation, pushing it down
 /// to the scan level (see `generate_base_implied_equalities_const` in `equivclass.c`).
-pub fn var_in_const_ec(
+///
+/// # Safety
+/// A non-null `root` must point to a live planner with valid equivalence classes.
+unsafe fn var_in_const_ec(
     root: *mut pg_sys::PlannerInfo,
     target_rti: pg_sys::Index,
     target_attno: pg_sys::AttrNumber,

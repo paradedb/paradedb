@@ -32,14 +32,11 @@ const SETUP: &str = r#"
     INSERT INTO ssi_doctors
     SELECT g, 'doc' || g, CASE WHEN g <= 2 THEN 'oncall' ELSE 'offcall' END
     FROM generate_series(1, 10) g;
-    CREATE INDEX ssi_doctors_idx ON ssi_doctors USING bm25 (id, name, status)
-    WITH (text_fields = '{"status": {"tokenizer": {"type": "keyword"}, "fast": true},
-                          "name": {"fast": true}}');
+    CREATE INDEX ssi_doctors_idx ON ssi_doctors USING paradedb (id, (name::pdb.unicode_words('columnar=true')), (status::pdb.literal));
 
     CREATE TABLE ssi_shifts (id int PRIMARY KEY, doctor_id int, ward text);
     INSERT INTO ssi_shifts SELECT g, g, 'ward' || g FROM generate_series(1, 10) g;
-    CREATE INDEX ssi_shifts_idx ON ssi_shifts USING bm25 (id, doctor_id, ward)
-    WITH (text_fields = '{"ward": {"tokenizer": {"type": "keyword"}, "fast": true}}');
+    CREATE INDEX ssi_shifts_idx ON ssi_shifts USING paradedb (id, doctor_id, (ward::pdb.literal));
 "#;
 
 async fn run(conn: &mut PgConnection, sql: &str) -> Result<(), sqlx::Error> {
@@ -371,8 +368,8 @@ async fn mpp_aggregate_scan_insert_between_begin_and_exec(database: Db) {
          CREATE TABLE authors (id int PRIMARY KEY, name text);
          CREATE TABLE posts (id int PRIMARY KEY, author_id int, title text);
          CREATE TABLE flags (id int PRIMARY KEY, v int);
-         CREATE INDEX authors_idx ON authors USING bm25 (id, name);
-         CREATE INDEX posts_idx ON posts USING bm25 (id, author_id, title);
+         CREATE INDEX authors_idx ON authors USING paradedb (id, name);
+         CREATE INDEX posts_idx ON posts USING paradedb (id, author_id, title);
          -- Two segments per index, so MPP has something to distribute.
          SET paradedb.global_mutable_segment_rows = 0;
          INSERT INTO authors VALUES (1, 'a1'), (2, 'a2');

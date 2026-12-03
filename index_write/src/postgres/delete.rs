@@ -23,10 +23,8 @@
 //! before heap cleanup can proceed. New readers queue behind VACUUM; the separate merge-page
 //! pin protects the initial segment-selection phase.
 
-use crate::api::HashMap;
-use crate::index::fast_fields_helper::FFType;
+use crate::api::{CTID_FIELD_NAME, HashMap};
 use crate::index::mvcc::MvccSatisfies;
-use crate::index::reader::index::SearchIndexReader;
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
@@ -41,10 +39,11 @@ use pgrx::{IntoDatum, PgTryBuilder, direct_function_call, pg_sys::ItemPointerDat
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
-use tantivy::SegmentMeta;
 use tantivy::indexer::delete_queue::DeleteQueue;
 use tantivy::indexer::{DeleteOperation, SegmentEntry, advance_deletes};
-use tantivy::{Directory, DocId, Index, IndexMeta, Opstamp};
+use tantivy::{
+    Directory, DocId, Index, IndexMeta, IndexReader, Opstamp, ReloadPolicy, SegmentMeta,
+};
 
 // random key, ensures that this advisory lock key doesn't conflict
 // with other Postgres advisory locks
@@ -156,9 +155,21 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_setup_pause();
 
-    let reader = SearchIndexReader::empty(&index_relation, MvccSatisfies::Vacuum)
-        .expect("ambulkdelete: should be able to open a SearchIndexReader");
-    let writer_segment_ids = reader.segment_ids();
+    let cleanup_lock = metadata.cleanup_lock_for_reader();
+    let reader_directory = MvccSatisfies::Vacuum.directory(&index_relation);
+    let reader_index = crate::index::open_index(reader_directory)
+        .expect("ambulkdelete: should be able to open index for reading");
+    let reader: IndexReader = reader_index
+        .reader_builder()
+        .reload_policy(ReloadPolicy::Manual)
+        .try_into()
+        .expect("ambulkdelete: should be able to open an IndexReader");
+    let searcher = reader.searcher();
+    let writer_segment_ids: Vec<_> = searcher
+        .segment_readers()
+        .iter()
+        .map(|segment_reader| segment_reader.segment_id())
+        .collect();
 
     // Write out the list of segment ids we're about to operate on
     // Then acquire a `vacuum_sentinel` to notify concurrent backends that a vacuum is happening
@@ -179,7 +190,7 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     let searchable_segment_metas = index.searchable_segment_metas().unwrap();
     let mut did_delete = !mutable_segments.is_empty();
 
-    for segment_reader in reader.segment_readers() {
+    for segment_reader in searcher.segment_readers() {
         let segment_id = segment_reader.segment_id();
         if !writer_segment_ids.contains(&segment_id) || directory.is_mutable(&segment_id) {
             // the writer doesn't have this segment reader, and that's fine
@@ -195,13 +206,16 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
             .find(|meta| meta.id() == segment_id)
             .unwrap_or_else(|| panic!("segment meta not found for segment_id: {segment_id:?}"));
         let mut deleter = SegmentDeleter::open(segment_meta);
-        let ctid_ff = FFType::new_ctid(segment_reader.fast_fields());
+        let ctid_ff = segment_reader
+            .fast_fields()
+            .u64(CTID_FIELD_NAME)
+            .expect("ctid should be a u64 fast field");
         let mut num_deleted = 0;
         for (i, doc_id) in segment_reader.doc_ids_alive().enumerate() {
             if i % 100 == 0 {
                 vacuum_delay_point();
             }
-            if callback(ctid_ff.as_u64(doc_id).expect("ctid should be present")) {
+            if callback(ctid_ff.first(doc_id).expect("ctid should be present")) {
                 did_delete = true;
                 num_deleted += 1;
                 deleter.delete(doc_id);
@@ -222,7 +236,10 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
         }
     }
     // Release our shared admission before requesting exclusive cleanup admission.
+    drop(searcher);
     drop(reader);
+    drop(reader_index);
+    drop(cleanup_lock);
 
     if stats.is_null() {
         stats = unsafe {
@@ -299,6 +316,13 @@ fn flush_mutable_segments(
             // into an internal error panic.
             pgrx::check_for_interrupts();
             return Err(error);
+        }
+        for segment_id in segment_ids {
+            crate::postgres::storage::mutable_cache::invalidate_segment(
+                unsafe { pg_sys::MyDatabaseId },
+                indexrel.oid(),
+                segment_id.uuid_bytes(),
+            );
         }
     }
     Ok(())

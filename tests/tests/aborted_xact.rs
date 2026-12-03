@@ -77,13 +77,13 @@ fn search_error_caught_in_subtransaction(mut conn: PgConnection) {
     r#"
         DO $$
         BEGIN
-            PERFORM id, 10 / (n - n) FROM subxact_table WHERE id @@@ paradedb.all();
+            PERFORM id, 10 / (n - n) FROM subxact_table WHERE id @@@ pdb.all()::pdb.const(0);
         EXCEPTION WHEN division_by_zero THEN NULL;
         END $$
     "#
     .execute(&mut conn);
 
-    let (count,) = "SELECT count(*) FROM subxact_table WHERE id @@@ paradedb.all()"
+    let (count,) = "SELECT count(*) FROM subxact_table WHERE id @@@ pdb.all()::pdb.const(0)"
         .fetch_one::<(i64,)>(&mut conn);
     assert_eq!(count, 1000);
     "COMMIT".execute(&mut conn);
@@ -112,7 +112,9 @@ async fn cleanup_lock_wait_cancelled_then_retried(database: Db) -> anyhow::Resul
     // An open search holds cleanup admission, so VACUUM waits until the timeout cancels it.
     reader.execute("BEGIN").await?;
     reader
-        .execute("DECLARE c CURSOR FOR SELECT id FROM cleanup_wait WHERE id @@@ paradedb.all()")
+        .execute(
+            "DECLARE c CURSOR FOR SELECT id FROM cleanup_wait WHERE id @@@ pdb.all()::pdb.const(0)",
+        )
         .await?;
     reader.execute("FETCH 1 FROM c").await?;
 
@@ -153,7 +155,7 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
          DELETE FROM cleanup_admission WHERE id<=100",
     ).await?;
     wait_for_vacuum_horizon(&mut reader).await?;
-    reader.execute("SET statement_timeout='10s'; BEGIN; DECLARE c CURSOR FOR SELECT id FROM cleanup_admission WHERE id @@@ paradedb.all(); FETCH 1 FROM c").await?;
+    reader.execute("SET statement_timeout='10s'; BEGIN; DECLARE c CURSOR FOR SELECT id FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0); FETCH 1 FROM c").await?;
     let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='page' AND relation='cleanup_admission_idx'::regclass AND mode='ShareLock' AND granted)").fetch_one(&mut reader).await?;
     assert!(held, "cursor did not retain cleanup admission");
     vacuum.execute("SET statement_timeout='10s'").await?;
@@ -182,7 +184,7 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
     }
     let late_task = tokio::spawn(async move {
         sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM cleanup_admission WHERE id @@@ paradedb.all()",
+            "SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)",
         )
         .fetch_one(&mut late_reader)
         .await
@@ -204,10 +206,11 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let nested: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM cleanup_admission WHERE id @@@ paradedb.all()")
-            .fetch_one(&mut reader)
-            .await?;
+    let nested: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)",
+    )
+    .fetch_one(&mut reader)
+    .await?;
     assert_eq!(nested, 4900);
     let version: i32 = sqlx::query_scalar("SELECT current_setting('server_version_num')::int")
         .fetch_one(&mut reader)
@@ -220,7 +223,7 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
         })
         .await?;
     reader.execute("SET paradedb.enable_custom_scan=false; SET paradedb.enable_aggregate_custom_scan=false; SET max_parallel_workers_per_gather=2; SET parallel_setup_cost=0; SET parallel_tuple_cost=0; SET min_parallel_table_scan_size=0; SET min_parallel_index_scan_size=0").await?;
-    let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (ANALYZE, COSTS OFF) SELECT count(*) FROM cleanup_admission WHERE id @@@ paradedb.all()")
+    let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (ANALYZE, COSTS OFF) SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)")
         .fetch_all(&mut reader).await?;
     assert!(
         plan.iter().any(|line| line

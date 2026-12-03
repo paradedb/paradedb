@@ -15,56 +15,10 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
 ParadeDB provides `pdb.vector(N)`, a dense vector type containing `N` single-precision
 floats.
 
-For example:
-
-```sql
-CREATE TABLE items (id bigint PRIMARY KEY, embedding pdb.vector(3));
-INSERT INTO items VALUES (1, '[1, 2, 3]');
-CREATE INDEX items_search ON items
-USING paradedb (id, embedding pdb.vector_cosine_ops);
-```
-
 You can cast `real[]` and `double precision[]` arrays to `pdb.vector(N)`. Arrays
 must be one-dimensional, contain no NULL elements, and contain only finite
 values after conversion to single precision. A vector must contain between 1
 and 16,000 elements, and `pdb.vector(N)` enforces the declared length.
-
-The operator class selects the distance metric used by the index:
-
-- `pdb.vector_l2_ops`: Euclidean (L2) distance, used with `<->`. This is the default.
-- `pdb.vector_cosine_ops`: Cosine distance, used with `<=>`.
-- `pdb.vector_ip_ops`: Negative inner product, used with `<#>`.
-
-## pgvector Compatibility
-
-<Note>
-  Starting in `0.27.2`, pgvector is optional. You can use `pdb.vector` without
-  installing pgvector.
-</Note>
-
-If pgvector is installed, its standard `vector(N)` type and vector opclasses work
-directly with ParadeDB:
-
-```sql
-CREATE EXTENSION IF NOT EXISTS vector;
-CREATE TABLE pgvector_items (id bigint PRIMARY KEY, embedding vector(3));
-INSERT INTO pgvector_items VALUES (1, '[1, 2, 3]');
-CREATE INDEX pgvector_items_search ON pgvector_items
-USING paradedb (id, embedding vector_cosine_ops);
-```
-
-Compatibility is registered automatically in either extension installation order,
-including when pgvector is installed in a different schema. Existing pgvector
-columns and their ParadeDB indexes do not need to be converted or rebuilt.
-Casts between `vector` and `pdb.vector` reuse the same binary representation
-without converting the elements.
-
-Clients that emit unqualified native vector types or opclasses need `pdb` in their
-connection's `search_path`, for example `public, pdb`. Client libraries that
-resolve types by name must use schema-qualified mappings when both `vector`
-types are installed.
-
-## Creating the Index
 
 The `mock_items` table comes with an eight-dimensional `embedding` column of type
 `pdb.vector(8)`, populated with sample embeddings.
@@ -193,15 +147,6 @@ embedding: { metric: :ip }      # inner product
 </CodeGroup>
 
 <Note>
-  `pdb.vector` and pgvector's `vector` are supported. The `halfvec`,
-  `sparsevec`, and `bit` types are not yet indexable. Each ParadeDB index
-  currently supports one vector field, whose dimensions must be declared with
-  `pdb.vector(N)` or pgvector's `vector(N)`. For pgvector columns, the existing
-  unqualified `vector_l2_ops`, `vector_cosine_ops`, and `vector_ip_ops` classes
-  remain supported.
-</Note>
-
-<Note>
   If you track index build progress with
   [`pg_stat_progress_create_index`](https://www.postgresql.org/docs/current/progress-reporting.html#CREATE-INDEX-PROGRESS-REPORTING),
   the `phase` column identifies partition sampling, vector partition training,
@@ -209,6 +154,44 @@ embedding: { metric: :ip }      # inner product
   which can be computationally expensive. These phases do not currently report a
   completion percentage. A leader that has finished its own work reports that it
   is waiting for workers to finish indexing/clustering.
+</Note>
+
+## pgvector Compatibility
+
+<Note>
+  Starting in `0.27.2`, pgvector is optional. You can use `pdb.vector` without
+  installing pgvector.
+</Note>
+
+If pgvector is installed, its standard `vector(N)` type and vector opclasses work
+directly with ParadeDB:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE pgvector_items (id bigint PRIMARY KEY, embedding vector(3));
+INSERT INTO pgvector_items VALUES (1, '[1, 2, 3]');
+CREATE INDEX pgvector_items_search ON pgvector_items
+USING paradedb (id, embedding vector_cosine_ops);
+```
+
+Compatibility is registered automatically in either extension installation order,
+including when pgvector is installed in a different schema. Existing pgvector
+columns and their ParadeDB indexes do not need to be converted or rebuilt.
+Casts between `vector` and `pdb.vector` reuse the same binary representation
+without converting the elements.
+
+Clients that emit unqualified native vector types or opclasses need `pdb` in their
+connection's `search_path`, for example `public, pdb`. Client libraries that
+resolve types by name must use schema-qualified mappings when both `vector`
+types are installed.
+
+<Note>
+  `pdb.vector` and pgvector's `vector` are supported. The `halfvec`,
+  `sparsevec`, and `bit` types are not yet indexable. Each ParadeDB index
+  currently supports one vector field, whose dimensions must be declared with
+  `pdb.vector(N)` or pgvector's `vector(N)`. For pgvector columns, the existing
+  unqualified `vector_l2_ops`, `vector_cosine_ops`, and `vector_ip_ops` classes
+  remain supported.
 </Note>
 
 ## Index Options

@@ -85,15 +85,42 @@ pub mod pdb {
         }
     }
 
+    /// The matches of `include` that no match of `exclude` overlaps or comes close to. A `NULL`
+    /// distance only rejects an overlapping exclusion on that side; `n` also rejects one with up
+    /// to `n` tokens between it and the match. Non-strict so that a `NULL` distance is accepted,
+    /// but a `NULL` clause still gives `NULL`.
+    #[pg_extern(immutable, parallel_safe)]
+    pub fn prox_not(
+        include: Option<ProximityClause>,
+        exclude: Option<ProximityClause>,
+        pre_distance: default!(Option<i32>, "NULL"),
+        post_distance: default!(Option<i32>, "NULL"),
+    ) -> Option<ProximityClause> {
+        let (include, exclude) = (include?, exclude?);
+        if include.is_incomplete() || exclude.is_incomplete() {
+            panic!("prox_not requires complete include and exclude proximity clauses");
+        }
+        let distance = |distance: Option<i32>, name: &str| {
+            distance.map(|distance| {
+                u32::try_from(distance)
+                    .unwrap_or_else(|_| panic!("{name} should be NULL or at least 0"))
+            })
+        };
+        Some(ProximityClause::Not {
+            include: Box::new(include),
+            exclude: Box::new(exclude),
+            pre_distance: distance(pre_distance, "pre_distance"),
+            post_distance: distance(post_distance, "post_distance"),
+        })
+    }
+
     #[builder_fn]
     #[pg_extern(immutable, parallel_safe, name = "proximity")]
     pub fn proximity(prox: crate::query::proximity::ProximityClause) -> pdb::Query {
-        match prox {
-            clause @ crate::query::proximity::ProximityClause::Proximity { .. } => {
-                pdb::Query::Proximity { clause }
-            }
-            _ => panic!("prox must be a complete ProximityClause"),
+        if !crate::query::proximity::ProximityClause::is_query(&prox) {
+            panic!("prox must be a complete ProximityClause");
         }
+        pdb::Query::Proximity { clause: prox }
     }
 
     #[builder_fn]

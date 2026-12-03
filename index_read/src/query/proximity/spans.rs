@@ -43,7 +43,7 @@ impl Span {
 /// A docset over the documents in which a clause matches, exposing the matching spans of the
 /// current document.
 ///
-/// `Union` and `Near` are built unpositioned: their first `seek` positions them, and their
+/// `Union`, `Near` and `Not` are built unpositioned: their first `seek` positions them, and their
 /// parents always seek them before advancing them.
 pub enum SpanSource {
     Terms {
@@ -69,6 +69,20 @@ pub enum SpanSource {
         positioned: bool,
         doc: DocId,
         spans: Vec<Span>,
+    },
+    /// The spans of `include` that no span of `exclude` reaches: see [`not_spans`].
+    Not {
+        include: Box<SpanSource>,
+        /// Only sought on the documents of `include`.
+        exclude: Box<SpanSource>,
+        pre: i64,
+        post: i64,
+        first_only: bool,
+        positioned: bool,
+        doc: DocId,
+        spans: Vec<Span>,
+        /// Scratch space of [`not_spans`].
+        reach: Vec<(u32, u32)>,
     },
 }
 
@@ -140,7 +154,40 @@ impl SpanSource {
                     spans: Vec::new(),
                 }
             }
+            ProximityClause::Not {
+                include,
+                exclude,
+                pre_distance,
+                post_distance,
+            } => {
+                let mut include = build(include)?;
+                if include.is_exhausted() {
+                    return Ok(include);
+                }
+                let exclude = build(exclude)?;
+                if exclude.is_exhausted() {
+                    include.set_first_only(first_only);
+                    return Ok(include);
+                }
+                SpanSource::Not {
+                    include: Box::new(include),
+                    exclude: Box::new(exclude),
+                    pre: window(*pre_distance),
+                    post: window(*post_distance),
+                    first_only,
+                    positioned: false,
+                    doc: TERMINATED,
+                    spans: Vec::new(),
+                    reach: Vec::new(),
+                }
+            }
         })
+    }
+
+    fn set_first_only(&mut self, value: bool) {
+        if let SpanSource::Near { first_only, .. } | SpanSource::Not { first_only, .. } = self {
+            *first_only = value;
+        }
     }
 
     fn terms(postings: Vec<Box<dyn Postings>>) -> Self {
@@ -198,48 +245,85 @@ impl SpanSource {
                 }
                 spans
             }
-            SpanSource::Near { spans, .. } => spans,
+            SpanSource::Near { spans, .. } | SpanSource::Not { spans, .. } => spans,
         }
     }
 
-    /// Moves a `Near` forward to the first document, at or after the current ones of its
-    /// children, that has at least one span.
+    /// Moves a `Near` or a `Not` forward to the first document, at or after the current ones of
+    /// its children, that has at least one span.
     fn align(&mut self) -> DocId {
-        let SpanSource::Near {
-            left,
-            right,
-            distance,
-            first_only,
-            doc,
-            spans,
-            ..
-        } = self
-        else {
-            return self.doc();
-        };
-        loop {
-            let (l, r) = (left.doc(), right.doc());
-            if l == TERMINATED || r == TERMINATED {
-                *doc = TERMINATED;
-                spans.clear();
-                return TERMINATED;
-            }
-            match l.cmp(&r) {
-                Ordering::Less => {
-                    left.seek(r);
+        match self {
+            SpanSource::Near {
+                left,
+                right,
+                distance,
+                first_only,
+                doc,
+                spans,
+                ..
+            } => loop {
+                let (l, r) = (left.doc(), right.doc());
+                if l == TERMINATED || r == TERMINATED {
+                    *doc = TERMINATED;
+                    spans.clear();
+                    return TERMINATED;
                 }
-                Ordering::Greater => {
-                    right.seek(l);
-                }
-                Ordering::Equal => {
-                    near_spans(left.spans(), right.spans(), *distance, *first_only, spans);
-                    if !spans.is_empty() {
-                        *doc = l;
-                        return l;
+                match l.cmp(&r) {
+                    Ordering::Less => {
+                        left.seek(r);
                     }
-                    left.advance();
+                    Ordering::Greater => {
+                        right.seek(l);
+                    }
+                    Ordering::Equal => {
+                        near_spans(left.spans(), right.spans(), *distance, *first_only, spans);
+                        if !spans.is_empty() {
+                            *doc = l;
+                            return l;
+                        }
+                        left.advance();
+                    }
                 }
-            }
+            },
+            SpanSource::Not {
+                include,
+                exclude,
+                pre,
+                post,
+                first_only,
+                doc,
+                spans,
+                reach,
+                ..
+            } => loop {
+                let current = include.doc();
+                if current == TERMINATED {
+                    *doc = TERMINATED;
+                    spans.clear();
+                    return TERMINATED;
+                }
+                // Seeking positions `exclude` the first time, and keeps it if already past.
+                let excluded: &[Span] = if exclude.seek(current) == current {
+                    exclude.spans()
+                } else {
+                    &[]
+                };
+                not_spans(
+                    include.spans(),
+                    excluded,
+                    *pre,
+                    *post,
+                    *first_only,
+                    reach,
+                    spans,
+                );
+                if !spans.is_empty() {
+                    *doc = current;
+                    return current;
+                }
+                include.advance();
+            },
+            _ => self.doc(),
         }
     }
 
@@ -252,6 +336,7 @@ impl SpanSource {
                 .find(|source| source.doc() == *doc)
                 .and_then(SpanSource::fieldnorm_id),
             SpanSource::Near { left, .. } => left.fieldnorm_id(),
+            SpanSource::Not { include, .. } => include.fieldnorm_id(),
         }
     }
 }
@@ -279,6 +364,15 @@ impl DocSet for SpanSource {
             } => {
                 debug_assert!(*positioned, "a span near is sought before it is advanced");
                 left.advance();
+                self.align()
+            }
+            SpanSource::Not {
+                include,
+                positioned,
+                ..
+            } => {
+                debug_assert!(*positioned, "a span not is sought before it is advanced");
+                include.advance();
                 self.align()
             }
         }
@@ -320,13 +414,28 @@ impl DocSet for SpanSource {
                 left.seek(target);
                 self.align()
             }
+            SpanSource::Not {
+                include,
+                positioned,
+                doc,
+                ..
+            } => {
+                if *positioned && *doc >= target {
+                    return *doc;
+                }
+                *positioned = true;
+                include.seek(target);
+                self.align()
+            }
         }
     }
 
     fn doc(&self) -> DocId {
         match self {
             SpanSource::Terms { postings, .. } => postings.doc(),
-            SpanSource::Union { doc, .. } | SpanSource::Near { doc, .. } => *doc,
+            SpanSource::Union { doc, .. }
+            | SpanSource::Near { doc, .. }
+            | SpanSource::Not { doc, .. } => *doc,
         }
     }
 
@@ -342,6 +451,7 @@ impl DocSet for SpanSource {
                 max_doc,
                 ..
             } => estimate_intersection(left.size_hint(), right.size_hint(), *max_doc),
+            SpanSource::Not { include, .. } => include.size_hint(),
         }
     }
 }
@@ -432,6 +542,43 @@ fn pair(
                 return;
             }
         }
+    }
+}
+
+/// The tokens an exclusion may leave between itself and a match: `-1` when it must overlap.
+fn window(distance: Option<u32>) -> i64 {
+    distance.map_or(-1, i64::from)
+}
+
+/// Keeps the spans of `include` that no span of `exclude` reaches: an exclusion reaches a span
+/// when it ends at most `pre` tokens before it and starts at most `post` tokens after it.
+///
+/// `reach` holds each exclusion start with the furthest end of the exclusions up to it, so the
+/// exclusions starting early enough are a prefix whose furthest end decides.
+fn not_spans(
+    include: &[Span],
+    exclude: &[Span],
+    pre: i64,
+    post: i64,
+    first_only: bool,
+    reach: &mut Vec<(u32, u32)>,
+    out: &mut Vec<Span>,
+) {
+    out.clear();
+    reach.clear();
+    let mut end = 0;
+    reach.extend(exclude.iter().map(|exclusion| {
+        end = end.max(exclusion.end);
+        (exclusion.start, end)
+    }));
+    let survives = |span: &Span| {
+        let starting = reach.partition_point(|&(start, _)| start as i64 <= span.end as i64 + post);
+        starting == 0 || (reach[starting - 1].1 as i64) < span.start as i64 - pre
+    };
+    if first_only {
+        out.extend(include.iter().copied().find(survives));
+    } else {
+        out.extend(include.iter().copied().filter(survives));
     }
 }
 
@@ -626,6 +773,104 @@ mod tests {
                 spans(&ranges.into_iter().map(|(start, len)| (start, start + len)).collect::<Vec<_>>())
             };
             check(&to_spans(left), &to_spans(right));
+        }
+    }
+
+    /// The spans of `include` that no exclusion reaches, checking every exclusion.
+    fn all_survivors(include: &[Span], exclude: &[Span], pre: i64, post: i64) -> Vec<Span> {
+        include
+            .iter()
+            .copied()
+            .filter(|s| {
+                !exclude.iter().any(|e| {
+                    e.start as i64 <= s.end as i64 + post && e.end as i64 >= s.start as i64 - pre
+                })
+            })
+            .collect()
+    }
+
+    fn not(include: &[(u32, u32)], exclude: &[(u32, u32)], pre: i64, post: i64) -> Vec<Span> {
+        let mut out = Vec::new();
+        not_spans(
+            &spans(include),
+            &spans(exclude),
+            pre,
+            post,
+            false,
+            &mut Vec::new(),
+            &mut out,
+        );
+        out
+    }
+
+    fn check_not(include: &[Span], exclude: &[Span]) {
+        for pre in -1..4 {
+            for post in -1..4 {
+                let (mut out, mut first) = (Vec::new(), Vec::new());
+                not_spans(
+                    include,
+                    exclude,
+                    pre,
+                    post,
+                    false,
+                    &mut Vec::new(),
+                    &mut out,
+                );
+                assert_eq!(
+                    out,
+                    all_survivors(include, exclude, pre, post),
+                    "{include:?} {exclude:?} {pre} {post}"
+                );
+                not_spans(
+                    include,
+                    exclude,
+                    pre,
+                    post,
+                    true,
+                    &mut Vec::new(),
+                    &mut first,
+                );
+                assert_eq!(first, out.first().copied().into_iter().collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn not_spans_measures_the_windows_from_the_ends() {
+        // `timeout` after `no more`: overlap only, then adjacent, then one token between
+        assert_eq!(not(&[(2, 3)], &[(0, 2)], -1, -1), spans(&[(2, 3)]));
+        assert_eq!(not(&[(2, 3)], &[(0, 2)], 0, -1), spans(&[]));
+        assert_eq!(not(&[(3, 4)], &[(0, 2)], 0, -1), spans(&[(3, 4)]));
+        assert_eq!(not(&[(3, 4)], &[(0, 2)], 1, -1), spans(&[]));
+        // `pre` only looks back, `post` only ahead
+        assert_eq!(not(&[(0, 1)], &[(1, 2)], 5, -1), spans(&[(0, 1)]));
+        assert_eq!(not(&[(0, 1)], &[(1, 2)], -1, 0), spans(&[]));
+        // an exclusion containing the match removes it
+        assert_eq!(not(&[(4, 5)], &[(0, 9)], -1, -1), spans(&[]));
+        // `red ## 1 ## shoes` on `shoes not red shoes`: `not` removes one pairing only
+        assert_eq!(not(&[(0, 3), (2, 4)], &[(1, 2)], -1, -1), spans(&[(2, 4)]));
+    }
+
+    #[test]
+    fn not_spans_matches_every_exclusion() {
+        let nested = spans(&[(0, 1), (0, 3), (2, 3), (2, 6), (4, 5), (9, 10)]);
+        let terms = spans(&[(0, 1), (1, 2), (3, 4), (5, 6), (8, 9), (12, 13)]);
+        check_not(&nested, &terms);
+        check_not(&terms, &nested);
+        check_not(&terms, &[]);
+        check_not(&[], &terms);
+    }
+
+    proptest! {
+        #[test]
+        fn not_spans_matches_a_scan_of_every_exclusion(
+            include in prop::collection::vec((0u32..12, 1u32..5), 0..8),
+            exclude in prop::collection::vec((0u32..12, 1u32..5), 0..8),
+        ) {
+            let to_spans = |ranges: Vec<(u32, u32)>| {
+                spans(&ranges.into_iter().map(|(start, len)| (start, start + len)).collect::<Vec<_>>())
+            };
+            check_not(&to_spans(include), &to_spans(exclude));
         }
     }
 

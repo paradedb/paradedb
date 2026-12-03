@@ -239,10 +239,10 @@ pub(crate) fn text_array_to_boost(
 fn prox_to_boost(input: ProximityClause, typmod: i32, _is_explicit: bool) -> BoostType {
     let boost = deserialize_i32_to_f32(typmod);
 
-    let prox = match input {
-        clause @ ProximityClause::Proximity { .. } => pdb::Query::Proximity { clause },
-        input => panic!("invalid ProximityClause variant: {input:?}"),
-    };
+    if !input.is_query() {
+        panic!("invalid ProximityClause variant: {input:?}");
+    }
+    let prox = pdb::Query::Proximity { clause: input };
 
     BoostType(pdb::Query::ScoreAdjusted {
         query: Box::new(prox),

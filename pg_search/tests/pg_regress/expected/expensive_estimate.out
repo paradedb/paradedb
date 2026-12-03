@@ -341,6 +341,14 @@ SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies W
  100             | 10000
 (1 row)
 
+-- An exclusion only narrows its include, so a regex there does not make the estimate a regex one.
+SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ pdb.prox_not(pdb.prox_regex('sho.*'), 'running')$$) AS regex_include,
+       expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ pdb.prox_not('shoes', pdb.prox_regex('run.*'))$$) AS regex_exclude;
+ regex_include | regex_exclude 
+---------------+---------------
+ 100           | 10000
+(1 row)
+
 DROP TABLE expensive_estimate_bodies;
 -- With the heuristic off, every estimate comes from the index.
 SET paradedb.enable_heuristic_selectivity = off;

@@ -955,8 +955,10 @@ impl pdb::Query {
 
             pdb::Query::ParseWithField { fuzzy_data, .. } => fuzzy_data.is_some(),
 
-            // A regex clause scans the term dictionary, like a regex query does.
-            pdb::Query::Proximity { clause } => clause.contains_regex(),
+            // A regex clause scans the term dictionary, like a regex query does. A regex that only
+            // excludes is expanded for the estimate, up to its `max_expansions` terms, since the
+            // regex heuristic would say nothing about the include it narrows.
+            pdb::Query::Proximity { clause } => clause.matches_regex(),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.is_expensive_to_estimate(),
 
@@ -1001,7 +1003,7 @@ impl pdb::Query {
             pdb::Query::ParseWithField { .. } => Some(FUZZY_LOW_SELECTIVITY),
 
             pdb::Query::Regex { .. } | pdb::Query::RegexPhrase { .. } => Some(REGEX_SELECTIVITY),
-            pdb::Query::Proximity { clause } if clause.contains_regex() => Some(REGEX_SELECTIVITY),
+            pdb::Query::Proximity { clause } if clause.matches_regex() => Some(REGEX_SELECTIVITY),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.estimated_selectivity(),
 
@@ -3617,6 +3619,27 @@ mod tests {
                 .unwrap(),
             expected()
         );
+    }
+
+    #[pg_test]
+    fn proximity_not_round_trips() {
+        let not = |pre_distance, post_distance| pdb::Query::Proximity {
+            clause: ProximityClause::Not {
+                include: Box::new(ProximityClause::Term("a".into())),
+                exclude: Box::new(ProximityClause::Term("b".into())),
+                pre_distance,
+                post_distance,
+            },
+        };
+        // without a distance, the key is left out
+        assert_eq!(
+            serde_json::to_value(not(None, Some(0))).unwrap(),
+            json!({"proximity": {"clause": {"not": {"include": {"term": "a"}, "exclude": {"term": "b"}, "post_distance": 0}}}})
+        );
+        for query in [not(None, None), not(Some(2), None), not(None, Some(0))] {
+            let bytes = serde_cbor::to_vec(&query).unwrap();
+            assert_eq!(serde_cbor::from_slice::<pdb::Query>(&bytes).unwrap(), query);
+        }
     }
 
     #[pg_test]

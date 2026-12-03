@@ -240,10 +240,10 @@ pub(crate) fn text_array_to_const(
 fn prox_to_const(input: ProximityClause, typmod: i32, _is_explicit: bool) -> ConstType {
     let const_ = deserialize_i32_to_f32(typmod);
 
-    let prox = match input {
-        clause @ ProximityClause::Proximity { .. } => pdb::Query::Proximity { clause },
-        input => panic!("invalid ProximityClause variant: {input:?}"),
-    };
+    if !input.is_query() {
+        panic!("invalid ProximityClause variant: {input:?}");
+    }
+    let prox = pdb::Query::Proximity { clause: input };
 
     ConstType(pdb::Query::ScoreAdjusted {
         query: Box::new(prox),

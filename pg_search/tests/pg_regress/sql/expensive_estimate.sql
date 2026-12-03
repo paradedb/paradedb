@@ -111,6 +111,9 @@ CREATE INDEX expensive_estimate_bodies_idx ON expensive_estimate_bodies USING pa
 ANALYZE expensive_estimate_bodies;
 SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ (pdb.prox_regex('sho.*') ##0## 'running')$$) AS regex_proximity,
        expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ ('shoes' ##0## 'running')$$) AS proximity;
+-- An exclusion only narrows its include, so a regex there does not make the estimate a regex one.
+SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ pdb.prox_not(pdb.prox_regex('sho.*'), 'running')$$) AS regex_include,
+       expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ pdb.prox_not('shoes', pdb.prox_regex('run.*'))$$) AS regex_exclude;
 DROP TABLE expensive_estimate_bodies;
 
 -- With the heuristic off, every estimate comes from the index.

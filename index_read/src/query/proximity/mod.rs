@@ -45,6 +45,18 @@ mod pdb {
             distance: ProximityDistance,
             right: Box<ProximityClause>,
         },
+        /// The matches of `include` that no match of `exclude` overlaps or comes close to.
+        /// `pre_distance` and `post_distance` count the tokens allowed between an exclusion and
+        /// the match, before and after it, like the distance of `##`; without one, only an
+        /// overlapping exclusion counts on that side. An empty `exclude` removes nothing.
+        Not {
+            include: Box<ProximityClause>,
+            exclude: Box<ProximityClause>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pre_distance: Option<u32>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            post_distance: Option<u32>,
+        },
     }
 
     impl InOutFuncs for ProximityClause {
@@ -89,6 +101,14 @@ mod pdb {
     }
 
     impl ProximityClause {
+        /// Whether this clause can stand as a query on its own, rather than only as an operand.
+        pub fn is_query(&self) -> bool {
+            matches!(
+                self,
+                ProximityClause::Proximity { .. } | ProximityClause::Not { .. }
+            )
+        }
+
         pub fn is_empty(&self) -> bool {
             match self {
                 ProximityClause::Uninitialized => true,
@@ -100,17 +120,38 @@ mod pdb {
                 ProximityClause::Proximity { left, right, .. } => {
                     left.is_empty() || right.is_empty()
                 }
+                // An empty exclusion removes nothing.
+                ProximityClause::Not { include, .. } => include.is_empty(),
             }
         }
 
-        pub fn contains_regex(&self) -> bool {
+        /// Whether an operand is missing somewhere, like the right side of `'a' ##3`. Unlike
+        /// [`Self::is_empty`], an empty array is complete.
+        pub fn is_incomplete(&self) -> bool {
+            match self {
+                ProximityClause::Uninitialized => true,
+                ProximityClause::Term(_) | ProximityClause::Regex { .. } => false,
+                ProximityClause::Clauses(clauses) => clauses.iter().any(Self::is_incomplete),
+                ProximityClause::Proximity { left, right, .. } => {
+                    left.is_incomplete() || right.is_incomplete()
+                }
+                ProximityClause::Not {
+                    include, exclude, ..
+                } => include.is_incomplete() || exclude.is_incomplete(),
+            }
+        }
+
+        /// Whether a regex decides which documents match. An exclusion only narrows its include,
+        /// so the regexes of an exclusion do not count.
+        pub fn matches_regex(&self) -> bool {
             match self {
                 ProximityClause::Uninitialized | ProximityClause::Term(_) => false,
                 ProximityClause::Regex { .. } => true,
-                ProximityClause::Clauses(clauses) => clauses.iter().any(Self::contains_regex),
+                ProximityClause::Clauses(clauses) => clauses.iter().any(Self::matches_regex),
                 ProximityClause::Proximity { left, right, .. } => {
-                    left.contains_regex() || right.contains_regex()
+                    left.matches_regex() || right.matches_regex()
                 }
+                ProximityClause::Not { include, .. } => include.matches_regex(),
             }
         }
 
@@ -168,6 +209,10 @@ mod pdb {
                     left.terms(field, segment_reader)?
                         .chain(right.terms(field, segment_reader)?),
                 ),
+                // Only `include` scores and highlights.
+                ProximityClause::Not { include, .. } => {
+                    Box::new(include.terms(field, segment_reader)?)
+                }
             };
             Ok(iter)
         }

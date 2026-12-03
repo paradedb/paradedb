@@ -114,7 +114,7 @@ This operator must match the distance metric used by the index. Otherwise, Parad
 
 A filtered nearest-neighbor query needs a [ParadeDB search operator](/reference/filtering/indexed#non-text-columns) to use the vector index.
 You can filter directly with `WHERE category === 'footwear'`, or use standard SQL equality with `WHERE id @@@ pdb.all() AND category = 'footwear'`.
-In the second query, `@@@` lets Postgres use the ParadeDB index, while `=` selects rows whose category is exactly `footwear`.
+`id @@@ pdb.all()` supplies the search predicate without narrowing the results.
 
 The following query uses `===` to find the nearest neighbors among rows whose `category` contains the term `footwear`.
 Note the lowercase `footwear` — the default tokenizer lowercases terms, so `Footwear` would not match.

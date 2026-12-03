@@ -36,8 +36,8 @@ use crate::query::numeric::{
     string_to_json_numeric,
 };
 use crate::query::pdb_query::pdb::{FuzzyData, ScoreAdjustStyle, SlopData};
+use crate::query::proximity::ProximityClause;
 use crate::query::proximity::query::ProximityQuery;
-use crate::query::proximity::{ProximityClause, ProximityDistance};
 use crate::query::range::{Comparison, RangeField};
 use crate::query::{
     QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
@@ -94,6 +94,55 @@ pub mod pdb {
     use serde::{Deserialize, Serialize};
     use std::collections::Bound;
     use std::fmt::{Display, Formatter};
+
+    /// Reads a `Proximity` query, also in the `{left, distance, right}` form that releases before
+    /// `{clause}` stored.
+    fn deserialize_proximity<'de, D>(deserializer: D) -> Result<ProximityClause, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
+
+        struct ProximityVisitor;
+
+        impl<'de> Visitor<'de> for ProximityVisitor {
+            type Value = ProximityClause;
+
+            fn expecting(&self, f: &mut Formatter) -> std::fmt::Result {
+                f.write_str("a proximity query")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let (mut clause, mut left, mut distance, mut right) = (None, None, None, None);
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "clause" => clause = Some(map.next_value::<ProximityClause>()?),
+                        "left" => left = Some(map.next_value::<ProximityClause>()?),
+                        "distance" => distance = Some(map.next_value::<ProximityDistance>()?),
+                        "right" => right = Some(map.next_value::<ProximityClause>()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                match (clause, left, distance, right) {
+                    (Some(clause), None, None, None) => Ok(clause),
+                    (None, Some(left), Some(distance), Some(right)) => {
+                        Ok(ProximityClause::Proximity {
+                            left: Box::new(left),
+                            distance,
+                            right: Box::new(right),
+                        })
+                    }
+                    _ => Err(A::Error::custom(
+                        "a proximity query has either `clause`, or `left`, `distance` and `right`",
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_map(ProximityVisitor)
+    }
 
     #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
     #[serde(rename_all = "snake_case")]
@@ -304,10 +353,9 @@ pub mod pdb {
             phrases: Vec<String>,
             max_expansions: Option<u32>,
         },
+        #[serde(deserialize_with = "deserialize_proximity")]
         Proximity {
-            left: ProximityClause,
-            distance: ProximityDistance,
-            right: ProximityClause,
+            clause: ProximityClause,
         },
         TokenizedPhrase {
             phrase: String,
@@ -694,11 +742,7 @@ impl pdb::Query {
                 phrases,
                 max_expansions,
             )?,
-            pdb::Query::Proximity {
-                left,
-                distance,
-                right,
-            } => proximity(&field, schema, left, distance, right)?,
+            pdb::Query::Proximity { clause } => proximity(&field, schema, clause)?,
             pdb::Query::TokenizedPhrase {
                 phrase,
                 slop,
@@ -991,11 +1035,9 @@ impl InOutFuncs for pdb::Query {
 fn proximity(
     field: &FieldName,
     schema: &SearchIndexSchema,
-    left: ProximityClause,
-    distance: ProximityDistance,
-    right: ProximityClause,
+    clause: ProximityClause,
 ) -> anyhow::Result<Box<dyn Query>> {
-    if left.is_empty() || right.is_empty() {
+    if clause.is_empty() {
         return Ok(Box::new(EmptyQuery));
     }
 
@@ -1004,11 +1046,6 @@ fn proximity(
         .ok_or(QueryError::NonIndexedField(field.clone()))?
         .with_positions()?;
 
-    let clause = ProximityClause::Proximity {
-        left: Box::new(left),
-        distance,
-        right: Box::new(right),
-    };
     Ok(Box::new(ProximityQuery::new(search_field.field(), clause)))
 }
 
@@ -3502,11 +3539,90 @@ fn phrase_to_pg_micros_string(
 #[cfg(any(test, feature = "pg_test"))]
 #[pgrx::pg_schema]
 mod tests {
+    use super::pdb;
     use super::pdb::FuzzyData;
     use super::{PhraseRewrite, rewrite_phrase};
     use crate::api::version::{NUMERIC_BYTES_SORTABLE_NEGATIVES_VERSION, Version};
+    use crate::query::SearchQueryInput;
+    use crate::query::proximity::{ProximityClause, ProximityDistance};
     use crate::schema::SearchFieldType;
     use pgrx::prelude::*;
+    use serde_json::{Value, json};
+
+    /// How releases before `Proximity { clause }` serialized `pdb.proximity('a', 3, 'b')`.
+    fn legacy() -> Value {
+        json!({"proximity": {"left": {"term": "a"}, "distance": {"any_order": 3}, "right": {"term": "b"}}})
+    }
+
+    fn expected() -> pdb::Query {
+        pdb::Query::Proximity {
+            clause: ProximityClause::Proximity {
+                left: Box::new(ProximityClause::Term("a".into())),
+                distance: ProximityDistance::AnyOrder(3),
+                right: Box::new(ProximityClause::Term("b".into())),
+            },
+        }
+    }
+
+    fn cbor(value: &Value) -> Vec<u8> {
+        serde_cbor::to_vec(value).unwrap()
+    }
+
+    #[pg_test]
+    fn proximity_reads_the_legacy_shape() {
+        assert_eq!(
+            serde_json::from_value::<pdb::Query>(legacy()).unwrap(),
+            expected()
+        );
+        assert_eq!(
+            serde_cbor::from_slice::<pdb::Query>(&cbor(&legacy())).unwrap(),
+            expected()
+        );
+    }
+
+    #[pg_test]
+    fn proximity_reads_a_legacy_fielded_query() {
+        let mut fielded = legacy();
+        fielded["proximity"]["field"] = json!("t");
+        let decoded = [
+            serde_json::from_value::<SearchQueryInput>(fielded.clone()).unwrap(),
+            serde_cbor::from_slice::<SearchQueryInput>(&cbor(&fielded)).unwrap(),
+        ];
+        for input in decoded {
+            let SearchQueryInput::FieldedQuery { field, query } = input else {
+                panic!("not a fielded query: {input:?}");
+            };
+            assert_eq!(serde_json::to_value(&field).unwrap(), json!("t"));
+            assert_eq!(query, expected());
+        }
+    }
+
+    #[pg_test]
+    fn proximity_round_trips() {
+        let json = serde_json::to_value(expected()).unwrap();
+        assert_eq!(
+            json,
+            json!({"proximity": {"clause": {"proximity": {"left": {"term": "a"}, "distance": {"any_order": 3}, "right": {"term": "b"}}}}})
+        );
+        assert_eq!(
+            serde_json::from_value::<pdb::Query>(json).unwrap(),
+            expected()
+        );
+        assert_eq!(
+            serde_cbor::from_slice::<pdb::Query>(&serde_cbor::to_vec(&expected()).unwrap())
+                .unwrap(),
+            expected()
+        );
+    }
+
+    #[pg_test]
+    fn proximity_rejects_a_mixed_shape() {
+        let mut mixed = legacy();
+        mixed["proximity"]["clause"] = json!({"term": "c"});
+        assert!(serde_json::from_value::<pdb::Query>(mixed).is_err());
+        let incomplete = json!({"proximity": {"left": {"term": "a"}}});
+        assert!(serde_json::from_value::<pdb::Query>(incomplete).is_err());
+    }
 
     #[pg_test]
     fn numeric_phrase_rewrite_uses_physical_representation() {

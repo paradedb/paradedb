@@ -98,15 +98,15 @@ SELECT id, pdb.score(id) > 0 AS scored FROM prox WHERE text @@@ pdb.proximity(pd
 -- just to assert the json representation
 --
 select pdb.proximity('a', 42, 'b');
-                                      proximity                                       
---------------------------------------------------------------------------------------
- {"proximity":{"left":{"term":"a"},"distance":{"any_order":42},"right":{"term":"b"}}}
+                                                   proximity                                                   
+---------------------------------------------------------------------------------------------------------------
+ {"proximity":{"clause":{"proximity":{"left":{"term":"a"},"distance":{"any_order":42},"right":{"term":"b"}}}}}
 (1 row)
 
 select pdb.proximity_in_order('a', 42, 'b');
-                                 proximity_in_order                                  
--------------------------------------------------------------------------------------
- {"proximity":{"left":{"term":"a"},"distance":{"in_order":42},"right":{"term":"b"}}}
+                                              proximity_in_order                                              
+--------------------------------------------------------------------------------------------------------------
+ {"proximity":{"clause":{"proximity":{"left":{"term":"a"},"distance":{"in_order":42},"right":{"term":"b"}}}}}
 (1 row)
 
 select pdb.prox_term('the_term');
@@ -138,6 +138,14 @@ select pdb.prox_clause('a', 42, 'b');
 --------------------------------------------------------------------------------------
  {"proximity":{"left":{"term":"a"},"distance":{"any_order":42},"right":{"term":"b"}}}
 (1 row)
+
+-- the json of earlier releases still reads
+SELECT id FROM prox WHERE text @@@ '{"proximity":{"left":{"term":"bbq"},"distance":{"any_order":1},"right":{"term":"party"}}}'::pdb.query ORDER BY id;   -- 4, 5
+ id 
+----
+  4
+  5
+(2 rows)
 
 --
 -- use the ## operator

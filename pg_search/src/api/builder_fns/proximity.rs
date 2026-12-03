@@ -89,15 +89,9 @@ pub mod pdb {
     #[pg_extern(immutable, parallel_safe, name = "proximity")]
     pub fn proximity(prox: crate::query::proximity::ProximityClause) -> pdb::Query {
         match prox {
-            crate::query::proximity::ProximityClause::Proximity {
-                left,
-                distance,
-                right,
-            } => pdb::Query::Proximity {
-                left: *left,
-                distance,
-                right: *right,
-            },
+            clause @ crate::query::proximity::ProximityClause::Proximity { .. } => {
+                pdb::Query::Proximity { clause }
+            }
             _ => panic!("prox must be a complete ProximityClause"),
         }
     }
@@ -113,9 +107,11 @@ pub mod pdb {
             .try_into()
             .expect("distance should not be out of bounds `[0..]`");
         pdb::Query::Proximity {
-            left,
-            distance: ProximityDistance::AnyOrder(distance),
-            right,
+            clause: crate::query::proximity::ProximityClause::Proximity {
+                left: Box::new(left),
+                distance: ProximityDistance::AnyOrder(distance),
+                right: Box::new(right),
+            },
         }
     }
 
@@ -130,9 +126,11 @@ pub mod pdb {
             .try_into()
             .expect("distance should not be out of bounds `[0..]`");
         pdb::Query::Proximity {
-            left,
-            distance: ProximityDistance::InOrder(distance),
-            right,
+            clause: crate::query::proximity::ProximityClause::Proximity {
+                left: Box::new(left),
+                distance: ProximityDistance::InOrder(distance),
+                right: Box::new(right),
+            },
         }
     }
 }

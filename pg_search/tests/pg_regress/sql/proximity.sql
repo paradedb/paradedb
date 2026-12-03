@@ -47,6 +47,9 @@ select pdb.prox_regex('the_pattern', 100);
 select pdb.prox_array('a', 'b', 'c', pdb.prox_term('d'), pdb.prox_regex('e'));
 select pdb.prox_clause('a', 42, 'b');
 
+-- the json of earlier releases still reads
+SELECT id FROM prox WHERE text @@@ '{"proximity":{"left":{"term":"bbq"},"distance":{"any_order":1},"right":{"term":"party"}}}'::pdb.query ORDER BY id;   -- 4, 5
+
 
 --
 -- use the ## operator

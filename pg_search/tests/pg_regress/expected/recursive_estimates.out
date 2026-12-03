@@ -491,8 +491,8 @@ WHERE description ||| 'running walking';
 EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF)
 SELECT * FROM recursive_test.estimate_items
 WHERE description @@@ ('running' ## 2 ## 'shoes');
-                                                                                             QUERY PLAN                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          QUERY PLAN                                                                                                          
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
    Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
    Table: estimate_items
@@ -500,15 +500,15 @@ WHERE description @@@ ('running' ## 2 ## 'shoes');
    Worker Selection: Cost model
    Exec Method: NormalScanExecState
    Scores: false
-   Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","left":{"term":"running"},"distance":{"any_order":2},"right":{"term":"shoes"}},"estimated_docs":1}},"estimated_docs":1}
+   Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","clause":{"proximity":{"left":{"term":"running"},"distance":{"any_order":2},"right":{"term":"shoes"}}}},"estimated_docs":1}},"estimated_docs":1}
 (8 rows)
 
 -- Test 5.20: Proximity in order (words must appear in specific order)
 EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF)
 SELECT * FROM recursive_test.estimate_items
 WHERE description @@@ ('running' ##> 3 ##> 'shoes');
-                                                                                             QUERY PLAN                                                                                             
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                         QUERY PLAN                                                                                                          
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
    Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
    Table: estimate_items
@@ -516,7 +516,7 @@ WHERE description @@@ ('running' ##> 3 ##> 'shoes');
    Worker Selection: Cost model
    Exec Method: NormalScanExecState
    Scores: false
-   Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","left":{"term":"running"},"distance":{"in_order":3},"right":{"term":"shoes"}},"estimated_docs":1}},"estimated_docs":1}
+   Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","clause":{"proximity":{"left":{"term":"running"},"distance":{"in_order":3},"right":{"term":"shoes"}}}},"estimated_docs":1}},"estimated_docs":1}
 (8 rows)
 
 -- Test 5.21: Range query on date field

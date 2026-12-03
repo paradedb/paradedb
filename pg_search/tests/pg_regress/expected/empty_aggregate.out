@@ -299,6 +299,7 @@ SELECT
     SUM(value) FILTER (WHERE category = 'Electronics') as electronics_sum
 FROM empty_test
 WHERE id @@@ pdb.all();
+WARNING:  Query uses a heap filter on table "empty_test" for predicate: (category = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  high_count | electronics_sum 
 ------------+-----------------
           0 |                

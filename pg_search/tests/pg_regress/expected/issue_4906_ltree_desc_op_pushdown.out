@@ -153,6 +153,7 @@ FROM (
          ORDER BY id$$
     ) AS plan
 ) s;
+WARNING:  Query uses a heap filter on table "issue_4906_ltree" for predicate: (unindexed_category <@ 'Top.Science'::ltree). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  nonindexed_ltree_column_not_pushed_down 
 -----------------------------------------
  t
@@ -265,6 +266,7 @@ WHERE category <@ 'Top.Science'::ltree
   AND category = 'Top.Science'::ltree
   AND id @@@ pdb.all();
 WARNING:  Aggregate Scan not used: unsupported aggregate function: array_agg. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_4906_ltree)
+WARNING:  Query uses a heap filter on table "issue_4906_ltree" for predicate: (category = 'Top.Science'::ltree). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  equality_is_included 
 ----------------------
  {2}
@@ -337,6 +339,7 @@ WHERE category <@ 'Top.Science'::ltree
   AND (id + 0) >= 15
   AND id @@@ pdb.all();
 WARNING:  Aggregate Scan not used: unsupported aggregate function: array_agg. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_4906_ltree)
+WARNING:  Query uses a heap filter on table "issue_4906_ltree" for predicate: ((id + 0) >= 15). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  combined_predicate_ids 
 ------------------------
  {15,16,17,18}
@@ -368,6 +371,7 @@ FROM (
            AND id @@@ pdb.all()$$
     ) AS plan
 ) s;
+WARNING:  Query uses a heap filter on table "issue_4906_ltree" for predicate: ((id + 0) >= 15). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  combined_uses_paradedb_custom_scan | combined_uses_parse_with_field | combined_uses_ltree_indexed_field | combined_uses_ltree_ancestor_literal | combined_uses_heap_filter | combined_uses_expected_heap_filter_expr 
 ------------------------------------+--------------------------------+-----------------------------------+--------------------------------------+---------------------------+-----------------------------------------
  t                                  | t                              | t                                 | t                                    | t                         | t

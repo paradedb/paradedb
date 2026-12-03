@@ -85,6 +85,7 @@ SELECT id, title, pdb.score(id) AS score,
 FROM documents
 WHERE title ||| 'sheriff'
 ORDER BY id;
+WARNING:  Query uses a heap filter on table "documents" for predicate: check_org_access(org_id). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |             title              |   score    |                snippet                
 ----+--------------------------------+------------+---------------------------------------
   1 | sheriff department los angeles | 0.35667497 | <b>sheriff</b> department los angeles
@@ -95,6 +96,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id)
 FROM documents
 WHERE title ||| 'sheriff';
+WARNING:  Query uses a heap filter on table "documents" for predicate: check_org_access(org_id). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on documents

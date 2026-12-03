@@ -69,6 +69,14 @@
                 ]
               },
               {
+                "group": "Vector / Semantic Search",
+                "pages": [
+                  "reference/vector/overview",
+                  "reference/vector/querying",
+                  "reference/vector/tuning"
+                ]
+              },
+              {
                 "group": "Full-Text / Lexical Search",
                 "pages": [
                   "reference/full-text/overview",
@@ -157,14 +165,6 @@
                       "reference/full-text/highlight"
                     ]
                   }
-                ]
-              },
-              {
-                "group": "Vector / Semantic Search",
-                "pages": [
-                  "reference/vector/overview",
-                  "reference/vector/querying",
-                  "reference/vector/tuning"
                 ]
               },
               {

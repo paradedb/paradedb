@@ -253,6 +253,19 @@ impl VectorScanStats {
     }
 }
 
+// --- EXPLAIN inputs ---
+
+/// What EXPLAIN shows for one vector scan: summed probe counters, the filter plans its tasks
+/// used, and the vector field's quantization schedule.
+#[derive(Debug, Default, Clone)]
+pub struct VectorScanSummary {
+    pub probe: ProbeSummary,
+    /// Each filter plan's label with the number of tasks that used it; empty when the scan is
+    /// unfiltered.
+    pub filtering: Vec<(&'static str, u64)>,
+    pub layers: Option<Vec<u8>>,
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;

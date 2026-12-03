@@ -22,10 +22,12 @@ use pgrx::pg_sys;
 use pgrx::pg_sys::AsPgCStr;
 
 use crate::index::reader::index::SegmentPruningEstimate;
+use crate::index::reader::vector_scan_stats::VectorScanSummary;
 use crate::postgres::customscan::explain;
 use crate::postgres::customscan::explain::ExplainFormat;
 use crate::query::SearchQueryInput;
 use crate::query::estimate_tree::QueryWithEstimates;
+use tantivy::vector::{ProbeField, ProbeSummary, ProbeValue};
 
 pub trait ExplainSegmentPruning {
     fn explain(&self, explainer: &mut Explainer);
@@ -59,6 +61,14 @@ impl Explainer {
 
     pub fn is_buffers(&self) -> bool {
         unsafe { (*self.state.as_ptr()).buffers }
+    }
+
+    pub fn is_timing(&self) -> bool {
+        unsafe { (*self.state.as_ptr()).timing }
+    }
+
+    fn is_text(&self) -> bool {
+        unsafe { (*self.state.as_ptr()).format == pg_sys::ExplainFormat::EXPLAIN_FORMAT_TEXT }
     }
 
     pub fn is_costs(&self) -> bool {
@@ -231,6 +241,127 @@ impl Explainer {
     pub fn add_bool(&mut self, key: &str, value: bool) {
         unsafe {
             pg_sys::ExplainPropertyBool(key.as_pg_cstr(), value, self.state.as_ptr());
+        }
+    }
+}
+
+// --- Vector search ---
+
+/// A counter's name in a structured EXPLAIN format: `quantized_layer_0` is `Quantized Layer 0`.
+fn title_case(name: &str) -> String {
+    name.split('_')
+        .map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<String>>()
+        .join(" ")
+}
+
+/// A counter's value in text format: counts as integers, work with one decimal, times in
+/// milliseconds with one decimal.
+fn text_value(value: ProbeValue) -> String {
+    match value {
+        ProbeValue::Count(count) => count.to_string(),
+        ProbeValue::Work(work) => format!("{work:.1}"),
+        ProbeValue::Nanos(nanos) => format!("{:.1}", nanos as f64 / 1e6),
+    }
+}
+
+impl Explainer {
+    /// Adds the `Vector Search` group: the filter plan of a filtered scan and, under ANALYZE, the
+    /// summed probe counters, details under VERBOSE and times only when timing is on. `table`
+    /// names the table on a node that scans several. Omitted when it would have no lines.
+    pub fn add_vector_search(&mut self, table: Option<&str>, summary: &VectorScanSummary) {
+        let mut probe = summary.probe.clone();
+        if let Some(layers) = &summary.layers {
+            probe.ensure_layers(layers.len());
+        }
+        let (verbose, timing) = (self.is_verbose(), self.is_timing());
+        let fields: Vec<ProbeField> = if self.is_analyze() {
+            probe
+                .fields()
+                .into_iter()
+                .filter(|field| verbose || !field.detail)
+                .filter(|field| timing || !matches!(field.value, ProbeValue::Nanos(_)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if summary.filtering.is_empty() && fields.is_empty() {
+            return;
+        }
+        let schedule = summary.layers.as_ref().map(|layers| {
+            let widths: Vec<String> = layers.iter().map(u8::to_string).collect();
+            format!("[{}]", widths.join(","))
+        });
+        self.add_group("Vector Search", |explainer| {
+            if let Some(table) = table {
+                explainer.add_text("Table", table);
+            }
+            match summary.filtering.as_slice() {
+                [] => {}
+                [(label, _)] => explainer.add_text("Filtering", label),
+                plans => {
+                    let plans: Vec<String> = plans
+                        .iter()
+                        .map(|(label, tasks)| {
+                            let noun = if *tasks == 1 { "task" } else { "tasks" };
+                            format!("{label} ({tasks} {noun})")
+                        })
+                        .collect();
+                    explainer.add_text("Filtering", plans.join(", "));
+                }
+            }
+            for group in ProbeSummary::GROUPS {
+                let group_fields: Vec<&ProbeField> =
+                    fields.iter().filter(|field| field.group == group).collect();
+                if group_fields.is_empty() {
+                    continue;
+                }
+                let schedule = schedule
+                    .as_deref()
+                    .filter(|_| group == ProbeSummary::ROWS_SCORED);
+                explainer.add_probe_group(group, schedule, &group_fields);
+            }
+        });
+    }
+
+    /// One counter group: a `name=value` line in text format, one property per counter otherwise.
+    fn add_probe_group(&mut self, group: &str, schedule: Option<&str>, fields: &[&ProbeField]) {
+        if self.is_text() {
+            let mut parts: Vec<String> = schedule
+                .map(|schedule| format!("layers={schedule}"))
+                .into_iter()
+                .collect();
+            parts.extend(
+                fields
+                    .iter()
+                    .map(|field| format!("{}={}", field.name, text_value(field.value))),
+            );
+            let mut line = parts.join(" ");
+            if fields
+                .iter()
+                .any(|field| matches!(field.value, ProbeValue::Nanos(_)))
+            {
+                line.push_str(" ms");
+            }
+            self.add_text(group, line);
+            return;
+        }
+        if let Some(schedule) = schedule {
+            self.add_text(&format!("{group} Layers"), schedule);
+        }
+        for field in fields {
+            let key = format!("{group} {}", title_case(&field.name));
+            match field.value {
+                ProbeValue::Count(count) => self.add_unsigned_integer(&key, count, None),
+                ProbeValue::Work(work) => self.add_float(&key, work, 1, None),
+                ProbeValue::Nanos(nanos) => self.add_float(&key, nanos as f64 / 1e6, 1, Some("ms")),
+            }
         }
     }
 }

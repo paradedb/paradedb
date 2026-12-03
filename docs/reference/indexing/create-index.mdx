@@ -142,9 +142,10 @@ await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
 </Note>
 
 A ParadeDB index is multicolumn and designed to bring text, vector embeddings,
-and structured fields together. Any columns used for [full-text search](/reference/full-text/overview),
+and structured fields together. Any columns used for [text search](/reference/full-text/overview),
 [vector search](/reference/vector/overview), [filtering](/reference/filtering/overview),
-and [sorting (`ORDER BY`)](/reference/full-text/top-k) should be included in the same
+[sorting](/reference/full-text/top-k), or [aggregates](/reference/aggregates/overview),
+along with [join keys](/reference/joins/overview), should be included in the same
 ParadeDB index.
 
 By default, text columns are tokenized using the [unicode](/reference/tokenizers/available-tokenizers/unicode) tokenizer, which splits text according to the

@@ -141,6 +141,10 @@ await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
 
 </Note>
 
+A ParadeDB index is multicolumn and designed to bring text, vector embeddings,
+and structured fields together. Include the columns you use for full-text search,
+vector search, filtering, and sorting (`ORDER BY`) in the same index.
+
 By default, text columns are tokenized using the [unicode](/reference/tokenizers/available-tokenizers/unicode) tokenizer, which splits text according to the
 Unicode segmentation standard. Because index creation is a time-consuming operation, we recommend experimenting with the [available tokenizers](/reference/tokenizers/overview)
 to find the most suitable one before running `CREATE INDEX`.

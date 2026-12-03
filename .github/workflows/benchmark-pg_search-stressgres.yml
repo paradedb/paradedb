@@ -9,7 +9,8 @@ name: Benchmark pg_search (Stressgres)
 # Run Stressgres nightly on main, on labeled PRs, or manually.
 on:
   schedule:
-    - cron: "30 7 * * *" # Daily at 07:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 18 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:

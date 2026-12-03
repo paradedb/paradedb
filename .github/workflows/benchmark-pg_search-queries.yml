@@ -8,7 +8,8 @@ name: Benchmark pg_search (Queries)
 # Run Stack Overflow nightly on main, on labeled PRs, or manually.
 on:
   schedule:
-    - cron: "30 9 * * *" # Daily at 09:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 20 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -305,7 +306,7 @@ jobs:
       actions: read
       checks: read
     steps:
-      - name: Notify Slack on Failure (Push only)
+      - name: Notify Slack on Failure
         uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions

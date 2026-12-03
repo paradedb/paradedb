@@ -33,6 +33,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 
 use crate::index::reader::vector::{SharedVectorRouting, VectorRoutingResults};
+use crate::scan::vector_metrics::{VectorScanMetrics, collects_vector_metrics};
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Schema, SchemaRef};
 use base64::Engine;
@@ -1960,7 +1961,7 @@ impl PgSearchScanPlan {
     fn execute_inner(
         &self,
         partition: usize,
-        _context: Arc<TaskContext>,
+        context: Arc<TaskContext>,
     ) -> Result<SendableRecordBatchStream> {
         #[cfg(debug_assertions)]
         crate::postgres::customscan::mpp::try_run_on_main_thread(|_token| {
@@ -2086,7 +2087,13 @@ impl PgSearchScanPlan {
             VectorRouting::Local
         };
 
+        let vector_metrics = (self.vector_order_by().is_some()
+            && collects_vector_metrics(context.session_config()))
+        .then(|| VectorScanMetrics::new(&self.metrics, target_partition));
+
         let stream_ctx = ScanStreamContext {
+            vector_metrics,
+            vector_filtered: !self.resolved_query.is_match_all(),
             vector_routing,
             scan_state,
             parallel_state,
@@ -2118,6 +2125,10 @@ impl PgSearchScanPlan {
 }
 
 pub(super) struct ScanStreamContext {
+    /// Where a vector Top-K publishes its statistics, when EXPLAIN ANALYZE asked for them.
+    pub(super) vector_metrics: Option<VectorScanMetrics>,
+    /// Whether the scan's own query filters the vector search.
+    pub(super) vector_filtered: bool,
     pub(super) vector_routing: VectorRouting,
     pub(super) scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
     pub(super) parallel_state:
@@ -2331,6 +2342,8 @@ impl FilterStepMetrics {
 /// Builds the standard segment-by-segment stream for a `PgSearchScanPlan` when `lazy_sort` is `None`.
 fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<RecordBatch>> {
     let ScanStreamContext {
+        vector_metrics: _,
+        vector_filtered: _,
         vector_routing: _,
         mut scan_state,
         parallel_state,

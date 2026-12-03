@@ -5293,7 +5293,7 @@ mod tests {
                     assert_eq!(node["Worker Selection"], "Vector work", "{plan}");
                     if predicate.contains("heap_value") {
                         assert_eq!(
-                            node["Vector Filtering"], "Deferred until execution",
+                            node["Vector Search"]["Filtering"], "Deferred until execution",
                             "{plan}"
                         );
                         assert!(

@@ -84,7 +84,7 @@
                     "pages": [
                       "reference/tokenizers/overview",
                       {
-                        "group": "Tokenizers",
+                        "group": "Available Tokenizers",
                         "pages": [
                           "reference/tokenizers/available-tokenizers/unicode",
                           "reference/tokenizers/available-tokenizers/literal",

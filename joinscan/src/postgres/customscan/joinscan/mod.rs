@@ -1331,6 +1331,8 @@ impl CustomScan for JoinScan {
 
             let mut private_data = PrivateData::from(node.custom_private);
 
+            private_data.join_clause.plan.warn_heap_filters();
+
             let mut custom_scan_tlist = PgList::<pg_sys::TargetEntry>::from_pg(
                 pg_sys::copyObjectImpl(tlist_ptr.cast()).cast(),
             );

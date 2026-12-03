@@ -628,6 +628,41 @@ pub fn warn_rank_join_not_used(reason: &str) {
     );
 }
 
+/// Emit a planner warning when a chosen ParadeDB scan plan uses uncovered heap filters.
+pub fn warn_heap_filter(table_name: &str, filters: &BTreeSet<String>) {
+    if !crate::gucs::heap_filter_warnings()
+        || crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off
+    {
+        return;
+    }
+
+    record_heap_filter_warning(table_name, filters);
+}
+
+fn record_heap_filter_warning(table_name: &str, filters: &BTreeSet<String>) {
+    if filters.is_empty() {
+        return;
+    }
+
+    let label = if filters.len() == 1 {
+        "predicate"
+    } else {
+        "predicates"
+    };
+    let joined = filters.iter().cloned().collect::<Vec<_>>().join(", ");
+
+    add_planner_warning(
+        "Heap Filter",
+        format!(
+            "Query uses a heap filter on table \"{table_name}\" for {label}: {joined}. \
+             Heap filters fetch rows from the heap and can degrade performance; consider adding \
+             the filtered columns to the ParadeDB index or creating a covering PostgreSQL index \
+             for bitmap intersection. To disable this warning: SET paradedb.heap_filter_warnings = off"
+        ),
+        (),
+    );
+}
+
 #[cfg(any(test, feature = "pg_test"))]
 pub mod tests {
     use super::*;
@@ -637,5 +672,49 @@ pub mod tests {
     pub fn planner_warning_spill_error() {
         pgrx::Spi::run("SET paradedb.planner_warnings = 'error'").unwrap();
         warn_filter_spilled();
+    }
+
+    #[test]
+    fn warn_heap_filter_formats_and_ignores_successful_contexts() {
+        clear_planner_warnings();
+        // Marking the table context successful (as JoinScan/AggregateScan do in create_custom_path)
+        // must not suppress heap filter warnings, and heap filter warnings must not mark scan
+        // warnings as superseded.
+        mark_contexts_successful("items");
+
+        // Empty filter set emits nothing.
+        record_heap_filter_warning("items", &BTreeSet::new());
+        PLANNER_STATE.with(|s| assert!(s.borrow().warnings.is_empty()));
+
+        // Single predicate uses singular label.
+        let single = BTreeSet::from(["unindexed_flag".to_string()]);
+        record_heap_filter_warning("items", &single);
+
+        // Multiple predicates use plural label and BTreeSet ordering.
+        let multi = BTreeSet::from(["z > 1".to_string(), "a = 2".to_string()]);
+        record_heap_filter_warning("orders", &multi);
+
+        assert!(!superseded_by_scan_warning());
+
+        PLANNER_STATE.with(|s| {
+            let state = s.borrow();
+            let heap_warnings = state
+                .warnings
+                .get("Heap Filter")
+                .expect("Heap Filter category must be present");
+            assert_eq!(heap_warnings.len(), 2);
+
+            let expected_single = "Query uses a heap filter on table \"items\" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.heap_filter_warnings = off";
+            let expected_multi = "Query uses a heap filter on table \"orders\" for predicates: a = 2, z > 1. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.heap_filter_warnings = off";
+
+            assert!(heap_warnings.contains_key(expected_single));
+            assert!(heap_warnings.contains_key(expected_multi));
+            for data in heap_warnings.values() {
+                assert!(data.contexts.is_empty());
+                assert!(!data.has_contexts);
+            }
+        });
+
+        clear_planner_warnings();
     }
 }

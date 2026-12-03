@@ -1564,6 +1564,29 @@ impl CustomScan for BaseScan {
             }
 
             let private_data = builder.custom_private();
+
+            {
+                let mut heap_filters = std::collections::BTreeSet::new();
+                if let Some(query) = private_data.query() {
+                    query.collect_uncovered_heap_filters_into(&mut heap_filters);
+                }
+                for window_agg in private_data.window_aggregates() {
+                    for agg in window_agg.targetlist.aggregates() {
+                        if let Some(filter) = agg.filter_expr() {
+                            filter.collect_uncovered_heap_filters_into(&mut heap_filters);
+                        }
+                    }
+                }
+                if !heap_filters.is_empty()
+                    && let Some(heaprelid) = private_data.heaprelid()
+                {
+                    let heap_rel = PgSearchRelation::open(heaprelid);
+                    crate::postgres::planner_warnings::warn_heap_filter(
+                        heap_rel.name(),
+                        &heap_filters,
+                    );
+                }
+            }
             let rti = private_data
                 .range_table_index()
                 .expect("range table index should have been set")

@@ -9,7 +9,7 @@ Include the columns used for filtering, sorting, grouping, aggregates, and join
 keys in the same ParadeDB index as your search fields.
 
 These fields are indexed using ParadeDB's columnar format by default.
-This enables fast [filtering pushdown](/reference/filtering/indexed#filter-pushdown), [Top K ordering](/reference/full-text/top-k), and
+This enables fast [filtering pushdown](/reference/filtering-and-sorting/filtering/indexed#filter-pushdown), [Top K ordering](/reference/filtering-and-sorting/top-k), and
 [aggregates](/reference/aggregates/overview) over these columns. For example, in the following index definition, `rating` and `id` are columnar indexed
 because they are integers, whereas `description` is not because it is text.
 
@@ -88,8 +88,8 @@ For exact text filters and text sort keys, use the
 [literal](/reference/tokenizers/available-tokenizers/literal) or
 [literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized)
 tokenizer. Both enable columnar storage by default. See
-[Indexed Columns](/reference/filtering/indexed#text-columns) for supported filter
-operators and [Sorting by Text](/reference/full-text/top-k#sorting-by-text) for
+[Indexed Columns](/reference/filtering-and-sorting/filtering/indexed#text-columns) for supported filter
+operators and [Sorting by Text](/reference/filtering-and-sorting/top-k#sorting-by-text) for
 ordering requirements.
 
 To enable columnar indexing for other text and JSON columns, cast the column to a [tokenizer](/reference/tokenizers/overview) with `columnar` set to `true`.

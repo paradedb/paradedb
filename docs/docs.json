@@ -160,12 +160,12 @@
                   {
                     "group": "Filtering",
                     "pages": [
-                      "reference/filtering/overview",
-                      "reference/filtering/indexed",
-                      "reference/filtering/external-indexes"
+                      "reference/filtering-and-sorting/filtering/overview",
+                      "reference/filtering-and-sorting/filtering/indexed",
+                      "reference/filtering-and-sorting/filtering/external-indexes"
                     ]
                   },
-                  "reference/full-text/top-k"
+                  "reference/filtering-and-sorting/top-k"
                 ]
               },
               {

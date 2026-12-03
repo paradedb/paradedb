@@ -50,12 +50,18 @@ IGNORED_CODEGROUPS = {
         "covered by the runnable vector index examples."
     ),
 }
-EXTERNAL_INDEXES = "reference/filtering/external-indexes.mdx::fence-"
+EXTERNAL_INDEXES = (
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-"
+)
 SYNONYMS = "reference/tokenizers/synonyms.mdx::fence-"
 # The standalone fences that the SQL fence of a CodeGroup needs, on fresh tables.
 CODEGROUP_SETUP = {
-    "reference__filtering__external-indexes__group-001": [EXTERNAL_INDEXES + "001"],
-    "reference__filtering__external-indexes__group-002": [EXTERNAL_INDEXES + "012"],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
+        EXTERNAL_INDEXES + "001"
+    ],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
+        EXTERNAL_INDEXES + "012"
+    ],
     "reference__tokenizers__synonyms__group-001": [SYNONYMS + "001", SYNONYMS + "005"],
     "reference__tokenizers__synonyms__group-002": [SYNONYMS + "001", SYNONYMS + "005"],
     "reference__tokenizers__synonyms__group-003": [SYNONYMS + "004", SYNONYMS + "005"],

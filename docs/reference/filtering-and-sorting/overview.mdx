@@ -4,36 +4,28 @@ description: Filter search results and sort by field values with Top K queries
 canonical: https://www.paradedb.com/docs/reference/filtering-and-sorting/overview
 ---
 
-Use these pages to filter search results and order them by field values. Learn
-when to use the ParadeDB index, when to combine it with another Postgres index,
-and how to return Top K results efficiently.
+Start by indexing the scalar fields used for filtering and sorting, then choose
+how to filter search results and return the Top K rows.
 
 <CardGroup cols={2}>
   <Card
+    title="Indexing Scalar Fields"
+    icon="table-columns"
+    href="/reference/indexing/field-types/scalar"
+  >
+    Include columns used for filtering and ordering in the ParadeDB index.
+  </Card>
+  <Card
     title="Filtering Overview"
     icon="filter"
-    href="/reference/filtering/overview"
+    href="/reference/filtering-and-sorting/filtering/overview"
   >
     Choose the right filtering path for your columns and indexes.
   </Card>
   <Card
-    title="Indexed Columns"
-    icon="database"
-    href="/reference/filtering/indexed"
-  >
-    Apply supported filters directly during the ParadeDB index scan.
-  </Card>
-  <Card
-    title="External Indexes"
-    icon="layer-group"
-    href="/reference/filtering/external-indexes"
-  >
-    Combine ParadeDB search with filters backed by other Postgres indexes.
-  </Card>
-  <Card
     title="Top K Sorting"
     icon="arrow-down-wide-short"
-    href="/reference/full-text/top-k"
+    href="/reference/filtering-and-sorting/top-k"
   >
     Sort by field values and efficiently return a limited number of results.
   </Card>

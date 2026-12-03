@@ -293,23 +293,23 @@
   },
   {
     "source": "/documentation/sorting/topk",
-    "destination": "/reference/full-text/top-k"
+    "destination": "/reference/filtering-and-sorting/top-k"
   },
   {
     "source": "/documentation/filtering",
-    "destination": "/reference/filtering/overview"
+    "destination": "/reference/filtering-and-sorting/filtering/overview"
   },
   {
     "source": "/documentation/filtering/overview",
-    "destination": "/reference/filtering/overview"
+    "destination": "/reference/filtering-and-sorting/filtering/overview"
   },
   {
     "source": "/documentation/filtering/indexed",
-    "destination": "/reference/filtering/indexed"
+    "destination": "/reference/filtering-and-sorting/filtering/indexed"
   },
   {
     "source": "/documentation/filtering/external-indexes",
-    "destination": "/reference/filtering/external-indexes"
+    "destination": "/reference/filtering-and-sorting/filtering/external-indexes"
   },
   {
     "source": "/documentation/aggregates/overview",
@@ -1058,5 +1058,21 @@
   {
     "source": "/reference/indexing/bitmap-postings",
     "destination": "/reference/indexing/field-types/text#faster-counts"
+  },
+  {
+    "source": "/reference/filtering/overview",
+    "destination": "/reference/filtering-and-sorting/filtering/overview"
+  },
+  {
+    "source": "/reference/filtering/indexed",
+    "destination": "/reference/filtering-and-sorting/filtering/indexed"
+  },
+  {
+    "source": "/reference/filtering/external-indexes",
+    "destination": "/reference/filtering-and-sorting/filtering/external-indexes"
+  },
+  {
+    "source": "/reference/full-text/top-k",
+    "destination": "/reference/filtering-and-sorting/top-k"
   }
 ]

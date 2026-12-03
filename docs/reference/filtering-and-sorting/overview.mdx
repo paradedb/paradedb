@@ -4,8 +4,9 @@ description: Filter search results and sort by field values with Top K queries
 canonical: https://www.paradedb.com/docs/reference/filtering-and-sorting/overview
 ---
 
-Start by indexing the scalar fields used for filtering and sorting, then choose
-how to filter search results and return the Top K rows.
+ParadeDB is designed to efficiently push filters into the same index scan as
+your text search, vector search, join, and aggregate queries. It also
+accelerates Top K queries ordered by relevance or field values.
 
 <CardGroup cols={2}>
   <Card

@@ -61,7 +61,7 @@ jobs:
       fail-fast: false
       matrix:
         # Base: system Postgres on ARM Ubuntu 26.04 for all versions.
-        pg_version: [15, 16, 17, 18]
+        pg_version: [15, 16, 17, 18, 19]
         pg_impl: [system]
         cpu: [8]
         ram: [16]
@@ -97,7 +97,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # Cache notes:
       # - Do NOT add hashFiles('**/Cargo.lock') to shared-key — the action
@@ -186,7 +186,7 @@ jobs:
           sudo PG_CONFIG="${PG_CONFIG}" make install -j"$(nproc)"
 
       - name: Build & install Citus 14 (PG 16-18)
-        if: matrix.pg_version >= 16
+        if: matrix.pg_version >= 16 && matrix.pg_version <= 18
         env:
           CITUS_VERSION: v14.1.0
         run: |
@@ -204,9 +204,13 @@ jobs:
       - name: Add extensions to shared_preload_libraries
         working-directory: /home/runner/.pgrx/data-${{ matrix.pg_version }}/
         run: |
-          sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" postgresql.conf
+          if [[ "${{ matrix.pg_version }}" -le 18 ]]; then
+            sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_search'/" postgresql.conf
+            echo "citus.node_conninfo = 'sslmode=prefer'" >> postgresql.conf
+          else
+            sed -i "s/^#shared_preload_libraries = .*/shared_preload_libraries = 'pg_search'/" postgresql.conf
+          fi
           sed -i "s/^max_connections = .*/max_connections = 300/" postgresql.conf
-          echo "citus.node_conninfo = 'sslmode=prefer'" >> postgresql.conf
           echo "max_worker_processes = 32" >> postgresql.conf
 
       - name: Compile & install pg_search extension (system)
@@ -291,6 +295,10 @@ jobs:
       - name: Run pg_search Integration Tests (pgrx-managed)
         if: matrix.pg_impl == 'pgrx'
         run: RUST_BACKTRACE=1 DATABASE_URL=postgresql://$(whoami)@localhost:288${{ matrix.pg_version }}/pg_search cargo test --jobs $(nproc) --no-default-features --package tests --package tokenizers -- --skip replication --skip ephemeral
+
+      - name: Run PG19 semijoin regression
+        if: matrix.pg_version == 19
+        run: cargo pgrx regress --package pg_search pg19 join_semi_unique_rhs
 
       - name: Run pg_search Regression Tests (pgrx-managed)
         if: matrix.pg_impl == 'pgrx'

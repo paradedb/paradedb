@@ -28,7 +28,10 @@ pub use common::{
     nodecast, parallel_worker, vector,
 };
 pub use index_read::{query, schema};
-pub use index_write::index;
+pub mod index {
+    pub use index_read::index::*;
+    pub use index_write::index::merge_policy;
+}
 pub use joinscan::scan;
 pub use planner::aggregate;
 
@@ -185,7 +188,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
         postgres::storage::mutable_cache::init();
     }
 
-    #[cfg(not(any(feature = "pg17", feature = "pg18")))]
+    #[cfg(any(feature = "pg15", feature = "pg16"))]
     postgres::fake_aminsertcleanup::register();
 
     postgres::index_only::register_hook();

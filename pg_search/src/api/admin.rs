@@ -32,7 +32,7 @@ use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::{item_pointer_to_u64, u64_to_item_pointer};
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb as pdb_query;
-use crate::schema::{IndexRecordOption, SearchFieldType};
+use crate::schema::{FastFieldNormalizerExt, IndexRecordOption, SearchFieldType};
 use anyhow::{Context, Result};
 use pgrx::JsonB;
 use pgrx::datum::DatumWithOid;
@@ -88,7 +88,7 @@ pub fn schema(
                     let record = indexing_options
                         .map(|opt| IndexRecordOption::from(opt.index_option()).to_string());
                     let normalizer = text_options
-                        .get_fast_field_tokenizer_name()
+                        .fast_field_normalizer_name()
                         .map(|s| s.to_string());
                     ("Str".to_string(), tokenizer, record, normalizer, None)
                 }
@@ -98,7 +98,7 @@ pub fn schema(
                     let record = indexing_options
                         .map(|opt| IndexRecordOption::from(opt.index_option()).to_string());
                     let normalizer = json_options
-                        .get_fast_field_tokenizer_name()
+                        .fast_field_normalizer_name()
                         .map(|s| s.to_string());
                     let expand_dots = Some(json_options.is_expand_dots_enabled());
                     (
@@ -663,9 +663,9 @@ fn verify_heap_references(
     segment_filter: &Option<HashSet<usize>>,
 ) -> HeapCheckResult {
     // Set up heap fetch state
-    let scan = unsafe { pg_sys::table_index_fetch_begin(heap_rel.as_ptr()) };
+    let scan = unsafe { crate::postgres::utils::table_index_fetch_begin(heap_rel.as_ptr(), false) };
     let slot = unsafe {
-        pg_sys::MakeTupleTableSlot(
+        crate::postgres::utils::make_tuple_table_slot(
             pg_sys::CreateTupleDesc(0, std::ptr::null_mut()),
             &pg_sys::TTSOpsBufferHeapTuple,
         )

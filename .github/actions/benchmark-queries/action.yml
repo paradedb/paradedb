@@ -1,5 +1,7 @@
 name: Benchmark - Queries
-description: Run a given benchmark dataset against pg_search and stage results for publication
+description: >-
+  Restore a cached indexed snapshot (or restore the heap, build the index, and publish the
+  snapshot on a miss), run the query suite, and stage results for publication.
 
 inputs:
   source_directory:
@@ -36,18 +38,125 @@ inputs:
       e.g. "115%".
     required: false
     default: "115%"
+  pg_version:
+    description: "PostgreSQL major version."
+    required: false
+    default: "18"
+  rebuild_index:
+    description: "Force rebuilding the index from the heap snapshot instead of restoring a cached index."
+    required: false
+    default: "false"
+  backfill:
+    description: "Backfill mode for historical commits predating the index_write split."
+    required: false
+    default: "false"
+
 runs:
   using: "composite"
   steps:
-    - name: Refresh pg_search after Snapshot Restore
+    - name: Restore Snapshot and Prepare Index
+      id: prep
       shell: bash
+      env:
+        SOURCE_DIR: ${{ inputs.source_directory }}
+        DATASET: ${{ inputs.dataset }}
+        SIZE: ${{ inputs.size }}
+        INDEX: ${{ inputs.index }}
+        PG_VERSION: ${{ inputs.pg_version }}
+        REBUILD_INDEX: ${{ inputs.rebuild_index }}
+        BACKFILL: ${{ inputs.backfill }}
+        # paradedb-benchmark-write only trusts refs/heads/main; gate publishing on main until a
+        # dedicated index-cache/*-only IAM role exists for PR runs.
+        CAN_PUBLISH: ${{ github.ref == 'refs/heads/main' }}
       run: |
-        # Heap snapshots include an old extension catalog. Recreate it from the installed
-        # build so benchmarks also pick up unreleased SQL changes.
-        psql "postgresql://localhost:288${{ env.pg_version }}/postgres" \
-          -v ON_ERROR_STOP=1 --single-transaction \
-          -c "DROP EXTENSION IF EXISTS pg_search;" \
-          -c "CREATE EXTENSION pg_search;"
+        set -euo pipefail
+        REPO_ROOT="$(realpath "$SOURCE_DIR")"
+        PGDATA="/home/runner/.pgrx/data-${PG_VERSION}"
+        POSTGRES_URL="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
+        cache_dir="${RUNNER_TEMP}/index-cache-${DATASET}-${INDEX}-${SIZE}"
+        state_file="${cache_dir}/cache-state.json"
+        build_metrics_file="${cache_dir}/build-metrics.json"
+        mkdir -p "$cache_dir"
+
+        restore_args=(
+          --dataset "$DATASET" --size "$SIZE" --index "$INDEX"
+          --pgdata "$PGDATA" --pg-major "$PG_VERSION" --repo-root "$REPO_ROOT"
+          --runner-class "c8gd.metal-24xl"
+          --build-setting "maintenance_work_mem=12GB"
+          --build-setting "max_parallel_maintenance_workers=8"
+          --state-file "$state_file"
+        )
+        if [ "$REBUILD_INDEX" = "true" ]; then restore_args+=(--force-rebuild); fi
+        if [ "$BACKFILL" = "true" ]; then restore_args+=(--backfill); fi
+
+        (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
+        (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- restore-snapshot "${restore_args[@]}")
+        (cd "${REPO_ROOT}/pg_search" && cargo pgrx start "pg${PG_VERSION}")
+
+        cache_active="$(jq -r '.cache_active' "$state_file")"
+        cache_hit="$(jq -r '.hit' "$state_file")"
+        reason="$(jq -r '.reason' "$state_file")"
+        fingerprint="$(jq -r '.fingerprint' "$state_file")"
+        builder_commit="$(jq -r '.builder_commit // ""' "$state_file")"
+
+        if [ "$cache_hit" = "true" ]; then
+          if ! (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- refresh-extension --mode index --url "$POSTGRES_URL"); then
+            echo "::warning::Restored index snapshot failed extension verification; falling back to heap restore and rebuild."
+            cache_hit="false"
+            reason="extension_refresh_failed"
+            builder_commit=""
+            (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
+            (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- restore-snapshot \
+              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA")
+            (cd "${REPO_ROOT}/pg_search" && cargo pgrx start "pg${PG_VERSION}")
+          fi
+        fi
+
+        if [ "$cache_hit" != "true" ]; then
+          (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- refresh-extension --mode heap --url "$POSTGRES_URL")
+          if [ "$cache_active" = "true" ]; then
+            (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- benchmark \
+              --url "$POSTGRES_URL" --dataset "$DATASET" --index "$INDEX" --size "$SIZE" \
+              --build-only --build-metrics-out "$build_metrics_file")
+            if [ "$CAN_PUBLISH" = "true" ]; then
+              (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
+            fi
+          fi
+        fi
+
+        needs_snapshot="false"
+        if [ "$cache_active" = "true" ] && [ "$cache_hit" != "true" ] && [ "$CAN_PUBLISH" = "true" ]; then
+          needs_snapshot="true"
+        fi
+        status_label="MISS"
+        if [ "$cache_active" != "true" ]; then
+          status_label="DISABLED"
+        elif [ "$cache_hit" = "true" ]; then
+          status_label="HIT"
+        fi
+        summary="Index cache (\`${DATASET}\` / \`${SIZE}\` / \`${INDEX}\`): \`${status_label}\` (reason: \`${reason}\`"
+        if [ -n "$fingerprint" ]; then summary+=", fingerprint: \`${fingerprint}\`"; fi
+        if [ -n "$builder_commit" ]; then summary+=", built by \`${builder_commit:0:12}\`"; fi
+        summary+=")"
+
+        {
+          echo "cache_active=${cache_active}"
+          echo "cache_hit=${cache_hit}"
+          echo "needs_snapshot=${needs_snapshot}"
+          echo "state_file=${state_file}"
+          echo "build_metrics_file=${build_metrics_file}"
+          echo "cache_summary=${summary}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Publish Index Snapshot to S3 Cache
+      if: steps.prep.outputs.needs_snapshot == 'true'
+      uses: ./.github/actions/publish-index-snapshot
+      with:
+        source_directory: ${{ inputs.source_directory }}
+        state_file: ${{ steps.prep.outputs.state_file }}
+        pgdata: /home/runner/.pgrx/data-${{ inputs.pg_version }}
+        builder_commit: ${{ inputs.ref }}
+        build_metrics: ${{ steps.prep.outputs.build_metrics_file }}
 
     - name: Run Benchmarks
       working-directory: ${{ inputs.source_directory }}/benchmarks/
@@ -58,18 +167,30 @@ runs:
         INDEX: ${{ inputs.index }}
         QUERY_FILTER: ${{ inputs.query_filter }}
         SIZE: ${{ inputs.size }}
+        PG_VERSION: ${{ inputs.pg_version }}
+        CACHE_ACTIVE: ${{ steps.prep.outputs.cache_active }}
+        CACHE_HIT: ${{ steps.prep.outputs.cache_hit }}
+        BUILD_METRICS_FILE: ${{ steps.prep.outputs.build_metrics_file }}
+        CACHE_SUMMARY: ${{ steps.prep.outputs.cache_summary }}
       run: |
-        POSTGRES_URL="postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres"
+        set -euo pipefail
+        if ! pg_isready -h localhost -p "288${PG_VERSION}" >/dev/null 2>&1; then
+          (cd ../pg_search && cargo pgrx start "pg${PG_VERSION}")
+        fi
+
+        POSTGRES_URL="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
         results_file="results_${DATASET}_${INDEX}_${SIZE}.json"
         rm -f results.json "$results_file"
 
-        filter_args=()
-        if [ -n "${QUERY_FILTER}" ]; then
-          filter_args=(--query-filter "${QUERY_FILTER}")
+        extra_args=()
+        if [ -n "${QUERY_FILTER}" ]; then extra_args+=(--query-filter "${QUERY_FILTER}"); fi
+        if [ "$CACHE_ACTIVE" = "true" ]; then
+          extra_args+=(--skip-index)
+          if [ "$CACHE_HIT" != "true" ]; then
+            extra_args+=(--merge-build-metrics "$BUILD_METRICS_FILE")
+          fi
         fi
 
-        # The heap has already been restored from a snapshot. The benchmark builds the
-        # index and runs queries against it.
         cargo run --release -- benchmark \
           --url "${POSTGRES_URL}" \
           --dataset "${DATASET}" \
@@ -78,12 +199,13 @@ runs:
           --runs 10 \
           --output json \
           --fail-on-error "${FAIL_ON_ERROR}" \
-          "${filter_args[@]}"
+          "${extra_args[@]}"
 
         # Historical benchmark code writes to a shared results.json file.
         if [ -f results.json ]; then
           mv results.json "$results_file"
         fi
+        printf '%s\n\n' "$CACHE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload Query Benchmark Results
       if: always()
@@ -101,13 +223,13 @@ runs:
     - name: Print the Postgres Logs
       if: failure()
       shell: bash
-      run: cat ~/.pgrx/${{ env.pg_version }}.log
+      run: cat ~/.pgrx/${{ inputs.pg_version }}.log
 
     - name: Print Crashdump Stacktrace
       if: always()
       shell: bash
       env:
-        PG_VERSION: ${{ env.pg_version }}
+        PG_VERSION: ${{ inputs.pg_version }}
       run: ./.github/scripts/render_crashdump.sh
 
     - name: Stage Results for Publication

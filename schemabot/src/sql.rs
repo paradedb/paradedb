@@ -58,7 +58,16 @@ fn remove_offsets(value: &mut Value) {
         Value::Object(fields) => {
             fields.retain(|name, value| {
                 !(value.is_number()
-                    && (name == "location" || name.ends_with("_location") || name == "stmt_len"))
+                    && (name == "location"
+                        || name.ends_with("_location")
+                        || matches!(
+                            name.as_str(),
+                            "stmt_len"
+                                | "list_start"
+                                | "list_end"
+                                | "rexpr_list_start"
+                                | "rexpr_list_end"
+                        )))
             });
             fields.values_mut().for_each(remove_offsets);
         }
@@ -73,7 +82,8 @@ pub fn parse(input: &str) -> Result<Vec<ParsedStatement>, String> {
         Some((guard, sql)) if guard.starts_with("\\echo Use ") && guard.ends_with("\\quit") => sql,
         _ => input,
     };
-    let result = pg_query::parse(input).map_err(|error| format!("SQL parse error: {error}"))?;
+    let result = pg_query::parse(input, pg_query::ParserOptions::default())
+        .map_err(|error| format!("SQL parse error: {error}"))?;
     result
         .protobuf
         .stmts
@@ -118,6 +128,13 @@ pub fn read(path: &str) -> Result<Vec<ParsedStatement>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ignores_array_and_in_list_offsets() {
+        let before = parse("CREATE VIEW v AS SELECT ARRAY[NULL], 1 IN (1, 2);").unwrap();
+        let after = parse("CREATE VIEW v AS SELECT ARRAY [ NULL ], 1 IN ( 1, 2 );").unwrap();
+        assert_eq!(before[0].comparison, after[0].comparison);
+    }
 
     #[test]
     fn ignores_formatting_comments_and_type_aliases() {

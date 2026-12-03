@@ -180,7 +180,7 @@ datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distrib
 futures = "0.3.34"
 async-stream = "0.3.6"
 prost = "0.14.3"
-rstest = "0.28.0"
+rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]

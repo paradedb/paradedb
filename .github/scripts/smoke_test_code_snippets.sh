@@ -110,8 +110,8 @@ create_snippet_synonyms() {
 python3 "${SCRIPT_DIR}/extract_code_snippets.py"
 
 # Make the external-index fixtures available to every ORM harness.
-run_psql_file "${SQL_DIR}/reference__filtering__external-indexes__fence-001.sql"
-run_psql_file "${SQL_DIR}/reference__filtering__external-indexes__fence-012.sql"
+run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-001.sql"
+run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-012.sql"
 
 sql_pass_count=0
 sql_fail_count=0

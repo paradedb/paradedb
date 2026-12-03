@@ -51,10 +51,10 @@
                 "group": "Indexing",
                 "pages": [
                   "reference/indexing/schema-modeling",
+                  "reference/indexing/create-index",
                   {
                     "group": "Creating an Index",
                     "pages": [
-                      "reference/indexing/create-index",
                       "reference/indexing/indexing-partial",
                       "reference/indexing/columnar",
                       "reference/indexing/partition-by"

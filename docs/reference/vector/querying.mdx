@@ -114,7 +114,6 @@ This operator must match the distance metric used by the index. Otherwise, Parad
 
 To filter a nearest-neighbor query with a [ParadeDB search operator](/reference/filtering/indexed#non-text-columns) such as `===`, replace `id @@@ pdb.all()` with the filter.
 With a standard SQL filter such as `=`, keep `id @@@ pdb.all()` so the query still has a ParadeDB search predicate, and add the filter with `AND`, as in `WHERE id @@@ pdb.all() AND category = 'footwear'`.
-To evaluate text equality inside the vector scan, [index the column with the literal tokenizer](/reference/filtering/indexed#text-columns).
 
 The following query uses `===` to find the nearest neighbors among rows whose `category` contains the term `footwear`.
 Note the lowercase `footwear` — the default tokenizer lowercases terms, so `Footwear` would not match.

@@ -156,6 +156,7 @@
               {
                 "group": "Filtering and Sorting",
                 "pages": [
+                  "reference/filtering-and-sorting/overview",
                   {
                     "group": "Filtering",
                     "pages": [

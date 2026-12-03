@@ -24,7 +24,6 @@
 //! [`PgSearchScanPlan`]: crate::scan::execution_plan::PgSearchScanPlan
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -49,6 +48,7 @@ use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
     TopKLimit, TopKOffset, TopKSearch, TopKWindow, VectorRouting,
 };
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::mpp::interrupt::{
@@ -147,7 +147,7 @@ impl TopKSelectivity {
 pub struct LazySortTelemetryState {
     pub first_pull_aux_collector: Option<TopKAuxiliaryCollector>,
     pub queries_executed: usize,
-    pub segment_info: BTreeMap<SegmentId, serde_json::Value>,
+    pub vector_stats: VectorScanStats,
     pub first_pull_aggregation: Option<(IntermediateAggregationResults, Option<usize>)>,
 }
 
@@ -648,10 +648,10 @@ fn record_pull_telemetry(
             let mut guard = telemetry.lock().unwrap();
             let telem = guard.get_mut(token);
             telem.queries_executed += 1;
-            if !top_k_search.segment_info.is_empty() {
+            if !top_k_search.vector_stats.is_empty() {
                 telem
-                    .segment_info
-                    .extend(std::mem::take(&mut top_k_search.segment_info));
+                    .vector_stats
+                    .extend(std::mem::take(&mut top_k_search.vector_stats));
             }
             if let Some(agg_result) = top_k_search.aggregation_results.take() {
                 telem.first_pull_aggregation =
@@ -1187,5 +1187,65 @@ pub(super) fn build_lazy_sort_stream(
         crate::postgres::customscan::mpp::run_on_main_thread(|token| {
             state.get(token).finish();
         });
+    }
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use datafusion::physical_plan::metrics::Count;
+    use pgrx::prelude::*;
+    use tantivy::index::SegmentId;
+    use tantivy::vector::ProbeStats;
+
+    use super::{
+        LazyParallelMode, LazySegmentTarget, LazySortConfig, LazySortTelemetryState,
+        TopKSelectivity, record_pull_telemetry,
+    };
+    use crate::index::reader::index::TopKSearch;
+    use crate::postgres::customscan::mpp::{MainThread, run_on_main_thread};
+
+    /// Pulls that search a segment before telemetry is drained add their statistics.
+    #[pg_test]
+    fn pulls_before_a_drain_add_segment_stats() {
+        let telemetry = Arc::new(Mutex::new(MainThread::new(
+            LazySortTelemetryState::default(),
+        )));
+        let lazy_sort = LazySortConfig {
+            orderby_info: None,
+            ordering: None,
+            initial_window: 1.0,
+            unpushed_join_selectivity: TopKSelectivity::ALL,
+            parallel_mode: LazyParallelMode::Unpartitioned,
+            telemetry: Some(Arc::clone(&telemetry)),
+        };
+        let target = LazySegmentTarget::Dynamic {
+            parallel_state: None,
+            source_idx: None,
+            claimed_segments: Default::default(),
+            all_segments_claimed: Default::default(),
+        };
+        let segment = SegmentId::from_bytes([1; 16]);
+        let queries = Count::new();
+        for scored in [10, 7] {
+            let mut probe = ProbeStats::default();
+            probe.candidates_scored = scored;
+            let mut search = TopKSearch::new(Vec::new(), None);
+            search.vector_stats.record(segment, probe);
+            record_pull_telemetry(&lazy_sort, &target, &mut search, &queries);
+        }
+
+        let info = run_on_main_thread(|token| {
+            telemetry
+                .lock()
+                .unwrap()
+                .get_mut(token)
+                .vector_stats
+                .segment_info()
+        });
+        assert_eq!(info[&segment]["candidates_scored"], 17);
+        assert_eq!(queries.value(), 2);
     }
 }

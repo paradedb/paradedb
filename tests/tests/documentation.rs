@@ -16,13 +16,27 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use approx::assert_relative_eq;
+use async_std::task::block_on;
 use num_traits::ToPrimitive;
-use pgvector::Vector;
 use rstest::*;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use sqlx::types::BigDecimal;
 use std::str::FromStr;
 use tests::fixtures::*;
+
+#[fixture]
+fn conn(database: Db) -> PgConnection {
+    let mut conn = block_on(database.connection());
+    r#"
+    CREATE EXTENSION IF NOT EXISTS pg_search;
+    SET log_error_verbosity TO VERBOSE;
+    SET paradedb.global_mutable_segment_rows TO 1;
+    SET log_min_duration_statement TO 1000;
+    "#
+    .execute(&mut conn);
+    conn
+}
 
 #[rstest]
 fn quickstart(mut conn: PgConnection) {
@@ -30,7 +44,7 @@ fn quickstart(mut conn: PgConnection) {
     CALL paradedb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'mock_items'
-    )
+    );
     "#
     .execute(&mut conn);
 
@@ -51,177 +65,156 @@ fn quickstart(mut conn: PgConnection) {
 
     r#"
     CREATE INDEX search_idx ON mock_items
-    USING paradedb (id, description, category, rating, in_stock, created_at, metadata, weight_range);
+    USING paradedb (
+      id,
+      description,
+      embedding pdb.vector_cosine_ops,
+      category,
+      rating,
+      in_stock,
+      created_at,
+      last_updated_date,
+      latest_available_time,
+      metadata,
+      weight_range
+    );
     "#
     .execute(&mut conn);
+
+    let expected = vec![
+        ("White jogging shoes".into(), 3, "Footwear".into()),
+        ("Generic shoes".into(), 4, "Footwear".into()),
+        ("Sleek running shoes".into(), 5, "Footwear".into()),
+    ];
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category
+    FROM mock_items
+    WHERE description ||| 'running shoes' AND rating > 2
+    ORDER BY rating
+    LIMIT 5;
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
 
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description ||| 'shoes' OR category ||| 'footwear' AND rating > 2
-    ORDER BY description
-    LIMIT 5"#
-        .fetch(&mut conn);
-    assert_eq!(rows[0].0, "Comfortable slippers".to_string());
-    assert_eq!(rows[1].0, "Generic shoes".to_string());
-    assert_eq!(rows[2].0, "Sleek running shoes".to_string());
-    assert_eq!(rows[3].0, "Sturdy hiking boots".to_string());
-    assert_eq!(rows[4].0, "White jogging shoes".to_string());
+    WHERE description &&& 'running shoes' AND rating > 2
+    ORDER BY rating
+    LIMIT 5;
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, vec![expected[2].clone()]);
 
-    let rows: Vec<(String, i32, String, f32)> = r#"
-    SELECT description, rating, category, pdb.score(id)
+    let expected_scores = vec![
+        ("Sleek running shoes".into(), 6.817111),
+        ("Generic shoes".into(), 3.8772602),
+        ("White jogging shoes".into(), 3.4849067),
+    ];
+    let rows: Vec<(String, f32)> = r#"
+    SELECT description, pdb.score(id)
     FROM mock_items
-    WHERE description ||| 'shoes' OR category ||| 'footwear' AND rating > 2
-    ORDER BY score DESC, description
-    LIMIT 5"#
-        .fetch(&mut conn);
-    assert_eq!(rows[0].0, "Generic shoes".to_string());
-    assert_eq!(rows[1].0, "Sleek running shoes".to_string());
-    assert_eq!(rows[2].0, "White jogging shoes".to_string());
-    assert_eq!(rows[3].0, "Comfortable slippers".to_string());
-    // The BM25 score here is a tie, so the order is arbitrary
-    assert!(rows[4].0 == *"Sturdy hiking boots" || rows[4].0 == *"Winter woolen socks");
-    assert_eq!(rows[0].3, 5.8135376);
-    assert_eq!(rows[1].3, 5.4211845);
-    assert_eq!(rows[2].3, 5.4211845);
-    assert_eq!(rows[3].3, 2.9362776);
-    assert_eq!(rows[4].3, 2.9362776);
+    WHERE description ||| 'running shoes' AND rating > 2
+    ORDER BY score DESC
+    LIMIT 5;
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected_scores);
+
+    let vector_query = r#"
+    SELECT description, embedding::real[]
+    FROM mock_items
+    WHERE description ||| 'running shoes' AND rating > 2
+    ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+    LIMIT 5;
+    "#;
+    let plan = format!("EXPLAIN (FORMAT JSON) {vector_query}")
+        .fetch_one::<(Value,)>(&mut conn)
+        .0;
+    let scan = &plan[0]["Plan"]["Plans"][0];
+    assert_eq!(scan["Custom Plan Provider"], "ParadeDB Base Scan");
+    assert_eq!(scan["Index"], "search_idx");
+    assert_eq!(scan["Exec Method"], "TopKScanExecState");
+    assert_eq!(scan["   TopK Order By"], "embedding <=> vector asc");
+
+    let rows: Vec<(String, Vec<f32>)> = vector_query.fetch(&mut conn);
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "White jogging shoes".into(),
+                vec![
+                    -0.042016, 0.399574, -0.663812, -0.071006, 0.430261, 0.21037, 0.392919,
+                    -0.095506
+                ],
+            ),
+            (
+                "Sleek running shoes".into(),
+                vec![
+                    -0.01708, 0.467566, -0.757486, 0.134082, 0.33933, 0.04403, 0.185394, -0.194613
+                ],
+            ),
+            (
+                "Generic shoes".into(),
+                vec![
+                    -0.28609, 0.368785, -0.810201, 0.011777, 0.132327, 0.199342, 0.056281,
+                    -0.255287
+                ],
+            ),
+        ]
+    );
 
     let rows: Vec<(String, i32, String)> = r#"
     SELECT description, rating, category
     FROM mock_items
-    WHERE description ### 'white shoes'::pdb.slop(1)
-    LIMIT 5"#
-        .fetch(&mut conn);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].0, "White jogging shoes");
-
-    r#"
-    CALL paradedb.create_paradedb_test_table(
-        schema_name => 'public',
-        table_name => 'orders',
-        table_type => 'Orders'
-    );
-
-    ALTER TABLE orders
-    ADD CONSTRAINT foreign_key_product_id
-    FOREIGN KEY (product_id)
-    REFERENCES mock_items(id);
-
-    CREATE INDEX orders_idx ON orders
-    USING paradedb (order_id, customer_name);
-    "#
-    .execute(&mut conn);
-
-    let rows: Vec<(i32, i32, i32, BigDecimal, String)> = r#"
-    SELECT * FROM orders LIMIT 3"#
-        .fetch(&mut conn);
-    assert_eq!(
-        rows,
-        vec![
-            (
-                1,
-                1,
-                3,
-                BigDecimal::from_str("99.99").unwrap(),
-                "John Doe".into()
-            ),
-            (
-                2,
-                2,
-                1,
-                BigDecimal::from_str("49.99").unwrap(),
-                "Jane Smith".into()
-            ),
-            (
-                3,
-                3,
-                5,
-                BigDecimal::from_str("249.95").unwrap(),
-                "Alice Johnson".into()
-            ),
-        ]
-    );
-
-    let rows: Vec<(i32, String, String)> = r#"
-    SELECT o.order_id, o.customer_name, m.description
-    FROM orders o
-    JOIN mock_items m ON o.product_id = m.id
-    WHERE o.customer_name ||| 'Johnson' AND m.description ||| 'shoes'
-    ORDER BY order_id
-    LIMIT 5
+    WHERE description ||| 'running shoes'
+    ORDER BY rating
+    LIMIT 5;
     "#
     .fetch(&mut conn);
-    assert_eq!(
-        rows,
-        vec![
-            (3, "Alice Johnson".into(), "Sleek running shoes".into()),
-            (6, "Alice Johnson".into(), "White jogging shoes".into()),
-            (36, "Alice Johnson".into(), "White jogging shoes".into()),
-        ]
-    );
+    assert_eq!(rows, expected);
 
-    r#"
-    CREATE EXTENSION IF NOT EXISTS vector;
-    "#
-    .execute(&mut conn);
-    r#"
-    UPDATE mock_items m
-    SET embedding = ('[' ||
-        ((m.id + 1) % 10 + 1)::integer || ',' ||
-        ((m.id + 2) % 10 + 1)::integer || ',' ||
-        ((m.id + 3) % 10 + 1)::integer || ',0,0,0,0,0]')::vector;
-    "#
-    .execute(&mut conn);
-    let rows: Vec<(String, i32, String, Vector)> = r#"
-    SELECT description, rating, category, embedding::vector
-    FROM mock_items LIMIT 3;
-    "#
-    .fetch(&mut conn);
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].0, "Ergonomic metal keyboard");
-    assert_eq!(rows[1].0, "Plastic Keyboard");
-    assert_eq!(rows[2].0, "Sleek running shoes");
-    assert_eq!(
-        rows[0].3,
-        Vector::from(vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        rows[1].3,
-        Vector::from(vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        rows[2].3,
-        Vector::from(vec![5.0, 6.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-
-    r#"
-    CREATE INDEX on mock_items
-    USING hnsw ((embedding::vector(8)) vector_cosine_ops);
-    "#
-    .execute(&mut conn);
-    let rows: Vec<(String, String, i32, Vector)> = r#"
-    SELECT description, category, rating, embedding::vector
+    let rows: Vec<(String, String, f32)> = r#"
+    SELECT description, pdb.snippet(description), pdb.score(id)
     FROM mock_items
-    ORDER BY embedding <=> '[1,2,3,0,0,0,0,0]', description
-    LIMIT 3;
+    WHERE description ||| 'running shoes' AND rating > 2
+    ORDER BY score DESC
+    LIMIT 5;
     "#
     .fetch(&mut conn);
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].0, "Artistic ceramic vase");
-    assert_eq!(rows[1].0, "Designer wall paintings");
-    assert_eq!(rows[2].0, "Handcrafted wooden frame");
     assert_eq!(
-        rows[0].3,
-        Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        rows.iter()
+            .map(|(description, _, score)| (description.clone(), *score))
+            .collect::<Vec<_>>(),
+        expected_scores
     );
     assert_eq!(
-        rows[1].3,
-        Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        rows.into_iter()
+            .map(|(_, snippet, _)| snippet)
+            .collect::<Vec<_>>(),
+        vec![
+            "Sleek <b>running</b> <b>shoes</b>",
+            "Generic <b>shoes</b>",
+            "White jogging <b>shoes</b>"
+        ]
     );
+
+    let rows: Vec<(String, i32, String, Value)> = r#"
+    SELECT description, rating, category, pdb.agg('{"filter": "*"}') OVER ()
+    FROM mock_items
+    WHERE description ||| 'running shoes'
+    ORDER BY rating
+    LIMIT 5;
+    "#
+    .fetch(&mut conn);
     assert_eq!(
-        rows[2].3,
-        Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        rows.into_iter()
+            .map(|(description, rating, category, aggregate)| {
+                assert_eq!(aggregate, json!({"doc_count": 3}));
+                (description, rating, category)
+            })
+            .collect::<Vec<_>>(),
+        expected
     );
 }
 
@@ -1945,17 +1938,15 @@ fn hybrid_search(mut conn: PgConnection) {
     CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description, category, rating, in_stock, created_at, metadata);
 
-    CREATE EXTENSION IF NOT EXISTS vector;
-
     UPDATE mock_items m
     SET embedding = ('[' ||
         ((m.id + 1) % 10 + 1)::integer || ',' ||
         ((m.id + 2) % 10 + 1)::integer || ',' ||
-        ((m.id + 3) % 10 + 1)::integer || ',0,0,0,0,0]')::vector;
+        ((m.id + 3) % 10 + 1)::integer || ',0,0,0,0,0]')::pdb.vector;
     "#
     .execute(&mut conn);
 
-    let rows: Vec<(i32, BigDecimal, String, Vector)> = r#"
+    let rows: Vec<(i32, BigDecimal, String, Vec<f32>)> = r#"
     WITH bm25_ranked AS (
         SELECT id, RANK() OVER (ORDER BY score DESC) AS rank
         FROM (
@@ -1977,7 +1968,7 @@ fn hybrid_search(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + semantic_search.rank), 0.0) +
         COALESCE(1.0 / (60 + bm25_ranked.rank), 0.0) AS score,
         mock_items.description,
-        mock_items.embedding::vector
+        mock_items.embedding::real[]
     FROM semantic_search
     FULL OUTER JOIN bm25_ranked ON semantic_search.id = bm25_ranked.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_ranked.id)
@@ -1992,31 +1983,31 @@ fn hybrid_search(mut conn: PgConnection) {
             1,
             BigDecimal::from_str("0.03062178588125292193").unwrap(),
             String::from("Ergonomic metal keyboard"),
-            Vector::from(vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             2,
             BigDecimal::from_str("0.02990695613646433318").unwrap(),
             String::from("Plastic Keyboard"),
-            Vector::from(vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             19,
             BigDecimal::from_str("0.01639344262295081967").unwrap(),
             String::from("Artistic ceramic vase"),
-            Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             29,
             BigDecimal::from_str("0.01639344262295081967").unwrap(),
             String::from("Designer wall paintings"),
-            Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             39,
             BigDecimal::from_str("0.01639344262295081967").unwrap(),
             String::from("Handcrafted wooden frame"),
-            Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
     ];
 

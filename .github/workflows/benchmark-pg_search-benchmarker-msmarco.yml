@@ -7,7 +7,8 @@ name: Benchmark MS MARCO vector
 
 on:
   schedule:
-    - cron: "30 17 * * *" # Daily at 17:30 UTC.
+    - cron: "30 4 * * Wed,Fri" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -447,3 +448,21 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
+
+  notify-slack-on-failure:
+    name: Notify Slack on Failure
+    needs: [msmarco, publish-results]
+    if: always() && contains(needs.*.result, 'failure') && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Notify Slack on Failure
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions
+          job_results: ${{ toJSON(needs) }}
+          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
+          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
+          title: "${{ github.workflow }} Failed"

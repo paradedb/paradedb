@@ -10,7 +10,8 @@ name: Benchmark pg_search (Benchmarker)
 
 on:
   schedule:
-    - cron: "30 11 * * *" # Daily at 11:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 22 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled] # Opt in with `benchmarks`, `benchmark-benchmarker` (all), or `benchmark-benchmarker-{hackernews,stackexchange,wikipedia}`.
   workflow_dispatch:
@@ -408,7 +409,7 @@ jobs:
       actions: read
       checks: read
     steps:
-      - name: Notify Slack on Failure (Push only)
+      - name: Notify Slack on Failure
         uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions

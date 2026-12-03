@@ -53,16 +53,11 @@
                   "reference/indexing/schema-modeling",
                   "reference/indexing/create-index",
                   {
-                    "group": "Creating an Index",
+                    "group": "Specialized Indexing",
                     "pages": [
                       "reference/indexing/indexing-partial",
                       "reference/indexing/columnar",
-                      "reference/indexing/partition-by"
-                    ]
-                  },
-                  {
-                    "group": "Specialized Indexing",
-                    "pages": [
+                      "reference/indexing/partition-by",
                       "reference/indexing/indexing-expressions",
                       "reference/indexing/indexing-json",
                       "reference/indexing/indexing-arrays",

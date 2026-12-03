@@ -113,7 +113,7 @@ This operator must match the distance metric used by the index. Otherwise, Parad
 ## Filtered Nearest Neighbors
 
 A filtered nearest-neighbor query needs a [ParadeDB search operator](/reference/filtering/indexed#non-text-columns) to use the vector index.
-For a standard SQL filter, use `WHERE id @@@ pdb.all() AND <your filter>`.
+You can filter directly with a ParadeDB operator such as `===`, or use a standard SQL filter such as `=` with `WHERE id @@@ pdb.all() AND <your filter>`.
 
 The following query uses `===` to find the nearest neighbors among rows whose `category` contains the term `footwear`.
 Note the lowercase `footwear` — the default tokenizer lowercases terms, so `Footwear` would not match.

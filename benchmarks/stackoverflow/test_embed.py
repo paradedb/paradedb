@@ -30,6 +30,7 @@ class Api(BaseHTTPRequestHandler):
 
     texts: ClassVar[list] = []
     failures = 0
+    failure_status = 429
     # The text of a request that is rate-limited once, and what happens while it waits.
     limited = None
     waiting = False
@@ -43,7 +44,7 @@ class Api(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if Api.failures:
             Api.failures -= 1
-            self.send_response(429)
+            self.send_response(Api.failure_status)
             self.send_header("Retry-After", "0")
             self.end_headers()
             return
@@ -81,7 +82,7 @@ class EmbedTest(unittest.TestCase):
     """Run the script against a local endpoint."""
 
     def setUp(self):
-        Api.texts, Api.failures = [], 0
+        Api.texts, Api.failures, Api.failure_status = [], 0, 429
         Api.limited, Api.waiting, Api.served_while_waiting = None, False, 0
         self.server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Api))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -183,6 +184,16 @@ class EmbedTest(unittest.TestCase):
         )
         # A request that another worker had sent before the 429 arrived may still come in.
         self.assertLess(Api.served_while_waiting, self.args.concurrency)
+
+    def test_cloudflare_server_error_is_retried(self):
+        """The proxy in front of the API answers 520 for a failed origin, and a run takes hours."""
+        Api.failures, Api.failure_status = 2, 520
+
+        vectors = embed.embed(self.args, ["one text"])
+
+        self.assertEqual(
+            vectors, [struct.pack(f"<{DIMENSIONS}f", *fake_vector("one text"))]
+        )
 
     def test_query_fixture_keeps_float32_values(self):
         """The fixture is text, so the vector literal must give back the same floats."""

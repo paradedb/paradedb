@@ -45,7 +45,7 @@ IGNORED_CODEGROUPS = {
         "Language alternatives; checked as separate SQL fences "
         "by the standalone inventory."
     ),
-    "reference__indexing__field-types__vector__group-002": (
+    "reference__indexing__field-types__vector__group-003": (
         "Non-executable distance metric fragments; "
         "covered by the runnable vector index examples."
     ),

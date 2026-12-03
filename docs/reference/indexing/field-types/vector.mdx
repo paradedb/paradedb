@@ -20,6 +20,41 @@ must be one-dimensional, contain no NULL elements, and contain only finite
 values after conversion to single precision. A vector must contain between 1
 and 16,000 elements, and `pdb.vector(N)` enforces the declared length.
 
+<CodeGroup>
+```sql SQL
+SELECT '[1,2,3]'::pdb.vector;
+```
+
+```ts Drizzle
+import { sql } from "drizzle-orm";
+
+await db.execute(sql`SELECT '[1,2,3]'::pdb.vector`);
+```
+
+```python Django
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("SELECT '[1,2,3]'::pdb.vector")
+```
+
+```python SQLAlchemy
+from sqlalchemy import text
+
+with engine.connect() as conn:
+    conn.execute(text("SELECT '[1,2,3]'::pdb.vector"))
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute("SELECT '[1,2,3]'::pdb.vector")
+```
+
+```cs EF Core
+await dbContext.Database.ExecuteSqlRawAsync("SELECT '[1,2,3]'::pdb.vector");
+```
+
+</CodeGroup>
+
 The `mock_items` table comes with an eight-dimensional `embedding` column of type
 `pdb.vector(8)`, populated with sample embeddings.
 In this example, `embedding` is added to the ParadeDB index with cosine similarity as the distance function.

@@ -24,6 +24,7 @@ SET paradedb.enable_aggregate_custom_scan TO on;
 -- Bare boolean Var heap filter (previously crashed).
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
+WARNING:  Query uses a heap filter on table "agg_heap_bool" for predicate: flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                   QUERY PLAN                                                                                                   
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
@@ -35,6 +36,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
 (6 rows)
 
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
+WARNING:  Query uses a heap filter on table "agg_heap_bool" for predicate: flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    250
@@ -43,6 +45,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
 -- Boolean equality heap filter (previously crashed).
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
+WARNING:  Query uses a heap filter on table "agg_heap_bool" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
@@ -54,6 +57,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
 (6 rows)
 
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
+WARNING:  Query uses a heap filter on table "agg_heap_bool" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      0
@@ -62,6 +66,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
 -- Negated bare boolean Var heap filter.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND NOT flag;
+WARNING:  Query uses a heap filter on table "agg_heap_bool" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
@@ -73,6 +78,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND NOT flag;
 (6 rows)
 
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND NOT flag;
+WARNING:  Query uses a heap filter on table "agg_heap_bool" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      0

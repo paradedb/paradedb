@@ -382,7 +382,6 @@ impl AggregateCSClause {
         self.quals.query_mut()
     }
 
-    /// Visits the base query and every aggregate `FILTER (WHERE ...)` query in this clause.
     pub fn visit_queries(&self, f: &mut impl FnMut(&SearchQueryInput)) {
         f(&self.query());
         for agg in self.targetlist.aggregates() {

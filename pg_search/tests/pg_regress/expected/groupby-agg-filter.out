@@ -462,6 +462,7 @@ SELECT
     COUNT(*) FILTER (WHERE description ||| 'laptop') AS laptop_count,
     COUNT(*) FILTER (WHERE description IS NOT NULL AND description ||| 'laptop') AS laptop_not_null
 FROM filter_agg_test;
+WARNING:  Query uses a heap filter on table "filter_agg_test" for predicates: (description IS NOT NULL), (description IS NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | null_descriptions | laptop_count | laptop_not_null 
 -------+-------------------+--------------+-----------------
     20 |                 2 |            2 |               2

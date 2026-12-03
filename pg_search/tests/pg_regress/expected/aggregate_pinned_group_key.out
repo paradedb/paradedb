@@ -731,6 +731,7 @@ WHERE metadata->>'color' = 'red' AND id @@@ pdb.all()
 GROUP BY metadata->>'color', kind
 ORDER BY kind;
 WARNING:  Aggregate Scan (DataFusion) not used: output column pinned_key_items.metadata is not columnar indexed (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: ((metadata ->> 'color'::text) = 'red'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -756,6 +757,7 @@ WHERE metadata->>'color' = 'red' AND id @@@ pdb.all()
 GROUP BY metadata->>'color', kind
 ORDER BY kind;
 WARNING:  Aggregate Scan (DataFusion) not used: output column pinned_key_items.metadata is not columnar indexed (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: ((metadata ->> 'color'::text) = 'red'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  color | kind | count 
 -------+------+-------
  red   | a    |    30
@@ -769,6 +771,7 @@ SELECT upper(kind) AS upper_kind, COUNT(*)
 FROM pinned_key_items
 WHERE upper(kind) = 'A' AND id @@@ pdb.all()
 GROUP BY upper(kind);
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (upper(kind) = 'A'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                       QUERY PLAN                                                                                                                                      
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
@@ -787,6 +790,7 @@ SELECT upper(kind) AS upper_kind, COUNT(*)
 FROM pinned_key_items
 WHERE upper(kind) = 'A' AND id @@@ pdb.all()
 GROUP BY upper(kind);
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (upper(kind) = 'A'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  upper_kind | count 
 ------------+-------
  A          |    30
@@ -946,6 +950,7 @@ LATERAL (
     GROUP BY account_id
 ) AS grouped
 ORDER BY 1;
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (account_id = $1). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                         QUERY PLAN                                                                                                                                        
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -976,6 +981,7 @@ LATERAL (
     GROUP BY account_id
 ) AS grouped
 ORDER BY 1;
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (account_id = $1). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  outer_account_id | account_id | count 
 ------------------+------------+-------
                 1 |          1 |    40
@@ -1036,6 +1042,7 @@ WHERE label = 'label' AND id @@@ pdb.all()
 GROUP BY label, kind
 ORDER BY kind;
 WARNING:  Aggregate Scan not used: GROUP BY uses a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (label = 'label'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                         QUERY PLAN                                                                                                         
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -1058,6 +1065,7 @@ WHERE label = 'label' AND id @@@ pdb.all()
 GROUP BY label, kind
 ORDER BY kind;
 WARNING:  Aggregate Scan not used: GROUP BY uses a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (label = 'label'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  label | kind | count 
 -------+------+-------
  label | a    |    30
@@ -1072,6 +1080,7 @@ FROM pinned_key_items
 WHERE label = 'label' AND id @@@ pdb.all()
 GROUP BY label;
 WARNING:  Aggregate Scan not used: GROUP BY uses a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (label = 'label'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -1090,6 +1099,7 @@ FROM pinned_key_items
 WHERE label = 'label' AND id @@@ pdb.all()
 GROUP BY label;
 WARNING:  Aggregate Scan not used: GROUP BY uses a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (label = 'label'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  label | count 
 -------+-------
  label |   120
@@ -1106,6 +1116,7 @@ FROM pinned_key_items
 WHERE updated = TIMESTAMPTZ '2024-01-02 00:00:00+00' AND id @@@ pdb.all()
 GROUP BY updated, kind
 ORDER BY kind;
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (updated = 'Tue Jan 02 00:00:00 2024 UTC'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -1130,6 +1141,7 @@ FROM pinned_key_items
 WHERE updated = TIMESTAMPTZ '2024-01-02 00:00:00+00' AND id @@@ pdb.all()
 GROUP BY updated, kind
 ORDER BY kind;
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (updated = 'Tue Jan 02 00:00:00 2024 UTC'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
          updated          | kind | count 
 --------------------------+------+-------
  Tue Jan 02 00:00:00 2024 | a    |    10
@@ -1187,6 +1199,7 @@ SELECT ts, SUM(amount)
 FROM pinned_key_dst
 WHERE ts = TIMESTAMPTZ '2024-03-10 07:30:00+00' AND id @@@ pdb.all()
 GROUP BY ts;
+WARNING:  Query uses a heap filter on table "pinned_key_dst" for predicate: (ts = 'Sun Mar 10 03:30:00 2024 EDT'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                         QUERY PLAN                                                                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
@@ -1204,6 +1217,7 @@ SELECT ts, SUM(amount)
 FROM pinned_key_dst
 WHERE ts = TIMESTAMPTZ '2024-03-10 07:30:00+00' AND id @@@ pdb.all()
 GROUP BY ts;
+WARNING:  Query uses a heap filter on table "pinned_key_dst" for predicate: (ts = 'Sun Mar 10 03:30:00 2024 EDT'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
             ts            | sum  
 --------------------------+------
  Sun Mar 10 02:30:00 2024 | 4.00
@@ -1213,6 +1227,7 @@ SELECT ts, kind, SUM(amount)
 FROM pinned_key_dst
 WHERE ts = TIMESTAMPTZ '2024-03-10 07:30:00+00' AND id @@@ pdb.all()
 GROUP BY ts, kind;
+WARNING:  Query uses a heap filter on table "pinned_key_dst" for predicate: (ts = 'Sun Mar 10 03:30:00 2024 EDT'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
             ts            | kind | sum  
 --------------------------+------+------
  Sun Mar 10 02:30:00 2024 | a    | 4.00
@@ -1352,6 +1367,7 @@ WHERE label = 'label' AND id <= 12 AND id @@@ pdb.all()
 GROUP BY label, kind
 ORDER BY kind;
 WARNING:  Aggregate Scan not used: GROUP BY uses a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (label = 'label'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                              QUERY PLAN                                                                                                                                              
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -1372,6 +1388,7 @@ WHERE label = 'label' AND id <= 12 AND id @@@ pdb.all()
 GROUP BY label, kind
 ORDER BY kind;
 WARNING:  Aggregate Scan not used: GROUP BY uses a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pinned_key_items)
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (label = 'label'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  kind |  sum  
 ------+-------
  a    | 10.50
@@ -1621,6 +1638,7 @@ SELECT ts, SUM(amount)
 FROM pinned_key_dst
 WHERE ts = TIMESTAMPTZ '2024-03-10 07:30:00+00' AND id @@@ pdb.all()
 GROUP BY ts;
+WARNING:  Query uses a heap filter on table "pinned_key_dst" for predicate: (ts = 'Sun Mar 10 03:30:00 2024 EDT'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
             ts            | sum  
 --------------------------+------
  Sun Mar 10 02:30:00 2024 | 4.00
@@ -1630,6 +1648,7 @@ SELECT ts, kind, SUM(amount)
 FROM pinned_key_dst
 WHERE ts = TIMESTAMPTZ '2024-03-10 07:30:00+00' AND id @@@ pdb.all()
 GROUP BY ts, kind;
+WARNING:  Query uses a heap filter on table "pinned_key_dst" for predicate: (ts = 'Sun Mar 10 03:30:00 2024 EDT'::timestamp with time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
             ts            | kind | sum  
 --------------------------+------+------
  Sun Mar 10 02:30:00 2024 | a    | 4.00
@@ -1835,6 +1854,7 @@ FROM pinned_key_items
 WHERE metadata->>'color' = 'red' AND id @@@ pdb.all()
 GROUP BY metadata->>'color', kind
 ORDER BY kind;
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: ((metadata ->> 'color'::text) = 'red'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  color | kind | count 
 -------+------+-------
  red   | a    |    30
@@ -1859,6 +1879,7 @@ LATERAL (
     GROUP BY account_id
 ) AS grouped
 ORDER BY 1;
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (account_id = $1). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  outer_account_id | account_id | count 
 ------------------+------------+-------
                 1 |          1 |    40
@@ -1917,6 +1938,7 @@ SELECT upper(kind) AS upper_kind, COUNT(*)
 FROM pinned_key_items
 WHERE upper(kind) = 'A' AND id @@@ pdb.all()
 GROUP BY upper(kind);
+WARNING:  Query uses a heap filter on table "pinned_key_items" for predicate: (upper(kind) = 'A'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  upper_kind | count 
 ------------+-------
  A          |    30
@@ -2037,6 +2059,7 @@ FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 GROUP BY tags;
 WARNING:  Aggregate Scan (DataFusion) not used: output column tags is an array, which is not read from the index (table: pinned_key_arrays)
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                       QUERY PLAN                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -2054,6 +2077,7 @@ FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 GROUP BY tags;
 WARNING:  Aggregate Scan (DataFusion) not used: output column tags is an array, which is not read from the index (table: pinned_key_arrays)
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  tags | count 
 ------+-------
  {1}  |    10
@@ -2067,6 +2091,7 @@ FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 GROUP BY k, tags;
 WARNING:  Aggregate Scan (DataFusion) not used: output column tags is an array, which is not read from the index (table: pinned_key_arrays)
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                          QUERY PLAN                                                                                                          
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -2087,6 +2112,7 @@ FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 GROUP BY k, tags;
 WARNING:  Aggregate Scan (DataFusion) not used: output column tags is an array, which is not read from the index (table: pinned_key_arrays)
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  k | tags | count 
 ---+------+-------
  a | {1}  |    10
@@ -2099,6 +2125,7 @@ SELECT DISTINCT k
 FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 ORDER BY k;
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                            QUERY PLAN                                                                                                                                            
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -2120,6 +2147,7 @@ SELECT DISTINCT k
 FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 ORDER BY k;
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  k 
 ---
  a
@@ -2130,6 +2158,7 @@ SELECT tags, COUNT(*)
 FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 GROUP BY tags;
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  tags | count 
 ------+-------
  {1}  |    10
@@ -2139,6 +2168,7 @@ SELECT k, tags, COUNT(*)
 FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 GROUP BY k, tags;
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  k | tags | count 
 ---+------+-------
  a | {1}  |    10
@@ -2148,6 +2178,7 @@ SELECT DISTINCT k
 FROM pinned_key_arrays
 WHERE tags = ARRAY[1] AND id @@@ pdb.all()
 ORDER BY k;
+WARNING:  Query uses a heap filter on table "pinned_key_arrays" for predicate: (tags = '{1}'::integer[]). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  k 
 ---
  a

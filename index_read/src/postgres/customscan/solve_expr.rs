@@ -149,9 +149,6 @@ impl SearchQueryInput {
         found
     }
 
-    /// Collects human-readable descriptions of uncovered heap filter predicates
-    /// (`uses_tid_bitmap == false`) in this query tree into `out`.
-    /// Covered heap filters (`uses_tid_bitmap == true`, handled by Bitmap Intersection) are excluded.
     pub fn collect_uncovered_heap_filters_into(
         &self,
         out: &mut std::collections::BTreeSet<String>,

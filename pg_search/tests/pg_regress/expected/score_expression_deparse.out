@@ -7,6 +7,7 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(*) FILTER (WHERE id + pdb.score(id)::bigint > 0)
 FROM score_expression_sa
 WHERE body ||| 'hello';
+WARNING:  Query uses a heap filter on table "score_expression_sa" for predicate: ((id + (pdb.score(id))::bigint) > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                        QUERY PLAN                                                                                                        
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on score_expression_sa

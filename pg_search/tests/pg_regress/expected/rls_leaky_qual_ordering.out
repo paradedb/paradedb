@@ -178,6 +178,7 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id FROM leaky_rls_topk
 WHERE body @@@ 'sheriff' AND tag LIKE 'yes%'
 ORDER BY id LIMIT 5;
+WARNING:  Query uses a heap filter on table "leaky_rls_topk" for predicate: leaky_rls_topk_visible(id). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                  QUERY PLAN                                                                                                                                                  
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -195,6 +196,7 @@ ORDER BY id LIMIT 5;
 SELECT id FROM leaky_rls_topk
 WHERE body @@@ 'sheriff' AND tag LIKE 'yes%'
 ORDER BY id LIMIT 5;
+WARNING:  Query uses a heap filter on table "leaky_rls_topk" for predicate: leaky_rls_topk_visible(id). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  id  
 -----
  101
@@ -234,6 +236,7 @@ SET LOCAL ROLE authenticated;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(*) FROM leaky_rls_agg WHERE body @@@ 'sheriff' AND secret::int > 0;
 WARNING:  Aggregate Scan not used: WHERE clause has a predicate that must be evaluated after row-level security policies. To disable this warning: SET paradedb.planner_warnings = 'off' (table: leaky_rls_agg)
+WARNING:  Query uses a heap filter on table "leaky_rls_agg" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                   
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -247,6 +250,7 @@ WARNING:  Aggregate Scan not used: WHERE clause has a predicate that must be eva
 
 SELECT count(*) FROM leaky_rls_agg WHERE body @@@ 'sheriff' AND secret::int > 0;
 WARNING:  Aggregate Scan not used: WHERE clause has a predicate that must be evaluated after row-level security policies. To disable this warning: SET paradedb.planner_warnings = 'off' (table: leaky_rls_agg)
+WARNING:  Query uses a heap filter on table "leaky_rls_agg" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      2
@@ -286,6 +290,7 @@ SELECT d.id, t.id FROM leaky_rls_agg d JOIN leaky_rls_tags t ON t.doc_id = d.id
 WHERE d.body @@@ 'sheriff' AND t.label @@@ 'sheriff' AND d.secret::int > 0
 ORDER BY d.id, t.id LIMIT 10;
 WARNING:  JoinScan not used: a WHERE predicate must be evaluated after row-level security policies (tables: d, t)
+WARNING:  Query uses a heap filter on table "leaky_rls_agg" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                         
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -313,6 +318,7 @@ SELECT d.id, t.id FROM leaky_rls_agg d JOIN leaky_rls_tags t ON t.doc_id = d.id
 WHERE d.body @@@ 'sheriff' AND t.label @@@ 'sheriff' AND d.secret::int > 0
 ORDER BY d.id, t.id LIMIT 10;
 WARNING:  JoinScan not used: a WHERE predicate must be evaluated after row-level security policies (tables: d, t)
+WARNING:  Query uses a heap filter on table "leaky_rls_agg" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | id 
 ----+----
   1 |  1
@@ -495,6 +501,7 @@ BEGIN;
 SET LOCAL ROLE authenticated;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id FROM leaky_rls_indexed WHERE body @@@ 'sheriff' AND secret::int > 0 ORDER BY id LIMIT 5;
+WARNING:  Query uses a heap filter on table "leaky_rls_indexed" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                   
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -509,6 +516,7 @@ SELECT id FROM leaky_rls_indexed WHERE body @@@ 'sheriff' AND secret::int > 0 OR
 (9 rows)
 
 SELECT id FROM leaky_rls_indexed WHERE body @@@ 'sheriff' AND secret::int > 0 ORDER BY id;
+WARNING:  Query uses a heap filter on table "leaky_rls_indexed" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   3
@@ -516,6 +524,7 @@ SELECT id FROM leaky_rls_indexed WHERE body @@@ 'sheriff' AND secret::int > 0 OR
 (2 rows)
 
 SELECT id FROM leaky_rls_indexed WHERE body @@@ 'sheriff' AND secret::int > 0 ORDER BY id LIMIT 5;
+WARNING:  Query uses a heap filter on table "leaky_rls_indexed" for predicate: ((secret)::integer > 0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   3

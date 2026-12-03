@@ -38,6 +38,7 @@ WHERE (u.name @@@ 'bob' AND u.name IS NOT NULL)
   AND (p.name = 'bob' AND ((o.color = 'blue' AND o.name = 'bob') OR (o.name IS NULL OR o.color = 'blue')))
 GROUP BY p.quantity
 ORDER BY p.quantity;
+WARNING:  Query uses a heap filter on table "dcs_products" for predicate: (name = 'bob'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                               QUERY PLAN                                                                                                                              
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -72,6 +73,7 @@ WHERE (u.name @@@ 'bob' AND u.name IS NOT NULL)
   AND (p.name = 'bob' AND ((o.color = 'blue' AND o.name = 'bob') OR (o.name IS NULL OR o.color = 'blue')))
 GROUP BY p.quantity
 ORDER BY p.quantity;
+WARNING:  Query uses a heap filter on table "dcs_products" for predicate: (name = 'bob'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  quantity | sum | count |       agg       
 ----------+-----+-------+-----------------
        10 |   5 |     1 | {"value": 9.99}

@@ -1962,8 +1962,6 @@ impl RelNode {
         }
     }
 
-    /// Emit planner warnings for every source in this plan tree whose scan mode carries
-    /// uncovered heap filters (`uses_tid_bitmap == false`).
     pub fn warn_heap_filters(&self) {
         for source in self.sources() {
             let mut filters = std::collections::BTreeSet::new();
@@ -1971,12 +1969,8 @@ impl RelNode {
                 query.collect_uncovered_heap_filters_into(&mut filters);
             }
             if !filters.is_empty() {
-                let table_name = source.scan_info.alias.clone().unwrap_or_else(|| {
-                    PgSearchRelation::open(source.scan_info.heaprelid)
-                        .name()
-                        .to_string()
-                });
-                crate::postgres::planner_warnings::warn_heap_filter(&table_name, &filters);
+                let heap_rel = PgSearchRelation::open(source.scan_info.heaprelid);
+                crate::postgres::planner_warnings::warn_heap_filter(heap_rel.name(), &filters);
             }
         }
     }

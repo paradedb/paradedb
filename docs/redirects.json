@@ -1050,5 +1050,13 @@
   {
     "source": "/reference/indexing/field-types/composite",
     "destination": "/reference/indexing/32-plus-columns"
+  },
+  {
+    "source": "/reference/indexing/faster-bm25-queries",
+    "destination": "/reference/indexing/field-types/text#faster-bm25-queries"
+  },
+  {
+    "source": "/reference/indexing/bitmap-postings",
+    "destination": "/reference/indexing/field-types/text#faster-counts"
   }
 ]

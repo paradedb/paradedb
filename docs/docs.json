@@ -65,14 +65,7 @@
                   },
                   "reference/indexing/32-plus-columns",
                   "reference/indexing/indexing-partial",
-                  "reference/indexing/partition-by",
-                  {
-                    "group": "Query Optimizations",
-                    "pages": [
-                      "reference/indexing/faster-bm25-queries",
-                      "reference/indexing/bitmap-postings"
-                    ]
-                  }
+                  "reference/indexing/partition-by"
                 ]
               },
               {

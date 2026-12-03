@@ -28,13 +28,11 @@ pub mod api {
         use crate::postgres::storage::metadata::MetaPage;
         use pgrx::prelude::*;
 
-        const VECTOR_METADATA_CLUSTERING_THRESHOLD: i64 = 64;
-        pub const VECTOR_METADATA_ROWS: i64 = VECTOR_METADATA_CLUSTERING_THRESHOLD * 2;
+        pub const VECTOR_METADATA_ROWS: i64 = 128;
         pub const VECTOR_METADATA_DIMENSIONS: usize = 128;
 
         pub fn vector_metadata_fixture() -> PgSearchRelation {
             Spi::run(&format!("CREATE EXTENSION IF NOT EXISTS vector;
-                SET paradedb.vector_clustering_threshold = {VECTOR_METADATA_CLUSTERING_THRESHOLD};
                 CREATE TABLE metadata_vectors(id int PRIMARY KEY, vec vector({VECTOR_METADATA_DIMENSIONS}));
                 INSERT INTO metadata_vectors SELECT g, ARRAY(SELECT ((g+i)%17+1)::real
                     FROM generate_series(1,{VECTOR_METADATA_DIMENSIONS}) i)::vector FROM generate_series(1,{VECTOR_METADATA_ROWS}) g;

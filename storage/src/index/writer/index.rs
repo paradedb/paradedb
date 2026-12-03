@@ -448,8 +448,7 @@ impl SerialIndexWriter {
                 merger.take_vector_build_report(),
             )
         } else if let [meta] = metas
-            && (!self.schema.has_vector_field()
-                || (meta.num_docs() as usize) < self.index.settings().vector_clustering_threshold())
+            && !self.schema.has_vector_field()
         {
             let paths = build.directory.segment_files([meta.id()]);
             anyhow::ensure!(
@@ -1286,7 +1285,6 @@ mod tests {
         Spi::run(
             r#"
             CREATE EXTENSION IF NOT EXISTS vector;
-            SET paradedb.vector_clustering_threshold = 50;
             CREATE TABLE streamed_order (id BIGINT, emb vector(64));
             CREATE INDEX streamed_order_idx ON streamed_order USING paradedb
                 (id, emb vector_cosine_ops);

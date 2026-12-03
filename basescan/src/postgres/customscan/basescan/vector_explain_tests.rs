@@ -91,7 +91,6 @@ mod tests {
         Spi::run(FIXTURE_VECTOR).unwrap();
         Spi::run(
             "SET max_parallel_workers_per_gather = 0;
-             SET paradedb.vector_clustering_threshold = 64;
              CREATE TABLE explain_items (id integer PRIMARY KEY, category integer, vec vector(768));
              CREATE INDEX explain_items_idx ON explain_items
              USING paradedb (id, category, vec vector_l2_ops)
@@ -159,13 +158,12 @@ mod tests {
         );
     }
 
-    /// Segments below the clustering threshold are flat: no clusters, every row scored flat.
+    /// Insert segments are flat: no clusters, every row scored flat.
     #[pg_test]
     fn vector_search_counts_flat_segments() {
         Spi::run(FIXTURE_VECTOR).unwrap();
         Spi::run(
             "SET max_parallel_workers_per_gather = 0;
-             SET paradedb.vector_clustering_threshold = 100000;
              CREATE TABLE explain_flat (id integer PRIMARY KEY, category integer, vec vector(128));
              CREATE INDEX explain_flat_idx ON explain_flat
              USING paradedb (id, category, vec vector_l2_ops)

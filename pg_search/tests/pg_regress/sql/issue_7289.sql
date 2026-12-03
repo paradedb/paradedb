@@ -54,8 +54,10 @@ INSERT INTO issue_7289_vec VALUES
     (3, '[0, 1, 0]'),
     (4, '[0, 0, 1]'),
     (5, '[0.7, 0.7, 0]');
+SET client_min_messages = WARNING;
 CREATE INDEX issue_7289_vec_idx ON issue_7289_vec
 USING paradedb (id, vec vector_cosine_ops);
+SET client_min_messages = NOTICE;
 
 DO $$
 DECLARE

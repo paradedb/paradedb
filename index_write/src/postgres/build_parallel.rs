@@ -2054,7 +2054,6 @@ mod tests {
             CREATE EXTENSION IF NOT EXISTS vector;
             SET maintenance_work_mem = '128MB';
             SET max_parallel_workers = 8;
-            SET paradedb.vector_clustering_threshold = 1;
             CREATE TABLE vector_build (
                 id BIGINT, tenant_id BIGINT, name TEXT, padding TEXT,
                 empty_emb vector(3), emb vector(3)
@@ -2163,11 +2162,10 @@ mod tests {
     }
 
     #[pg_test]
-    fn test_vector_build_preserves_clustering_threshold() {
+    fn test_small_vector_build_is_clustered() {
         Spi::run(
             r#"
             CREATE EXTENSION IF NOT EXISTS vector;
-            SET paradedb.vector_clustering_threshold = 500;
             CREATE TABLE small_vector_build (id BIGINT, emb vector(3));
             INSERT INTO small_vector_build
             SELECT i, ARRAY[i::real, 1.0, 1.0]::vector FROM generate_series(1, 100) i;
@@ -2182,12 +2180,9 @@ mod tests {
             )
             .unwrap()
             .as_deref(),
-            Some("flat")
+            Some("ivf")
         );
-        Spi::run(
-            "SET paradedb.vector_clustering_threshold = 1; REINDEX INDEX small_vector_build_idx;",
-        )
-        .unwrap();
+        Spi::run("REINDEX INDEX small_vector_build_idx").unwrap();
         assert_eq!(
             Spi::get_one::<String>(
                 "SELECT vector_format FROM paradedb.vector_info('small_vector_build_idx', 'emb')"
@@ -2212,7 +2207,6 @@ mod tests {
             SET maintenance_work_mem = '64MB';
             SET max_parallel_maintenance_workers = 0;
             SET max_parallel_workers_per_gather = 0;
-            SET paradedb.vector_clustering_threshold = 1;
             SET paradedb.vector_adaptive_probing = off;
             SET paradedb.vector_cluster_max_probe = 100000;
             CREATE TABLE streamed_build (id BIGINT, emb vector(64));
@@ -2278,11 +2272,9 @@ mod tests {
         assert_eq!(nearest(), streamed);
     }
 
-    /// A partition that starts at the clustering threshold streams its rows, and stays flat when
-    /// fewer documents than ctids arrive: its segment is the one the rows opened, with the rows
-    /// as its flat data.
+    /// A streamed partition clusters its rows even when fewer documents than ctids arrive.
     #[pg_test]
-    fn test_streamed_partition_below_threshold_stays_flat() {
+    fn test_streamed_partition_with_fewer_rows_is_clustered() {
         use crate::index::writer::index::{IndexWriterConfig, SerialIndexWriter};
         use crate::postgres::rel::PgSearchRelation;
         use std::num::NonZeroUsize;
@@ -2291,7 +2283,6 @@ mod tests {
         Spi::run(
             r#"
             CREATE EXTENSION IF NOT EXISTS vector;
-            SET paradedb.vector_clustering_threshold = 50;
             CREATE TABLE streamed_flat (id BIGINT, emb vector(64));
             CREATE INDEX streamed_flat_idx ON streamed_flat USING paradedb
                 (id, emb vector_cosine_ops) WITH (target_segment_count = 1);
@@ -2330,12 +2321,12 @@ mod tests {
         assert_ne!(committed.meta.id(), staged.id());
         assert_eq!(committed.meta.max_doc(), 20);
         assert!(
-            committed.vector.is_none(),
-            "a flat segment ran no IVF build"
+            committed.vector.is_some(),
+            "a streamed segment ran an IVF build"
         );
         assert_eq!(
             Spi::get_one::<bool>(
-                "SELECT count(*) = 1 AND bool_and(vector_format = 'flat')
+                "SELECT count(*) = 1 AND bool_and(vector_format = 'ivf')
                  AND sum(vector_num_vectors) = 16
                  FROM paradedb.vector_info('streamed_flat_idx', 'emb')"
             )

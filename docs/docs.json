@@ -60,10 +60,10 @@
                       "reference/indexing/field-types/scalar",
                       "reference/indexing/field-types/expressions",
                       "reference/indexing/field-types/json",
-                      "reference/indexing/field-types/arrays",
-                      "reference/indexing/field-types/composite"
+                      "reference/indexing/field-types/arrays"
                     ]
                   },
+                  "reference/indexing/32-plus-columns",
                   "reference/indexing/indexing-partial",
                   "reference/indexing/partition-by",
                   {

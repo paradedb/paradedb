@@ -85,7 +85,7 @@
   },
   {
     "source": "/documentation/indexing/indexing-composite",
-    "destination": "/reference/indexing/field-types/composite"
+    "destination": "/reference/indexing/32-plus-columns"
   },
   {
     "source": "/documentation/indexing/indexing-partial",
@@ -1045,6 +1045,10 @@
   },
   {
     "source": "/reference/indexing/indexing-composite",
-    "destination": "/reference/indexing/field-types/composite"
+    "destination": "/reference/indexing/32-plus-columns"
+  },
+  {
+    "source": "/reference/indexing/field-types/composite",
+    "destination": "/reference/indexing/32-plus-columns"
   }
 ]

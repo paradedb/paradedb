@@ -149,15 +149,15 @@
       "fences": [
         ["reference/full-text/top-k.mdx::fence-024", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
         ["reference/hybrid/rrf.mdx::fence-008", "f7d8850178e0c2e2398089653f723c2022356835554e9379cabb3541d1d386f8"],
-        ["reference/indexing/field-types/composite.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
-        ["reference/indexing/field-types/composite.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
+        ["reference/indexing/32-plus-columns.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
+        ["reference/indexing/32-plus-columns.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
       ]
     },
     {
       "reason": "Requires the custom composite types defined earlier on this page; ordinary whole-row examples are covered by CodeGroups.",
       "fences": [
-        ["reference/indexing/field-types/composite.mdx::fence-002", "2f77d66bad8f6bf96fbf59ea90174fadf8b6dc9e04d8c72f683cde433f715b42"],
-        ["reference/indexing/field-types/composite.mdx::fence-003", "6537a1157cc9ac7a69cfd124868b1b32101d1a36b372958b646a5582e9a12456"]
+        ["reference/indexing/32-plus-columns.mdx::fence-002", "2f77d66bad8f6bf96fbf59ea90174fadf8b6dc9e04d8c72f683cde433f715b42"],
+        ["reference/indexing/32-plus-columns.mdx::fence-003", "6537a1157cc9ac7a69cfd124868b1b32101d1a36b372958b646a5582e9a12456"]
       ]
     },
     {

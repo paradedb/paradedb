@@ -1,57 +1,33 @@
 ---
-title: Vector
-description: The ParadeDB index is designed for efficient filtered vector search
-canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
+title: Indexing Vectors
+description: Vectors live alongside text and filters in the ParadeDB index
+canonical: https://www.paradedb.com/docs/reference/indexing/indexing-vectors
 ---
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  This is a beta feature available in versions `0.25.0` and above. We strongly
+  recommend `0.27.0` or later for substantial vector search improvements. See
+  [How Vector Search Works](/concepts/vector/overview) for background.
 </Note>
 
-ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
+<Note>
+  Make sure the [pgvector](https://github.com/pgvector/pgvector) extension is
+  installed first. ParadeDB uses pgvector's vector types, but not its HNSW or
+  IVF indexes.
+</Note>
 
-<CodeGroup>
-```sql SQL
-SELECT '[1,2,3]'::pdb.vector;
-```
+The ParadeDB index can index pgvector's `vector` type alongside your text and other columns. This lets you combine vector search with full text search and filters in a single index,
+which can significantly improve latency/recall for selective queries.
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
+## Creating the Index
 
-await db.execute(sql`SELECT '[1,2,3]'::pdb.vector`);
-```
-
-```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("SELECT '[1,2,3]'::pdb.vector")
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.connect() as conn:
-    conn.execute(text("SELECT '[1,2,3]'::pdb.vector"))
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.execute("SELECT '[1,2,3]'::pdb.vector")
-```
-
-```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("SELECT '[1,2,3]'::pdb.vector");
-```
-
-</CodeGroup>
-
-To index vectors, simply add them to the ParadeDB index alongside other fields.
+The `mock_items` table comes with an `embedding` column of type `vector(8)` populated with sample embeddings.
+In this example, `embedding` is added to the ParadeDB index with cosine similarity as the distance function.
 
 <CodeGroup>
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
-USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
+USING paradedb (id, description, category, embedding vector_cosine_ops);
 ```
 
 ```ts Drizzle
@@ -133,9 +109,9 @@ The desired distance function is encoded into the index definition, and cannot b
 
 <CodeGroup>
 ```sql SQL
-embedding pdb.vector_l2_ops      -- L2 (default)
-embedding pdb.vector_cosine_ops  -- cosine
-embedding pdb.vector_ip_ops      -- inner product
+embedding vector_l2_ops      -- L2 (default)
+embedding vector_cosine_ops  -- cosine
+embedding vector_ip_ops      -- inner product
 ```
 
 ```ts Drizzle
@@ -171,35 +147,20 @@ embedding: { metric: :ip }      # inner product
 </CodeGroup>
 
 <Note>
+  Only pgvector's `vector` type is supported. The `halfvec`, `sparsevec`, and
+  `bit` types are not yet indexable. Each ParadeDB index currently supports one
+  vector field, whose dimensions must be declared with `vector(N)`.
+</Note>
+
+<Note>
   If you track index build progress with
   [`pg_stat_progress_create_index`](https://www.postgresql.org/docs/current/progress-reporting.html#CREATE-INDEX-PROGRESS-REPORTING),
   the `phase` column identifies partition sampling, vector partition training,
-  and vector clustering. It is normal for row counters to pause during training
-  and clustering, which can be computationally expensive.
+  and vector clustering. Row counters pause during training and clustering,
+  which can be computationally expensive. These phases do not currently report a
+  completion percentage. A leader that has finished its own work reports that it
+  is waiting for workers to finish indexing/clustering.
 </Note>
-
-## Compatibility with `pgvector` Types
-
-<Note>
-  Starting in `0.27.2`, `pgvector` is optional. ParadeDB does not recommend
-  using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
-  scale](https://www.paradedb.com/blog/filter-aware-vector-search).
-</Note>
-
-If `pgvector` is installed, its standard `vector(N)` type and vector opclasses work
-directly with ParadeDB:
-
-```sql
-CREATE EXTENSION IF NOT EXISTS vector;
-
-CREATE TABLE pgvector_items (id bigint PRIMARY KEY, embedding vector(3));
-INSERT INTO pgvector_items VALUES (1, '[1, 2, 3]');
-
-CREATE INDEX pgvector_items_search ON pgvector_items
-USING paradedb (id, embedding vector_cosine_ops);
-```
-
-Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
 
 ## Index Options
 
@@ -208,7 +169,7 @@ We recommend keeping the defaults, which work well for most workloads. The follo
 <CodeGroup>
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
-USING paradedb (id, description, category, embedding pdb.vector_cosine_ops)
+USING paradedb (id, description, category, embedding vector_cosine_ops)
 WITH (target_leaf_size=400, replication=2);
 ```
 

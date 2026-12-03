@@ -52,7 +52,7 @@ The ParadeDB index can now index the `vector` type. This index is completely sep
 - Vectors are backed by a SPANN-style index, the state-of-the-art in vector search designed for datasets that are far larger than available memory.
 - Vectors sit alongside text and numeric fields, so filters, full text search, and ordering by vector similarity are pushed down into a single index scan.
 
-To [index a vector field](/reference/indexing/field-types/vector), simply add it to the index definition:
+To [index a vector field](/reference/indexing/indexing-vectors), simply add it to the index definition:
 
 ```sql
 CREATE INDEX search_idx ON mock_items

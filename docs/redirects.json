@@ -69,23 +69,23 @@
   },
   {
     "source": "/documentation/indexing/indexing-vectors",
-    "destination": "/reference/indexing/field-types/vector"
+    "destination": "/reference/indexing/indexing-vectors"
   },
   {
     "source": "/documentation/indexing/indexing-expressions",
-    "destination": "/reference/indexing/field-types/expressions"
+    "destination": "/reference/indexing/indexing-expressions"
   },
   {
     "source": "/documentation/indexing/indexing-json",
-    "destination": "/reference/indexing/field-types/json"
+    "destination": "/reference/indexing/indexing-json"
   },
   {
     "source": "/documentation/indexing/indexing-arrays",
-    "destination": "/reference/indexing/field-types/arrays"
+    "destination": "/reference/indexing/indexing-arrays"
   },
   {
     "source": "/documentation/indexing/indexing-composite",
-    "destination": "/reference/indexing/32-plus-columns"
+    "destination": "/reference/indexing/indexing-composite"
   },
   {
     "source": "/documentation/indexing/indexing-partial",
@@ -93,7 +93,7 @@
   },
   {
     "source": "/documentation/indexing/columnar",
-    "destination": "/reference/indexing/field-types/scalar"
+    "destination": "/reference/indexing/columnar"
   },
   {
     "source": "/documentation/indexing/reindexing",
@@ -293,23 +293,23 @@
   },
   {
     "source": "/documentation/sorting/topk",
-    "destination": "/reference/filtering-and-sorting/top-k"
+    "destination": "/reference/full-text/top-k"
   },
   {
     "source": "/documentation/filtering",
-    "destination": "/reference/filtering-and-sorting/filtering/overview"
+    "destination": "/reference/filtering/overview"
   },
   {
     "source": "/documentation/filtering/overview",
-    "destination": "/reference/filtering-and-sorting/filtering/overview"
+    "destination": "/reference/filtering/overview"
   },
   {
     "source": "/documentation/filtering/indexed",
-    "destination": "/reference/filtering-and-sorting/filtering/indexed"
+    "destination": "/reference/filtering/indexed"
   },
   {
     "source": "/documentation/filtering/external-indexes",
-    "destination": "/reference/filtering-and-sorting/filtering/external-indexes"
+    "destination": "/reference/filtering/external-indexes"
   },
   {
     "source": "/documentation/aggregates/overview",
@@ -1022,57 +1022,5 @@
   {
     "source": "/operate/deploy/logical-replication/operational-guide",
     "destination": "/operate/deploy/logical-replication/bootstrapping"
-  },
-  {
-    "source": "/reference/indexing/indexing-vectors",
-    "destination": "/reference/indexing/field-types/vector"
-  },
-  {
-    "source": "/reference/indexing/columnar",
-    "destination": "/reference/indexing/field-types/scalar"
-  },
-  {
-    "source": "/reference/indexing/indexing-expressions",
-    "destination": "/reference/indexing/field-types/expressions"
-  },
-  {
-    "source": "/reference/indexing/indexing-json",
-    "destination": "/reference/indexing/field-types/json"
-  },
-  {
-    "source": "/reference/indexing/indexing-arrays",
-    "destination": "/reference/indexing/field-types/arrays"
-  },
-  {
-    "source": "/reference/indexing/indexing-composite",
-    "destination": "/reference/indexing/32-plus-columns"
-  },
-  {
-    "source": "/reference/indexing/field-types/composite",
-    "destination": "/reference/indexing/32-plus-columns"
-  },
-  {
-    "source": "/reference/indexing/faster-bm25-queries",
-    "destination": "/reference/indexing/field-types/text#faster-bm25-queries"
-  },
-  {
-    "source": "/reference/indexing/bitmap-postings",
-    "destination": "/reference/indexing/field-types/text#faster-counts"
-  },
-  {
-    "source": "/reference/filtering/overview",
-    "destination": "/reference/filtering-and-sorting/filtering/overview"
-  },
-  {
-    "source": "/reference/filtering/indexed",
-    "destination": "/reference/filtering-and-sorting/filtering/indexed"
-  },
-  {
-    "source": "/reference/filtering/external-indexes",
-    "destination": "/reference/filtering-and-sorting/filtering/external-indexes"
-  },
-  {
-    "source": "/reference/full-text/top-k",
-    "destination": "/reference/filtering-and-sorting/top-k"
   }
 ]

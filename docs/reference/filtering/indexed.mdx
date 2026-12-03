@@ -1,12 +1,12 @@
 ---
 title: Indexed Columns
 description: Push filters into the ParadeDB index scan
-canonical: https://www.paradedb.com/docs/reference/filtering-and-sorting/filtering/indexed
+canonical: https://www.paradedb.com/docs/reference/filtering/indexed
 ---
 
 Indexed columns are columns or expressions included in the ParadeDB index.
 For filters over built-in scalar types and literal text columns, this is the most efficient path because the filter can be pushed directly into the ParadeDB scan.
-For filters backed by another database index, see [External Indexes](/reference/filtering-and-sorting/filtering/external-indexes).
+For filters backed by another database index, see [External Indexes](/reference/filtering/external-indexes).
 
 Adding filters to a search query is as simple as using regular SQL `WHERE` clauses.
 For instance, the following query filters out results that do not meet `rating > 2`.

@@ -20,7 +20,7 @@ canonical: https://www.paradedb.com/docs/reference/tokenizers/available-tokenize
 The literal tokenizer applies no tokenization to the text, preserving it as-is. It is the default for `uuid` fields (since
 exact UUID matching is a common use case), and is useful for doing exact string matching over text fields.
 
-Text fields used as a sort field in a [Top K](/reference/filtering-and-sorting/top-k) query, or as part of an [aggregate](/reference/aggregates/overview),
+Text fields used as a sort field in a [Top K](/reference/full-text/top-k) query, or as part of an [aggregate](/reference/aggregates/overview),
 must use either this tokenizer or [`literal_normalized`](/reference/tokenizers/available-tokenizers/literal-normalized).
 
 ```sql

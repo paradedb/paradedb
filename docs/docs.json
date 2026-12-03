@@ -51,29 +51,32 @@
                 "group": "Indexing",
                 "pages": [
                   "reference/indexing/schema-modeling",
-                  "reference/indexing/create-index",
                   {
-                    "group": "Field Types",
+                    "group": "Creating an Index",
                     "pages": [
-                      "reference/indexing/field-types/vector",
-                      "reference/indexing/field-types/text",
-                      "reference/indexing/field-types/scalar",
-                      "reference/indexing/field-types/expressions",
-                      "reference/indexing/field-types/json",
-                      "reference/indexing/field-types/arrays"
+                      "reference/indexing/create-index",
+                      "reference/indexing/indexing-partial",
+                      "reference/indexing/columnar",
+                      "reference/indexing/partition-by"
                     ]
                   },
-                  "reference/indexing/32-plus-columns",
-                  "reference/indexing/indexing-partial",
-                  "reference/indexing/partition-by"
-                ]
-              },
-              {
-                "group": "Vector / Semantic Search",
-                "pages": [
-                  "reference/vector/overview",
-                  "reference/vector/querying",
-                  "reference/vector/tuning"
+                  {
+                    "group": "Specialized Indexing",
+                    "pages": [
+                      "reference/indexing/indexing-expressions",
+                      "reference/indexing/indexing-json",
+                      "reference/indexing/indexing-arrays",
+                      "reference/indexing/indexing-composite",
+                      "reference/indexing/indexing-vectors"
+                    ]
+                  },
+                  {
+                    "group": "Query Optimizations",
+                    "pages": [
+                      "reference/indexing/faster-bm25-queries",
+                      "reference/indexing/bitmap-postings"
+                    ]
+                  }
                 ]
               },
               {
@@ -85,7 +88,7 @@
                     "pages": [
                       "reference/tokenizers/overview",
                       {
-                        "group": "Available Tokenizers",
+                        "group": "Tokenizers",
                         "pages": [
                           "reference/tokenizers/available-tokenizers/unicode",
                           "reference/tokenizers/available-tokenizers/literal",
@@ -144,6 +147,20 @@
                     ]
                   },
                   {
+                    "group": "Filtering and Sorting",
+                    "pages": [
+                      {
+                        "group": "Filtering",
+                        "pages": [
+                          "reference/filtering/overview",
+                          "reference/filtering/indexed",
+                          "reference/filtering/external-indexes"
+                        ]
+                      },
+                      "reference/full-text/top-k"
+                    ]
+                  },
+                  {
                     "group": "Relevance Tuning",
                     "pages": [
                       "reference/full-text/score",
@@ -154,18 +171,11 @@
                 ]
               },
               {
-                "group": "Filtering and Sorting",
+                "group": "Vector / Semantic Search",
                 "pages": [
-                  "reference/filtering-and-sorting/overview",
-                  {
-                    "group": "Filtering",
-                    "pages": [
-                      "reference/filtering-and-sorting/filtering/overview",
-                      "reference/filtering-and-sorting/filtering/indexed",
-                      "reference/filtering-and-sorting/filtering/external-indexes"
-                    ]
-                  },
-                  "reference/filtering-and-sorting/top-k"
+                  "reference/vector/overview",
+                  "reference/vector/querying",
+                  "reference/vector/tuning"
                 ]
               },
               {

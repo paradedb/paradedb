@@ -5,8 +5,11 @@ canonical: https://www.paradedb.com/docs/reference/hybrid/rrf
 ---
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  This section uses [vector search](/reference/vector/querying), a beta feature
+  available in versions `0.25.0` and above. We strongly recommend `0.27.0` or
+  later for substantial vector search improvements. See [How Hybrid Search
+  Works](/concepts/hybrid/overview) for background on why results are merged by
+  rank rather than by score.
 </Note>
 
 Reciprocal Rank Fusion merges two ranked result lists by using each row's position in its own list, rather than its score.
@@ -330,7 +333,7 @@ var results = text
 
 The `1.0` and `0.7` are the per-branch weights, here valuing text matches over vector ones, and `60` is `k`.
 
-The two `WHERE` clauses differ because each branch retrieves by its own method. `description ||| 'running shoes'` is the text branch's query. The vector branch's query is the query vector in its `ORDER BY`, so its `WHERE` is [`pdb.all()`](/reference/vector/querying), meaning every row is eligible. To narrow either branch, add [filters](/reference/filtering-and-sorting/filtering/overview) to both, so that each is drawing from the same set of eligible rows.
+The two `WHERE` clauses differ because each branch retrieves by its own method. `description ||| 'running shoes'` is the text branch's query. The vector branch's query is the query vector in its `ORDER BY`, so its `WHERE` is [`pdb.all()`](/reference/vector/querying), meaning every row is eligible. To narrow either branch, add [filters](/reference/filtering/overview) to both, so that each is drawing from the same set of eligible rows.
 
 ## Verifying Pushdown
 

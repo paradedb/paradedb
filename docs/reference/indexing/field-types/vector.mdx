@@ -1,7 +1,7 @@
 ---
-title: Indexing Vectors
+title: Vector
 description: Vectors live alongside text and filters in the ParadeDB index
-canonical: https://www.paradedb.com/docs/reference/indexing/indexing-vectors
+canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
 ---
 
 <Note>
@@ -46,7 +46,9 @@ types are installed.
 
 ## Creating the Index
 
-The `mock_items` table comes with an `embedding` column of type `pdb.vector(8)` populated with sample embeddings.
+The `mock_items` table comes with an eight-dimensional `embedding` column
+populated with sample embeddings. It uses pgvector's `vector(8)` when pgvector is
+installed and `pdb.vector(8)` otherwise.
 In this example, `embedding` is added to the ParadeDB index with cosine similarity as the distance function.
 
 <CodeGroup>

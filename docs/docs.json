@@ -53,18 +53,19 @@
                   "reference/indexing/schema-modeling",
                   "reference/indexing/create-index",
                   {
-                    "group": "Specialized Indexing",
+                    "group": "Field Types",
                     "pages": [
-                      "reference/indexing/indexing-partial",
-                      "reference/indexing/columnar",
-                      "reference/indexing/partition-by",
-                      "reference/indexing/indexing-expressions",
-                      "reference/indexing/indexing-json",
-                      "reference/indexing/indexing-arrays",
-                      "reference/indexing/indexing-composite",
-                      "reference/indexing/indexing-vectors"
+                      "reference/indexing/field-types/text",
+                      "reference/indexing/field-types/vector",
+                      "reference/indexing/field-types/scalar",
+                      "reference/indexing/field-types/expressions",
+                      "reference/indexing/field-types/json",
+                      "reference/indexing/field-types/arrays",
+                      "reference/indexing/field-types/composite"
                     ]
                   },
+                  "reference/indexing/indexing-partial",
+                  "reference/indexing/partition-by",
                   {
                     "group": "Query Optimizations",
                     "pages": [

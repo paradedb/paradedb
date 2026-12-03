@@ -1,10 +1,14 @@
 ---
-title: Columnar Storage
-description: Column-oriented indexing for fast filtering, sorting, and aggregates
-canonical: https://www.paradedb.com/docs/reference/indexing/columnar
+title: Scalar
+description: Index scalar fields for filtering, sorting, aggregates, and joins
+canonical: https://www.paradedb.com/docs/reference/indexing/field-types/scalar
 ---
 
-By default, all non-text and non-JSON columns are indexed using ParadeDB's columnar format.
+Scalar fields hold individual values such as numbers, booleans, dates, and UUIDs.
+Include the columns used for filtering, sorting, grouping, aggregates, and join
+keys in the same ParadeDB index as your search fields.
+
+These fields are indexed using ParadeDB's columnar format by default.
 This enables fast [filtering pushdown](/reference/filtering/indexed#filter-pushdown), [Top K ordering](/reference/full-text/top-k), and
 [aggregates](/reference/aggregates/overview) over these columns. For example, in the following index definition, `rating` and `id` are columnar indexed
 because they are integers, whereas `description` is not because it is text.
@@ -78,7 +82,17 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-To enable columnar indexing for text and JSON columns, cast the column to a [tokenizer](/reference/tokenizers/overview) with `columnar` set to `true`.
+## Text and JSON Values
+
+For exact text filters and text sort keys, use the
+[literal](/reference/tokenizers/available-tokenizers/literal) or
+[literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized)
+tokenizer. Both enable columnar storage by default. See
+[Indexed Columns](/reference/filtering/indexed#text-columns) for supported filter
+operators and [Sorting by Text](/reference/full-text/top-k#sorting-by-text) for
+ordering requirements.
+
+To enable columnar indexing for other text and JSON columns, cast the column to a [tokenizer](/reference/tokenizers/overview) with `columnar` set to `true`.
 
 <CodeGroup>
 ```sql SQL

@@ -325,10 +325,13 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-Most ordinary scalar columns can be added directly to a ParadeDB index. The
-separate indexing pages cover cases that need extra configuration, such as
-JSON, arrays, composite fields, expressions, vectors, and text fields that need
-columnar storage.
+Most ordinary scalar columns can be added directly to a ParadeDB index. For
+fields that need extra configuration, see the guides for indexing
+[JSON](/reference/indexing/indexing-json), [arrays](/reference/indexing/indexing-arrays),
+[composite fields](/reference/indexing/indexing-composite),
+[expressions](/reference/indexing/indexing-expressions), and
+[vectors](/reference/indexing/indexing-vectors), or for enabling
+[columnar storage](/reference/indexing/columnar) on text fields.
 
 ## Tracking Create Index Progress
 

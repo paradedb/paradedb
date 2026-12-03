@@ -442,6 +442,21 @@ struct NewFile {
     total_bytes: Arc<AtomicUsize>,
     checkpoint: SharedCheckpoint,
 }
+#[derive(Clone)]
+struct CancelCheck(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl Debug for CancelCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CancelCheck(..)")
+    }
+}
+
+fn path_segment_id(path: &Path) -> Option<SegmentId> {
+    let file_name = path.file_name()?.to_str()?;
+    let uuid_string = &file_name[..file_name.find('.').unwrap_or(file_name.len())];
+    SegmentId::from_uuid_string(uuid_string).ok()
+}
+
 /// Tantivy Directory trait implementation over block storage
 /// This Directory implementation respects Postgres MVCC visibility rules
 /// and should back all Tantivy Indexes used in insert and scan operations
@@ -471,6 +486,7 @@ pub struct MVCCDirectory {
     total_docs: Arc<AtomicUsize>,
     heap_fetch_state: Arc<OnceLock<HeapFetchState>>,
     expression_state: Arc<OnceLock<ExpressionState>>,
+    cancel_check: Option<CancelCheck>,
 }
 
 unsafe impl Send for MVCCDirectory {}
@@ -500,7 +516,13 @@ impl MVCCDirectory {
             total_docs: Default::default(),
             heap_fetch_state: Default::default(),
             expression_state: Default::default(),
+            cancel_check: None,
         }
+    }
+
+    pub fn with_cancel_check(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.cancel_check = Some(CancelCheck(Arc::new(check)));
+        self
     }
 
     /// Take over this directory's pins on the segments it loaded. See [`SegmentPins`].
@@ -612,6 +634,15 @@ impl MVCCDirectory {
                 LoadedSegmentMetaEntry::Memory { directory, .. } => Some(directory.get().is_some()),
                 LoadedSegmentMetaEntry::Persisted { .. } => None,
             })
+    }
+
+    #[cfg(any(test, feature = "pg_test"))]
+    pub fn cached_reader_count_for_segment(&self, segment_id: &SegmentId) -> usize {
+        self.readers
+            .lock()
+            .keys()
+            .filter(|path| path_segment_id(path) == Some(*segment_id))
+            .count()
     }
 
     pub(crate) fn memory_directory(
@@ -778,25 +809,57 @@ impl MVCCDirectory {
     pub unsafe fn drop_pins(&mut self, segment_ids: &[SegmentId]) -> tantivy::Result<()> {
         // Lock `readers` first, as `get_file_handle` does.
         let mut readers = self.readers.lock();
-        let all_entries = self.all_entries.lock();
+        let mut all_entries = self.all_entries.lock();
         let mut pin_cushion = self.pin_cushion.lock();
         let pin_cushion = pin_cushion
             .as_mut()
             .expect("pin_cushion should have been initialized by now");
+        let mut dropped_mutable_ids = HashSet::default();
         for segment_id in segment_ids {
-            let entry = all_entries.get(segment_id).ok_or_else(|| {
+            let entry = all_entries.remove(segment_id).ok_or_else(|| {
                 TantivyError::SystemError(format!("segment {segment_id} not found in pin cushion"))
             })?;
             pin_cushion.remove(entry.pintest_blockno());
 
-            let (LoadedSegmentMetaEntry::Persisted { meta, .. }
-            | LoadedSegmentMetaEntry::Memory { meta, .. }) = entry;
-            for path in meta.get_component_paths() {
-                readers.remove(&path);
+            match entry {
+                LoadedSegmentMetaEntry::Persisted { meta, .. } => {
+                    for path in meta.get_component_paths() {
+                        readers.remove(&path);
+                    }
+                }
+                LoadedSegmentMetaEntry::Memory { .. } => {
+                    dropped_mutable_ids.insert(*segment_id);
+                }
             }
+        }
+        if !dropped_mutable_ids.is_empty() {
+            readers.retain(|path, _| {
+                !path_segment_id(path).is_some_and(|id| dropped_mutable_ids.contains(&id))
+            });
         }
 
         Ok(())
+    }
+
+    /// Release materialized in-memory directories and cached file handles for skipped mutable
+    /// segments while keeping their buffer pins intact.
+    pub fn drop_materialized(&mut self, segment_ids: &[SegmentId]) {
+        let mut readers = self.readers.lock();
+        let mut all_entries = self.all_entries.lock();
+        let mut evicted_ids = HashSet::default();
+        for segment_id in segment_ids {
+            if let Some(LoadedSegmentMetaEntry::Memory { directory, .. }) =
+                all_entries.get_mut(segment_id)
+            {
+                *directory = Arc::new(OnceLock::new());
+                evicted_ids.insert(*segment_id);
+            }
+        }
+        if !evicted_ids.is_empty() {
+            readers.retain(|path, _| {
+                !path_segment_id(path).is_some_and(|id| evicted_ids.contains(&id))
+            });
+        }
     }
 
     pub unsafe fn drop_pin(&mut self, segment_id: &SegmentId) -> Option<()> {
@@ -1382,12 +1445,13 @@ impl Directory for MVCCDirectory {
     fn wants_cancel(&self) -> bool {
         // The merger's SIGTERM handler sets `ProcDiePending`, so a fast shutdown has to stop
         // the loops that poll here too, not only a query cancel.
-        unsafe {
+        let pg_cancel = unsafe {
             pg_sys::QueryCancelPending != 0
                 || pg_sys::ProcDiePending != 0
                 || !pg_sys::IsTransactionState()
                 || pg_sys::IsAbortedTransactionBlockState()
-        }
+        };
+        pg_cancel || self.cancel_check.as_ref().is_some_and(|check| (check.0)())
     }
 
     fn log(&self, message: &str) {

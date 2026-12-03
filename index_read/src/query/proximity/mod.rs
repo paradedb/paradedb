@@ -16,8 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 pub mod query;
-mod scorer;
-mod weight;
+mod spans;
 
 pub use pdb::*;
 #[pgrx::pg_schema]
@@ -75,13 +74,6 @@ mod pdb {
         }
     }
 
-    #[derive(Copy, Clone)]
-    pub enum WhichTerms {
-        Left,
-        Right,
-        All,
-    }
-
     pub enum ProxTermStyle<'a> {
         Term(Cow<'a, str>),
         Regex(&'a Regex, usize),
@@ -115,7 +107,6 @@ mod pdb {
             &'a self,
             field: Field,
             segment_reader: Option<&'a SegmentReader>,
-            which_terms: WhichTerms,
         ) -> tantivy::Result<impl Iterator<Item = ProxTermStyle<'a>>> {
             let iter: Box<dyn Iterator<Item = ProxTermStyle>> = match self {
                 ProximityClause::Uninitialized => Box::new(std::iter::empty()),
@@ -157,21 +148,15 @@ mod pdb {
                 ProximityClause::Clauses(clauses) => {
                     let iter = clauses
                         .iter()
-                        .map(move |clause| clause.terms(field, segment_reader, which_terms))
+                        .map(move |clause| clause.terms(field, segment_reader))
                         .collect::<tantivy::Result<Vec<_>>>()?;
 
                     Box::new(iter.into_iter().flatten())
                 }
-                ProximityClause::Proximity { left, right, .. } => match which_terms {
-                    WhichTerms::Left => Box::new(left.terms(field, segment_reader, which_terms)?),
-                    WhichTerms::Right => {
-                        Box::new(right.terms(field, segment_reader, which_terms)?)
-                    }
-                    WhichTerms::All => Box::new(
-                        left.terms(field, segment_reader, which_terms)?
-                            .chain(right.terms(field, segment_reader, which_terms)?),
-                    ),
-                },
+                ProximityClause::Proximity { left, right, .. } => Box::new(
+                    left.terms(field, segment_reader)?
+                        .chain(right.terms(field, segment_reader)?),
+                ),
             };
             Ok(iter)
         }
@@ -185,14 +170,6 @@ mod pdb {
     }
 
     impl ProximityDistance {
-        #[inline(always)]
-        pub fn diff(&self, l: u32, r: u32) -> u32 {
-            match self {
-                ProximityDistance::InOrder(_) => r.wrapping_sub(l),
-                ProximityDistance::AnyOrder(_) => r.abs_diff(l),
-            }
-        }
-
         pub fn distance(&self) -> u32 {
             match self {
                 ProximityDistance::InOrder(distance) => *distance,

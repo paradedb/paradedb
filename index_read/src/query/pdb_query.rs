@@ -1004,8 +1004,12 @@ fn proximity(
         .ok_or(QueryError::NonIndexedField(field.clone()))?
         .with_positions()?;
 
-    let prox = ProximityQuery::new(search_field.field(), left, distance, right);
-    Ok(Box::new(prox))
+    let clause = ProximityClause::Proximity {
+        left: Box::new(left),
+        distance,
+        right: Box::new(right),
+    };
+    Ok(Box::new(ProximityQuery::new(search_field.field(), clause)))
 }
 
 fn term_set(

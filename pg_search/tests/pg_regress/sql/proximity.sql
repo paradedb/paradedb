@@ -73,6 +73,43 @@ SELECT * FROM prox WHERE text @@@ ('a' ##>1## 'b');   -- error: left is ##>, rig
 SELECT * FROM prox WHERE text @@@ ('a' ##1##> 'b');   -- error: left is ##, right is ##>
 
 --
+-- a nested proximity is measured from its first and last tokens
+--
+
+DROP TABLE IF EXISTS prox_nested;
+CREATE TABLE prox_nested (id serial8, text text);
+INSERT INTO prox_nested (text) VALUES
+    ('a c b'),       -- 1
+    ('a b c d'),     -- 2
+    ('a b x c d'),   -- 3
+    ('a x x c b'),   -- 4
+    ('a b'),         -- 5
+    ('a'),           -- 6
+    ('c a a x b'),   -- 7
+    ('b c'),         -- 8
+    ('a b c');       -- 9
+CREATE INDEX idxprox_nested ON prox_nested USING paradedb (id, (text::pdb.simple('pnorms=true')));
+
+-- in any order, a clause overlapping or inside the other one is near it
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>3##> 'b') ##100## 'c') ORDER BY id;               -- 1, 2, 3, 4, 7, 9
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>1##> 'c') ##100## ('b' ##>1##> 'd')) ORDER BY id;  -- 2
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>3##> 'b') ##0## 'c') ORDER BY id;                 -- 1, 2, 4, 7, 9
+SELECT id FROM prox_nested WHERE text @@@ ('c' ##0## ('a' ##>5##> 'b')) ORDER BY id;                 -- 1, 2, 4, 7, 9
+SELECT id FROM prox_nested WHERE text @@@ ('a' ##0## 'a') ORDER BY id;                               -- 1, 2, 3, 4, 5, 6, 7, 9
+
+-- in order, the next clause starts after the last token, except a single token after itself
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>1##> 'b') ##>0##> 'c') ORDER BY id;               -- 2, 9
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>0##> 'b') ##>0##> 'b') ORDER BY id;               -- none
+SELECT id FROM prox_nested WHERE text @@@ ('a' ##>0##> 'a') ORDER BY id;                             -- 1, 2, 3, 4, 5, 6, 7, 9
+
+-- a proximity inside an array is matched as a whole
+SELECT id FROM prox_nested WHERE text @@@ (pdb.prox_array(('a' ##0## 'b'), 'z') ##0## 'c') ORDER BY id;   -- 2, 9
+
+-- matches are scored
+SELECT id, pdb.score(id) > 0 AS scored FROM prox_nested WHERE text @@@ (('a' ##>3##> 'b') ##0## 'c') ORDER BY pdb.score(id) DESC, id;
+DROP TABLE prox_nested;
+
+--
 -- a regex expands to the first `max_expansions` terms of each segment's dictionary
 --
 

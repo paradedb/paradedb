@@ -10,9 +10,10 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
   [How Vector Search Works](/concepts/vector/overview) for background.
 </Note>
 
+## pdb.vector
+
 ParadeDB provides `pdb.vector(N)`, a dense vector type containing `N` single-precision
-floats. It does not require pgvector. Existing pgvector `vector(N)` columns are
-also supported, with the same index structures and search behavior.
+floats.
 
 For example:
 
@@ -28,18 +29,31 @@ must be one-dimensional, contain no NULL elements, and contain only finite
 values after conversion to single precision. A vector must contain between 1
 and 16,000 elements, and `pdb.vector(N)` enforces the declared length.
 
-When pgvector is installed, casts between its `vector` type and `pdb.vector`
-reuse the same binary representation without converting the elements:
+## pgvector Compatibility
+
+<Note>
+  Starting in `0.27.2`, pgvector is optional. You can use `pdb.vector` without
+  installing pgvector.
+</Note>
+
+If pgvector is installed, its standard `vector(N)` type and vector opclasses work
+directly with ParadeDB:
 
 ```sql
-SELECT '[1, 2, 3]'::vector::pdb.vector;
-SELECT '[1, 2, 3]'::pdb.vector::vector;
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE TABLE pgvector_items (id bigint PRIMARY KEY, embedding vector(3));
+INSERT INTO pgvector_items VALUES (1, '[1, 2, 3]');
+CREATE INDEX pgvector_items_search ON pgvector_items
+USING paradedb (id, embedding vector_cosine_ops);
 ```
 
 Compatibility is registered automatically in either extension installation order,
-including when pgvector is installed in a different schema.
-Existing pgvector columns and their ParadeDB indexes do not need to be rebuilt.
-Clients that emit unqualified vector types or opclasses need `pdb` in their
+including when pgvector is installed in a different schema. Existing pgvector
+columns and their ParadeDB indexes do not need to be converted or rebuilt.
+Casts between `vector` and `pdb.vector` reuse the same binary representation
+without converting the elements.
+
+Clients that emit unqualified native vector types or opclasses need `pdb` in their
 connection's `search_path`, for example `public, pdb`. Client libraries that
 resolve types by name must use schema-qualified mappings when both `vector`
 types are installed.

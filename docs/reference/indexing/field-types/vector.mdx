@@ -66,9 +66,8 @@ types are installed.
 
 ## Creating the Index
 
-The `mock_items` table comes with an eight-dimensional `embedding` column
-populated with sample embeddings. It uses pgvector's `vector(8)` when pgvector is
-installed and `pdb.vector(8)` otherwise.
+The `mock_items` table comes with an eight-dimensional `embedding` column of type
+`pdb.vector(8)`, populated with sample embeddings.
 In this example, `embedding` is added to the ParadeDB index with cosine similarity as the distance function.
 
 <CodeGroup>

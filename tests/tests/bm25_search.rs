@@ -473,7 +473,7 @@ fn hybrid_with_single_result(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + semantic_search.rank), 0.0) +
         COALESCE(1.0 / (60 + bm25_search.rank), 0.0) AS score,
         mock_items.description,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     FULL OUTER JOIN bm25_search ON semantic_search.id = bm25_search.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_search.id)
@@ -781,7 +781,7 @@ fn bm25_partial_index_hybrid(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + bm25_search.rank), 0.0) AS score,
         mock_items.description,
         mock_items.category,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     JOIN bm25_search ON semantic_search.id = bm25_search.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_search.id)
@@ -828,7 +828,7 @@ fn bm25_partial_index_hybrid(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + bm25_search.rank), 0.0) AS score,
         mock_items.description,
         mock_items.category,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     JOIN bm25_search ON semantic_search.id = bm25_search.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_search.id)

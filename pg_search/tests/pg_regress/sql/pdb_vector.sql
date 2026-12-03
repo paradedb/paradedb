@@ -100,6 +100,14 @@ SET max_parallel_workers_per_gather = 0;
 -- Native vector search without pgvector installed
 CREATE EXTENSION pg_search;
 SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector') AS pgvector_installed;
+
+-- Sample embeddings always use the native vector type
+CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+SELECT format_type(atttypid, atttypmod) AS embedding_type
+FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
+SELECT count(*) AS rows, bool_and(paradedb.vector_dims(embedding) = 8) AS dimensions_match
+FROM mock_items;
+DROP TABLE mock_items;
 CREATE TABLE native_vectors (id integer PRIMARY KEY, embedding pdb.vector(3));
 INSERT INTO native_vectors VALUES (1, '[1,0,0]'), (2, '[0,1,0]');
 CREATE INDEX native_vectors_idx ON native_vectors
@@ -112,6 +120,14 @@ ORDER BY embedding <=> '[1,0,0]' LIMIT 2;
 
 -- Automatic compatibility registration when pgvector is installed after pg_search
 CREATE EXTENSION vector;
+
+-- Sample embeddings remain native when pgvector is installed
+CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+SELECT format_type(atttypid, atttypmod) AS embedding_type
+FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
+SELECT count(*) AS rows, bool_and(paradedb.vector_dims(embedding) = 8) AS dimensions_match
+FROM mock_items;
+DROP TABLE mock_items;
 
 -- Unrelated DROP OWNED preserves extension-owned compatibility casts
 CREATE ROLE pdb_vector_dropper;

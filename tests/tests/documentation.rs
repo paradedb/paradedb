@@ -174,7 +174,7 @@ fn quickstart(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
     let rows: Vec<(String, i32, String, Vector)> = r#"
-    SELECT description, rating, category, embedding
+    SELECT description, rating, category, embedding::vector
     FROM mock_items LIMIT 3;
     "#
     .fetch(&mut conn);
@@ -197,11 +197,11 @@ fn quickstart(mut conn: PgConnection) {
 
     r#"
     CREATE INDEX on mock_items
-    USING hnsw (embedding vector_cosine_ops);
+    USING hnsw ((embedding::vector(8)) vector_cosine_ops);
     "#
     .execute(&mut conn);
     let rows: Vec<(String, String, i32, Vector)> = r#"
-    SELECT description, category, rating, embedding
+    SELECT description, category, rating, embedding::vector
     FROM mock_items
     ORDER BY embedding <=> '[1,2,3,0,0,0,0,0]', description
     LIMIT 3;
@@ -1977,7 +1977,7 @@ fn hybrid_search(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + semantic_search.rank), 0.0) +
         COALESCE(1.0 / (60 + bm25_ranked.rank), 0.0) AS score,
         mock_items.description,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     FULL OUTER JOIN bm25_ranked ON semantic_search.id = bm25_ranked.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_ranked.id)

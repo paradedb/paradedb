@@ -4,16 +4,15 @@ description: Index a Postgres table for ParadeDB search workloads
 canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 ---
 
-Before a table can be queried by ParadeDB, it must be indexed. ParadeDB uses a
+<Note>
+  These examples require ParadeDB `0.27.2+` and the ORM client versions listed
+  in the [getting started guide](/start/configure-your-environment).
+</Note>
+
+Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
 custom index type called the [ParadeDB
 index](/concepts/architecture#custom-index).
 The following code block creates a ParadeDB index over several columns in the `mock_items` table.
-
-<Note>
-  The `key_field` index option is deprecated and ignored. It is still accepted
-  for backward compatibility. New indexes do not require a designated key field
-  or a unique first column.
-</Note>
 
 <CodeGroup>
 ```sql SQL
@@ -85,22 +84,6 @@ modelBuilder.Entity<MockItem>()
 </CodeGroup>
 
 <Note>
-  In version `0.25.0`, the BM25 index was renamed to the ParadeDB index, and
-  `paradedb` was added as the index access method name. The rename reflects the
-  fact that the index is now much more than BM25 scoring — it also powers
-  [vector search](/reference/vector/overview),
-  [aggregates](/reference/aggregates/overview), [top
-  K](/reference/full-text/top-k), and
-  [filtering](/reference/filtering/overview). `USING bm25` remains supported as
-  a backwards-compatible alias for `USING paradedb`.
-</Note>
-
-<Note>
-  These examples require ParadeDB 0.26.0 or newer and the ORM client versions
-  listed in the [getting started guide](/start/configure-your-environment).
-</Note>
-
-<Note>
 You'll need to drop the existing `search_idx` before you can create a new one:
 
 <CodeGroup>
@@ -141,8 +124,8 @@ await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
 
 </Note>
 
-A ParadeDB index is multicolumn and designed to bring text, vector embeddings,
-and structured fields together. Any columns used for [text search](/reference/full-text/overview),
+Notice that the ParadeDB index is designed to bring text, vector embeddings,
+and other fields together. Any columns used for [text search](/reference/full-text/overview),
 [vector search](/reference/vector/overview), [filtering](/reference/filtering/overview),
 [sorting](/reference/full-text/top-k), or [aggregates](/reference/aggregates/overview),
 along with [join keys](/reference/joins/overview), should be included in the same

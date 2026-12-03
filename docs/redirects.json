@@ -64,6 +64,10 @@
     "destination": "/start/load-data"
   },
   {
+    "source": "/documentation/indexing/overview",
+    "destination": "/reference/indexing/create-index"
+  },
+  {
     "source": "/documentation/indexing/create-index",
     "destination": "/reference/indexing/create-index"
   },
@@ -204,6 +208,14 @@
     "destination": "/concepts/full-text/overview"
   },
   {
+    "source": "/documentation/full-text/search",
+    "destination": "/reference/full-text/overview"
+  },
+  {
+    "source": "/documentation/full-text/synonyms",
+    "destination": "/reference/tokenizers/synonyms"
+  },
+  {
     "source": "/documentation/full-text/match",
     "destination": "/reference/full-text/match"
   },
@@ -314,6 +326,10 @@
   {
     "source": "/documentation/aggregates/overview",
     "destination": "/reference/aggregates/overview"
+  },
+  {
+    "source": "/documentation/aggregates/buckets/date-histogram",
+    "destination": "/reference/aggregates/bucket/datehistogram"
   },
   {
     "source": "/documentation/aggregates/bucket/datehistogram",

@@ -3,8 +3,9 @@
 # Generate Benchmark Heap Snapshots
 #
 # Stack Overflow, Cohere, and MS MARCO: native pgrx clusters backed up with pgBackRest to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Sampled source
-# data must exist at sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config.
+# s3://paradedb-benchmark/snapshots/{dataset}/{version}/{size}/pg_backrest/. Sampled source
+# data must exist at sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config,
+# and {version} is the last segment of that path (`benchmarks heap-snapshot-path` prints it).
 # Stack Exchange and Wikipedia: benchmarker Docker heaps archived to
 # s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/zst/heap.tar.zst.
 # Each path uses the same platform and format as its benchmark's restore path.
@@ -202,9 +203,12 @@ jobs:
       # (error 028: "info files exist but do not match the database"). Regenerating intentionally
       # replaces the old snapshot. Also aborts orphaned multipart uploads from any failed prior run.
       - name: Clear existing snapshot
+        working-directory: benchmarks/
         run: |
           set -euo pipefail
-          prefix="${BACKREST_REPO_PATH_PREFIX#/}/${{ matrix.dataset }}/v1/${{ matrix.size }}/pg_backrest/"
+          prefix="$(cargo run --release --quiet -- heap-snapshot-path \
+            --dataset "${{ matrix.dataset }}" --size "${{ matrix.size }}" \
+            --repo-path-prefix "${BACKREST_REPO_PATH_PREFIX}")/"
           aws s3api list-multipart-uploads --bucket "${BACKREST_REPO_BUCKET}" --prefix "$prefix" \
             --query 'Uploads[].{Key:Key,UploadId:UploadId}' --output text 2>/dev/null \
             | while read -r key uid; do

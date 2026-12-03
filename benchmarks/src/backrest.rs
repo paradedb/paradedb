@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use crate::config::{DEFAULT_DATA_VERSION, load_dataset_config};
 use crate::fingerprint::{
     ClosureMode, FingerprintManifest, FingerprintRequest, compute_fingerprint, normalize_arch,
     resolve_repo_root, safe_key_component, split_multiline_entries,
@@ -299,6 +300,11 @@ pub fn run_snapshot_heap(args: SnapshotHeapArgs) -> Result<()> {
     run_pgbackrest(&config, &["--no-online", "stanza-create"])?;
     run_pgbackrest(&config, &["--type=full", "--no-online", "backup"])?;
     run_pgbackrest(&config, &["info"])?;
+    Ok(())
+}
+
+pub fn run_heap_snapshot_path(args: SnapshotHeapArgs) -> Result<()> {
+    println!("{}", heap_repo_path(&args.repo)?.trim_start_matches('/'));
     Ok(())
 }
 
@@ -849,9 +855,26 @@ fn restore_from_config(
 }
 
 fn prepare_heap_config(repo: &BackrestRepoArgs) -> Result<PreparedConfig> {
+    prepare_config_for_repo_path(repo, heap_repo_path(repo)?)
+}
+
+pub fn heap_repo_path(repo: &BackrestRepoArgs) -> Result<String> {
     let prefix = repo.repo_path_prefix.trim_end_matches('/');
-    let full_repo_path = format!("{prefix}/{}/v1/{}/pg_backrest", repo.dataset, repo.size);
-    prepare_config_for_repo_path(repo, full_repo_path)
+    let version = heap_data_version(&repo.dataset, &repo.size)?;
+    Ok(format!(
+        "{prefix}/{}/{version}/{}/pg_backrest",
+        repo.dataset, repo.size
+    ))
+}
+
+/// A dataset with no config in `datasets/`, such as `hackernews/vector`, has `v1` snapshots only.
+fn heap_data_version(dataset: &str, size: &str) -> Result<String> {
+    let path = format!("datasets/{dataset}/config.toml");
+    if !Path::new(&path).is_file() {
+        return Ok(DEFAULT_DATA_VERSION.to_string());
+    }
+    let (config, _) = load_dataset_config(&path)?;
+    Ok(config.data_version(size).to_string())
 }
 
 fn prepare_config_for_repo_path(
@@ -1181,7 +1204,7 @@ mod tests {
                 "stackoverflow",
                 "100k",
                 "/snapshots",
-                "/snapshots/stackoverflow/v1/100k/pg_backrest",
+                "/snapshots/stackoverflow/v2/100k/pg_backrest",
             ),
             (
                 "stackoverflow",
@@ -1194,6 +1217,12 @@ mod tests {
                 "10m",
                 "/snapshots",
                 "/snapshots/cohere/v1/10m/pg_backrest",
+            ),
+            (
+                "hackernews/vector",
+                "28m/39152428323-1",
+                "/snapshots",
+                "/snapshots/hackernews/vector/v1/28m/39152428323-1/pg_backrest",
             ),
         ] {
             let args = RestoreSnapshotArgs::try_parse_from([

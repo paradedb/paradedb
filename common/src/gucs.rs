@@ -106,6 +106,21 @@ unsafe extern "C-unwind" fn assign_planner_warnings(
     }
 }
 
+/// Controls whether ParadeDB emits a planner warning when a chosen scan uses an uncovered heap filter.
+static HEAP_FILTER_WARNINGS: GucSetting<bool> = GucSetting::<bool>::new(true);
+
+/// Recheck saved plans when heap filter warning policy changes, including SET LOCAL rollback.
+/// PostgreSQL calls assign hooks before updating the GUC's stored value.
+#[pgrx::pg_guard]
+unsafe extern "C-unwind" fn assign_heap_filter_warnings(
+    new_value: bool,
+    _extra: *mut std::ffi::c_void,
+) {
+    if new_value != HEAP_FILTER_WARNINGS.get() {
+        unsafe { pg_sys::ResetPlanCache() };
+    }
+}
+
 /// Allows the user to toggle the use of our "ParadeDB Join Scan".
 static ENABLE_JOIN_CUSTOM_SCAN: GucSetting<bool> = GucSetting::<bool>::new(true);
 
@@ -584,15 +599,30 @@ pub fn init() {
         GucRegistry::define_enum_guc_with_hooks(
             c"paradedb.planner_warnings",
             c"Controls ParadeDB planning and execution diagnostics",
-            c"When set to 'warning' (default), logs warnings about scan fallbacks, filter spills, \
-              and stale visibility maps. When set to 'error', raises an error instead, except \
-              during EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
-              Changing this setting invalidates cached plans.",
+            c"When set to 'warning' (default), logs warnings about scan fallbacks, heap filters, \
+              filter spills, and stale visibility maps. When set to 'error', raises an error \
+              instead, except during EXPLAIN without ANALYZE. When set to 'off', suppresses these \
+              diagnostics. Changing this setting invalidates cached plans.",
             &PLANNER_WARNINGS,
             GucContext::Userset,
             GucFlags::default(),
             None,
             Some(assign_planner_warnings),
+            None,
+        );
+
+        GucRegistry::define_bool_guc_with_hooks(
+            c"paradedb.heap_filter_warnings",
+            c"Warn when a ParadeDB scan uses a heap filter",
+            c"When enabled (default), emits a planner warning when a query evaluates unindexed \
+              predicates via a heap filter (unless paradedb.planner_warnings is 'off'). Heap \
+              filters fetch rows from the heap and can degrade performance. Changing this setting \
+              invalidates cached plans.",
+            &HEAP_FILTER_WARNINGS,
+            GucContext::Userset,
+            GucFlags::default(),
+            None,
+            Some(assign_heap_filter_warnings),
             None,
         );
     }
@@ -1332,6 +1362,10 @@ pub fn enable_bitmap_intersection() -> bool {
 
 pub fn planner_warnings() -> PlannerWarnings {
     PLANNER_WARNINGS.get()
+}
+
+pub fn heap_filter_warnings() -> bool {
+    HEAP_FILTER_WARNINGS.get()
 }
 
 pub fn disjunction_pruning() -> tantivy::query::DisjunctionPruning {

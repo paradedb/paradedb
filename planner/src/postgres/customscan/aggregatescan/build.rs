@@ -382,6 +382,16 @@ impl AggregateCSClause {
         self.quals.query_mut()
     }
 
+    /// Visits the base query and every aggregate `FILTER (WHERE ...)` query in this clause.
+    pub fn visit_queries(&self, f: &mut impl FnMut(&SearchQueryInput)) {
+        f(&self.query());
+        for agg in self.targetlist.aggregates() {
+            if let Some(filter) = agg.filter_expr() {
+                f(&filter);
+            }
+        }
+    }
+
     pub fn set_is_execution_time(&mut self) {
         self.is_execution_time = true;
     }

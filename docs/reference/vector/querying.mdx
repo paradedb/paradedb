@@ -200,6 +200,10 @@ await dbContext
   [filtering](/reference/filtering/overview).
 </Note>
 
+For a plain SQL equality filter, use `WHERE id @@@ pdb.all() AND category = 'footwear'` with the same `ORDER BY ... LIMIT`.
+`id @@@ pdb.all()` supplies the ParadeDB search predicate that lets the query use the vector index, and `category = 'footwear'` matches the entire string.
+To have ParadeDB evaluate the equality filter inside the vector scan, [index `category` with the literal tokenizer](/reference/filtering/indexed#text-columns).
+
 ## Deterministic Results
 
 <Note>Tiebreaker columns require version `0.25.1` and above.</Note>

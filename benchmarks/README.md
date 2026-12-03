@@ -120,8 +120,9 @@ A query file joins a query set with a `-- @query_set {name}` line. A file withou
 [indexes.vector_by_embedding]
 query_sets = ["vector"]
 prewarm = false
+statement_timeout_ms = 60000
 ```
 
-With these settings, `--index vector_by_embedding` runs the `vector` queries only and skips `prewarm.sql`.
+With these settings, `--index vector_by_embedding` runs the `vector` queries only and skips `prewarm.sql`. A query that reaches the 60-second timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
 
 To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

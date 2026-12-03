@@ -40,9 +40,145 @@ use pgrx::{FromDatum, IntoDatum, PgTryBuilder, check_for_interrupts, pg_guard, p
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use tantivy::indexer::MergeCandidate;
 
 const BACKPRESSURE_MULTIPLIER: usize = 4;
+const VALIDATING_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IndexMergeState {
+    Valid,
+    Validating,
+    Ineligible,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MergeOutcome {
+    pub did_merge: bool,
+    pub cancelled: bool,
+}
+
+fn is_validate_phase(phase: i64) -> bool {
+    phase == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_IDXSCAN as i64
+        || phase == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_SORT as i64
+        || phase == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN as i64
+}
+
+pub(crate) unsafe fn active_validating_index_oids() -> HashSet<pg_sys::Oid> {
+    let mut oids = HashSet::default();
+    let index_oid_param = u32::from(pg_sys::PROGRESS_CREATEIDX_INDEX_OID) as usize;
+    let phase_param = pg_sys::PROGRESS_CREATEIDX_PHASE as usize;
+    for backend in 1..=pg_sys::pgstat_fetch_stat_numbackends() {
+        #[cfg(feature = "pg15")]
+        let status = pg_sys::pgstat_fetch_stat_beentry(backend);
+        #[cfg(not(feature = "pg15"))]
+        let status = {
+            let entry = pg_sys::pgstat_get_local_beentry_by_index(backend);
+            if entry.is_null() {
+                continue;
+            }
+            &raw mut (*entry).backendStatus
+        };
+        if status.is_null() || (*status).st_databaseid != pg_sys::MyDatabaseId {
+            continue;
+        }
+        if (*status).st_progress_command
+            != pg_sys::ProgressCommandType::PROGRESS_COMMAND_CREATE_INDEX
+        {
+            continue;
+        }
+        if !is_validate_phase((*status).st_progress_param[phase_param]) {
+            continue;
+        }
+        let oid_raw = (*status).st_progress_param[index_oid_param];
+        if let Ok(oid_u32) = u32::try_from(oid_raw)
+            && oid_u32 != 0
+        {
+            oids.insert(pg_sys::Oid::from(oid_u32));
+        }
+    }
+    oids
+}
+
+unsafe fn is_index_validating_fresh(index_oid: pg_sys::Oid) -> bool {
+    pg_sys::pgstat_clear_backend_activity_snapshot();
+    let validating = active_validating_index_oids().contains(&index_oid);
+    pg_sys::pgstat_clear_backend_activity_snapshot();
+    validating
+}
+
+fn index_merge_state_by(
+    index: &PgSearchRelation,
+    is_validating: impl FnOnce() -> bool,
+) -> IndexMergeState {
+    if index.is_valid() {
+        return IndexMergeState::Valid;
+    }
+    if !index.is_ready() || !index.is_live() {
+        return IndexMergeState::Ineligible;
+    }
+    if is_validating() {
+        IndexMergeState::Validating
+    } else {
+        IndexMergeState::Ineligible
+    }
+}
+
+pub(crate) fn index_merge_state_with(
+    index: &PgSearchRelation,
+    validating_oids: &HashSet<pg_sys::Oid>,
+) -> IndexMergeState {
+    index_merge_state_by(index, || validating_oids.contains(&index.oid()))
+}
+
+pub(crate) unsafe fn index_merge_state(index: &PgSearchRelation) -> IndexMergeState {
+    index_merge_state_by(index, || {
+        active_validating_index_oids().contains(&index.oid())
+    })
+}
+
+pub(crate) fn open_background_merger(
+    index: &PgSearchRelation,
+    merge_state: IndexMergeState,
+) -> anyhow::Result<SearchIndexMerger> {
+    match merge_state {
+        IndexMergeState::Valid => SearchIndexMerger::open(index, MvccSatisfies::Mergeable),
+        IndexMergeState::Validating => SearchIndexMerger::open_with_cancel_check(
+            index,
+            MvccSatisfies::Mergeable,
+            validating_cancel_check(index.oid()),
+        ),
+        IndexMergeState::Ineligible => unreachable!(),
+    }
+}
+
+pub(crate) fn validating_cancel_check(
+    index_oid: pg_sys::Oid,
+) -> impl Fn() -> bool + Send + Sync + 'static {
+    let last_check = Mutex::new(Instant::now());
+    let cancelled = AtomicBool::new(false);
+    move || {
+        if cancelled.load(Ordering::Relaxed) {
+            return true;
+        }
+        let mut last = last_check.lock().unwrap_or_else(|e| e.into_inner());
+        if last.elapsed() < VALIDATING_CANCEL_POLL_INTERVAL {
+            return false;
+        }
+        *last = Instant::now();
+        drop(last);
+        if VacuumSignal::new(index_oid).wants_cancel()
+            || !unsafe { is_index_validating_fresh(index_oid) }
+        {
+            cancelled.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    }
+}
 
 thread_local! {
     static WARNED_VECTOR_INDEXES: RefCell<HashSet<pg_sys::Oid>> = RefCell::new(HashSet::default());
@@ -291,6 +427,17 @@ impl IndexLayerSizes {
         self.user_configured_bg_layers
     }
 
+    fn for_validating(mut self) -> Self {
+        self.foreground_layer_sizes
+            .retain(|&layer_size| layer_size < LARGE_MERGE_THRESHOLD);
+        self.background_layer_sizes
+            .retain(|&layer_size| layer_size < LARGE_MERGE_THRESHOLD);
+        self.backpressure_layer_size = self
+            .backpressure_layer_size
+            .filter(|&layer_size| layer_size < LARGE_MERGE_THRESHOLD);
+        self
+    }
+
     fn combined(&self) -> Vec<u64> {
         let mut combined = self.foreground_layer_sizes.clone();
         combined.extend_from_slice(&self.background_layer_sizes);
@@ -329,8 +476,8 @@ fn backpressure(
 /// Prefer a background worker; help with one eligible merge when workers are busy or unavailable.
 /// Returns true only for an empty background selection with no temporary exclusions.
 pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::Result<bool> {
-    // don't kick off merges for invalid indexes
-    if !index.is_valid() {
+    let merge_state = index_merge_state(index);
+    if merge_state == IndexMergeState::Ineligible {
         return Ok(false);
     }
 
@@ -339,7 +486,11 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
     {
         return Ok(false);
     }
-    let layer_sizes = IndexLayerSizes::from(index);
+    let layer_sizes = match merge_state {
+        IndexMergeState::Valid => IndexLayerSizes::from(index),
+        IndexMergeState::Validating => IndexLayerSizes::from(index).for_validating(),
+        IndexMergeState::Ineligible => unreachable!(),
+    };
     let target_segment_count = index.target_segment_count();
     let metadata = MetaPage::open(index);
     let (merge_pins, merge_lock) = if matches!(style, MergeStyle::Background) {
@@ -477,84 +628,105 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             pg_sys::GucSource::PGC_S_OVERRIDE,
         );
     }
-    BackgroundWorker::transaction(|| {
-        set_ps_display_suffix(MERGING.as_ptr());
-        pg_sys::pgstat_report_activity(pg_sys::BackendState::STATE_RUNNING, MERGING.as_ptr());
+    let args = BackgroundMergeArgs::from_datum(arg, false).unwrap();
+    loop {
+        if pg_sys::ProcDiePending != 0 || pg_sys::QueryCancelPending != 0 {
+            break;
+        }
+        let keep_going = BackgroundWorker::transaction(|| {
+            set_ps_display_suffix(MERGING.as_ptr());
+            pg_sys::pgstat_report_activity(pg_sys::BackendState::STATE_RUNNING, MERGING.as_ptr());
 
-        pgrx::debug1!(
-            "{}: starting background merge",
-            BackgroundWorker::get_name()
-        );
-
-        let current_xid = pg_sys::GetCurrentFullTransactionId();
-        let next_xid = current_xid;
-        let args = BackgroundMergeArgs::from_datum(arg, false).unwrap();
-        let index = PgSearchRelation::try_open(
-            args.index_oid(),
-            pg_sys::AccessShareLock as pg_sys::LOCKMODE,
-        );
-        if index.is_none() {
             pgrx::debug1!(
-                "{}: index not found, suggesting it was just dropped",
+                "{}: starting background merge",
                 BackgroundWorker::get_name()
             );
-            return;
-        }
-        let index = index.unwrap();
-        // we allow up to 2 mergers per index: one for "small" layers and one for "large" layers
-        // this checks to see if a merger is already running for the given layer
-        let merge_slot = MergeSlot::new(index.oid(), args.slot_variant()).lock();
-        // todo: this could potentially wait instead of returning immediately if the lock is not available
-        // to avoid racing with other backends trying to probe the slot
-        if merge_slot.is_none() {
-            return;
-        }
-        let metadata = MetaPage::open(&index);
 
-        let layer_sizes = IndexLayerSizes::from(&index);
-        let mut merge_policy = LayeredMergePolicy::new(layer_sizes.combined());
+            let current_xid = pg_sys::GetCurrentFullTransactionId();
+            let next_xid = current_xid;
+            let index = PgSearchRelation::try_open(
+                args.index_oid(),
+                pg_sys::AccessShareLock as pg_sys::LOCKMODE,
+            );
+            let Some(index) = index else {
+                pgrx::debug1!(
+                    "{}: index not found, suggesting it was just dropped",
+                    BackgroundWorker::get_name()
+                );
+                return false;
+            };
+            pg_sys::pgstat_clear_backend_activity_snapshot();
+            let merge_state = index_merge_state(&index);
+            if merge_state == IndexMergeState::Ineligible {
+                return false;
+            }
+            if merge_state == IndexMergeState::Validating
+                && VacuumSignal::new(index.oid()).wants_cancel()
+            {
+                return false;
+            }
+            let merge_slot = MergeSlot::new(index.oid(), args.slot_variant()).lock();
+            if merge_slot.is_none() {
+                return false;
+            }
+            let metadata = MetaPage::open(&index);
 
-        let merge_pins = metadata.pin_merge();
-        // this ensures there's only one merge running at a time for the given index,
-        // while the lock is held
-        let merge_lock = metadata.acquire_merge_lock();
+            let layer_sizes = match merge_state {
+                IndexMergeState::Valid => IndexLayerSizes::from(&index),
+                IndexMergeState::Validating => IndexLayerSizes::from(&index).for_validating(),
+                IndexMergeState::Ineligible => unreachable!(),
+            };
+            let mut merge_policy = LayeredMergePolicy::new(layer_sizes.combined());
 
-        PgTryBuilder::new(AssertUnwindSafe(|| {
-            let merger = SearchIndexMerger::open(&index, MvccSatisfies::Mergeable)
-                .expect("should be able to open merger");
-            #[cfg(feature = "pg_test")]
-            crate::postgres::storage::coordination_test::selection_pause();
-            merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
-            let (candidates, _, skipped) = merge_policy
-                .simulate_supported(&merger)
-                .expect("should be able to validate merge candidates");
-            warn_unsupported_vector_merge(&index, skipped);
-            merge_index(
-                &index,
-                merger,
-                &candidates,
-                merge_lock,
-                merge_pins,
-                MergeMode::Background,
-                current_xid,
-                next_xid,
-            )
-        }))
-        // A crash here dies in this background worker: it never reaches a client
-        // connection, and Postgres logs only to the container's stdout, so nothing
-        // outside would fail on it. Report it to the DST harness before rethrowing so the
-        // fuzzer's run fails instead of silently passing. Rethrowing preserves the
-        // existing behaviour (Postgres logs the error and the worker exits).
-        .catch_others(|caught| {
-            dst::observe!(|| {
-                if let Some(details) = merge_crash_details(&caught) {
-                    dst::assert_unreachable!("pg_search background merge crashed", &details);
+            let merge_pins = metadata.pin_merge();
+            let merge_lock = metadata.acquire_merge_lock();
+
+            let mut outcome = MergeOutcome::default();
+            PgTryBuilder::new(AssertUnwindSafe(|| {
+                let merger = open_background_merger(&index, merge_state)
+                    .expect("should be able to open merger");
+                #[cfg(feature = "pg_test")]
+                crate::postgres::storage::coordination_test::selection_pause();
+                merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
+                let (mut candidates, _, skipped) = merge_policy
+                    .simulate_supported(&merger)
+                    .expect("should be able to validate merge candidates");
+                warn_unsupported_vector_merge(&index, skipped);
+                if merge_state == IndexMergeState::Validating {
+                    candidates.truncate(1);
                 }
-            });
-            caught.rethrow()
-        })
-        .execute();
-    })
+                outcome = merge_index(
+                    &index,
+                    merger,
+                    &candidates,
+                    merge_lock,
+                    merge_pins,
+                    MergeMode::Background,
+                    current_xid,
+                    next_xid,
+                );
+            }))
+            // A crash here dies in this background worker: it never reaches a client
+            // connection, and Postgres logs only to the container's stdout, so nothing
+            // outside would fail on it. Report it to the DST harness before rethrowing so the
+            // fuzzer's run fails instead of silently passing. Rethrowing preserves the
+            // existing behaviour (Postgres logs the error and the worker exits).
+            .catch_others(|caught| {
+                dst::observe!(|| {
+                    if let Some(details) = merge_crash_details(&caught) {
+                        dst::assert_unreachable!("pg_search background merge crashed", &details);
+                    }
+                });
+                caught.rethrow()
+            })
+            .execute();
+
+            merge_state == IndexMergeState::Validating && outcome.did_merge && !outcome.cancelled
+        });
+        if !keep_going {
+            break;
+        }
+    }
 }
 
 #[inline]
@@ -568,7 +740,7 @@ pub unsafe fn merge_index(
     mode: MergeMode,
     current_xid: pg_sys::FullTransactionId,
     next_xid: pg_sys::FullTransactionId,
-) {
+) -> MergeOutcome {
     // Hold both barriers until the output is published and the reservation removed. ambulkdelete must
     // see the final merged segment, not the originals about to be deleted, and must not deactivate
     // its exclusion list while this merger still works from an older metadata view.
@@ -583,6 +755,7 @@ pub unsafe fn merge_index(
         .expect("should be able to adjust merger pins");
 
     let ncandidates = merge_candidates.len();
+    let mut outcome = MergeOutcome::default();
     if ncandidates > 0 {
         // record all the segments the SearchIndexMerger can see, as those are the ones that
         // could be merged
@@ -607,11 +780,11 @@ pub unsafe fn merge_index(
         // https://github.com/paradedb/paradedb/issues/6962)
 
         let mut merge_result = Ok(false);
-        let mut did_merge = false;
 
         for (batch, (layer_size, candidate)) in merge_candidates.iter().enumerate() {
             if mode == MergeMode::Background && VacuumSignal::new(indexrel.oid()).wants_cancel() {
                 pgrx::debug1!("VACUUM waiting, exiting merge early");
+                outcome.cancelled = true;
                 break;
             }
 
@@ -642,7 +815,7 @@ pub unsafe fn merge_index(
                     report("skipped");
                     continue;
                 }
-                Ok(true) => did_merge = true,
+                Ok(true) => outcome.did_merge = true,
             }
             for segment_id in &candidate.0 {
                 crate::postgres::storage::mutable_cache::invalidate_segment(
@@ -667,7 +840,7 @@ pub unsafe fn merge_index(
         drop(merge_lock);
 
         // we can garbage collect and return blocks back to the FSM without being under the MergeLock
-        if mode == MergeMode::Foreground && did_merge {
+        if mode == MergeMode::Foreground && outcome.did_merge {
             garbage_collect_index(indexrel, current_xid, next_xid);
         }
 
@@ -677,6 +850,15 @@ pub unsafe fn merge_index(
         if let Err(e) = merge_result {
             if unsafe { pg_sys::InterruptPending } != 0 {
                 pgrx::warning!("failed to merge: {e:?} because of interrupt");
+                outcome.cancelled = true;
+            } else if mode == MergeMode::Background
+                && matches!(
+                    e.downcast_ref::<tantivy::TantivyError>(),
+                    Some(tantivy::TantivyError::Cancelled)
+                )
+            {
+                pgrx::debug1!("background merge cancelled cooperatively");
+                outcome.cancelled = true;
             } else {
                 panic!("failed to merge: {e:?}");
             }
@@ -685,6 +867,7 @@ pub unsafe fn merge_index(
         drop(merge_lock);
     }
     drop(merge_pins);
+    outcome
 }
 
 ///
@@ -1402,5 +1585,167 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(cnt, 2);
+    }
+
+    #[pg_test]
+    fn test_validating_layer_sizes_exclude_large() {
+        let layers = IndexLayerSizes {
+            user_configured_bg_layers: true,
+            visible_segment_count: 100,
+            foreground_layer_sizes: vec![1024 * 1024, LARGE_MERGE_THRESHOLD],
+            background_layer_sizes: vec![
+                1024 * 1024,
+                10 * 1024 * 1024,
+                LARGE_MERGE_THRESHOLD,
+                1024 * 1024 * 1024,
+            ],
+            backpressure_layer_size: Some(LARGE_MERGE_THRESHOLD),
+        }
+        .for_validating();
+
+        assert_eq!(layers.foreground_layer_sizes, vec![1024 * 1024]);
+        assert_eq!(
+            layers.background_layer_sizes,
+            vec![1024 * 1024, 10 * 1024 * 1024]
+        );
+        assert_eq!(layers.backpressure_layer_size, None);
+        assert!(layers.user_configured_background_layers());
+
+        let small_backpressure = IndexLayerSizes {
+            user_configured_bg_layers: true,
+            visible_segment_count: 100,
+            foreground_layer_sizes: vec![],
+            background_layer_sizes: vec![LARGE_MERGE_THRESHOLD],
+            backpressure_layer_size: Some(50 * 1024 * 1024),
+        }
+        .for_validating();
+        assert!(small_backpressure.background_layer_sizes.is_empty());
+        assert_eq!(
+            small_backpressure.backpressure_layer_size,
+            Some(50 * 1024 * 1024)
+        );
+    }
+
+    #[pg_test]
+    unsafe fn test_index_merge_state_transitions() {
+        let index_oid = create_index_with_layer_sizes(LayerSizes::Default);
+        {
+            let index = PgSearchRelation::open(index_oid);
+            assert_eq!(index_merge_state(&index), IndexMergeState::Valid);
+        }
+
+        Spi::run(&format!(
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = {};",
+            u32::from(index_oid)
+        ))
+        .unwrap();
+        pg_sys::CommandCounterIncrement();
+
+        {
+            let index = PgSearchRelation::open(index_oid);
+            pg_sys::pgstat_clear_backend_activity_snapshot();
+            assert_eq!(index_merge_state(&index), IndexMergeState::Ineligible);
+        }
+
+        let oid_param = u32::from(pg_sys::PROGRESS_CREATEIDX_INDEX_OID) as i32;
+        let phase_param = pg_sys::PROGRESS_CREATEIDX_PHASE as i32;
+        pg_sys::pgstat_progress_start_command(
+            pg_sys::ProgressCommandType::PROGRESS_COMMAND_CREATE_INDEX,
+            index_oid,
+        );
+        PgTryBuilder::new(AssertUnwindSafe(|| {
+            pg_sys::pgstat_progress_update_param(oid_param, u32::from(index_oid) as i64);
+            for phase in [
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_IDXSCAN,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_SORT,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN,
+            ] {
+                pg_sys::pgstat_progress_update_param(phase_param, phase as i64);
+                pg_sys::pgstat_clear_backend_activity_snapshot();
+                let index = PgSearchRelation::open(index_oid);
+                assert_eq!(index_merge_state(&index), IndexMergeState::Validating);
+            }
+
+            pg_sys::pgstat_progress_update_param(
+                phase_param,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_WAIT_3 as i64,
+            );
+            pg_sys::pgstat_clear_backend_activity_snapshot();
+            let index = PgSearchRelation::open(index_oid);
+            assert_eq!(index_merge_state(&index), IndexMergeState::Ineligible);
+
+            pg_sys::pgstat_progress_update_param(
+                phase_param,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN as i64,
+            );
+            drop(index);
+            Spi::run(&format!(
+                "UPDATE pg_index SET indisready = false WHERE indexrelid = {};",
+                u32::from(index_oid)
+            ))
+            .unwrap();
+            pg_sys::CommandCounterIncrement();
+            pg_sys::pgstat_clear_backend_activity_snapshot();
+            let index = PgSearchRelation::open(index_oid);
+            assert_eq!(index_merge_state(&index), IndexMergeState::Ineligible);
+        }))
+        .finally(|| {
+            pg_sys::pgstat_progress_end_command();
+        })
+        .execute();
+    }
+
+    #[pg_test]
+    unsafe fn test_bg_merge_cancels_cooperatively() {
+        Spi::run(
+            "CREATE TABLE cancel_merge (id BIGINT, body TEXT);
+             CREATE INDEX cancel_merge_idx ON cancel_merge USING paradedb (id, body)
+                 WITH (mutable_segment_rows = 5, layer_sizes = '0', background_layer_sizes = '0');",
+        )
+        .unwrap();
+        for batch in 0..4 {
+            Spi::run(&format!(
+                "INSERT INTO cancel_merge SELECT g, 'doc ' || g FROM generate_series({}, {}) g;",
+                batch * 5 + 1,
+                (batch + 1) * 5
+            ))
+            .unwrap();
+        }
+        let index_oid = Spi::get_one::<pg_sys::Oid>("SELECT 'cancel_merge_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let index = PgSearchRelation::open(index_oid);
+        let metadata = MetaPage::open(&index);
+        let merge_pins = metadata.pin_merge();
+        let merge_lock = metadata.acquire_merge_lock();
+        let merger =
+            SearchIndexMerger::open_with_cancel_check(&index, MvccSatisfies::Mergeable, || true)
+                .unwrap();
+        let mut policy = LayeredMergePolicy::new(Vec::new());
+        policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
+        let (candidates, _, _) = policy.simulate_supported(&merger).unwrap();
+        assert!(!candidates.is_empty());
+
+        let xid = pg_sys::GetCurrentFullTransactionId();
+        let outcome = merge_index(
+            &index,
+            merger,
+            &candidates,
+            merge_lock,
+            merge_pins,
+            MergeMode::Background,
+            xid,
+            xid,
+        );
+        assert_eq!(
+            outcome,
+            MergeOutcome {
+                did_merge: false,
+                cancelled: true,
+            }
+        );
+
+        let verify_lock = metadata.acquire_merge_lock();
+        assert!(verify_lock.merge_list().list_segment_ids().next().is_none());
     }
 }

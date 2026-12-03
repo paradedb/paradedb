@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796276264309,
+  "lastUpdate": 1796276302670,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -126192,6 +126192,89 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15540925438-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ruchir Raj",
+            "username": "RuchirRaj",
+            "email": "141828258+RuchirRaj@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "30a3826cb543f53dd175d3e8bbe0d52bee8bf87d",
+          "message": "build: live status per worker and a summary at the end (#7700)\n\nDepends on https://github.com/paradedb/tantivy/pull/455\n\n## What\n- Each build worker reports what it is doing as its `query` in\n`pg_stat_activity`.\n- A build of 60 s or more ends with one NOTICE: time per phase for each\nprocess, and rows, lists, times and size for each segment.\n- A build worker's line shows the merge phase while it builds a segment.\nBackground merge workers report a line of the same kind. Includes the\nmerge progress work from PR 7647.\n\n## Why\nA long build showed one phase name and nothing per worker. Every phase\nwrite now goes through one function, so the process title, the progress\nview and the live line agree.\n\n## Example\nTwo lines from a local release build of 4M 64-dimension vectors, three\nworkers and the leader:\n\n```\npg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows\npg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows\n```\n\nThe same build's summary, with\n`paradedb.index_build_summary_min_duration = 0` since it took 16.0 s:\n\n```\nNOTICE:  pg_search index build \"items_idx\": 4.0M rows into 4 segments (1422 MB) in 16.0 s\nDETAIL:  leader: sampling 0.0 s, training 0.0 s, finalizing 4.9 s\nparticipant  scanned  indexed   scan   wait  index  commit  segments\nworker 1/3    997.5K   997.4K  0.3 s  0.0 s  2.3 s   0.4 s     7.7 s\nworker 2/3    997.1K     1.0M  0.3 s  0.0 s  2.3 s   0.4 s     8.1 s\nworker 3/3      1.0M   991.3K  0.3 s  0.0 s  2.3 s   0.5 s     8.0 s\nleader        997.6K     1.0M  0.3 s  0.2 s  2.3 s   0.5 s     7.9 s\nsegment   participant  partition    rows  lists  train  cluster  write  total   bytes\n25f74d17  worker 1/3   1/4        997.4K   3663  1.5 s    4.1 s  0.5 s  7.7 s  355 MB\n50d1e0f0  worker 2/3   2/4          1.0M   3696  1.5 s    4.3 s  0.6 s  8.1 s  356 MB\n7e387a44  worker 3/3   3/4        991.3K   3618  1.5 s    4.4 s  0.5 s  8.0 s  352 MB\naa75f86a  leader       4/4          1.0M   3708  1.5 s    4.2 s  0.5 s  7.9 s  359 MB\n```\n\nA background merge worker, from a local index whose segments merge only\nin the background:\n\n```\npg_search merge \"items_idx\": batch 1/1, 3 segments, target layer 7840 kB, assigning\n```\n\n## Notes\n- The leader's `query` stays the user's statement; its process title\nshows the merge phase (`clustering: assigning`).\n- A merge running in a user's backend (the insert path) shows no merge\nline.\n- A build worker's `state` in `pg_stat_activity` reads `active`; it was\nNULL.\n- `paradedb.index_build_summary_min_duration` (ms): default 60000, 0\nalways, -1 never.\n- Per-row cost: one add, one branch, a clock read per 1,024 rows.\n- A failed build prints no summary.\n\n## Checked\n- `cargo fmt --check`, `cargo clippy -D warnings` (common, index_read,\nindex_write, tests; all targets) and `cargo doc -D warnings\n--document-private-items` at each commit: clean.\n- pg_tests: `build_parallel` 19, `build_partitioning` 13, `build_status`\n4 (phase clock, live line shapes, golden `render()`), `index::writer` 7:\nall passed.\n- Regress `index_build_summary`: passed (default prints nothing, `0`\nprints one NOTICE, `-1` prints nothing).\n- Integration `tests/tests/build_status.rs`: three runs in a row against\na debug build, all passed.\n- Merge phases: `status_line` label table over every phase;\n`activity_line_shapes` rows with `inverted index`, `training`,\n`assigning`, `writing vectors` and `fast fields`; `merge_progress` 2\n(the merge line's format, and a real merge reporting each phase through\nto `query`); `merge` 20; `merge_cleanup` 14: all passed. Lint and doc\ngates clean at each commit.\n- Full regress suite: 488 passed, 0 failed; no expected file changed.\n- Docs: `extract_code_snippets.py` and `release.py lint-fragments\n--changelog-only` pass.\n- A background merge batch whose inputs stay as they are ends its line\nwith `skipped`: a local mutable sweep showed `pg_search merge\n\"toast_sweep_idx\": batch 1/1, 1 segment, mutable conversion, skipped`;\n`merge` 20 and `merge_progress` 2 passed.\n- The leader enters indexing once its partitions are planned, so\nlaunching the workers counts toward its indexing: `build_parallel` 19\nand `build_partitioning` 13 passed.\n- A count that rounds to 1000 of a unit prints in the next unit:\n`counts_round_into_the_next_unit` (999,949 is `999.9K`, 999,960 is\n`1.0M`, 999,999,960 is `1.0B`) passed.\n- Each `unsafe` block the PR adds states its invariant: comments only;\nfmt, clippy and rustdoc clean.\n- The integration test fails if a worker's leader shows a `query` other\nthan its `CREATE INDEX` statement: passed on a release build, with\n`mutable_toast_deferred` 9.\n\n---------\n\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-02T14:49:33Z",
+          "url": "https://github.com/paradedb/paradedb/commit/30a3826cb543f53dd175d3e8bbe0d52bee8bf87d"
+        },
+        "date": 1796276296951,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p50 latency",
+            "value": 9.56,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p95 latency",
+            "value": 13.13,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p99 latency",
+            "value": 19.312,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p50 latency",
+            "value": 24.387,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p95 latency",
+            "value": 33.74,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p99 latency",
+            "value": 43.624,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p50 latency",
+            "value": 2.854,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p95 latency",
+            "value": 4.716,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p99 latency",
+            "value": 5.046,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p50 latency",
+            "value": 11.888,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p95 latency",
+            "value": 17.39,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p99 latency",
+            "value": 22.841,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "15657810591-latency"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (throughput)": [
@@ -126745,6 +126828,49 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15540925438-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ruchir Raj",
+            "username": "RuchirRaj",
+            "email": "141828258+RuchirRaj@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "30a3826cb543f53dd175d3e8bbe0d52bee8bf87d",
+          "message": "build: live status per worker and a summary at the end (#7700)\n\nDepends on https://github.com/paradedb/tantivy/pull/455\n\n## What\n- Each build worker reports what it is doing as its `query` in\n`pg_stat_activity`.\n- A build of 60 s or more ends with one NOTICE: time per phase for each\nprocess, and rows, lists, times and size for each segment.\n- A build worker's line shows the merge phase while it builds a segment.\nBackground merge workers report a line of the same kind. Includes the\nmerge progress work from PR 7647.\n\n## Why\nA long build showed one phase name and nothing per worker. Every phase\nwrite now goes through one function, so the process title, the progress\nview and the live line agree.\n\n## Example\nTwo lines from a local release build of 4M 64-dimension vectors, three\nworkers and the leader:\n\n```\npg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows\npg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows\n```\n\nThe same build's summary, with\n`paradedb.index_build_summary_min_duration = 0` since it took 16.0 s:\n\n```\nNOTICE:  pg_search index build \"items_idx\": 4.0M rows into 4 segments (1422 MB) in 16.0 s\nDETAIL:  leader: sampling 0.0 s, training 0.0 s, finalizing 4.9 s\nparticipant  scanned  indexed   scan   wait  index  commit  segments\nworker 1/3    997.5K   997.4K  0.3 s  0.0 s  2.3 s   0.4 s     7.7 s\nworker 2/3    997.1K     1.0M  0.3 s  0.0 s  2.3 s   0.4 s     8.1 s\nworker 3/3      1.0M   991.3K  0.3 s  0.0 s  2.3 s   0.5 s     8.0 s\nleader        997.6K     1.0M  0.3 s  0.2 s  2.3 s   0.5 s     7.9 s\nsegment   participant  partition    rows  lists  train  cluster  write  total   bytes\n25f74d17  worker 1/3   1/4        997.4K   3663  1.5 s    4.1 s  0.5 s  7.7 s  355 MB\n50d1e0f0  worker 2/3   2/4          1.0M   3696  1.5 s    4.3 s  0.6 s  8.1 s  356 MB\n7e387a44  worker 3/3   3/4        991.3K   3618  1.5 s    4.4 s  0.5 s  8.0 s  352 MB\naa75f86a  leader       4/4          1.0M   3708  1.5 s    4.2 s  0.5 s  7.9 s  359 MB\n```\n\nA background merge worker, from a local index whose segments merge only\nin the background:\n\n```\npg_search merge \"items_idx\": batch 1/1, 3 segments, target layer 7840 kB, assigning\n```\n\n## Notes\n- The leader's `query` stays the user's statement; its process title\nshows the merge phase (`clustering: assigning`).\n- A merge running in a user's backend (the insert path) shows no merge\nline.\n- A build worker's `state` in `pg_stat_activity` reads `active`; it was\nNULL.\n- `paradedb.index_build_summary_min_duration` (ms): default 60000, 0\nalways, -1 never.\n- Per-row cost: one add, one branch, a clock read per 1,024 rows.\n- A failed build prints no summary.\n\n## Checked\n- `cargo fmt --check`, `cargo clippy -D warnings` (common, index_read,\nindex_write, tests; all targets) and `cargo doc -D warnings\n--document-private-items` at each commit: clean.\n- pg_tests: `build_parallel` 19, `build_partitioning` 13, `build_status`\n4 (phase clock, live line shapes, golden `render()`), `index::writer` 7:\nall passed.\n- Regress `index_build_summary`: passed (default prints nothing, `0`\nprints one NOTICE, `-1` prints nothing).\n- Integration `tests/tests/build_status.rs`: three runs in a row against\na debug build, all passed.\n- Merge phases: `status_line` label table over every phase;\n`activity_line_shapes` rows with `inverted index`, `training`,\n`assigning`, `writing vectors` and `fast fields`; `merge_progress` 2\n(the merge line's format, and a real merge reporting each phase through\nto `query`); `merge` 20; `merge_cleanup` 14: all passed. Lint and doc\ngates clean at each commit.\n- Full regress suite: 488 passed, 0 failed; no expected file changed.\n- Docs: `extract_code_snippets.py` and `release.py lint-fragments\n--changelog-only` pass.\n- A background merge batch whose inputs stay as they are ends its line\nwith `skipped`: a local mutable sweep showed `pg_search merge\n\"toast_sweep_idx\": batch 1/1, 1 segment, mutable conversion, skipped`;\n`merge` 20 and `merge_progress` 2 passed.\n- The leader enters indexing once its partitions are planned, so\nlaunching the workers counts toward its indexing: `build_parallel` 19\nand `build_partitioning` 13 passed.\n- A count that rounds to 1000 of a unit prints in the next unit:\n`counts_round_into_the_next_unit` (999,949 is `999.9K`, 999,960 is\n`1.0M`, 999,999,960 is `1.0B`) passed.\n- Each `unsafe` block the PR adds states its invariant: comments only;\nfmt, clippy and rustdoc clean.\n- The integration test fails if a worker's leader shows a `query` other\nthan its `CREATE INDEX` statement: passed on a release build, with\n`mutable_toast_deferred` 9.\n\n---------\n\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-02T14:49:33Z",
+          "url": "https://github.com/paradedb/paradedb/commit/30a3826cb543f53dd175d3e8bbe0d52bee8bf87d"
+        },
+        "date": 1796276300283,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) QPS",
+            "value": 100.77605568293825,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) QPS",
+            "value": 39.69363091007195,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) QPS",
+            "value": 330.1082645298644,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) QPS",
+            "value": 79.33226255096531,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "15657810591-throughput"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (buffers)": [
@@ -127298,6 +127424,49 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15540925438-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ruchir Raj",
+            "username": "RuchirRaj",
+            "email": "141828258+RuchirRaj@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "30a3826cb543f53dd175d3e8bbe0d52bee8bf87d",
+          "message": "build: live status per worker and a summary at the end (#7700)\n\nDepends on https://github.com/paradedb/tantivy/pull/455\n\n## What\n- Each build worker reports what it is doing as its `query` in\n`pg_stat_activity`.\n- A build of 60 s or more ends with one NOTICE: time per phase for each\nprocess, and rows, lists, times and size for each segment.\n- A build worker's line shows the merge phase while it builds a segment.\nBackground merge workers report a line of the same kind. Includes the\nmerge progress work from PR 7647.\n\n## Why\nA long build showed one phase name and nothing per worker. Every phase\nwrite now goes through one function, so the process title, the progress\nview and the live line agree.\n\n## Example\nTwo lines from a local release build of 4M 64-dimension vectors, three\nworkers and the leader:\n\n```\npg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows\npg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows\n```\n\nThe same build's summary, with\n`paradedb.index_build_summary_min_duration = 0` since it took 16.0 s:\n\n```\nNOTICE:  pg_search index build \"items_idx\": 4.0M rows into 4 segments (1422 MB) in 16.0 s\nDETAIL:  leader: sampling 0.0 s, training 0.0 s, finalizing 4.9 s\nparticipant  scanned  indexed   scan   wait  index  commit  segments\nworker 1/3    997.5K   997.4K  0.3 s  0.0 s  2.3 s   0.4 s     7.7 s\nworker 2/3    997.1K     1.0M  0.3 s  0.0 s  2.3 s   0.4 s     8.1 s\nworker 3/3      1.0M   991.3K  0.3 s  0.0 s  2.3 s   0.5 s     8.0 s\nleader        997.6K     1.0M  0.3 s  0.2 s  2.3 s   0.5 s     7.9 s\nsegment   participant  partition    rows  lists  train  cluster  write  total   bytes\n25f74d17  worker 1/3   1/4        997.4K   3663  1.5 s    4.1 s  0.5 s  7.7 s  355 MB\n50d1e0f0  worker 2/3   2/4          1.0M   3696  1.5 s    4.3 s  0.6 s  8.1 s  356 MB\n7e387a44  worker 3/3   3/4        991.3K   3618  1.5 s    4.4 s  0.5 s  8.0 s  352 MB\naa75f86a  leader       4/4          1.0M   3708  1.5 s    4.2 s  0.5 s  7.9 s  359 MB\n```\n\nA background merge worker, from a local index whose segments merge only\nin the background:\n\n```\npg_search merge \"items_idx\": batch 1/1, 3 segments, target layer 7840 kB, assigning\n```\n\n## Notes\n- The leader's `query` stays the user's statement; its process title\nshows the merge phase (`clustering: assigning`).\n- A merge running in a user's backend (the insert path) shows no merge\nline.\n- A build worker's `state` in `pg_stat_activity` reads `active`; it was\nNULL.\n- `paradedb.index_build_summary_min_duration` (ms): default 60000, 0\nalways, -1 never.\n- Per-row cost: one add, one branch, a clock read per 1,024 rows.\n- A failed build prints no summary.\n\n## Checked\n- `cargo fmt --check`, `cargo clippy -D warnings` (common, index_read,\nindex_write, tests; all targets) and `cargo doc -D warnings\n--document-private-items` at each commit: clean.\n- pg_tests: `build_parallel` 19, `build_partitioning` 13, `build_status`\n4 (phase clock, live line shapes, golden `render()`), `index::writer` 7:\nall passed.\n- Regress `index_build_summary`: passed (default prints nothing, `0`\nprints one NOTICE, `-1` prints nothing).\n- Integration `tests/tests/build_status.rs`: three runs in a row against\na debug build, all passed.\n- Merge phases: `status_line` label table over every phase;\n`activity_line_shapes` rows with `inverted index`, `training`,\n`assigning`, `writing vectors` and `fast fields`; `merge_progress` 2\n(the merge line's format, and a real merge reporting each phase through\nto `query`); `merge` 20; `merge_cleanup` 14: all passed. Lint and doc\ngates clean at each commit.\n- Full regress suite: 488 passed, 0 failed; no expected file changed.\n- Docs: `extract_code_snippets.py` and `release.py lint-fragments\n--changelog-only` pass.\n- A background merge batch whose inputs stay as they are ends its line\nwith `skipped`: a local mutable sweep showed `pg_search merge\n\"toast_sweep_idx\": batch 1/1, 1 segment, mutable conversion, skipped`;\n`merge` 20 and `merge_progress` 2 passed.\n- The leader enters indexing once its partitions are planned, so\nlaunching the workers counts toward its indexing: `build_parallel` 19\nand `build_partitioning` 13 passed.\n- A count that rounds to 1000 of a unit prints in the next unit:\n`counts_round_into_the_next_unit` (999,949 is `999.9K`, 999,960 is\n`1.0M`, 999,999,960 is `1.0B`) passed.\n- Each `unsafe` block the PR adds states its invariant: comments only;\nfmt, clippy and rustdoc clean.\n- The integration test fails if a worker's leader shows a `query` other\nthan its `CREATE INDEX` statement: passed on a release build, with\n`mutable_toast_deferred` 9.\n\n---------\n\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-02T14:49:33Z",
+          "url": "https://github.com/paradedb/paradedb/commit/30a3826cb543f53dd175d3e8bbe0d52bee8bf87d"
+        },
+        "date": 1796276301459,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top100_unfiltered@r90 shared hits/query",
+            "value": 5524.97,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r95 shared hits/query",
+            "value": 10136.67,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 1258.87,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 4033.75,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "15657810591-buffers"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (index build)": [
@@ -127756,6 +127925,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15540925438-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ruchir Raj",
+            "username": "RuchirRaj",
+            "email": "141828258+RuchirRaj@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "30a3826cb543f53dd175d3e8bbe0d52bee8bf87d",
+          "message": "build: live status per worker and a summary at the end (#7700)\n\nDepends on https://github.com/paradedb/tantivy/pull/455\n\n## What\n- Each build worker reports what it is doing as its `query` in\n`pg_stat_activity`.\n- A build of 60 s or more ends with one NOTICE: time per phase for each\nprocess, and rows, lists, times and size for each segment.\n- A build worker's line shows the merge phase while it builds a segment.\nBackground merge workers report a line of the same kind. Includes the\nmerge progress work from PR 7647.\n\n## Why\nA long build showed one phase name and nothing per worker. Every phase\nwrite now goes through one function, so the process title, the progress\nview and the live line agree.\n\n## Example\nTwo lines from a local release build of 4M 64-dimension vectors, three\nworkers and the leader:\n\n```\npg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows\npg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows\n```\n\nThe same build's summary, with\n`paradedb.index_build_summary_min_duration = 0` since it took 16.0 s:\n\n```\nNOTICE:  pg_search index build \"items_idx\": 4.0M rows into 4 segments (1422 MB) in 16.0 s\nDETAIL:  leader: sampling 0.0 s, training 0.0 s, finalizing 4.9 s\nparticipant  scanned  indexed   scan   wait  index  commit  segments\nworker 1/3    997.5K   997.4K  0.3 s  0.0 s  2.3 s   0.4 s     7.7 s\nworker 2/3    997.1K     1.0M  0.3 s  0.0 s  2.3 s   0.4 s     8.1 s\nworker 3/3      1.0M   991.3K  0.3 s  0.0 s  2.3 s   0.5 s     8.0 s\nleader        997.6K     1.0M  0.3 s  0.2 s  2.3 s   0.5 s     7.9 s\nsegment   participant  partition    rows  lists  train  cluster  write  total   bytes\n25f74d17  worker 1/3   1/4        997.4K   3663  1.5 s    4.1 s  0.5 s  7.7 s  355 MB\n50d1e0f0  worker 2/3   2/4          1.0M   3696  1.5 s    4.3 s  0.6 s  8.1 s  356 MB\n7e387a44  worker 3/3   3/4        991.3K   3618  1.5 s    4.4 s  0.5 s  8.0 s  352 MB\naa75f86a  leader       4/4          1.0M   3708  1.5 s    4.2 s  0.5 s  7.9 s  359 MB\n```\n\nA background merge worker, from a local index whose segments merge only\nin the background:\n\n```\npg_search merge \"items_idx\": batch 1/1, 3 segments, target layer 7840 kB, assigning\n```\n\n## Notes\n- The leader's `query` stays the user's statement; its process title\nshows the merge phase (`clustering: assigning`).\n- A merge running in a user's backend (the insert path) shows no merge\nline.\n- A build worker's `state` in `pg_stat_activity` reads `active`; it was\nNULL.\n- `paradedb.index_build_summary_min_duration` (ms): default 60000, 0\nalways, -1 never.\n- Per-row cost: one add, one branch, a clock read per 1,024 rows.\n- A failed build prints no summary.\n\n## Checked\n- `cargo fmt --check`, `cargo clippy -D warnings` (common, index_read,\nindex_write, tests; all targets) and `cargo doc -D warnings\n--document-private-items` at each commit: clean.\n- pg_tests: `build_parallel` 19, `build_partitioning` 13, `build_status`\n4 (phase clock, live line shapes, golden `render()`), `index::writer` 7:\nall passed.\n- Regress `index_build_summary`: passed (default prints nothing, `0`\nprints one NOTICE, `-1` prints nothing).\n- Integration `tests/tests/build_status.rs`: three runs in a row against\na debug build, all passed.\n- Merge phases: `status_line` label table over every phase;\n`activity_line_shapes` rows with `inverted index`, `training`,\n`assigning`, `writing vectors` and `fast fields`; `merge_progress` 2\n(the merge line's format, and a real merge reporting each phase through\nto `query`); `merge` 20; `merge_cleanup` 14: all passed. Lint and doc\ngates clean at each commit.\n- Full regress suite: 488 passed, 0 failed; no expected file changed.\n- Docs: `extract_code_snippets.py` and `release.py lint-fragments\n--changelog-only` pass.\n- A background merge batch whose inputs stay as they are ends its line\nwith `skipped`: a local mutable sweep showed `pg_search merge\n\"toast_sweep_idx\": batch 1/1, 1 segment, mutable conversion, skipped`;\n`merge` 20 and `merge_progress` 2 passed.\n- The leader enters indexing once its partitions are planned, so\nlaunching the workers counts toward its indexing: `build_parallel` 19\nand `build_partitioning` 13 passed.\n- A count that rounds to 1000 of a unit prints in the next unit:\n`counts_round_into_the_next_unit` (999,949 is `999.9K`, 999,960 is\n`1.0M`, 999,999,960 is `1.0B`) passed.\n- Each `unsafe` block the PR adds states its invariant: comments only;\nfmt, clippy and rustdoc clean.\n- The integration test fails if a worker's leader shows a `query` other\nthan its `CREATE INDEX` statement: passed on a release build, with\n`mutable_toast_deferred` 9.\n\n---------\n\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-02T14:49:33Z",
+          "url": "https://github.com/paradedb/paradedb/commit/30a3826cb543f53dd175d3e8bbe0d52bee8bf87d"
+        },
+        "date": 1796276302646,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "msmarco_prism_idx build time",
+            "value": 179.71919236926666,
+            "unit": "min"
+          },
+          {
+            "name": "msmarco_prism_idx index size",
+            "value": 34142.3671875,
+            "unit": "MiB"
+          },
+          {
+            "name": "msmarco_prism_idx peak container memory",
+            "value": 17.65865707397461,
+            "unit": "GiB"
+          }
+        ],
+        "publication_id": "15657810591-index"
       }
     ],
     "benchmarker msmarco-113m-8cpu-32gb (latency)": [

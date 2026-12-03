@@ -72,3 +72,19 @@ SELECT pdb.snippet(text) FROM prox WHERE text @@@ ('z' ##>24##> 'a');   -- no ma
 SELECT * FROM prox WHERE text @@@ ('a' ##>1## 'b');   -- error: left is ##>, right is ##
 SELECT * FROM prox WHERE text @@@ ('a' ##1##> 'b');   -- error: left is ##, right is ##>
 
+--
+-- a regex expands to the first `max_expansions` terms of each segment's dictionary
+--
+
+DROP TABLE IF EXISTS prox_expansions;
+CREATE TABLE prox_expansions (id serial8, text text);
+INSERT INTO prox_expansions (text) VALUES ('timeout fixed'), ('timeout fixes'), ('timeout fixing');
+CREATE INDEX idxprox_expansions ON prox_expansions USING paradedb (id, (text::pdb.simple))
+WITH (target_segment_count = 1);
+
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*', 1) ##0## 'timeout') ORDER BY id;   -- 1
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*', 2) ##0## 'timeout') ORDER BY id;   -- 1, 2
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*') ##0## 'timeout') ORDER BY id;      -- 1, 2, 3
+SELECT pdb.prox_regex('fix.*', 0);   -- error
+DROP TABLE prox_expansions;
+

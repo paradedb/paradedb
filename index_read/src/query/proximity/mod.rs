@@ -129,7 +129,10 @@ mod pdb {
                     pattern,
                     *max_expansions,
                 ))),
-                ProximityClause::Regex { pattern, .. } => {
+                ProximityClause::Regex {
+                    pattern,
+                    max_expansions,
+                } => {
                     let segment_reader = segment_reader.unwrap();
                     let regex =
                         tantivy_fst::Regex::new(pattern.as_str()).unwrap_or_else(|e| panic!("{e}"));
@@ -140,8 +143,11 @@ mod pdb {
                         .interruptible()
                         .into_stream()?;
 
+                    // Only the first `max_expansions` terms of this segment's dictionary count.
                     let mut terms = Vec::new();
-                    while let Some((bytes, ..)) = term_stream.next() {
+                    while terms.len() < *max_expansions
+                        && let Some((bytes, ..)) = term_stream.next()
+                    {
                         terms.push(ProxTermStyle::Term(Cow::Owned(
                             String::from_utf8_lossy(bytes).to_string(),
                         )));

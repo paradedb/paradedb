@@ -17,14 +17,10 @@
 
 use crate::query::proximity::query::ProximityQuery;
 use crate::query::proximity::scorer::ProximityScorer;
-use crate::query::proximity::{ProxTermStyle, ProximityClause, WhichTerms};
-use std::sync::Arc;
+use crate::query::proximity::{ProximityClause, WhichTerms};
 use tantivy::fieldnorm::FieldNormReader;
 use tantivy::postings::{LoadedPostings, Postings};
-use tantivy::query::{
-    AutomatonWeight, Bm25Weight, EmptyScorer, Explanation, RegexPhraseWeight, Scorer, Weight,
-    does_not_match,
-};
+use tantivy::query::{Bm25Weight, EmptyScorer, Explanation, Scorer, Weight, does_not_match};
 use tantivy::schema::IndexRecordOption;
 use tantivy::{DocId, DocSet, Score, SegmentReader, TERMINATED, Term};
 
@@ -162,46 +158,14 @@ impl ProximityWeight {
             Ok(vec![Box::new(loaded_postings)])
         } else {
             let mut postings: Vec<Box<dyn Postings>> = Vec::new();
-            let mut num_regex_terms = 0;
             let inverted_index = segment_reader.inverted_index(self.query.field())?;
+            // With a segment reader, `terms()` has already expanded every regex into its terms.
             for term in clause.terms(self.query.field(), Some(segment_reader), which_terms)? {
-                match term {
-                    ProxTermStyle::Term(term) => {
-                        let term = Term::from_field_text(self.query.field(), term.as_ref());
-                        if let Some(segment_postings) = inverted_index
-                            .read_postings(&term, IndexRecordOption::WithFreqsAndPositions)?
-                        {
-                            postings.push(Box::new(segment_postings));
-                        }
-                    }
-                    ProxTermStyle::Regex(re, max_expansions) => {
-                        let regex =
-                            tantivy_fst::Regex::new(re.as_str()).unwrap_or_else(|e| panic!("{e}"));
-                        let automaton = AutomatonWeight::<tantivy_fst::Regex>::new(
-                            self.query.field(),
-                            Arc::new(regex),
-                        );
-                        let term_infos = automaton.get_match_term_infos(segment_reader)?;
-                        if term_infos.is_empty() {
-                            // if term_infos is empty, that's fine -- we might have other terms
-                            continue;
-                        }
-                        num_regex_terms += term_infos.len();
-                        if num_regex_terms > max_expansions {
-                            // we have more regex matches than our max_expansions -- stop matching now
-                            continue;
-                            // return Err(TantivyError::InvalidArgument(format!(
-                            //     "Regex ProximityClause(s) exceeded max expansions: {num_regex_terms} > {max_expansions}",
-                            // )));
-                        }
-                        let union = RegexPhraseWeight::get_union_from_term_infos(
-                            &term_infos,
-                            segment_reader,
-                            &inverted_index,
-                            self.weight_opt.is_some(),
-                        )?;
-                        postings.push(Box::new(union))
-                    }
+                let term = Term::from_field_text(self.query.field(), term.as_str());
+                if let Some(segment_postings) =
+                    inverted_index.read_postings(&term, IndexRecordOption::WithFreqsAndPositions)?
+                {
+                    postings.push(Box::new(segment_postings));
                 }
             }
             Ok(postings)

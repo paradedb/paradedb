@@ -37,6 +37,8 @@ pub mod pdb {
     pub fn prox_regex(regex: String, max_expansions: default!(i32, 50)) -> ProximityClause {
         let max_expansions: usize = max_expansions
             .try_into()
+            .ok()
+            .filter(|&max_expansions| max_expansions >= 1)
             .expect("max_expansions should be between 1 and u32::MAX");
         ProximityClause::Regex {
             pattern: Regex::new(&regex).unwrap_or_else(|e| panic!("{e}")),

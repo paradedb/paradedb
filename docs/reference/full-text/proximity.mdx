@@ -219,8 +219,8 @@ await dbContext
 
 </CodeGroup>
 
-By default, `pdb.prox_regex` will expand to the first `50` regex matches in each document. This limit can be overridden
-by providing a second argument:
+By default, `pdb.prox_regex` will expand to the first `50` matching terms of each index segment, in dictionary order.
+Documents that only contain later matches are not found. This limit can be overridden by providing a second argument:
 
 <CodeGroup>
 ```sql SQL

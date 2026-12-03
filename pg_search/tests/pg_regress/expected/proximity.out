@@ -192,3 +192,35 @@ SELECT * FROM prox WHERE text @@@ ('a' ##>1## 'b');   -- error: left is ##>, rig
 ERROR:  left hand side of `##` must be a `<token-expression> ## <distance>`, see https://www.paradedb.com/docs/documentation/full-text/proximity
 SELECT * FROM prox WHERE text @@@ ('a' ##1##> 'b');   -- error: left is ##, right is ##>
 ERROR:  left hand side of `##>` must be a `<token-expression> ##> <distance>`, see https://www.paradedb.com/docs/documentation/full-text/proximity
+--
+-- a regex expands to the first `max_expansions` terms of each segment's dictionary
+--
+DROP TABLE IF EXISTS prox_expansions;
+CREATE TABLE prox_expansions (id serial8, text text);
+INSERT INTO prox_expansions (text) VALUES ('timeout fixed'), ('timeout fixes'), ('timeout fixing');
+CREATE INDEX idxprox_expansions ON prox_expansions USING paradedb (id, (text::pdb.simple))
+WITH (target_segment_count = 1);
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*', 1) ##0## 'timeout') ORDER BY id;   -- 1
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*', 2) ##0## 'timeout') ORDER BY id;   -- 1, 2
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*') ##0## 'timeout') ORDER BY id;      -- 1, 2, 3
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+SELECT pdb.prox_regex('fix.*', 0);   -- error
+ERROR:  max_expansions should be between 1 and u32::MAX
+DROP TABLE prox_expansions;

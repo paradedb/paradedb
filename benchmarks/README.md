@@ -94,7 +94,7 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 - `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
 - `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
 - `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
-- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`).
+- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
 - `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).

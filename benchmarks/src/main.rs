@@ -447,6 +447,18 @@ struct BenchmarkQuery {
     query_type: String,
     query: String,
     is_mvcc_sensitive: bool,
+    is_cache_sensitive: bool,
+}
+
+/// When the runner clears the OS page cache and the Postgres buffer cache for a query.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheClearing {
+    /// Never.
+    Off,
+    /// Once, before the first run. The first run is the cold number, and the samples are warm.
+    FirstRun,
+    /// Before every run, so every sample is cold.
+    EveryRun,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -829,22 +841,23 @@ async fn execute_benchmark_query(
     args: &BenchmarkArgs,
     query_type: &str,
     query: &str,
+    clearing: CacheClearing,
 ) -> anyhow::Result<Option<QueryResult>> {
-    if args.clear_caches
-        && let Err(err) = clear_caches(conn).await
-    {
-        panic!("Failed to clear caches before query: {err}");
-    }
-
     sqlx::raw_sql("CHECKPOINT;")
         .execute(conn)
         .await
         .with_context(|| "Failed to execute checkpoint.")?;
 
     println!("Query Type: {query_type}\nQuery: {query}");
-    let result =
-        execute_query_multiple_times(&args.url, query_type, query, args.runs, args.fail_on_error)
-            .await?;
+    let result = execute_query_multiple_times(
+        &args.url,
+        query_type,
+        query,
+        args.runs,
+        args.fail_on_error,
+        clearing,
+    )
+    .await?;
     match result {
         Some(query_results) => {
             println!(
@@ -862,6 +875,35 @@ async fn execute_benchmark_query(
             Ok(None)
         }
     }
+}
+
+/// Runs a query with warm samples. Runs a cache-sensitive query again as `{query_type} (cold)`.
+async fn execute_benchmark_query_variants(
+    conn: &mut PgConnection,
+    args: &BenchmarkArgs,
+    query_type: &str,
+    query: &str,
+    is_cache_sensitive: bool,
+    results: &mut Vec<QueryResult>,
+) -> anyhow::Result<()> {
+    let clearing = if args.clear_caches {
+        CacheClearing::FirstRun
+    } else {
+        CacheClearing::Off
+    };
+    if let Some(res) = execute_benchmark_query(conn, args, query_type, query, clearing).await? {
+        results.push(res);
+    }
+    if is_cache_sensitive && args.clear_caches {
+        let cold_query_type = format!("{query_type} (cold)");
+        if let Some(res) =
+            execute_benchmark_query(conn, args, &cold_query_type, query, CacheClearing::EveryRun)
+                .await?
+        {
+            results.push(res);
+        }
+    }
+    Ok(())
 }
 
 async fn vacuum(conn: &mut PgConnection, statement: &'static str) -> anyhow::Result<()> {
@@ -1011,14 +1053,21 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     )
     .await?;
 
+    if !args.clear_caches && parsed_queries.iter().any(|q| q.is_cache_sensitive) {
+        println!("Skipping the cold runs of cache-sensitive queries: `--clear-caches` is false.");
+    }
     let mut results = Vec::new();
     for query_item in &parsed_queries {
         let query = substitute_vars(&query_item.query, &query_params)?;
-        if let Some(res) =
-            execute_benchmark_query(&mut utility_conn, args, &query_item.query_type, &query).await?
-        {
-            results.push(res);
-        }
+        execute_benchmark_query_variants(
+            &mut utility_conn,
+            args,
+            &query_item.query_type,
+            &query,
+            query_item.is_cache_sensitive,
+            &mut results,
+        )
+        .await?;
     }
 
     let sensitive_queries: Vec<_> = parsed_queries
@@ -1036,11 +1085,15 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
             let query = substitute_vars(&query_item.query, &query_params)?;
             let dirty_query_type =
                 format!("{} ({}% visible)", query_item.query_type, visible_pct_str);
-            if let Some(res) =
-                execute_benchmark_query(&mut utility_conn, args, &dirty_query_type, &query).await?
-            {
-                results.push(res);
-            }
+            execute_benchmark_query_variants(
+                &mut utility_conn,
+                args,
+                &dirty_query_type,
+                &query,
+                query_item.is_cache_sensitive,
+                &mut results,
+            )
+            .await?;
         }
     }
 
@@ -1798,10 +1851,12 @@ fn extract_index_name(statement: &str) -> &str {
         .expect("Failed to parse index name")
 }
 
-fn is_file_mvcc_sensitive(content: &str) -> bool {
+/// Whether a query file has a `-- @{annotation}` line, such as `-- @mvcc_sensitive`.
+fn has_annotation(content: &str, annotation: &str) -> bool {
     content
         .lines()
-        .any(|line| line.trim().starts_with("-- @mvcc_sensitive"))
+        .filter_map(|line| line.trim().strip_prefix("-- @"))
+        .any(|marker| marker.starts_with(annotation))
 }
 
 /// Load all benchmark queries from `queries_dir`.
@@ -1858,7 +1913,8 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
 
                 let content = std::fs::read_to_string(&sql_path)
                     .unwrap_or_else(|e| panic!("Failed to read file `{sql_path:?}`: {e}"));
-                let is_mvcc_sensitive = is_file_mvcc_sensitive(&content);
+                let is_mvcc_sensitive = has_annotation(&content, "mvcc_sensitive");
+                let is_cache_sensitive = has_annotation(&content, "cache_sensitive");
                 let query = parse_sql_statement(&content)
                     .trim()
                     .trim_end_matches(';')
@@ -1871,6 +1927,7 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                     query_type,
                     query,
                     is_mvcc_sensitive,
+                    is_cache_sensitive,
                 });
             }
         } else if path.extension().and_then(|s| s.to_str()) == Some("sql") {
@@ -1885,7 +1942,8 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                 .into_owned();
             let content = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("Failed to read file `{path:?}`: {e}"));
-            let is_mvcc_sensitive = is_file_mvcc_sensitive(&content);
+            let is_mvcc_sensitive = has_annotation(&content, "mvcc_sensitive");
+            let is_cache_sensitive = has_annotation(&content, "cache_sensitive");
             let query = parse_sql_statement(&content)
                 .trim()
                 .trim_end_matches(';')
@@ -1898,6 +1956,7 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                 query_type,
                 query,
                 is_mvcc_sensitive,
+                is_cache_sensitive,
             });
         }
     }
@@ -1969,14 +2028,14 @@ fn on_query_error(
     Ok(None)
 }
 
-/// Execute a benchmark query, taking sample_count warmed samples on a single reused connection.
+/// Execute a benchmark query, taking sample_count samples on a single reused connection.
 ///
 /// This creates a fresh connection for each benchmark query and then reuses it across repeated
 /// runs of that query.
 ///
-/// The query runs repeatedly, warming it, until a 3-run window shows a sub-0.1% ratio of
-/// variance over mean, or it has run 10 times. At that point, sample_count samples will
-/// be taken.
+/// With [`CacheClearing::EveryRun`], every run is a cold sample. Otherwise the query runs
+/// repeatedly, warming it, until a 3-run window shows a sub-0.1% ratio of variance over mean, or
+/// it has run 10 times. At that point, sample_count samples will be taken.
 ///
 /// Uses the simple query protocol (via `raw_sql`) to match `psql` behavior, which is
 /// necessary for compatibility with custom scan providers. Compound statements
@@ -1992,6 +2051,7 @@ async fn execute_query_multiple_times(
     query: &str,
     sample_count: usize,
     fail_on_error: bool,
+    clearing: CacheClearing,
 ) -> anyhow::Result<Option<QueryRunResults>> {
     let mut conn = PgConnection::connect(url)
         .await
@@ -2026,61 +2086,37 @@ async fn execute_query_multiple_times(
         "SELECT max_exec_time, max_plan_time, rows FROM pg_stat_statements WHERE queryid = {query_id};"
     );
 
-    // Log the plan the timings will measure, so a benchmark run's logs show which execution
-    // path (serial, PG-parallel Gather, MPP DistributedExec) each query took. ANALYZE makes
-    // the render reflect the EXECUTED plan: launch-time fallbacks (the MPP size gate, a short
-    // worker launch) replan after the plain-EXPLAIN render would have shown a distributed
-    // shape. The compound statement runs once first so the plan reflects the query's own GUC
-    // prefix.
-    {
-        use sqlx::Row;
-        sqlx::raw_sql(AssertSqlSafe(query))
-            .execute(&mut conn)
-            .await
-            .ok();
-        // VERBOSE because the JoinScan renderer only includes per-node `elapsed_compute`
-        // timing for verbose EXPLAINs.
-        let explain = format!(
-            "EXPLAIN (ANALYZE, VERBOSE, COSTS ON, TIMING OFF, SUMMARY OFF) {measured_query}"
-        );
-        match sqlx::raw_sql(AssertSqlSafe(explain.as_str()))
-            .fetch_all(&mut conn)
-            .await
-        {
-            Ok(rows) => {
-                println!("plan for `{query_type}`:");
-                for row in rows {
-                    match row.try_get::<String, _>(0) {
-                        Ok(line) => println!("    {line}"),
-                        Err(e) => println!("    <row decode failed: {e}>"),
-                    }
-                }
-            }
-            Err(e) => println!("plan for `{query_type}`: EXPLAIN failed: {e}"),
-        }
-    }
-
     // run until run-to-run variance is sub-0.1% (query is warmed) or
     // until 10 runs have passed, then take the next sample_count results
     let mut runs_completed = 0;
     let mut samples_taken = 0;
     while samples_taken < sample_count {
+        let clear = match clearing {
+            CacheClearing::Off => false,
+            CacheClearing::FirstRun => runs_completed == 0,
+            CacheClearing::EveryRun => true,
+        };
+        if clear && let Err(err) = clear_caches(&mut conn).await {
+            panic!("Failed to clear caches before query: {err}");
+        }
+
         let result = run_once(&mut conn, query, stats_reset_query, &stats_query).await;
 
         match result {
             Ok((time, rows)) => {
                 window.push(time);
-                if runs_completed == 0 {
-                    results.num_results = rows as usize;
-                    results.cold = time;
-                } else if (window.is_full()
+                let warmed = (window.is_full()
                     && window
                         .variance_over_mean()
                         .filter(|v| *v <= 0.001)
                         .is_some())
-                    || runs_completed >= 10
-                {
-                    // only record once the query is sufficiently warm, or if we've already ran 10
+                    || runs_completed >= 10;
+                if runs_completed == 0 {
+                    results.num_results = rows as usize;
+                    results.cold = time;
+                }
+                // only record once the query is sufficiently warm, or if we've already ran 10
+                if clearing == CacheClearing::EveryRun || (runs_completed > 0 && warmed) {
                     results.samples.push(time);
                     samples_taken += 1;
                 }
@@ -2091,7 +2127,41 @@ async fn execute_query_multiple_times(
         runs_completed += 1;
     }
 
+    // The warm runs of the same query already logged its plan.
+    if clearing != CacheClearing::EveryRun {
+        log_executed_plan(&mut conn, query_type, measured_query).await;
+    }
+
     Ok(Some(results))
+}
+
+/// Log the plan the timings measured, so a benchmark run's logs show which execution path
+/// (serial, PG-parallel Gather, MPP DistributedExec) each query took. ANALYZE makes the render
+/// reflect the EXECUTED plan: launch-time fallbacks (the MPP size gate, a short worker launch)
+/// replan after the plain-EXPLAIN render would have shown a distributed shape.
+///
+/// It runs after the timed runs, so it does not warm the caches for the first one.
+async fn log_executed_plan(conn: &mut PgConnection, query_type: &str, measured_query: &str) {
+    use sqlx::Row;
+    // VERBOSE because the JoinScan renderer only includes per-node `elapsed_compute`
+    // timing for verbose EXPLAINs.
+    let explain =
+        format!("EXPLAIN (ANALYZE, VERBOSE, COSTS ON, TIMING OFF, SUMMARY OFF) {measured_query}");
+    match sqlx::raw_sql(AssertSqlSafe(explain.as_str()))
+        .fetch_all(conn)
+        .await
+    {
+        Ok(rows) => {
+            println!("plan for `{query_type}`:");
+            for row in rows {
+                match row.try_get::<String, _>(0) {
+                    Ok(line) => println!("    {line}"),
+                    Err(e) => println!("    <row decode failed: {e}>"),
+                }
+            }
+        }
+        Err(e) => println!("plan for `{query_type}`: EXPLAIN failed: {e}"),
+    }
 }
 
 fn drop_os_page_cache() -> Result<(), String> {
@@ -2291,12 +2361,23 @@ SELECT * FROM table;
     }
 
     #[test]
-    fn detects_mvcc_sensitive_annotation() {
-        assert!(is_file_mvcc_sensitive("-- @mvcc_sensitive\nSELECT 1;"));
-        assert!(is_file_mvcc_sensitive(
-            "-- Some comment\n  -- @mvcc_sensitive\nSELECT 1;"
+    fn detects_query_annotations() {
+        assert!(has_annotation(
+            "-- @mvcc_sensitive\nSELECT 1;",
+            "mvcc_sensitive"
         ));
-        assert!(!is_file_mvcc_sensitive("-- Just a normal query\nSELECT 1;"));
+        assert!(has_annotation(
+            "-- Some comment\n  -- @mvcc_sensitive\n-- @cache_sensitive\nSELECT 1;",
+            "cache_sensitive"
+        ));
+        assert!(!has_annotation(
+            "-- @mvcc_sensitive\nSELECT 1;",
+            "cache_sensitive"
+        ));
+        assert!(!has_annotation(
+            "-- Just a normal query\nSELECT 1;",
+            "mvcc_sensitive"
+        ));
     }
 
     #[test]

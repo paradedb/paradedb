@@ -69,6 +69,8 @@ pub enum SpanSource {
         positioned: bool,
         doc: DocId,
         spans: Vec<Span>,
+        /// Scratch space of [`near_spans`].
+        ends: MinEnds,
     },
     /// The spans of `include` that no span of `exclude` reaches: see [`not_spans`].
     Not {
@@ -152,6 +154,7 @@ impl SpanSource {
                     positioned: false,
                     doc: TERMINATED,
                     spans: Vec::new(),
+                    ends: MinEnds::default(),
                 }
             }
             ProximityClause::Not {
@@ -260,6 +263,7 @@ impl SpanSource {
                 first_only,
                 doc,
                 spans,
+                ends,
                 ..
             } => loop {
                 let (l, r) = (left.doc(), right.doc());
@@ -276,7 +280,14 @@ impl SpanSource {
                         right.seek(l);
                     }
                     Ordering::Equal => {
-                        near_spans(left.spans(), right.spans(), *distance, *first_only, spans);
+                        near_spans(
+                            left.spans(),
+                            right.spans(),
+                            *distance,
+                            *first_only,
+                            ends,
+                            spans,
+                        );
                         if !spans.is_empty() {
                             *doc = l;
                             return l;
@@ -487,16 +498,17 @@ fn near_spans(
     right: &[Span],
     distance: ProximityDistance,
     first_only: bool,
+    ends: &mut MinEnds,
     out: &mut Vec<Span>,
 ) {
     out.clear();
     let gap = distance.distance();
     if distance.in_order() {
-        pair(left, right, gap, true, first_only, out);
+        pair(left, right, gap, true, first_only, ends, out);
     } else {
-        pair(left, right, gap, false, first_only, out);
+        pair(left, right, gap, false, first_only, ends, out);
         if !(first_only && !out.is_empty()) {
-            pair(right, left, gap, false, first_only, out);
+            pair(right, left, gap, false, first_only, ends, out);
         }
     }
     if !first_only {
@@ -517,12 +529,13 @@ fn pair(
     gap: u32,
     strict: bool,
     first_only: bool,
+    ends: &mut MinEnds,
     out: &mut Vec<Span>,
 ) {
     if then.is_empty() {
         return;
     }
-    let ends = MinEnds::new(then);
+    ends.build(then);
     for &a in first {
         let paired = if strict && a.is_token() && then.binary_search(&a).is_ok() {
             Some(a)
@@ -531,7 +544,7 @@ fn pair(
             let highest = a.end as u64 + gap as u64;
             let from = then.partition_point(|b| b.start < lowest);
             let to = then.partition_point(|b| b.start as u64 <= highest);
-            ends.min(from, to).map(|end| Span {
+            ends.min(then, from, to).map(|end| Span {
                 start: a.start,
                 end: end.max(a.end),
             })
@@ -585,38 +598,53 @@ fn not_spans(
 /// Range minimum of the ends of spans sorted by start.
 ///
 /// When the ends are sorted too, as they are for single tokens, the minimum is the first end;
-/// otherwise a sparse table answers each range in constant time.
-struct MinEnds<'a> {
-    spans: &'a [Span],
-    /// `table[k][i]` is the smallest end of `spans[i..i + 2^k]`; empty when the ends are sorted.
+/// otherwise a sparse table answers each range in constant time. Its buffers are kept from one
+/// document to the next.
+#[derive(Default)]
+pub struct MinEnds {
+    /// `table[k][i]` is the smallest end of `spans[i..i + 2^k]`, for `k < levels`.
     table: Vec<Vec<u32>>,
+    /// The levels built for the current spans; `0` when their ends are sorted.
+    levels: usize,
 }
 
-impl<'a> MinEnds<'a> {
-    fn new(spans: &'a [Span]) -> Self {
-        let mut table = Vec::new();
-        if !spans.windows(2).all(|w| w[0].end <= w[1].end) {
-            table.push(spans.iter().map(|span| span.end).collect::<Vec<_>>());
-            let mut width = 1;
-            while 2 * width <= spans.len() {
-                let previous = table.last().unwrap();
-                let next = (0..=spans.len() - 2 * width)
-                    .map(|i| previous[i].min(previous[i + width]))
-                    .collect();
-                table.push(next);
-                width *= 2;
-            }
+impl MinEnds {
+    fn build(&mut self, spans: &[Span]) {
+        self.levels = 0;
+        if spans.windows(2).all(|w| w[0].end <= w[1].end) {
+            return;
         }
-        Self { spans, table }
+        let mut width = 1;
+        loop {
+            if self.table.len() == self.levels {
+                self.table.push(Vec::new());
+            }
+            let (built, rest) = self.table.split_at_mut(self.levels);
+            let next = &mut rest[0];
+            next.clear();
+            match built.last() {
+                None => next.extend(spans.iter().map(|span| span.end)),
+                Some(previous) => {
+                    next.extend(
+                        (0..=spans.len() - width).map(|i| previous[i].min(previous[i + width / 2])),
+                    );
+                }
+            }
+            self.levels += 1;
+            if 2 * width > spans.len() {
+                return;
+            }
+            width *= 2;
+        }
     }
 
-    /// The smallest end of `spans[from..to]`, if not empty.
-    fn min(&self, from: usize, to: usize) -> Option<u32> {
+    /// The smallest end of `spans[from..to]`, if not empty, for the spans last built.
+    fn min(&self, spans: &[Span], from: usize, to: usize) -> Option<u32> {
         if from >= to {
             return None;
         }
-        if self.table.is_empty() {
-            return Some(self.spans[from].end);
+        if self.levels == 0 {
+            return Some(spans[from].end);
         }
         let k = (to - from).ilog2() as usize;
         Some(self.table[k][from].min(self.table[k][to - (1 << k)]))
@@ -686,20 +714,22 @@ mod tests {
     }
 
     fn check(left: &[Span], right: &[Span]) {
+        // one scratch space for every call, as a source keeps it from one document to the next
+        let mut ends = MinEnds::default();
         for gap in 0..6 {
             for distance in [
                 ProximityDistance::InOrder(gap),
                 ProximityDistance::AnyOrder(gap),
             ] {
                 let mut out = Vec::new();
-                near_spans(left, right, distance, false, &mut out);
+                near_spans(left, right, distance, false, &mut ends, &mut out);
                 assert_eq!(
                     out,
                     all_pairs(left, right, distance),
                     "{left:?} {right:?} {distance:?}"
                 );
                 let mut first = Vec::new();
-                near_spans(left, right, distance, true, &mut first);
+                near_spans(left, right, distance, true, &mut ends, &mut first);
                 assert_eq!(
                     first.len(),
                     out.len().min(1),
@@ -711,7 +741,14 @@ mod tests {
 
     fn near(left: &[(u32, u32)], right: &[(u32, u32)], distance: ProximityDistance) -> Vec<Span> {
         let mut out = Vec::new();
-        near_spans(&spans(left), &spans(right), distance, false, &mut out);
+        near_spans(
+            &spans(left),
+            &spans(right),
+            distance,
+            false,
+            &mut MinEnds::default(),
+            &mut out,
+        );
         out
     }
 

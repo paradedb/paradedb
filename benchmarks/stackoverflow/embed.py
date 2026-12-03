@@ -24,7 +24,9 @@ COPIED_TABLES = ("users", "badges")
 TAG = re.compile(r"<[^>]+>")
 WHITESPACE = re.compile(r"\s+")
 QUERY_NAME = re.compile(r"[a-z][a-z0-9_]*")
-RETRYABLE_STATUSES = {408, 409, 429, 500, 502, 503, 504}
+RETRYABLE_STATUSES = {408, 409, 429}
+# The API is behind Cloudflare, which adds its own 5xx codes (520 to 524) for a failed origin.
+SERVER_ERROR = 500
 RATE_LIMITED = 429
 # The API also answers 429 when the account has no credits left. A retry cannot fix that.
 NO_CREDITS = "insufficient_quota"
@@ -83,8 +85,8 @@ def post_json(request, timeout):
             except HTTPError as error:
                 detail = error.read().decode(errors="replace")[:500]
                 retryable = (
-                    error.code in RETRYABLE_STATUSES and NO_CREDITS not in detail
-                )
+                    error.code in RETRYABLE_STATUSES or error.code >= SERVER_ERROR
+                ) and NO_CREDITS not in detail
                 if last or not retryable:
                     raise RuntimeError(
                         f"Embedding request failed with HTTP {error.code}: {detail}"

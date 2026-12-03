@@ -11,8 +11,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from http.client import HTTPException
 from pathlib import Path
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import duckdb
@@ -94,7 +95,8 @@ def post_json(request, timeout):
                 delay = float(error.headers.get("Retry-After") or delay)
                 if error.code == RATE_LIMITED:
                     rate_limited.enter_context(RATE_LIMIT)
-            except (URLError, TimeoutError):
+            # `urlopen` does not wrap a connection that closes while the response is read.
+            except (OSError, HTTPException):
                 if last:
                     raise
             time.sleep(min(delay, 60))

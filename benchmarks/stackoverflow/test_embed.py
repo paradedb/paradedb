@@ -31,6 +31,8 @@ class Api(BaseHTTPRequestHandler):
     texts: ClassVar[list] = []
     failures = 0
     failure_status = 429
+    # Requests whose connection closes in the middle of the response.
+    drops = 0
     # The text of a request that is rate-limited once, and what happens while it waits.
     limited = None
     waiting = False
@@ -42,6 +44,13 @@ class Api(BaseHTTPRequestHandler):
     def do_POST(self):  # pylint: disable=invalid-name
         """Answer one embeddings request."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if Api.drops:
+            Api.drops -= 1
+            self.send_response(200)
+            self.send_header("Content-Length", "1000")
+            self.end_headers()
+            self.wfile.write(b'{"data": [')
+            return
         if Api.failures:
             Api.failures -= 1
             self.send_response(Api.failure_status)
@@ -82,7 +91,7 @@ class EmbedTest(unittest.TestCase):
     """Run the script against a local endpoint."""
 
     def setUp(self):
-        Api.texts, Api.failures, Api.failure_status = [], 0, 429
+        Api.texts, Api.failures, Api.failure_status, Api.drops = [], 0, 429, 0
         Api.limited, Api.waiting, Api.served_while_waiting = None, False, 0
         self.server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Api))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -188,6 +197,16 @@ class EmbedTest(unittest.TestCase):
     def test_cloudflare_server_error_is_retried(self):
         """The proxy in front of the API answers 520 for a failed origin, and a run takes hours."""
         Api.failures, Api.failure_status = 2, 520
+
+        vectors = embed.embed(self.args, ["one text"])
+
+        self.assertEqual(
+            vectors, [struct.pack(f"<{DIMENSIONS}f", *fake_vector("one text"))]
+        )
+
+    def test_dropped_connection_is_retried(self):
+        """A run takes days, and a connection can close before the whole response arrives."""
+        Api.drops = 2
 
         vectors = embed.embed(self.args, ["one text"])
 

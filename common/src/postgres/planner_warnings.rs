@@ -630,9 +630,7 @@ pub fn warn_rank_join_not_used(reason: &str) {
 
 /// Emit a planner warning when a chosen ParadeDB scan plan uses uncovered heap filters.
 pub fn warn_heap_filter(table_name: &str, filters: &BTreeSet<String>) {
-    if !crate::gucs::heap_filter_warnings()
-        || crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off
-    {
+    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off {
         return;
     }
 
@@ -657,7 +655,7 @@ fn record_heap_filter_warning(table_name: &str, filters: &BTreeSet<String>) {
             "Query uses a heap filter on table \"{table_name}\" for {label}: {joined}. \
              Heap filters fetch rows from the heap and can degrade performance; consider adding \
              the filtered columns to the ParadeDB index or creating a covering PostgreSQL index \
-             for bitmap intersection. To disable this warning: SET paradedb.heap_filter_warnings = off"
+             for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'"
         ),
         (),
     );
@@ -704,8 +702,8 @@ pub mod tests {
                 .expect("Heap Filter category must be present");
             assert_eq!(heap_warnings.len(), 2);
 
-            let expected_single = "Query uses a heap filter on table \"items\" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.heap_filter_warnings = off";
-            let expected_multi = "Query uses a heap filter on table \"orders\" for predicates: a = 2, z > 1. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.heap_filter_warnings = off";
+            let expected_single = "Query uses a heap filter on table \"items\" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'";
+            let expected_multi = "Query uses a heap filter on table \"orders\" for predicates: a = 2, z > 1. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'";
 
             assert!(heap_warnings.contains_key(expected_single));
             assert!(heap_warnings.contains_key(expected_multi));

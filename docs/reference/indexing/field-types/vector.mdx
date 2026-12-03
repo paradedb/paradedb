@@ -29,6 +29,12 @@ must be one-dimensional, contain no NULL elements, and contain only finite
 values after conversion to single precision. A vector must contain between 1
 and 16,000 elements, and `pdb.vector(N)` enforces the declared length.
 
+The operator class selects the distance metric used by the index:
+
+- `pdb.vector_l2_ops`: Euclidean (L2) distance, used with `<->`. This is the default.
+- `pdb.vector_cosine_ops`: Cosine distance, used with `<=>`.
+- `pdb.vector_ip_ops`: Negative inner product, used with `<#>`.
+
 ## pgvector Compatibility
 
 <Note>

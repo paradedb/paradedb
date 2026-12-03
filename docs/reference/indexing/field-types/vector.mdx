@@ -178,11 +178,12 @@ embedding: { metric: :ip }      # inner product
   and clustering, which can be computationally expensive.
 </Note>
 
-## Compatibility with `pgvector`
+## Compatibility with `pgvector` Types
 
 <Note>
-  Starting in `0.27.2`, `pgvector` is optional. You can use `pdb.vector` without
-  installing `pgvector`.
+  Starting in `0.27.2`, `pgvector` is optional. ParadeDB does not recommend
+  using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
+  scale](https://www.paradedb.com/blog/filter-aware-vector-search).
 </Note>
 
 If `pgvector` is installed, its standard `vector(N)` type and vector opclasses work
@@ -198,10 +199,7 @@ CREATE INDEX pgvector_items_search ON pgvector_items
 USING paradedb (id, embedding vector_cosine_ops);
 ```
 
-<Note>
-  `pgvector`'s other types (`halfvec`, `sparsevec`, `bit`, etc.) are not yet
-  supported but are on the roadmap.
-</Note>
+Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
 
 ## Index Options
 

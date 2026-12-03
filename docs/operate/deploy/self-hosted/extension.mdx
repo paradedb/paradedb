@@ -7,16 +7,9 @@ canonical: https://www.paradedb.com/docs/operate/deploy/self-hosted/extension
 
 If you already manage your own Postgres cluster, the simplest way to adopt ParadeDB is to install the extension directly in your cluster.
 
-## Prerequisites
-
-Ensure that you have superuser access to the Postgres database.
-
-ParadeDB includes its own `pdb.vector` type, so pgvector is optional. Install
-[pgvector](https://github.com/pgvector/pgvector) separately if your application
-uses its types or indexes. Versions `0.25.0` through `0.27.0` require pgvector.
-
 ## Installing the ParadeDB Postgres Extension
 
+Ensure that you have superuser access to the Postgres database.
 ParadeDB provides prebuilt binaries of our extension for Postgres 15+ on:
 
 - Debian 12 (Bookworm) and 13 (Trixie)
@@ -124,11 +117,6 @@ Restart the Postgres server for these changes to take effect.
 ## Loading the Extension
 
 Finally, connect to your Postgres database and run the following command:
-
-<Note>
-  pgvector is optional when using `pdb.vector`. Existing pgvector columns are
-  supported when that extension is installed.
-</Note>
 
 ```sql
 CREATE EXTENSION pg_search CASCADE;

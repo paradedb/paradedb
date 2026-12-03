@@ -25,6 +25,7 @@ use crate::api::{FieldName, HashMap, OrderByFeature, OrderByInfo, Varno};
 use crate::customscan::CustomScanState;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::postgres::customscan::basescan::cost::WorkerDecisionReason;
 use crate::postgres::customscan::basescan::exec_methods::ExecMethod;
 use crate::postgres::customscan::basescan::parallel::{ParallelRole, ParallelScanHandle};
@@ -51,7 +52,6 @@ use crate::postgres::customscan::basescan::privdat::VectorFilterPlan;
 use pgrx::heap_tuple::PgHeapTuple;
 use pgrx::{JsonB, PgTupleDesc, pg_sys};
 use tantivy::DocAddress;
-use tantivy::index::SegmentId;
 use tantivy::query::Weight;
 use tantivy::snippet::SnippetGenerator;
 
@@ -546,10 +546,9 @@ impl BaseScanState {
         }
     }
 
-    /// Merge per-segment JSON info. Last-write-wins per segment id (re-queries
-    /// replace rather than append).
-    pub fn accumulate_segment_info(&mut self, info: BTreeMap<SegmentId, serde_json::Value>) {
-        self.telemetry.accumulate_segment_info(info);
+    /// Adds another Top-K collection's vector statistics.
+    pub fn extend_vector_stats(&mut self, stats: VectorScanStats) {
+        self.telemetry.extend_vector_stats(stats);
     }
 
     /// EXPLAIN-friendly view: segment short UUID → JSON value.

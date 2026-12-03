@@ -43,11 +43,6 @@ sed -i "s/^shared_preload_libraries = .*/shared_preload_libraries = 'citus,pg_se
 
 Here's a complete example of setting up distributed search with Citus:
 
-<Note>
-  `pg_search` includes `pdb.vector` and does not require pgvector. Install
-  pgvector separately if you use its `vector` columns.
-</Note>
-
 ```sql
 CREATE EXTENSION citus;
 CREATE EXTENSION pg_search CASCADE;

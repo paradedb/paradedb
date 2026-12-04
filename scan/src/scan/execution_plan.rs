@@ -39,13 +39,14 @@ use arrow_schema::{DataType, Schema, SchemaRef};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use datafusion::common::stats::{ColumnStatistics, Precision};
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{DataFusionError, Result, Statistics};
 use datafusion::execution::{RecordBatchStream, SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::{
     DynamicFilterTracker, DynamicFilterTracking, EquivalenceProperties, LexOrdering, PhysicalExpr,
 };
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
-use datafusion::physical_plan::expressions::DynamicFilterPhysicalExpr;
+use datafusion::physical_plan::expressions::{Column, DynamicFilterPhysicalExpr};
 use datafusion::physical_plan::filter_pushdown::{
     ChildPushdownResult, FilterPushdownPhase, FilterPushdownPropagation, PushedDown,
 };
@@ -2749,6 +2750,150 @@ pub fn visit_scan_nodes(plan: &Arc<dyn ExecutionPlan>, visit: &mut impl FnMut(&P
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RoutingSelectivityInputs {
+    base_match_fraction: f64,
+    join_filter: DynamicJoinFilter,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DynamicJoinFilter {
+    /// No pushable dynamic join filter exists on this scan; the static query is final.
+    None,
+    /// A pushable dynamic join filter will execute on workers with estimated selectivity
+    /// `join_selectivity` and known shortlist post-filter eligibility.
+    Present {
+        join_selectivity: TopKSelectivity,
+        shortlist_post_filter: ShortlistPostFilter,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortlistPostFilter {
+    /// Workers will select `PostFilterStage::AfterQuantizedScoring` (each opened cluster charges
+    /// `1.0` work unit regardless of true join selectivity) or run unfiltered if nothing pushes.
+    Eligible,
+    /// Workers will use `Pre` or `PostFilterStage::BeforeQuantizedScoring`.
+    Ineligible,
+}
+
+fn routing_match_fraction(inputs: RoutingSelectivityInputs) -> f64 {
+    match inputs.join_filter {
+        DynamicJoinFilter::None => inputs.base_match_fraction.clamp(0.0, 1.0),
+        DynamicJoinFilter::Present {
+            shortlist_post_filter: ShortlistPostFilter::Eligible,
+            ..
+        } => 1.0,
+        DynamicJoinFilter::Present {
+            join_selectivity,
+            shortlist_post_filter: ShortlistPostFilter::Ineligible,
+        } => (inputs.base_match_fraction * join_selectivity.0).clamp(0.0, 1.0),
+    }
+}
+
+/// Returns the single referenced column name if `expr` references exactly one unique [`Column`].
+///
+/// Mirrors `try_convert_in_list_to_query` / `try_convert_predicate_to_query`, which only push
+/// single-column join filters into Tantivy (excluding multi-column `SortExec` top-K threshold
+/// filters and composite join keys).
+fn single_referenced_column(expr: &Arc<dyn PhysicalExpr>) -> Option<String> {
+    let mut column_name: Option<String> = None;
+    let mut multiple = false;
+    let _ = expr.apply(|node| {
+        if let Some(col) = node.downcast_ref::<Column>() {
+            match &column_name {
+                None => column_name = Some(col.name().to_owned()),
+                Some(existing) if existing == col.name() => {}
+                Some(_) => {
+                    multiple = true;
+                    return Ok(TreeNodeRecursion::Stop);
+                }
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    });
+    if multiple { None } else { column_name }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PushableJoinFilterKind {
+    None,
+    IndexOnly,
+    FastField,
+}
+
+/// Inspects `dynamic_filters` for single-column index filters that `try_dynamic_filter_pushdown`
+/// can push into Tantivy.
+fn classify_dynamic_join_filters(
+    dynamic_filters: &[Arc<dyn PhysicalExpr>],
+    schema: &crate::schema::SearchIndexSchema,
+) -> PushableJoinFilterKind {
+    let mut kind = PushableJoinFilterKind::None;
+    for df in dynamic_filters {
+        let Some(col_name) = single_referenced_column(df) else {
+            continue;
+        };
+        let Some(field) = schema.search_field(&col_name) else {
+            continue;
+        };
+        if field.is_fast() {
+            return PushableJoinFilterKind::FastField;
+        }
+        kind = PushableJoinFilterKind::IndexOnly;
+    }
+    kind
+}
+
+fn estimate_routing_match_fraction(
+    scan: &PgSearchScanPlan,
+    reader: &SearchIndexReader,
+    field_name: &crate::api::FieldName,
+) -> f64 {
+    let base_match_fraction = reader.estimate_vector_match_fraction();
+    let pushdown_enabled =
+        crate::gucs::hash_join_filter_pushdown() != crate::gucs::HashJoinFilterPushdown::Off;
+    let dynamic_kind = if pushdown_enabled {
+        classify_dynamic_join_filters(&scan.dynamic_filters, reader.schema())
+    } else {
+        PushableJoinFilterKind::None
+    };
+
+    let join_filter = match dynamic_kind {
+        PushableJoinFilterKind::None => DynamicJoinFilter::None,
+        PushableJoinFilterKind::IndexOnly | PushableJoinFilterKind::FastField => {
+            let join_selectivity = scan
+                .lazy_sort()
+                .map_or(TopKSelectivity::ALL, |ls| ls.unpushed_join_selectivity);
+            let estimated_matches =
+                (reader.estimate_vector_matches() * join_selectivity.0).ceil() as usize;
+            let static_uses_fast_fields = match reader.vector_filter_strategy {
+                Some(VectorFilterStrategy::Post { .. }) => true,
+                Some(VectorFilterStrategy::Pre { uses_fast_fields }) => uses_fast_fields,
+                None => reader.weight().uses_fast_fields(),
+            };
+            let uses_fast_fields =
+                static_uses_fast_fields || dynamic_kind == PushableJoinFilterKind::FastField;
+            let shortlist_post_filter = if reader
+                .supports_shortlist_post_filter(field_name, estimated_matches, uses_fast_fields)
+                .unwrap_or(false)
+            {
+                ShortlistPostFilter::Eligible
+            } else {
+                ShortlistPostFilter::Ineligible
+            };
+            DynamicJoinFilter::Present {
+                join_selectivity,
+                shortlist_post_filter,
+            }
+        }
+    };
+
+    routing_match_fraction(RoutingSelectivityInputs {
+        base_match_fraction,
+        join_filter,
+    })
+}
+
 pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
     run_on_main_thread(|token| {
         let mut plans = HashMap::default();
@@ -2767,21 +2912,22 @@ pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
                 | ExecutionState::RangePartitioned { scan_state, .. } => scan_state.get_mut(token),
                 ExecutionState::Consumed | ExecutionState::Uninitialized => return,
             };
+            let match_fraction = estimate_routing_match_fraction(scan, &scan_state.reader, name);
             let key = serde_json::to_vec(&(
                 scan_state.source_idx,
                 scan.indexrelid,
                 name,
                 query,
                 scan.resolved_query(),
+                match_fraction.to_bits(),
             ))
             .expect("vector routing identity must serialize");
             let plan = plans.entry(key).or_insert_with(|| {
-                // Build-side join filters are not available until workers execute.
                 Arc::new(SharedVectorRouting::from(
                     scan_state.reader.vector_routing_plan(
                         name,
                         query,
-                        0.0,
+                        match_fraction,
                         scan_state.reader.vector_search_budget(name),
                     ),
                 ))

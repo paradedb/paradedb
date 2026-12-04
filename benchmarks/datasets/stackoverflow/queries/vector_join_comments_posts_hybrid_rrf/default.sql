@@ -1,13 +1,16 @@
 -- @query_set vector
--- @mvcc_sensitive
 SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; WITH lexical AS (
     SELECT
         p.id,
         RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank
     FROM stackoverflow_posts p
     WHERE
-        p.title ||| 'merge pandas dataframes'
-        AND p.creation_date >= '2013-01-01'
+        (
+            p.title ||| 'How do I merge two pandas DataFrames on a common column?'
+            OR p.body ||| 'How do I merge two pandas DataFrames on a common column?'
+        )
+        AND p.post_type_id = 2
+        AND p.score <= 0
     ORDER BY
         pdb.score(p.id) DESC,
         p.id
@@ -26,7 +29,8 @@ semantic AS (
         WHERE
             c.id @@@ pdb.all()
             AND p.id @@@ pdb.all()
-            AND p.creation_date >= '2013-01-01'
+            AND p.post_type_id = 2
+            AND p.score <= 0
         ORDER BY
             c.embedding <=> bench_query_vector('python_pandas_merge'),
             c.id

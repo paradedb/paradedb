@@ -40,26 +40,26 @@ The selectivity of a filter does not say how hard a filtered vector query is, an
 
 A filter that is independent of the query vector has a factor of `LIMIT` divided by its selectivity. A larger factor means that the rows that pass are far from the query vector.
 
-This query measures both numbers for `vector_join_comments_posts_topic/mismatched.sql`, with exact scans:
+This query measures both numbers for the semantic side of `vector_join_comments_posts_hybrid_rrf/narrow.sql`, with exact scans:
 
 ```sql
 SET paradedb.enable_custom_scan TO off;
 SET paradedb.enable_join_custom_scan TO off;
 
 WITH result AS MATERIALIZED (
-    SELECT c.embedding <=> bench_query_vector('css_center_div') AS distance
+    SELECT c.embedding <=> bench_query_vector('python_pandas_merge') AS distance
     FROM comments c
     JOIN stackoverflow_posts p ON p.id = c.post_id
-    WHERE p.title ||| 'python pandas'
+    WHERE p.score >= 10
     ORDER BY distance
-    LIMIT 20
+    LIMIT 400
 )
 SELECT
     (SELECT count(*) FROM comments
-     WHERE embedding <=> bench_query_vector('css_center_div')
+     WHERE embedding <=> bench_query_vector('python_pandas_merge')
            <= (SELECT max(distance) FROM result)) AS over_fetch,
-    round(20 / (SELECT avg((p.title ||| 'python pandas')::int)
-                FROM comments c JOIN stackoverflow_posts p ON p.id = c.post_id)) AS independent_over_fetch;
+    round(400 / (SELECT avg((p.score >= 10)::int)
+                 FROM comments c JOIN stackoverflow_posts p ON p.id = c.post_id)) AS independent_over_fetch;
 ```
 
 Record both numbers in the `README.md` of the query. Two variants of one filter are worth keeping only when their over-fetch factors differ.

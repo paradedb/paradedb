@@ -23,7 +23,7 @@ use anyhow::{Context, anyhow};
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType;
-use decimal_bytes::{Decimal, Decimal64NoScale};
+use decimal_bytes::{Decimal, Decimal64NoScale, DecimalError, decode_parts_into};
 use pgrx::pg_sys;
 use pgrx::{IntoDatum, PgBuiltInOids, PgOid, datum};
 
@@ -472,15 +472,21 @@ pub fn decimal_bytes_to_anynumeric(
     bytes: &[u8],
     scale: Option<i16>,
 ) -> anyhow::Result<pgrx::AnyNumeric> {
-    let decimal = Decimal::from_bytes(bytes)
+    let decimal_str = decimal_bytes_to_string(bytes, scale)
         .map_err(|e| anyhow!("Failed to decode bytes as Decimal: {e:?}"))?;
-    let decimal_str = match scale {
-        Some(scale) => decimal.to_string_with_scale(scale as i32),
-        None => decimal.to_string(),
-    };
     decimal_str
         .parse()
         .map_err(|e| anyhow!("Failed to parse Decimal string as AnyNumeric: {e}"))
+}
+
+fn decimal_bytes_to_string(bytes: &[u8], scale: Option<i16>) -> Result<String, DecimalError> {
+    // from_bytes formats a validation string; validating the digits avoids that allocation.
+    decode_parts_into(bytes, &mut Vec::new())?;
+    let decimal = Decimal::from_bytes_unchecked(bytes.to_vec());
+    Ok(match scale {
+        Some(scale) => decimal.to_string_with_scale(scale as i32),
+        None => decimal.to_string(),
+    })
 }
 
 /// Helper function to extract lists.
@@ -1364,5 +1370,103 @@ mod tests {
             result.is_some(),
             "Pre-epoch timestamp should produce a datum"
         );
+    }
+
+    #[cfg(test)]
+    fn old_numeric_decimal_string(
+        bytes: &[u8],
+        scale: Option<i16>,
+    ) -> Result<String, DecimalError> {
+        let decimal = Decimal::from_bytes(bytes)?;
+        Ok(match scale {
+            Some(scale) => decimal.to_string_with_scale(scale as i32),
+            None => decimal.to_string(),
+        })
+    }
+
+    #[test]
+    fn numeric_decimal_decoder_fixed() {
+        for value in [
+            "0",
+            "-0",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1",
+            "-1",
+            "-0.0001",
+            "12345678901234567890.1234500",
+            "-1e70",
+            "1e50000",
+            "-1e50000",
+            "1e131071",
+            "1e-16384",
+        ] {
+            let decimal: Decimal = value.parse().unwrap();
+            for bytes in [decimal.as_bytes().to_vec(), decimal.to_legacy_bytes()] {
+                for scale in [None, Some(-18), Some(0), Some(2), Some(9), Some(1000)] {
+                    assert_eq!(
+                        decimal_bytes_to_string(&bytes, scale),
+                        old_numeric_decimal_string(&bytes, scale),
+                        "value={value}, scale={scale:?}"
+                    );
+                }
+            }
+        }
+        for byte in 0..=u8::MAX {
+            for bytes in [vec![], vec![byte], vec![byte, 0], vec![byte, 0xff]] {
+                assert_eq!(
+                    decimal_bytes_to_string(&bytes, Some(2)),
+                    old_numeric_decimal_string(&bytes, Some(2))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn numeric_decimal_decoder_random_values() {
+        let config = ProptestConfig {
+            cases: 4096,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        proptest!(config, |(
+            negative in any::<bool>(),
+            first in 1u8..=9,
+            rest in prop::collection::vec(0u8..=9, 0..96),
+            exponent in -512i32..=512,
+            scale in prop::option::of(-1000i16..=1000),
+            legacy in any::<bool>(),
+        )| {
+            let digits: String = std::iter::once(first)
+                .chain(rest)
+                .map(|digit| char::from(b'0' + digit))
+                .collect();
+            let sign = if negative { "-" } else { "" };
+            let decimal: Decimal = format!("{sign}{digits}e{exponent}").parse().unwrap();
+            let bytes = if legacy { decimal.to_legacy_bytes() } else { decimal.into_bytes() };
+            prop_assert_eq!(
+                decimal_bytes_to_string(&bytes, scale),
+                old_numeric_decimal_string(&bytes, scale)
+            );
+        });
+    }
+
+    #[test]
+    fn numeric_decimal_decoder_random_bytes() {
+        let config = ProptestConfig {
+            cases: 8192,
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        };
+        proptest!(config, |(
+            bytes in prop::collection::vec(any::<u8>(), 0..96),
+            scale in prop::option::of(-1000i16..=1000),
+        )| {
+            prop_assert_eq!(
+                decimal_bytes_to_string(&bytes, scale),
+                old_numeric_decimal_string(&bytes, scale)
+            );
+        });
     }
 }

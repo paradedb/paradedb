@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+pub mod distance;
 pub mod metric;
 
 use crate::postgres::catalog::lookup_typoid;
@@ -53,8 +54,12 @@ crate::impl_safe_drop!(DetoastedVector, |self| {
 impl PgVectorRef<'_> {
     unsafe fn from_datum(datum: pg_sys::Datum) -> Self {
         let original = datum.cast_mut_ptr::<pg_sys::varlena>();
-        let detoasted = pg_sys::pg_detoast_datum(original);
-        let data = pgrx::VARDATA_ANY!(detoasted).get();
+        let detoasted = if pgrx::VARATT_IS_EXTENDED!(original) {
+            pg_sys::pg_detoast_datum(original)
+        } else {
+            original
+        };
+        let data = detoasted.cast::<u8>().add(size_of::<i32>());
         let dimensions = *data.cast::<i16>() as usize;
         let values = from_raw_parts(data.add(VECTOR_METADATA_SIZE).cast::<f32>(), dimensions);
         Self {

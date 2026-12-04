@@ -27,7 +27,7 @@ use crate::postgres::catalog::OidExt;
 use crate::postgres::catalog::is_vector_oid;
 #[cfg(feature = "pg_test")]
 use crate::postgres::rel::PgSearchRelation;
-use crate::vector::{MAX_VECTOR_DIMENSIONS, PgVector, PgVectorRef, dot_product, invalid_vector};
+use crate::vector::{MAX_VECTOR_DIMENSIONS, PgVector, PgVectorRef, distance, invalid_vector};
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "pg_test")]
 use pgrx::JsonB;
@@ -240,34 +240,19 @@ fn matching_dimensions(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) {
 #[pg_extern(immutable, parallel_safe)]
 fn vector_l2_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
-    let squared: f32 = left
-        .as_slice()
-        .iter()
-        .zip(right.as_slice())
-        .map(|(a, b)| (a - b).powi(2))
-        .sum();
-    f64::from(squared).sqrt()
+    distance::l2(left.as_slice(), right.as_slice())
 }
 
 #[pg_extern(immutable, parallel_safe)]
 fn vector_negative_inner_product(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
-    -f64::from(dot_product(left.as_slice(), right.as_slice()))
+    distance::negative_inner_product(left.as_slice(), right.as_slice())
 }
 
 #[pg_extern(immutable, parallel_safe)]
 fn vector_cosine_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
-    let mut dot = 0.0_f64;
-    let mut norm_left = 0.0_f64;
-    let mut norm_right = 0.0_f64;
-    for (&a, &b) in left.as_slice().iter().zip(right.as_slice()) {
-        let (a, b) = (f64::from(a), f64::from(b));
-        dot += a * b;
-        norm_left += a * a;
-        norm_right += b * b;
-    }
-    1.0 - (dot / (norm_left * norm_right).sqrt()).clamp(-1.0, 1.0)
+    distance::cosine(left.as_slice(), right.as_slice())
 }
 
 fn compare(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) -> Ordering {

@@ -2,3 +2,6 @@
 *.so
 *.dylib
 __pycache__/
+!RESULTS.md
+!results/
+!results/*.json

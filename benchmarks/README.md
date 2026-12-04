@@ -22,7 +22,7 @@ RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before
 
 ## Benchmarking a PR
 
-Apply the `benchmarks` or `benchmark-stackoverflow` label to run every Stack Overflow query on a PR (see each vector README above for vector PR labels).
+Apply `benchmark-stackoverflow` to run the Stack Overflow query suite or `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
 
 To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset `size` (`100k` or `1m` gives a faster turnaround than `20m`). Turn off `publish_baseline` for PR comparisons.
 
@@ -94,7 +94,7 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 - `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
 - `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
 - `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
-- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`).
+- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
 - `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).

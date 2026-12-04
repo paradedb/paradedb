@@ -191,6 +191,8 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     #[cfg(any(feature = "pg15", feature = "pg16"))]
     postgres::fake_aminsertcleanup::register();
 
+    postgres::vacuum_index_cleanup::register();
+
     postgres::index_only::register_hook();
 
     #[allow(static_mut_refs)]

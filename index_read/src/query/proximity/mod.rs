@@ -16,8 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 pub mod query;
-mod scorer;
-mod weight;
+mod spans;
 
 pub use pdb::*;
 #[pgrx::pg_schema]
@@ -45,6 +44,18 @@ mod pdb {
             left: Box<ProximityClause>,
             distance: ProximityDistance,
             right: Box<ProximityClause>,
+        },
+        /// The matches of `include` that no match of `exclude` overlaps or comes close to.
+        /// `pre_distance` and `post_distance` count the tokens allowed between an exclusion and
+        /// the match, before and after it, like the distance of `##`; without one, only an
+        /// overlapping exclusion counts on that side. An empty `exclude` removes nothing.
+        Not {
+            include: Box<ProximityClause>,
+            exclude: Box<ProximityClause>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            pre_distance: Option<u32>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            post_distance: Option<u32>,
         },
     }
 
@@ -75,28 +86,15 @@ mod pdb {
         }
     }
 
-    #[derive(Copy, Clone)]
-    pub enum WhichTerms {
-        Left,
-        Right,
-        All,
-    }
-
-    pub enum ProxTermStyle<'a> {
-        Term(Cow<'a, str>),
-        Regex(&'a Regex, usize),
-    }
-
-    impl<'a> ProxTermStyle<'a> {
-        pub fn as_str(&self) -> &str {
-            match self {
-                ProxTermStyle::Term(term) => term.as_ref(),
-                ProxTermStyle::Regex(regex, ..) => regex.as_str(),
-            }
-        }
-    }
-
     impl ProximityClause {
+        /// Whether this clause can stand as a query on its own, rather than only as an operand.
+        pub fn is_query(&self) -> bool {
+            matches!(
+                self,
+                ProximityClause::Proximity { .. } | ProximityClause::Not { .. }
+            )
+        }
+
         pub fn is_empty(&self) -> bool {
             match self {
                 ProximityClause::Uninitialized => true,
@@ -108,28 +106,59 @@ mod pdb {
                 ProximityClause::Proximity { left, right, .. } => {
                     left.is_empty() || right.is_empty()
                 }
+                // An empty exclusion removes nothing.
+                ProximityClause::Not { include, .. } => include.is_empty(),
             }
         }
 
+        /// Whether an operand is missing somewhere, like the right side of `'a' ##3`. Unlike
+        /// [`Self::is_empty`], an empty array is complete.
+        pub fn is_incomplete(&self) -> bool {
+            match self {
+                ProximityClause::Uninitialized => true,
+                ProximityClause::Term(_) | ProximityClause::Regex { .. } => false,
+                ProximityClause::Clauses(clauses) => clauses.iter().any(Self::is_incomplete),
+                ProximityClause::Proximity { left, right, .. } => {
+                    left.is_incomplete() || right.is_incomplete()
+                }
+                ProximityClause::Not {
+                    include, exclude, ..
+                } => include.is_incomplete() || exclude.is_incomplete(),
+            }
+        }
+
+        /// Whether a regex decides which documents match. An exclusion only narrows its include,
+        /// so the regexes of an exclusion do not count.
+        pub fn matches_regex(&self) -> bool {
+            match self {
+                ProximityClause::Uninitialized | ProximityClause::Term(_) => false,
+                ProximityClause::Regex { .. } => true,
+                ProximityClause::Clauses(clauses) => clauses.iter().any(Self::matches_regex),
+                ProximityClause::Proximity { left, right, .. } => {
+                    left.matches_regex() || right.matches_regex()
+                }
+                ProximityClause::Not { include, .. } => include.matches_regex(),
+            }
+        }
+
+        /// The terms of this clause. Without a segment, a regex stands for itself, as its pattern.
         pub fn terms<'a>(
             &'a self,
             field: Field,
             segment_reader: Option<&'a SegmentReader>,
-            which_terms: WhichTerms,
-        ) -> tantivy::Result<impl Iterator<Item = ProxTermStyle<'a>>> {
-            let iter: Box<dyn Iterator<Item = ProxTermStyle>> = match self {
+        ) -> tantivy::Result<impl Iterator<Item = Cow<'a, str>>> {
+            let iter: Box<dyn Iterator<Item = Cow<str>>> = match self {
                 ProximityClause::Uninitialized => Box::new(std::iter::empty()),
-                ProximityClause::Term(term) => Box::new(std::iter::once(ProxTermStyle::Term(
-                    Cow::Borrowed(term.as_str()),
-                ))),
+                ProximityClause::Term(term) => {
+                    Box::new(std::iter::once(Cow::Borrowed(term.as_str())))
+                }
+                ProximityClause::Regex { pattern, .. } if segment_reader.is_none() => {
+                    Box::new(std::iter::once(Cow::Borrowed(pattern.as_str())))
+                }
                 ProximityClause::Regex {
                     pattern,
                     max_expansions,
-                } if segment_reader.is_none() => Box::new(std::iter::once(ProxTermStyle::Regex(
-                    pattern,
-                    *max_expansions,
-                ))),
-                ProximityClause::Regex { pattern, .. } => {
+                } => {
                     let segment_reader = segment_reader.unwrap();
                     let regex =
                         tantivy_fst::Regex::new(pattern.as_str()).unwrap_or_else(|e| panic!("{e}"));
@@ -140,32 +169,31 @@ mod pdb {
                         .interruptible()
                         .into_stream()?;
 
+                    // Only the first `max_expansions` terms of this segment's dictionary count.
                     let mut terms = Vec::new();
-                    while let Some((bytes, ..)) = term_stream.next() {
-                        terms.push(ProxTermStyle::Term(Cow::Owned(
-                            String::from_utf8_lossy(bytes).to_string(),
-                        )));
+                    while terms.len() < *max_expansions
+                        && let Some((bytes, ..)) = term_stream.next()
+                    {
+                        terms.push(Cow::Owned(String::from_utf8_lossy(bytes).into_owned()));
                     }
                     Box::new(terms.into_iter())
                 }
                 ProximityClause::Clauses(clauses) => {
                     let iter = clauses
                         .iter()
-                        .map(move |clause| clause.terms(field, segment_reader, which_terms))
+                        .map(move |clause| clause.terms(field, segment_reader))
                         .collect::<tantivy::Result<Vec<_>>>()?;
 
                     Box::new(iter.into_iter().flatten())
                 }
-                ProximityClause::Proximity { left, right, .. } => match which_terms {
-                    WhichTerms::Left => Box::new(left.terms(field, segment_reader, which_terms)?),
-                    WhichTerms::Right => {
-                        Box::new(right.terms(field, segment_reader, which_terms)?)
-                    }
-                    WhichTerms::All => Box::new(
-                        left.terms(field, segment_reader, which_terms)?
-                            .chain(right.terms(field, segment_reader, which_terms)?),
-                    ),
-                },
+                ProximityClause::Proximity { left, right, .. } => Box::new(
+                    left.terms(field, segment_reader)?
+                        .chain(right.terms(field, segment_reader)?),
+                ),
+                // Only `include` scores and highlights.
+                ProximityClause::Not { include, .. } => {
+                    Box::new(include.terms(field, segment_reader)?)
+                }
             };
             Ok(iter)
         }
@@ -179,14 +207,6 @@ mod pdb {
     }
 
     impl ProximityDistance {
-        #[inline(always)]
-        pub fn diff(&self, l: u32, r: u32) -> u32 {
-            match self {
-                ProximityDistance::InOrder(_) => r.wrapping_sub(l),
-                ProximityDistance::AnyOrder(_) => r.abs_diff(l),
-            }
-        }
-
         pub fn distance(&self) -> u32 {
             match self {
                 ProximityDistance::InOrder(distance) => *distance,

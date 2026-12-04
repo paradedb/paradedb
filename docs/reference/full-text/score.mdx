@@ -496,7 +496,7 @@ await dbContext
 is in the index (`idf`), how often the row has it (`freq`), and the length of the field against the average length. A query
 with several terms has one entry for each term that the row matches.
 
-With [synonyms](/reference/tokenizers/synonyms), a group of single words is one `SynonymQuery` entry. Its `freq` is a sum,
+With [synonyms](/reference/full-text/synonyms/getting-started), a group of single words is one `SynonymQuery` entry. Its `freq` is a sum,
 and it lists each word of the group that the row holds.
 
 `pdb.explain_score` has these limits:

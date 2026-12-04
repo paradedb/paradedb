@@ -158,63 +158,6 @@ FROM pg_stat_progress_create_index;
 Comparing `blocks_done` to `blocks_total` will provide a good approximation of the progress so far. If `blocks_done` equals
 `blocks_total`, that means that all rows have been indexed and the index is being flushed to disk.
 
-`phase` names the step the backend running `CREATE INDEX` is in:
-
-| Phase                                                               | Step                                                    |
-| ------------------------------------------------------------------- | ------------------------------------------------------- |
-| `building index: sampling partition boundaries`                     | Sampling rows to place the `partition_by` boundaries    |
-| `building index: training vector partitions`                        | Training the centroids that partition a vector index    |
-| `building index: scanning table`                                    | Reading the table and sending each row to its partition |
-| `building index: indexing tuples`                                   | Adding rows to the index                                |
-| `building index: committing segment`                                | Writing out a segment that reached its memory budget    |
-| `building index: clustering/training vectors`                       | Building the vector clusters of a final segment         |
-| `building index: merging segments`                                  | Merging segments into a final segment                   |
-| `building index: waiting for workers to finish indexing/clustering` | Waiting for the parallel workers                        |
-| `building index: finalizing index`                                  | Flushing the finished index                             |
-
-Each parallel worker reports what it is doing as its `query` in `pg_stat_activity`. The backend running `CREATE INDEX` keeps
-the statement as its `query`:
-
-```sql
-SELECT a.pid, a.query
-FROM pg_stat_activity a
-JOIN pg_stat_progress_create_index p ON a.leader_pid = p.pid
-WHERE a.query LIKE 'pg_search build:%';
-```
-
-```text
-pg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows
-pg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows
-pg_search build: worker 3/3, segment 7e387a44, partition 3/4, clustering: writing vectors, 991.3K rows
-```
-
-A worker's line names the final segment it is building while that segment exists and the partition it is indexing, then its
-phase and the rows that phase has counted.
-
-While a process makes a final segment, its phase is followed by the step of that segment's merge: `document mapping`,
-`inverted index`, `fast fields`, `document store`, `vectors`, then `training`, `assigning` and `writing vectors` when the
-segment's vectors are clustered, then `statistics` and `tuple map`. The backend running `CREATE INDEX` shows the same words
-in its process title.
-
-A build that takes at least [`paradedb.index_build_summary_min_duration`](/reference/configuration#index-maintenance) (one
-minute by default) ends with a `NOTICE`: the time each process spent in each phase, and the rows, IVF lists, build times and
-size of each final segment. `0` prints it for every build and `-1` for none:
-
-```text
-NOTICE:  pg_search index build "items_idx": 4.0M rows into 4 segments (1422 MB) in 15.2 s
-DETAIL:  leader: sampling 0.0 s, training 0.0 s, finalizing 4.6 s
-participant  scanned  indexed   scan   wait  index  commit  segments
-worker 1/3      1.0M   997.4K  0.3 s  0.0 s  2.2 s   0.4 s     7.6 s
-worker 2/3    994.8K     1.0M  0.3 s  0.0 s  2.2 s   0.4 s     7.7 s
-worker 3/3    991.0K   991.3K  0.3 s  0.0 s  2.2 s   0.4 s     6.8 s
-leader          1.0M     1.0M  0.3 s  0.0 s  2.2 s   0.4 s     7.7 s
-segment   participant  partition    rows  lists  train  cluster  write  total   bytes
-e1e69ab1  worker 1/3   1/4        997.4K   3663  1.6 s    3.9 s  0.6 s  7.6 s  355 MB
-b6218f25  worker 2/3   2/4          1.0M   3696  1.6 s    3.9 s  0.6 s  7.7 s  356 MB
-225b0f5d  worker 3/3   3/4        991.3K   3618  1.4 s    3.4 s  0.4 s  6.8 s  352 MB
-e141034c  leader       4/4          1.0M   3708  1.6 s    3.9 s  0.6 s  7.7 s  359 MB
-```
-
 ## Index Partitioning (Beta)
 
 To speed up filtered queries by skipping non-matching segments or accelerate parallel joins between tables, you can configure the `partition_by` option. This example partitions the demo table by `rating`. In a multi-tenant application, use your tenant identifier instead:

@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+- `CREATE INDEX` sets `vacuum_index_cleanup = on` on a table that gets a ParadeDB index, so `VACUUM` does not skip dead index entries and can mark their heap pages all-visible. Set `paradedb.auto_set_vacuum_index_cleanup = off` to turn it off. See [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) for existing tables.

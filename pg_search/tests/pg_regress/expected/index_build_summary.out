@@ -3,7 +3,8 @@
 CREATE EXTENSION IF NOT EXISTS pg_search;
 SET client_min_messages TO notice;
 \set VERBOSITY sqlstate
-CREATE TABLE build_summary (id bigint, body text);
+-- Without the option, the first CREATE INDEX also raises a NOTICE when it sets it.
+CREATE TABLE build_summary (id bigint, body text) WITH (vacuum_index_cleanup = on);
 INSERT INTO build_summary SELECT i, 'row ' || i FROM generate_series(1, 100) i;
 -- The default, a minute, is longer than this build.
 CREATE INDEX build_summary_idx ON build_summary USING paradedb (id, body);

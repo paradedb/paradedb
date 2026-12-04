@@ -178,12 +178,6 @@
       ]
     },
     {
-      "reason": "Loads the reader's own synonym file, which the smoke test doesn't have.",
-      "fences": [
-        ["reference/tokenizers/synonyms.mdx::fence-002", "1ff5d12e241ddd9ca7a92b1f42720315ecd09b53d5afa3d23962c3b6f3a27f74"]
-      ]
-    },
-    {
       "reason": "Runs EXPLAIN ANALYZE on the reader's own vector table with the query vector elided, which the smoke test doesn't have.",
       "fences": [
         ["reference/vector/tuning.mdx::fence-002", "f095a6e5215e0aa31768ba94d50ea4b1e143b5d89838a54037315b57ce93f7e5"]
@@ -193,16 +187,6 @@
   "sql": {
     "reference/indexing/field-types/vector.mdx::fence-019": {
       "extensions": ["vector"]
-    },
-    "reference/tokenizers/synonyms.mdx::fence-003": {
-      "setup": [
-        "reference/tokenizers/synonyms.mdx::fence-001"
-      ]
-    },
-    "reference/tokenizers/synonyms.mdx::fence-036": {
-      "setup": [
-        "reference/tokenizers/synonyms.mdx::fence-001"
-      ]
     },
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-008": {
       "setup": [

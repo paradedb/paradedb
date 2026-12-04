@@ -59,6 +59,7 @@ INSERT INTO issue_7289_vec VALUES
     (5, '[0.7, 0.7, 0]');
 CREATE INDEX issue_7289_vec_idx ON issue_7289_vec
 USING paradedb (id, vec vector_cosine_ops);
+NOTICE:  setting vacuum_index_cleanup = on for table public.issue_7289_vec
 DO $$
 DECLARE
     q vector := '[0, 0, 1]';

@@ -24,8 +24,8 @@ Apply a PR label to run one engine:
 
 | Engine                  | PR label                                  |
 | ----------------------- | ----------------------------------------- |
-| `pg_search`             | `benchmark-msmarco-pg_search`             |
-| `pg_vectorsearch`       | `benchmark-msmarco-pg_vectorsearch`       |
+| `pg_search`             | `benchmark-msmarco-pg-search`             |
+| `pg_vectorsearch`       | `benchmark-msmarco-pg-vectorsearch`       |
 | `vectorchord`           | `benchmark-msmarco-vectorchord`           |
 | `vectorchord-prefilter` | `benchmark-msmarco-vectorchord-prefilter` |
 

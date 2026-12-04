@@ -100,13 +100,36 @@ note are:
 
 Setting `autovacuum_vacuum_scale_factor` to `0` and `autovacuum_vacuum_threshold` to `100000` triggers an autovacuum for every `100000` row updates. As a general rule of thumb, we recommend autovacuuming at least once every `100000` single-row updates, and running a manual `VACUUM` immediately after large bulk loads.
 
-We also generally recommend `vacuum_index_cleanup = on` for frequently updated tables with a ParadeDB index. By default, Postgres can skip removing dead index entries when fewer than 2% of heap pages contain dead entries. ParadeDB needs cleanup well below this threshold for optimal query performance. This setting forces dead index entry removal during vacuum:
+### Index Cleanup
+
+When fewer than 2% of a table's pages have dead rows, `VACUUM` skips index cleanup by default. The ParadeDB index then keeps the entries of those rows. `VACUUM` also does not mark their pages all-visible, so queries still read those pages to check visibility.
+
+The `vacuum_index_cleanup = on` table setting turns off this skip. `CREATE INDEX` sets it when it builds a ParadeDB index, and prints a `NOTICE`. A table that already sets `vacuum_index_cleanup` keeps its value, so set it to `auto` first to keep the Postgres default. To turn this off, set `paradedb.auto_set_vacuum_index_cleanup = off`. A session that adds a partition later needs the same setting.
+
+- The setting is on the table, and it stays after `DROP INDEX`.
+- Each vacuum that finds a dead row then scans every index on the table, B-tree indexes included.
+- On a partitioned table, the leaf partitions get the setting, including the ones you add later.
+- The change commits with `CREATE INDEX`. Until then, another index build on the table waits, and a `GRANT` on the table waits and then fails.
+- A failed `CREATE INDEX CONCURRENTLY` can leave the setting on the table.
+
+An upgrade does not change your existing tables. This query writes the `ALTER TABLE` statement for each table that has a ParadeDB index and does not set `vacuum_index_cleanup`. In `psql`, end it with `\gexec` to run them:
 
 ```sql
-ALTER TABLE mock_items SET (vacuum_index_cleanup = on);
+SELECT format('ALTER TABLE %s SET (vacuum_index_cleanup = on);', c.oid::regclass)
+FROM pg_class c
+WHERE c.relkind IN ('r', 'm')
+  AND c.relpersistence <> 't'
+  AND EXISTS (
+    SELECT FROM pg_index i
+    JOIN pg_class ic ON ic.oid = i.indexrelid
+    JOIN pg_am am ON am.oid = ic.relam
+    WHERE i.indrelid = c.oid AND am.amname IN ('paradedb', 'bm25')
+  )
+  AND NOT EXISTS (
+    SELECT FROM unnest(c.reloptions) AS option
+    WHERE starts_with(option, 'vacuum_index_cleanup=')
+  );
 ```
-
-This must be applied per table. It is not a database-wide setting.
 
 ## Adjusting Target Segment Count
 

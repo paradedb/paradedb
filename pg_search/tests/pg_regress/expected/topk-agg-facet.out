@@ -206,8 +206,8 @@ FROM products
 WHERE description @@@ ('laptop' ## 10 ## 'powerful')
 ORDER BY rating DESC
 LIMIT 3;
-                                                                                          QUERY PLAN                                                                                           
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                           QUERY PLAN                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, name, rating, (pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.products
@@ -219,7 +219,7 @@ LIMIT 3;
          Scores: false
             TopK Order By: rating desc
             TopK Limit: 3
-         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","left":{"term":"laptop"},"distance":{"any_order":10},"right":{"term":"powerful"}}}}}
+         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","clause":{"proximity":{"left":{"term":"laptop"},"distance":{"any_order":10},"right":{"term":"powerful"}}}}}}}
 (12 rows)
 
 SELECT 
@@ -246,8 +246,8 @@ FROM products
 WHERE description @@@ ('laptop' ##> 10 ##> 'professionals')
 ORDER BY rating DESC
 LIMIT 3;
-                                                                                          QUERY PLAN                                                                                           
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                             QUERY PLAN                                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, name, rating, (pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.products
@@ -259,7 +259,7 @@ LIMIT 3;
          Scores: false
             TopK Order By: rating desc
             TopK Limit: 3
-         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","left":{"term":"laptop"},"distance":{"in_order":10},"right":{"term":"professionals"}}}}}
+         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","clause":{"proximity":{"left":{"term":"laptop"},"distance":{"in_order":10},"right":{"term":"professionals"}}}}}}}
 (12 rows)
 
 SELECT 

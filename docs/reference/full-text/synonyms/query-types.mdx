@@ -1,0 +1,431 @@
+---
+title: Supported Query Types
+description: Use synonyms with match, phrase, fuzzy, and query parser queries
+canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/query-types
+---
+
+The following query types support synonym expansion using the rules from [Getting Started with Synonyms](/reference/full-text/synonyms/getting-started).
+If you require synonym support on additional query types, please [open a GitHub issue](https://github.com/paradedb/paradedb/issues).
+
+## Match Conjunction
+
+[`&&&`](/reference/full-text/match#match-conjunction) requires **all** parts of the query to match.
+This example requires `leather` and any of `couch`, `sofa`, or `divan`. It finds `Classic leather sofa`.
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.matchAll(
+      mockItems.description,
+      search.expand("leather couch", shopSynonyms.rule),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, MatchAll, ParadeDB
+
+results = MockItem.objects.filter(
+    description=ParadeDB(MatchAll(Expand('leather couch', ShopSynonym, 'rule')))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.expand("leather couch", ShopSynonym.rule)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.match_all(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_all(ParadeDB.expand("leather couch", ShopSynonym, :rule))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAll(
+            item.Description,
+            Pdb.Expand("leather couch", dbContext.ShopSynonyms.Select(s => s.Rule))
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+## Match Disjunction
+
+[`|||`](/reference/full-text/match#match-disjunction) requires **any** part of the query to match.
+This example matches descriptions containing `leather`, `couch`, `sofa`, or `divan`.
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description ||| (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.matchAny(
+      mockItems.description,
+      search.expand("leather couch", shopSynonyms.rule),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, MatchAny, ParadeDB
+
+results = MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Expand('leather couch', ShopSynonym, 'rule')))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.expand("leather couch", ShopSynonym.rule)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.match_any(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any(ParadeDB.expand("leather couch", ShopSynonym, :rule))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAny(
+            item.Description,
+            Pdb.Expand("leather couch", dbContext.ShopSynonyms.Select(s => s.Rule))
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+## Phrase
+
+[`###`](/reference/full-text/phrase) keeps the words together and in order. The rule `sneakers => running shoes`
+turns `sleek sneakers` into the phrase `sleek running shoes`, finding `Sleek running shoes`.
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synonyms);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.phrase(
+      mockItems.description,
+      search.expand("sleek sneakers", shopSynonyms.rule),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, ParadeDB, Phrase
+
+results = MockItem.objects.filter(
+    description=ParadeDB(Phrase(Expand('sleek sneakers', ShopSynonym, 'rule')))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.expand("sleek sneakers", ShopSynonym.rule)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.phrase(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .phrase(ParadeDB.expand("sleek sneakers", ShopSynonym, :rule))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.Phrase(
+            item.Description,
+            Pdb.Expand("sleek sneakers", dbContext.ShopSynonyms.Select(s => s.Rule))
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+Like normal phrase queries, the subquery can be cast to [`::pdb.slop(...)`](/reference/full-text/phrase#adding-slop).
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synonyms)::pdb.slop(1);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.phrase(
+      mockItems.description,
+      search.slop(search.expand("sleek sneakers", shopSynonyms.rule), 1),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, ParadeDB, Phrase, Slop
+
+results = MockItem.objects.filter(
+    description=ParadeDB(Phrase(Slop(Expand('sleek sneakers', ShopSynonym, 'rule'), 1)))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.slop(search.expand("sleek sneakers", ShopSynonym.rule), 1)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.phrase(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .phrase(ParadeDB.slop(ParadeDB.expand("sleek sneakers", ShopSynonym, :rule), 1))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.Phrase(
+            item.Description,
+            Pdb.Slop(Pdb.Expand("sleek sneakers", dbContext.ShopSynonyms.Select(s => s.Rule)), 1)
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+## Fuzzy Matching
+
+[Fuzzy matching](/reference/full-text/fuzzy) applies to the search text, while synonyms remain exact matches.
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)::pdb.fuzzy(1);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.matchAny(
+      mockItems.description,
+      search.fuzzy(search.expand("sofa", shopSynonyms.rule), 1),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, Fuzzy, MatchAny, ParadeDB
+
+results = MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Fuzzy(Expand('sofa', ShopSynonym, 'rule'), 1)))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.fuzzy(search.expand("sofa", ShopSynonym.rule), 1)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.match_any(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any(ParadeDB.fuzzy(ParadeDB.expand("sofa", ShopSynonym, :rule), 1))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAny(
+            item.Description,
+            Pdb.Fuzzy(Pdb.Expand("sofa", dbContext.ShopSynonyms.Select(s => s.Rule)), 1)
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+This matches `sofas` through fuzzy matching but does not look up misspelled synonym keys.
+
+## Query Parser
+
+To add synonym support to the [ParadeDB query parser](/reference/full-text/query-parser) syntax, use the `@@@` operator.
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description @@@ (SELECT pdb.expand('sofa OR couch', rule) FROM shop_synonyms);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.parse(
+      mockItems.description,
+      search.expand("sofa OR couch", shopSynonyms.rule),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, ParadeDB, Parse
+
+results = MockItem.objects.filter(
+    description=ParadeDB(Parse(Expand('sofa OR couch', ShopSynonym, 'rule')))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.expand("sofa OR couch", ShopSynonym.rule)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.parse(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .parse(ParadeDB.expand("sofa OR couch", ShopSynonym, :rule))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.Parse(
+            item.Description,
+            Pdb.Expand("sofa OR couch", dbContext.ShopSynonyms.Select(s => s.Rule))
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>

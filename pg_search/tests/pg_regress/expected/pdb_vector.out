@@ -88,6 +88,31 @@ SELECT '[1.2345678,1e-40,3.4028235e38]'::pdb.vector::text::pdb.vector
  t
 (1 row)
 
+-- Base-table scans, short varlena headers, NULLs, and all distance operators
+CREATE TABLE scalar_vectors (id integer, vec pdb.vector(3));
+INSERT INTO scalar_vectors VALUES (1, '[1,0,0]'), (2, '[0,1,0]'), (3, NULL);
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id FROM scalar_vectors ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+                     QUERY PLAN                      
+-----------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((vec <-> '[1,0,0]'::pdb.vector))
+         ->  Seq Scan on scalar_vectors
+(4 rows)
+
+SELECT id, paradedb.vector_dims(vec) AS dimensions,
+       vec <-> vec AS l2, vec <#> vec AS negative_inner_product,
+       vec <=> vec AS cosine, paradedb.vector_cmp(vec, vec) AS comparison
+FROM scalar_vectors ORDER BY id;
+ id | dimensions | l2 | negative_inner_product | cosine | comparison 
+----+------------+----+------------------------+--------+------------
+  1 |          3 |  0 |                     -1 |      0 |          0
+  2 |          3 |  0 |                     -1 |      0 |          0
+  3 |            |    |                        |        |           
+(3 rows)
+
+DROP TABLE scalar_vectors;
 -- Native vector indexing and TopK planning
 CREATE TABLE native_vectors (id integer PRIMARY KEY, label text, vec pdb.vector(3));
 INSERT INTO native_vectors VALUES
@@ -213,10 +238,27 @@ INSERT INTO native_vector_toast
 SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
 SELECT paradedb.vector_dims(vec) AS dimensions,
        vec = vec::text::pdb.vector AS text_roundtrip,
-       vec <-> vec AS self_distance FROM native_vector_toast;
- dimensions | text_roundtrip | self_distance 
-------------+----------------+---------------
-       1024 | t              |             0
+       vec <-> vec AS self_distance,
+       vec <#> vec AS negative_inner_product,
+       vec <=> vec AS cosine FROM native_vector_toast;
+ dimensions | text_roundtrip | self_distance | negative_inner_product | cosine 
+------------+----------------+---------------+------------------------+--------
+       1024 | t              |             0 |                 -51085 |      0
+(1 row)
+
+ALTER TABLE native_vector_toast ALTER COLUMN vec SET STORAGE EXTENDED;
+ALTER TABLE native_vector_toast ALTER COLUMN vec SET COMPRESSION pglz;
+TRUNCATE native_vector_toast;
+INSERT INTO native_vector_toast
+SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
+SELECT paradedb.vector_dims(vec) AS dimensions,
+       vec = vec::text::pdb.vector AS text_roundtrip,
+       vec <-> vec AS self_distance,
+       vec <#> vec AS negative_inner_product,
+       vec <=> vec AS cosine FROM native_vector_toast;
+ dimensions | text_roundtrip | self_distance | negative_inner_product | cosine 
+------------+----------------+---------------+------------------------+--------
+       1024 | t              |             0 |                 -51085 |      0
 (1 row)
 
 DROP TABLE native_vector_toast;

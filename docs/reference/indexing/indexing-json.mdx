@@ -237,3 +237,64 @@ modelBuilder.Entity<MockItem>()
 ```
 
 </CodeGroup>
+
+## Typing Sub-fields by Path
+
+Indexing one expression per sub-field requires knowing every key in advance. To index keys you don't know yet, cast the JSON
+column to `pdb.json_dynamic` with rules that match sub-fields by key name or by path. Each rule decides the type, or the
+tokenizer, of every value it matches, for keys that exist now or appear later. New keys need no index changes.
+
+```sql
+CREATE INDEX search_idx ON events
+USING paradedb (id, (attrs::pdb.json_dynamic(
+  'match(*_int)=i64',
+  'match(*_date)=date',
+  'match(/.*_strs?/)=literal',
+  'match(*_txt)=simple(stemmer=english)',
+  'match_path(user.*.id)=u64',
+  'match_path(/metrics\..*/)=f64'
+)));
+```
+
+With these rules, `{"count_int": "30", "start_date": "2025-01-01 00:00:00+00", "code_str": "AB-12"}` indexes `count_int` as
+the integer `30` and `start_date` as a timestamp. `code_str` is indexed as one exact token, so it matches `AB-12` but not `ab`.
+
+Each option is either a rule or a setting:
+
+| Option                          | Meaning                                                                                                          |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `match(<pattern>)=<type>`       | A rule. Values whose key name matches `<pattern>`, at any depth, are indexed as `<type>`.                        |
+| `match_path(<pattern>)=<type>`  | A rule. Values whose full dotted path, such as `user.address.city`, matches `<pattern>` are indexed as `<type>`. |
+| `tokenizer=<name>`              | The tokenizer for strings whose type is inferred. Defaults to `unicode_words`, like a plain JSON column.         |
+| `columnar=<bool>`               | Whether sub-fields are also stored as columns, which range queries, `exists` and aggregates need. Defaults to `true`. |
+| `alias=<name>`                  | The field name to use in queries, as for other tokenizer casts.                                                  |
+
+Rules are checked in order and the first match wins. Values that match no rule have their type inferred from the value, like a
+plain JSON column.
+
+A `<type>` is one of the following:
+
+| Type                 | Indexed as                                                                                                                    |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `i64`, `u64`, `f64`  | 64-bit integers or floats. Numeric strings such as `"30"` are parsed.                                                         |
+| `bool`               | Booleans. The strings `true` and `false` are parsed.                                                                          |
+| `date`               | Timestamps. Strings are parsed the way Postgres parses `timestamptz`. A value without an offset uses the session `TimeZone`.  |
+| a tokenizer          | Text, tokenized with that tokenizer, e.g. `literal`, `default`, `simple(stemmer=english)`. Numbers and booleans become text.  |
+
+A `<pattern>` is either simple or a regular expression between slashes, and must match the whole key name or path:
+
+- In a simple pattern, only `*` is special: it matches any characters, including the dots between path segments. For example,
+  `match(*_int)` matches the `count_int` key of both `count_int` and `nested.count_int`, and `match_path(user.*.id)` matches
+  `user.a.id` and `user.a.b.id` but not `account.user.a.id`.
+- A regex such as `match(/.*_(id|key)/)` or `match_path(/metrics\..*/)` uses
+  [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). A path regex sees the segments joined with `.`, so a literal
+  dot is written `\.`.
+
+A value that can't be converted to its path's type, such as `"abc"` on an `i64` path, is left out of the index. Queries convert
+their values the same way, so `paradedb.term('attrs.count_int', '30')` and `pdb.parse('attrs.start_date:[2024-01-01T00:00:00Z TO *]')`
+both work.
+
+<Note>
+  Highlighting and synonym expansion use the column's tokenizer rather than a rule's tokenizer. Changing the rules requires
+  rebuilding the index.
+</Note>

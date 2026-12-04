@@ -17,6 +17,7 @@
 
 pub mod anyenum;
 pub mod config;
+pub mod json_dynamic;
 pub mod range;
 
 use crate::api::tokenizers::{Typmod, type_is_alias, type_is_tokenizer};

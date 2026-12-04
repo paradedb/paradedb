@@ -27,7 +27,7 @@ use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::types::is_datetime_type;
+use crate::postgres::types::{is_datetime_type, parse_json_dynamic_timestamp};
 use crate::query::estimate::RangeQueryWithEstimate;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::numeric::{
@@ -43,7 +43,8 @@ use crate::query::{
     QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
 };
 use crate::schema::{
-    IndexRecordOption, SearchField, SearchFieldQueryExt, SearchFieldType, SearchIndexSchema,
+    IndexRecordOption, JsonDynamicLeaf, SearchField, SearchFieldQueryExt, SearchFieldType,
+    SearchIndexSchema,
 };
 use anyhow::Context;
 use base64::Engine;
@@ -1053,7 +1054,17 @@ fn term_set(
         .into_iter()
         // A number that no integer of the field equals matches nothing, so it is left out.
         .filter(|term| !is_outside_int_domain(term, &search_field_type))
-        .map(|term| convert_value_for_field(term, &search_field_type, index_created_by_version))
+        .map(|term| {
+            // A `pdb.json_dynamic` path is converted to its rule's type when the term is built.
+            if search_field
+                .json_path_leaf(field.path().as_deref())
+                .is_some()
+            {
+                Ok(term)
+            } else {
+                convert_value_for_field(term, &search_field_type, index_created_by_version)
+            }
+        })
         .collect::<anyhow::Result<Vec<PdbOwnedValue>>>()?;
 
     Ok(TermSetQuery::new(converted_terms.into_iter().map(|term| {
@@ -1062,6 +1073,7 @@ fn term_set(
             &term,
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )
         .expect("could not convert argument to search term")
@@ -1087,15 +1099,23 @@ fn term(
         return Ok(Box::new(EmptyQuery));
     }
 
-    // Convert value based on field type (handles NUMERIC scaling, JSON types, etc.)
-    let value =
-        convert_value_for_field(value.clone(), &search_field_type, index_created_by_version)?;
+    // Convert value based on field type (handles NUMERIC scaling, JSON types, etc.). A
+    // `pdb.json_dynamic` path is converted to its rule's type when the term is built instead.
+    let value = if search_field
+        .json_path_leaf(field.path().as_deref())
+        .is_some()
+    {
+        value.clone()
+    } else {
+        convert_value_for_field(value.clone(), &search_field_type, index_created_by_version)?
+    };
 
     let term = value_to_term(
         search_field.field(),
         &value,
         field_type,
         field.path().as_deref(),
+        search_field.json_path_leaf(field.path().as_deref()),
         index_created_by_version,
     )?;
 
@@ -1851,6 +1871,7 @@ fn range_query_from_bounds(
             &value,
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )?),
         Bound::Excluded(value) => Bound::Excluded(value_to_term(
@@ -1858,6 +1879,7 @@ fn range_query_from_bounds(
             &value,
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )?),
         Bound::Unbounded => Bound::Unbounded,
@@ -1869,6 +1891,7 @@ fn range_query_from_bounds(
             &value,
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )?),
         Bound::Excluded(value) => Bound::Excluded(value_to_term(
@@ -1876,6 +1899,7 @@ fn range_query_from_bounds(
             &value,
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )?),
         Bound::Unbounded => Bound::Unbounded,
@@ -1915,12 +1939,21 @@ fn range(
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
-    let (lower_bound, upper_bound) = canonicalize_range_bounds_for_field(
-        &search_field,
-        index_created_by_version,
-        lower_bound,
-        upper_bound,
-    )?;
+    // A `pdb.json_dynamic` path's bounds are converted to its rule's type when the terms are
+    // built.
+    let (lower_bound, upper_bound) = if search_field
+        .json_path_leaf(field.path().as_deref())
+        .is_some()
+    {
+        (lower_bound, upper_bound)
+    } else {
+        canonicalize_range_bounds_for_field(
+            &search_field,
+            index_created_by_version,
+            lower_bound,
+            upper_bound,
+        )?
+    };
 
     range_query_from_bounds(
         &search_field,
@@ -1966,11 +1999,22 @@ fn search_tokenizer_option(
         .or_else(|| schema.index_search_tokenizer())
 }
 
+/// The analyzer for query text on `field`. A `pdb.json_dynamic` text rule's tokenizer wins on
+/// the paths it matches, like it does at index time.
 fn resolve_search_tokenizer(
     search_field: &SearchField,
+    field: &FieldName,
     schema: &SearchIndexSchema,
     searcher: &Searcher,
 ) -> anyhow::Result<tantivy::tokenizer::TextAnalyzer> {
+    if let Some(tokenizer) = search_field
+        .json_path_leaf(field.path().as_deref())
+        .and_then(|leaf| leaf.tokenizer())
+    {
+        return Ok(tokenizer
+            .to_tantivy_tokenizer()
+            .expect("a json_dynamic rule tokenizer should be a valid tantivy tokenizer"));
+    }
     if let Some(st) = search_tokenizer_option(search_field, schema) {
         return Ok(st
             .to_tantivy_tokenizer()
@@ -1994,7 +2038,7 @@ fn tokenized_phrase(
         .with_positions()?;
 
     let field_type = search_field.field_entry().field_type();
-    let mut analyzer = resolve_search_tokenizer(&search_field, schema, searcher)?;
+    let mut analyzer = resolve_search_tokenizer(&search_field, field, schema, searcher)?;
     let mut tokens = Vec::new();
     // A token that the tokenizer removes, such as a stop word, leaves a gap in the positions.
     let mut offsets = Vec::new();
@@ -2030,6 +2074,7 @@ fn tokenized_phrase(
             &PdbOwnedValue::Str(token),
             field_type,
             path.as_deref(),
+            search_field.json_path_leaf(path.as_deref()),
             index_created_by_version,
         )
     })
@@ -2144,6 +2189,7 @@ fn phrase_prefix(
             &PdbOwnedValue::Str(phrase),
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )
         .unwrap()
@@ -2174,7 +2220,7 @@ fn phrase(
     let field_type = search_field.field_entry().field_type();
 
     let mut terms = Vec::new();
-    let mut analyzer = resolve_search_tokenizer(&search_field, schema, searcher)?;
+    let mut analyzer = resolve_search_tokenizer(&search_field, field, schema, searcher)?;
     let mut should_warn = false;
     let mut next_offset = 0;
 
@@ -2193,6 +2239,7 @@ fn phrase(
                 &PdbOwnedValue::Str(token),
                 field_type,
                 field.path().as_deref(),
+                search_field.json_path_leaf(field.path().as_deref()),
                 index_created_by_version,
             )?;
 
@@ -2242,6 +2289,7 @@ fn phrase_array(
             &PdbOwnedValue::Str(tokens.pop().unwrap()),
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )?;
         Ok(Box::new(TermQuery::new(
@@ -2255,6 +2303,7 @@ fn phrase_array(
                 &PdbOwnedValue::Str(token),
                 field_type,
                 field.path().as_deref(),
+                search_field.json_path_leaf(field.path().as_deref()),
                 index_created_by_version,
             )?;
 
@@ -2340,6 +2389,7 @@ fn parse_with_field<QueryParserCtor: Fn() -> QueryParser>(
                 &converted,
                 tantivy_field_type,
                 field.path().as_deref(),
+                search_field.json_path_leaf(field.path().as_deref()),
                 index_created_by_version,
             )?;
             return Ok(Box::new(TermQuery::new(
@@ -2643,7 +2693,7 @@ fn match_query(
         Some(ref tokenizer) => SearchTokenizer::from_json_value(tokenizer)?
             .to_tantivy_tokenizer()
             .expect("tantivy should support tokenizer {tokenizer:?}"),
-        None => resolve_search_tokenizer(&search_field, schema, searcher)?,
+        None => resolve_search_tokenizer(&search_field, field, schema, searcher)?,
     };
     let mut tokens = Vec::new();
     {
@@ -2693,6 +2743,7 @@ fn match_query(
                 &PdbOwnedValue::Str(token.clone()),
                 field_type,
                 field.path().as_deref(),
+                search_field.json_path_leaf(field.path().as_deref()),
                 index_created_by_version,
             )?;
             terms.insert(token.clone(), term);
@@ -3036,6 +3087,7 @@ fn match_array_query(
             &PdbOwnedValue::Str(token),
             field_type,
             field.path().as_deref(),
+            search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
         )?;
         let term_query: Box<dyn TantivyQuery> = match distance {
@@ -3078,6 +3130,7 @@ fn fuzzy_term(
         &PdbOwnedValue::Str(value),
         field_type,
         field.path().as_deref(),
+        search_field.json_path_leaf(field.path().as_deref()),
         index_created_by_version,
     )?;
     Ok(fuzzy_term_query(
@@ -3255,12 +3308,81 @@ fn rewrite_unfielded_literal(
 }
 
 /// Returns false when lenient parsing must discard the leaf.
+/// Whether `name`, a field name in a query string, is a `pdb.json_dynamic` path whose rule is
+/// `date`. A name that isn't a field is a path of a default JSON field.
+fn is_json_dynamic_date_path(schema: &SearchIndexSchema, name: &str) -> bool {
+    let field_name = FieldName::from(name);
+    let is_date = |leaf: Option<&JsonDynamicLeaf>| matches!(leaf, Some(JsonDynamicLeaf::Date));
+    match schema.search_field(field_name.root()) {
+        Some(search_field) => is_date(search_field.json_path_leaf(field_name.path().as_deref())),
+        None => schema.fields().any(|(_, entry)| {
+            entry.field_type().is_json()
+                && schema.search_field(entry.name()).is_some_and(|field| {
+                    is_date(field.json_dynamic().and_then(|r| r.resolve(name)))
+                })
+        }),
+    }
+}
+
+/// tantivy indexes a `pdb.json_dynamic` `date` path as `i64` microseconds since the Postgres
+/// epoch, so its query parser would read a timestamp there as a malformed integer. Rewrites each
+/// timestamp of a leaf on such a path to those microseconds; a phrase that isn't a timestamp is
+/// left for tantivy to reject (or, when lenient, drop). Returns whether the leaf was on a date
+/// path.
+fn rewrite_json_dynamic_dates(leaf: &mut UserInputLeaf, schema: &SearchIndexSchema) -> bool {
+    let to_micros = |phrase: &mut String| {
+        if let Some(date) = parse_json_dynamic_timestamp(phrase) {
+            *phrase = date.into_inner().to_string();
+        }
+    };
+    match leaf {
+        UserInputLeaf::Literal(lit) => {
+            let Some(name) = lit.field_name.as_deref() else {
+                return false;
+            };
+            if !is_json_dynamic_date_path(schema, name) {
+                return false;
+            }
+            to_micros(&mut lit.phrase);
+        }
+        UserInputLeaf::Range {
+            field: Some(name),
+            lower,
+            upper,
+        } => {
+            if !is_json_dynamic_date_path(schema, name) {
+                return false;
+            }
+            for bound in [lower, upper] {
+                if let UserInputBound::Inclusive(phrase) | UserInputBound::Exclusive(phrase) = bound
+                {
+                    to_micros(phrase);
+                }
+            }
+        }
+        UserInputLeaf::Set {
+            field: Some(name),
+            elements,
+        } => {
+            if !is_json_dynamic_date_path(schema, name) {
+                return false;
+            }
+            elements.iter_mut().for_each(to_micros);
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn rewrite_leaf(
     leaf: &mut UserInputLeaf,
     schema: &SearchIndexSchema,
     index_created_by_version: Option<Version>,
     lenient: bool,
 ) -> anyhow::Result<bool> {
+    if rewrite_json_dynamic_dates(leaf, schema) {
+        return Ok(true);
+    }
     match leaf {
         UserInputLeaf::Literal(lit) => {
             if let Some(field_name) = &lit.field_name

@@ -29,6 +29,7 @@ use std::marker::PhantomData;
 use tokenizers::SearchTokenizer;
 use tokenizers::manager::{LinderaLanguage, SearchTokenizerFilters};
 
+pub mod json_dynamic;
 pub mod typmod;
 
 /// Internal structure to store bytes from any type along with the info
@@ -460,6 +461,10 @@ pub fn search_field_config_from_type(
         panic!("`pdb.alias` is not allowed in index definitions");
     }
 
+    if type_name.as_str() == "json_dynamic" {
+        return Some(json_dynamic_field_config(typmod, inner_typoid));
+    }
+
     let mut tokenizer = tokenizer_from_name(type_name.as_str())?;
 
     apply_typmod(&mut tokenizer, typmod);
@@ -525,6 +530,7 @@ pub fn search_field_config_from_type(
             expand_dots: true,
             k1,
             b,
+            dynamic_rules: Vec::new(),
         })
     } else {
         Some(SearchFieldConfig::Text {
@@ -541,6 +547,32 @@ pub fn search_field_config_from_type(
             k1,
             b,
         })
+    }
+}
+
+/// The field config of a `pdb.json_dynamic` cast: a JSON field carrying the cast's rules.
+fn json_dynamic_field_config(typmod: Typmod, inner_typoid: pg_sys::Oid) -> SearchFieldConfig {
+    assert!(
+        inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID,
+        "`pdb.json_dynamic` can only be applied to json and jsonb columns"
+    );
+    let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
+    let spec = json_dynamic::parse_json_dynamic(&parsed).unwrap_or_else(|e| panic!("{e}"));
+    let normalizer = spec.tokenizer.normalizer().unwrap_or_default();
+    SearchFieldConfig::Json {
+        indexed: true,
+        fast: spec.columnar,
+        fieldnorms: true,
+        bitmap_postings: true,
+        tokenizer: spec.tokenizer,
+        search_tokenizer: None,
+        record: IndexRecordOption::WithFreqsAndPositions,
+        normalizer,
+        column: None,
+        expand_dots: true,
+        k1: None,
+        b: None,
+        dynamic_rules: spec.rules,
     }
 }
 

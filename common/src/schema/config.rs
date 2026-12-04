@@ -22,9 +22,83 @@ use std::fmt::{Display, Formatter};
 use tantivy::Bm25Params;
 use tantivy::schema::{
     BytesOptions, DateOptions, DateTimePrecision, FacetOptions, IpAddrOptions, JsonObjectOptions,
-    NumericOptions, TextFieldIndexing, TextOptions,
+    JsonPathPattern, NumericOptions, TextFieldIndexing, TextOptions,
 };
 use tokenizers::{SearchNormalizer, SearchTokenizer};
+
+/// How the leaves of a `pdb.json_dynamic` field that match a rule are indexed.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum JsonDynamicLeaf {
+    /// A string, indexed with its own tokenizer.
+    Text {
+        tokenizer: SearchTokenizer,
+    },
+    I64,
+    U64,
+    F64,
+    Bool,
+    /// A timestamp. Stored like every other ParadeDB date on current indexes: an `i64` of
+    /// microseconds since the Postgres epoch, converted by pg_search before indexing.
+    Date,
+}
+
+impl JsonDynamicLeaf {
+    /// The tantivy leaf type the rule is written to the schema as.
+    fn to_tantivy(&self) -> tantivy::schema::JsonLeafType {
+        use tantivy::schema::JsonLeafType as T;
+        match self {
+            JsonDynamicLeaf::Text { tokenizer } => {
+                let record = if is_single_token_tokenizer(tokenizer) {
+                    tantivy::schema::IndexRecordOption::Basic
+                } else {
+                    tantivy::schema::IndexRecordOption::WithFreqsAndPositions
+                };
+                T::Str {
+                    indexing: TextFieldIndexing::default()
+                        .set_tokenizer(&tokenizer.name())
+                        .set_index_option(record),
+                    fast_tokenizer: tokenizer.normalizer().map(|n| n.name().to_string()),
+                }
+            }
+            JsonDynamicLeaf::I64 | JsonDynamicLeaf::Date => T::I64,
+            JsonDynamicLeaf::U64 => T::U64,
+            JsonDynamicLeaf::F64 => T::F64,
+            JsonDynamicLeaf::Bool => T::Bool,
+        }
+    }
+
+    /// The tokenizer of a text leaf.
+    pub fn tokenizer(&self) -> Option<&SearchTokenizer> {
+        match self {
+            JsonDynamicLeaf::Text { tokenizer } => Some(tokenizer),
+            _ => None,
+        }
+    }
+}
+
+/// One `pdb.json_dynamic` rule: leaves matching `pattern` are indexed as `leaf`.
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
+pub struct JsonDynamicRule {
+    /// Selects leaves by leaf name (`match`) or dotted path (`match_path`), with a simple `*`
+    /// pattern or an anchored regex.
+    #[serde(flatten)]
+    pub pattern: JsonPathPattern,
+    #[serde(flatten)]
+    pub leaf: JsonDynamicLeaf,
+}
+
+/// Tokenizers that emit the whole value as one token, which need no positions.
+#[allow(deprecated)]
+pub fn is_single_token_tokenizer(tokenizer: &SearchTokenizer) -> bool {
+    matches!(
+        tokenizer,
+        SearchTokenizer::Keyword
+            | SearchTokenizer::KeywordDeprecated
+            | SearchTokenizer::Raw(..)
+            | SearchTokenizer::LiteralNormalized(..)
+    )
+}
 
 // Eq intentionally omitted: f32 (k1/b) does not implement Eq.
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
@@ -88,6 +162,11 @@ pub enum SearchFieldConfig {
         k1: Option<f32>,
         #[serde(default)]
         b: Option<f32>,
+        /// `pdb.json_dynamic` rules: the first rule whose pattern matches a leaf decides how the
+        /// leaf is indexed; leaves matching no rule have their type inferred. Empty for a plain
+        /// JSON field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dynamic_rules: Vec<JsonDynamicRule>,
     },
     Range {
         #[serde(default = "default_as_true")]
@@ -213,6 +292,15 @@ impl SearchFieldConfig {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The `pdb.json_dynamic` rules of a JSON field. Empty for any other field (and for a plain
+    /// JSON field).
+    pub fn json_dynamic(&self) -> &[JsonDynamicRule] {
+        match self {
+            SearchFieldConfig::Json { dynamic_rules, .. } => dynamic_rules,
+            _ => &[],
         }
     }
 
@@ -654,6 +742,7 @@ impl From<SearchFieldConfig> for JsonObjectOptions {
                 normalizer,
                 k1,
                 b,
+                dynamic_rules,
                 ..
             } => {
                 validate_bm25_indexed(indexed, k1, b);
@@ -662,6 +751,11 @@ impl From<SearchFieldConfig> for JsonObjectOptions {
                         SearchNormalizer::Raw => json_options.set_fast_no_tokenizer(),
                         _ => json_options.set_fast(normalizer.name()),
                     };
+                }
+                for rule in &dynamic_rules {
+                    json_options = json_options
+                        .try_add_dynamic_rule(rule.pattern.clone(), rule.leaf.to_tantivy())
+                        .expect("`pdb.json_dynamic` regexes are validated when the cast is parsed");
                 }
                 if expand_dots {
                     json_options = json_options.set_expand_dots_enabled();

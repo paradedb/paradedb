@@ -145,6 +145,15 @@ DO $$ BEGIN
     CREATE TABLE vic_moved_2 PARTITION OF vic_moved_parts FOR VALUES FROM (100) TO (200);
 END $$;
 DROP EVENT TRIGGER vic_move_path;
+-- The trigger makes IF NOT EXISTS find the name taken, so no table changes.
+CREATE TABLE "Vic Schema".vic_moved_3 (id int, body text);
+CREATE INDEX ON "Vic Schema".vic_moved_3 USING paradedb (id, body);
+ALTER TABLE "Vic Schema".vic_moved_3 RESET (vacuum_index_cleanup);
+CREATE EVENT TRIGGER vic_move_path ON ddl_command_start WHEN TAG IN ('CREATE TABLE')
+    EXECUTE FUNCTION vic_move_path();
+CREATE TABLE IF NOT EXISTS vic_moved_3 PARTITION OF vic_moved_parts
+    FOR VALUES FROM (200) TO (300);
+DROP EVENT TRIGGER vic_move_path;
 SELECT c.relnamespace::regnamespace, c.relname, c.relispartition, c.reloptions,
     (SELECT count(*) FROM pg_index i WHERE i.indrelid = c.oid) AS indexes
 FROM pg_class c WHERE c.relname LIKE 'vic\_moved%' AND c.relkind = 'r'

@@ -46,7 +46,10 @@ pub fn register() {
 /// runs, so the hook sets the option after it.
 #[derive(Clone, Copy)]
 enum NewPartition {
-    Created(*const pg_sys::RangeVar),
+    Created {
+        namespace: pg_sys::Oid,
+        relname: *const c_char,
+    },
     Attached(*const pg_sys::RangeVar),
 }
 
@@ -88,9 +91,7 @@ unsafe fn may_change(stmt: *const pg_sys::Node) -> bool {
     !stmt.is_null()
         && matches!(
             (*stmt).type_,
-            pg_sys::NodeTag::T_IndexStmt
-                | pg_sys::NodeTag::T_CreateStmt
-                | pg_sys::NodeTag::T_AlterTableStmt
+            pg_sys::NodeTag::T_IndexStmt | pg_sys::NodeTag::T_AlterTableStmt
         )
 }
 
@@ -105,8 +106,16 @@ unsafe fn before_statement(stmt: *mut pg_sys::Node, top_level: bool) -> Option<N
         }
         pg_sys::NodeTag::T_CreateStmt => {
             let stmt = &*stmt.cast::<pg_sys::CreateStmt>();
-            let creates = !stmt.partbound.is_null() && enabled() && !create_table_is_noop(stmt);
-            creates.then_some(NewPartition::Created(stmt.relation))
+            if stmt.partbound.is_null() || !enabled() {
+                return None;
+            }
+            // An event trigger can change `search_path` before Postgres reads it. So the hook
+            // reads it once, here, and later acts only on a table that is new in this schema.
+            let namespace = pg_sys::RangeVarGetCreationNamespace(stmt.relation);
+            let relname = (*stmt.relation).relname;
+            relation_in(namespace, relname)
+                .is_none()
+                .then_some(NewPartition::Created { namespace, relname })
         }
         pg_sys::NodeTag::T_AlterTableStmt => {
             let stmt = &*stmt.cast::<pg_sys::AlterTableStmt>();
@@ -187,8 +196,7 @@ unsafe fn before_create_index(stmt: &pg_sys::IndexStmt, top_level: bool) {
 
 unsafe fn after_statement(new_partition: NewPartition) {
     let relid = match new_partition {
-        // `CREATE TABLE` writes the schema into this name.
-        NewPartition::Created(name) => resolve_created_relation(name),
+        NewPartition::Created { namespace, relname } => relation_in(namespace, relname),
         NewPartition::Attached(name) => resolve_relation(name, pg_sys::NoLock as _),
     };
     let Some(relid) = relid else {
@@ -322,17 +330,9 @@ unsafe fn qualify(relation: *mut pg_sys::RangeVar, relid: pg_sys::Oid) {
     }
 }
 
-/// The relation in the schema that `CREATE` puts `relation` in. `CREATE` does not look along the
-/// search path, so `resolve_relation` can find another relation.
-unsafe fn resolve_created_relation(relation: *const pg_sys::RangeVar) -> Option<pg_sys::Oid> {
-    let namespace = pg_sys::RangeVarGetCreationNamespace(relation);
-    let relid = pg_sys::get_relname_relid((*relation).relname, namespace);
+unsafe fn relation_in(namespace: pg_sys::Oid, relname: *const c_char) -> Option<pg_sys::Oid> {
+    let relid = pg_sys::get_relname_relid(relname, namespace);
     (relid != pg_sys::InvalidOid).then_some(relid)
-}
-
-/// True when `CREATE TABLE IF NOT EXISTS` finds the name taken and creates nothing.
-unsafe fn create_table_is_noop(stmt: &pg_sys::CreateStmt) -> bool {
-    stmt.if_not_exists && resolve_created_relation(stmt.relation).is_some()
 }
 
 /// True when `CREATE INDEX IF NOT EXISTS` on the table `relid` finds the name taken and builds
@@ -340,6 +340,5 @@ unsafe fn create_table_is_noop(stmt: &pg_sys::CreateStmt) -> bool {
 unsafe fn create_index_is_noop(stmt: &pg_sys::IndexStmt, relid: pg_sys::Oid) -> bool {
     stmt.if_not_exists
         && !stmt.idxname.is_null()
-        && pg_sys::get_relname_relid(stmt.idxname, pg_sys::get_rel_namespace(relid))
-            != pg_sys::InvalidOid
+        && relation_in(pg_sys::get_rel_namespace(relid), stmt.idxname).is_some()
 }

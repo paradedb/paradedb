@@ -31,6 +31,7 @@ mod merge_progress;
 pub mod mutable_sweep;
 mod status_line;
 pub mod vacuum;
+pub mod vacuum_index_cleanup;
 
 /// Install PostgreSQL's termination handler before a worker unblocks signals.
 pub(crate) unsafe fn install_worker_sigterm_handler() {

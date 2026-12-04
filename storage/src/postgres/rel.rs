@@ -25,7 +25,7 @@ use crate::index::synonym_index::{
     is_synonym_index_relation, refuse_synonym_rule_columns, register_rule_tokenizer,
     validate_synonym_index,
 };
-use crate::postgres::catalog::OidExt;
+use crate::postgres::catalog::{OidExt, is_paradedb_am_name};
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::options::BM25IndexOptions;
 use crate::postgres::storage::metadata::MetaPage;
@@ -601,6 +601,23 @@ impl PgSearchRelation {
                     && index.index_type() == IndexType::Search
             })
             .max_by_key(|index| index.oid().to_u32())
+    }
+
+    /// True when this table has an index of a ParadeDB access method, valid or not. It compares
+    /// names, so a utility hook can call it without filling the cache of `OidExt::is_paradedb_am`.
+    pub fn has_paradedb_index(&self) -> bool {
+        self.indices(pg_sys::AccessShareLock as _)
+            .any(|index| unsafe {
+                let name = pg_sys::get_am_name((*index.rd_rel).relam);
+                !name.is_null() && is_paradedb_am_name(std::ffi::CStr::from_ptr(name))
+            })
+    }
+
+    /// True when `ALTER TABLE` refuses this table, by the rule of `CheckTableNotInUse`. The caller
+    /// must hold no other reference to the relation.
+    pub fn is_in_use(&self) -> bool {
+        let expected_refcnt = if self.rd_isnailed { 2 } else { 1 };
+        self.rd_refcnt != expected_refcnt || unsafe { pg_sys::AfterTriggerPendingOnRel(self.oid()) }
     }
 
     /// Raises an ERROR when `heap` already has a ParadeDB index and this index is a second one.

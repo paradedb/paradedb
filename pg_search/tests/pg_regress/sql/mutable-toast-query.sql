@@ -17,6 +17,8 @@ CREATE TABLE data_docstore_query (
     id SERIAL PRIMARY KEY,
     doc_text VARCHAR
 );
+-- Without compression, a 9 kB value is enough to go to the TOAST table.
+ALTER TABLE data_docstore_query ALTER COLUMN doc_text SET STORAGE EXTERNAL;
 
 CREATE INDEX data_docstore_query_idx ON data_docstore_query
 USING paradedb (id, doc_text)
@@ -24,7 +26,7 @@ WITH (mutable_segment_rows=2, background_layer_sizes='0', layer_sizes='1kb, 100k
 
 -- Large toasted rows that land in mutable segments.
 INSERT INTO data_docstore_query (doc_text)
-SELECT repeat('BigData_ ', 200000) FROM generate_series(1, 6);
+SELECT repeat('BigData_ ', 1000) FROM generate_series(1, 6);
 
 SELECT mutable FROM paradedb.index_info('data_docstore_query_idx') ORDER BY mutable;
 
@@ -32,7 +34,7 @@ SELECT mutable FROM paradedb.index_info('data_docstore_query_idx') ORDER BY muta
 SELECT id FROM data_docstore_query WHERE doc_text ||| 'BigData_' ORDER BY id;
 
 -- Update one row (new toasted version) and delete two others, all within mutable segments.
-UPDATE data_docstore_query SET doc_text = repeat('BigData_ ', 200000) WHERE id = 3;
+UPDATE data_docstore_query SET doc_text = repeat('BigData_ ', 1000) WHERE id = 3;
 DELETE FROM data_docstore_query WHERE id IN (2, 5);
 
 -- The search must reflect current visibility: ids 2 and 5 gone, 3 still present once.

@@ -5,7 +5,7 @@
 --   1. Build a BM25 index that names the opclass on the vector column.
 --   2. EXPLAIN three queries — one per distance operator (<->, <=>, <#>).
 --      The matching operator must push down through TopK; the other two
---      must fall back to a regular Postgres sort.
+--      must fall back to a regular Postgres sort and warn about the mismatch.
 --   3. Run each query to verify the actual ordering.
 --
 -- We use COSTS OFF for stable EXPLAIN diffs, and a 5-row corpus where
@@ -39,15 +39,25 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
--- mismatch: <=> falls back
+-- mismatch: <=> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 
--- mismatch: <#> falls back
+-- mismatch: <#> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+
+SET paradedb.planner_warnings = 'off';
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+
+SET paradedb.planner_warnings = 'error';
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+RESET paradedb.planner_warnings;
 
 DROP INDEX vsp_idx;
 
@@ -58,7 +68,7 @@ DROP INDEX vsp_idx;
 CREATE INDEX vsp_idx ON vsp
     USING paradedb (id, label, vec vector_cosine_ops);
 
--- mismatch: <-> falls back
+-- mismatch: <-> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
@@ -68,7 +78,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 
--- mismatch: <#> falls back
+-- mismatch: <#> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
@@ -82,12 +92,12 @@ DROP INDEX vsp_idx;
 CREATE INDEX vsp_idx ON vsp
     USING paradedb (id, label, vec vector_ip_ops);
 
--- mismatch: <-> falls back
+-- mismatch: <-> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
--- mismatch: <=> falls back
+-- mismatch: <=> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;

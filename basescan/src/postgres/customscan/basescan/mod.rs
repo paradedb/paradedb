@@ -985,6 +985,22 @@ impl CustomScan for BaseScan {
                 && !whole_where_folded_away
                 && !has_vector_orderby
             {
+                if let (
+                    Some(limit_offset),
+                    PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
+                        field_metric,
+                        op_metric,
+                    }),
+                ) = (&raw_limit_offset, &topk_pathkey_info)
+                {
+                    warn_vector_metric_mismatch(
+                        limit_offset,
+                        *field_metric,
+                        *op_metric,
+                        "PostgreSQL",
+                        source_context.heaprel.name(),
+                    );
+                }
                 return None;
             }
 
@@ -2555,6 +2571,39 @@ unsafe fn window_funcs_are_position_only(parse: *mut pg_sys::Query) -> bool {
     })
 }
 
+fn warn_vector_metric_mismatch(
+    limit_offset: &LimitOffset,
+    field_metric: VectorMetric,
+    op_metric: VectorMetric,
+    method_name: &str,
+    table_name: &str,
+) {
+    if gucs::planner_warnings() == gucs::PlannerWarnings::Off {
+        return;
+    }
+
+    BaseScan::add_planner_warning(
+        format!(
+            "Query has LIMIT {} but is not using Top K scan (using {} instead). \
+             Reason: ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
+             the {} opclass ({:?}). \
+             This may cause poor performance on large datasets. \
+             Remedies: Either change the ORDER BY operator to {} (matching the index opclass), \
+             or rebuild the index with the {} opclass on the vector column.. \
+             To disable this warning: SET paradedb.planner_warnings = 'off'",
+            limit_offset.limit,
+            method_name,
+            op_metric.operator(),
+            op_metric,
+            field_metric.opclass_name(),
+            field_metric,
+            field_metric.operator(),
+            op_metric.opclass_name(),
+        ),
+        table_name,
+    );
+}
+
 ///
 /// Validates whether a query that should use Top K scan is actually using it.
 ///
@@ -2627,22 +2676,16 @@ fn validate_topk_expectation(
         PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
             field_metric,
             op_metric,
-        }) => (
-            format!(
-                "ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
-                 the {} opclass ({:?})",
-                op_metric.operator(),
-                op_metric,
-                field_metric.opclass_name(),
-                field_metric,
-            ),
-            format!(
-                "Either change the ORDER BY operator to {} (matching the index opclass), \
-                 or rebuild the index with the {} opclass on the vector column.",
-                field_metric.operator(),
-                op_metric.opclass_name(),
-            ),
-        ),
+        }) => {
+            warn_vector_metric_mismatch(
+                privdata.limit_offset().as_ref().unwrap(),
+                *field_metric,
+                *op_metric,
+                method_name,
+                table_name,
+            );
+            return;
+        }
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
             "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
                 .to_string(),

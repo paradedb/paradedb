@@ -146,10 +146,10 @@
                     "group": "Relevance Tuning",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning",
-                      "reference/full-text/highlight"
+                      "reference/full-text/relevance-tuning"
                     ]
                   },
+                  "reference/full-text/highlight",
                   {
                     "group": "Synonyms",
                     "pages": [

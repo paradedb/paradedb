@@ -79,16 +79,16 @@ unsafe fn prefetch_range(
     }
 }
 
-/// Prefetches the first block of `blocks`. These versions advise one block per call, and advice
-/// for every block would split the kernel's read-ahead of the rest.
+/// Prefetches `blocks` only when it is one block. Advice for a block of a range leaves it in the
+/// page cache, and the kernel then reads the rest of the range as random reads.
 #[cfg(any(feature = "pg15", feature = "pg16"))]
 unsafe fn prefetch_range(
     heaprel: pg_sys::Relation,
     forknum: pg_sys::ForkNumber::Type,
     blocks: &[BlockNumber],
 ) {
-    unsafe {
-        pg_sys::PrefetchBuffer(heaprel, forknum, blocks[0]);
+    if let [block] = blocks {
+        unsafe { pg_sys::PrefetchBuffer(heaprel, forknum, *block) };
     }
 }
 

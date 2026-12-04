@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796354149615,
+  "lastUpdate": 1796354173265,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -114081,6 +114081,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15466385080-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354170649,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 1697.7737960427303,
+            "unit": "median tps",
+            "extra": "avg tps: 1709.0959129623739, max tps: 1905.4171944824843, count: 59270"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - tps",
+            "value": 5.914928953171218,
+            "unit": "median tps",
+            "extra": "avg tps: 5.963296057953982, max tps: 7.020118494264894, count: 59270"
+          },
+          {
+            "name": "Single Insert - Primary - tps",
+            "value": 1845.1521056629579,
+            "unit": "median tps",
+            "extra": "avg tps: 1829.768903840752, max tps: 1848.4623353132367, count: 59270"
+          },
+          {
+            "name": "Single Update - Primary - tps",
+            "value": 2786.2163867313266,
+            "unit": "median tps",
+            "extra": "avg tps: 2724.4704959422975, max tps: 3021.956486940932, count: 59270"
+          }
+        ],
+        "publication_id": "15804961654-tps"
       }
     ],
     "pg_search wide-table.toml Performance - Other Metrics": [
@@ -161474,6 +161521,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15466385080-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354173138,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Background Merger - Primary - background_merging",
+            "value": 0,
+            "unit": "median background_merging",
+            "extra": "avg background_merging: 0.0005567740846971486, max background_merging: 1.0, count: 59270"
+          },
+          {
+            "name": "Background Merger - Primary - cpu",
+            "value": 4.6087375,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.371892515984985, max cpu: 9.643395, count: 59270"
+          },
+          {
+            "name": "Background Merger - Primary - mem",
+            "value": 27.34765625,
+            "unit": "median mem",
+            "extra": "avg mem: 27.344887801585962, max mem: 27.34765625, count: 59270"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 4.613167,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.698918347640806, max cpu: 9.825998, count: 59270"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 43.890625,
+            "unit": "median mem",
+            "extra": "avg mem: 43.89157945102919, max mem: 43.8984375, count: 59270"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 45043,
+            "unit": "median block_count",
+            "extra": "avg block_count: 44799.7056689725, max block_count: 45043.0, count: 59270"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 12,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 12.637253247848827, max segment_count: 20.0, count: 59270"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - cpu",
+            "value": 23.154848,
+            "unit": "median cpu",
+            "extra": "avg cpu: 22.739698587592653, max cpu: 33.41621, count: 59270"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - mem",
+            "value": 38.796875,
+            "unit": "median mem",
+            "extra": "avg mem: 38.77486238822338, max mem: 38.796875, count: 59270"
+          },
+          {
+            "name": "Single Insert - Primary - cpu",
+            "value": 4.613167,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.498131629089509, max cpu: 9.624061, count: 59270"
+          },
+          {
+            "name": "Single Insert - Primary - mem",
+            "value": 43.11328125,
+            "unit": "median mem",
+            "extra": "avg mem: 43.069636963261345, max mem: 43.11328125, count: 59270"
+          },
+          {
+            "name": "Single Update - Primary - cpu",
+            "value": 4.6021094,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.430076046368099, max cpu: 9.825998, count: 59270"
+          },
+          {
+            "name": "Single Update - Primary - mem",
+            "value": 43.8359375,
+            "unit": "median mem",
+            "extra": "avg mem: 43.83220431921714, max mem: 43.8359375, count: 59270"
+          }
+        ],
+        "publication_id": "15804961654-other"
       }
     ],
     "pg_search background-merge.toml Performance - TPS": [

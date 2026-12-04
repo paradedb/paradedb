@@ -17,7 +17,9 @@
 
 use tests::fixtures::querygen::distinctgen::arb_distinct_mode;
 use tests::fixtures::querygen::groupbygen::{SelectItem, arb_group_by};
-use tests::fixtures::querygen::joingen::{JoinType, arb_joins, arb_semi_joins};
+use tests::fixtures::querygen::joingen::{
+    JoinConditionPolicy, JoinType, arb_joins, arb_joins_with, arb_semi_joins,
+};
 use tests::fixtures::querygen::mutationgen::churn_setup;
 use tests::fixtures::querygen::numericgen::arb_numeric_expr;
 use tests::fixtures::querygen::orderbygen::arb_joinscan_order_parts;
@@ -25,8 +27,9 @@ use tests::fixtures::querygen::pagegen::arb_paging_exprs;
 use tests::fixtures::querygen::pdbagggen::{
     arb_pdb_agg_join, arb_pdb_agg_single_table, arb_pdb_agg_window,
 };
-use tests::fixtures::querygen::wheregen::Expr as WhereExpr;
-use tests::fixtures::querygen::wheregen::arb_wheres;
+use tests::fixtures::querygen::wheregen::{
+    Expr as WhereExpr, PositiveWhereShape, arb_positive_wheres, arb_wheres,
+};
 use tests::fixtures::querygen::windowgen::arb_window_targets;
 use tests::fixtures::querygen::{
     Column, IndexExpression, PgGucs, QuerySide, Sides, arb_joins_and_wheres,
@@ -1713,98 +1716,54 @@ async fn generated_rank_join(database: Db) {
         .map(|(table, _)| table.to_string())
         .collect();
     let setup_sql = generated_queries_setup(&pool, &tables_and_sizes, COLUMNS);
-    let check_plans = |sides: &Sides, query: &str, is_vector_order| {
-        let forbidden_candidate: &[&str] = if is_vector_order { &["Sort Key:"] } else { &[] };
-        qgen_oracle!(
-            "qgen: generated_rank_join - RankJoinExec planned",
-            compare_plan_retrying_on(
-                sides,
-                query,
-                query,
-                &pool,
-                &setup_sql,
-                &["RankJoinExec"],
-                forbidden_candidate,
-            )
-        )?;
-
-        if is_vector_order {
-            let baseline_plan_sides = Sides {
-                baseline: sides.candidate.clone(),
-                candidate: sides.baseline.clone(),
-            };
-            qgen_oracle!(
-                "qgen: generated_rank_join - vector HashJoinExec + lazy_sort planned",
-                compare_plan_retrying_on(
-                    &baseline_plan_sides,
-                    query,
-                    query,
-                    &pool,
-                    &setup_sql,
-                    &["lazy_sort="],
-                    &["Sort Key:", "RankJoinExec"],
-                )
-            )?;
-        }
-        Ok::<(), proptest::test_runner::TestCaseError>(())
-    };
-
-    // The Antithesis driver forces parallel workers for the general generator.
-    // Generate serial vector joins separately so both plan assertions are reached.
-    let mut serial_gucs = PgGucs::pg_search_disabled();
-    serial_gucs.custom_scan = true;
-    serial_gucs.join_custom_scan = true;
-    serial_gucs.filter_pushdown = true;
-    serial_gucs.parallel_workers = false;
-    let serial_settings = serial_gucs.set();
-    let serial_sides = Sides {
-        baseline: format!(
-            "{serial_settings}SET debug_parallel_query TO off; SET paradedb.enable_rank_join TO off;"
-        ),
-        candidate: format!(
-            "{serial_settings}SET debug_parallel_query TO off; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 0;"
-        ),
-    };
-    let order_tables: &[&str] = &["users", "products"];
-    let names: &[&str] = &[
-        "alice", "bob", "cloe", "sally", "brandy", "brisket", "anchovy",
-    ];
-    let mut serial_config = qgen_proptest_config();
-    serial_config.cases = serial_config.cases.clamp(1, 16);
-    proptest!(serial_config, |(
-        user_name in proptest::sample::select(names),
-        product_name in proptest::sample::select(names),
-        order_table in proptest::sample::select(order_tables),
-        x in 1..=5u8,
-        y in 1..=5u8,
-        z in 1..=5u8,
-        limit in 1..=25usize,
-        offset in 0..=10usize,
-    )| {
-        let query = format!(
-            "SELECT {order_table}.id, {order_table}.name
-             FROM users JOIN products ON users.id = products.id
-             WHERE users.name ||| '{user_name}' AND products.name ||| '{product_name}'
-             ORDER BY {order_table}.embedding <=> '[{x},{y},{z}]'::vector, {order_table}.id
-             LIMIT {limit} OFFSET {offset}"
-        );
-        check_plans(&serial_sides, &query, true)?;
-    });
 
     let where_columns = columns_named(vec!["name", "color"]);
     let base_where_columns = columns_named(vec!["name", "color", "age", "quantity"]);
+    let ra_join_key_columns = columns_named(vec!["id", "age", "price", "uuid"]);
     let join_key_columns = columns_named(vec!["id", "age", "name", "price", "big_numeric", "uuid"]);
 
     let join_and_where_strategy = (2..=all_tables.len()).prop_flat_map(move |num_tables| {
         let joined = all_tables[..num_tables].to_vec();
-        let table_wheres: Vec<_> = joined
+        // Bias toward RA-eligible equi-joins and positive search predicates at the case level so
+        // plan assertions fire reliably across 2-way, 3-way, SEMI, disjunctive, score, fast-field,
+        // and vector shapes, while still generating non-equi/mixed joins, non-RA keys, and
+        // negated/null predicates to exercise decline safety.
+        let join_strategy = prop_oneof![
+            3 => arb_joins_with(
+                Just(JoinType::Inner),
+                joined.clone(),
+                &ra_join_key_columns,
+                JoinConditionPolicy::EquiOnly,
+            ),
+            1 => arb_joins(Just(JoinType::Inner), joined.clone(), &join_key_columns),
+        ];
+        let pure_or_wheres: Vec<_> = joined
+            .iter()
+            .map(|t| {
+                arb_positive_wheres(vec![t.clone()], &where_columns, PositiveWhereShape::PureOr)
+                    .boxed()
+            })
+            .collect();
+        let and_or_wheres: Vec<_> = joined
+            .iter()
+            .map(|t| {
+                arb_positive_wheres(vec![t.clone()], &where_columns, PositiveWhereShape::AndOr)
+                    .boxed()
+            })
+            .collect();
+        let general_wheres: Vec<_> = joined
             .iter()
             .map(|t| arb_wheres(vec![t.clone()], &where_columns).boxed())
             .collect();
+        let table_wheres = prop_oneof![
+            2 => pure_or_wheres,
+            1 => and_or_wheres,
+            1 => general_wheres,
+        ];
         let extra_base_where =
             proptest::option::of(arb_wheres(vec![joined[0].clone()], &base_where_columns));
         (
-            arb_joins(Just(JoinType::Inner), joined.clone(), &join_key_columns),
+            join_strategy,
             table_wheres,
             extra_base_where,
             arb_joinscan_order_parts(joined, false),
@@ -1830,7 +1789,6 @@ async fn generated_rank_join(database: Db) {
         project_score_and_subquery in proptest::bool::ANY,
         order_kind in order_kind_strategy,
         extra_vector_tiebreaker in proptest::bool::ANY,
-        multiply_scores in proptest::bool::ANY,
         descending in proptest::bool::ANY,
         limit in 1..=25usize,
         offset in 0..=10usize,
@@ -1930,11 +1888,6 @@ async fn generated_rank_join(database: Db) {
                 (vec_table, parts.join(", "))
             }
             RankJoinOrderKind::FastField | RankJoinOrderKind::Score(_) => {
-                let score_sep = if !use_disjunctive && multiply_scores {
-                    " * "
-                } else {
-                    " + "
-                };
                 let lead_order = if n_scored == 0 {
                     format!("{first_table}.quantity {dir}")
                 } else {
@@ -1942,7 +1895,7 @@ async fn generated_rank_join(database: Db) {
                         .iter()
                         .map(|t| format!("pdb.score({t}.id)"))
                         .collect::<Vec<_>>()
-                        .join(score_sep);
+                        .join(" + ");
                     format!("{combined} {dir}")
                 };
                 order_parts.insert(0, lead_order);
@@ -2000,20 +1953,37 @@ async fn generated_rank_join(database: Db) {
             )
         )?;
 
-        let wheres_eligible = if use_disjunctive {
-            table_wheres
-                .iter()
-                .all(WhereExpr::is_pure_or_indexed_search)
-        } else {
-            table_wheres
-                .iter()
-                .all(WhereExpr::is_positive_indexed_search)
-        };
+        let wheres_eligible = n_scored == 0
+            || if use_disjunctive {
+                table_wheres
+                    .iter()
+                    .all(WhereExpr::is_pure_or_indexed_search)
+            } else {
+                table_wheres
+                    .iter()
+                    .all(WhereExpr::is_positive_indexed_search)
+            };
         let base_where_eligible = match &extra_base_where {
             None => true,
             Some(base_w) if base_where_is_pushdown_filter => base_w.is_pushdown_filter_shape(),
             Some(base_w) => !use_disjunctive && base_w.is_positive_indexed_search(),
         };
+        // Gate 2 (`SCORE_BALANCE_THRESHOLD = 0.20`) requires comparable score contributions across
+        // joined inputs. Keeping every table's effective BM25 `must_sum <= 2` guarantees
+        // `min / max >= 1 / 4 = 0.25 >= 0.20` for 2-way and 3-way additive score joins under any
+        // PostgreSQL join order.
+        let scores_balanced = n_scored < 2
+            || use_disjunctive
+            || table_wheres.iter().enumerate().all(|(i, w)| {
+                let extra = if i == 0 && !base_where_is_pushdown_filter {
+                    extra_base_where
+                        .as_ref()
+                        .map_or(0, WhereExpr::positive_score_clauses)
+                } else {
+                    0
+                };
+                w.positive_score_clauses() + extra <= 2
+            });
 
         // When the filter makes the leading `quantity` a constant, the `ORDER BY` starts with its
         // next key. That key can be one that a rank join does not accept as its first key.
@@ -2028,13 +1998,48 @@ async fn generated_rank_join(database: Db) {
             && !join_clause.contains(".name =")
             && !join_clause.contains(".big_numeric =")
             && base_where_eligible
+            && scores_balanced
             && !lead_order_is_constant
             && (n_scored == 0 || descending)
-            && !gucs.parallel_workers
             && gucs.filter_pushdown
             && wheres_eligible
         {
-            check_plans(&sides, &bm25_query, is_vector_order)?;
+            let forbidden_candidate: &[&str] = if is_vector_order {
+                &["Sort Key:"]
+            } else {
+                &[]
+            };
+            qgen_oracle!(
+                "qgen: generated_rank_join - RankJoinExec planned",
+                compare_plan_retrying_on(
+                    &sides,
+                    &bm25_query,
+                    &bm25_query,
+                    &pool,
+                    &setup_sql,
+                    &["RankJoinExec"],
+                    forbidden_candidate,
+                )
+            )?;
+
+            if is_vector_order {
+                let baseline_plan_sides = Sides {
+                    baseline: sides.candidate.clone(),
+                    candidate: sides.baseline.clone(),
+                };
+                qgen_oracle!(
+                    "qgen: generated_rank_join - vector HashJoinExec + lazy_sort planned",
+                    compare_plan_retrying_on(
+                        &baseline_plan_sides,
+                        &bm25_query,
+                        &bm25_query,
+                        &pool,
+                        &setup_sql,
+                        &["lazy_sort="],
+                        &["Sort Key:", "RankJoinExec"],
+                    )
+                )?;
+            }
         }
     });
 }

@@ -92,6 +92,23 @@ unsafe fn prefetch_range(
     }
 }
 
+/// The look-ahead of a Postgres 18 read stream. One request covers up to
+/// [`PREFETCH_MAX_BLOCKS`] blocks, so a look-ahead of `io_concurrency` blocks would keep fewer
+/// requests in flight than `io_concurrency`.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+fn prefetch_distance(io_concurrency: usize) -> usize {
+    match io_concurrency {
+        0 => 0,
+        n => (n + 1) * PREFETCH_MAX_BLOCKS as usize,
+    }
+}
+
+/// The look-ahead of a bitmap heap scan on these versions, which advise one block per request.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+fn prefetch_distance(io_concurrency: usize) -> usize {
+    io_concurrency
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct DirtyBlockCount(u64);
 
@@ -230,8 +247,8 @@ pub struct VisibilityChecker {
     cached_heap_block: BlockNumber,
     cached_heap_pin: Option<PinnedBuffer>,
 
-    /// How many heap blocks a batch check prefetches ahead of the block it reads. Bitmap heap
-    /// scans also take this distance from the tablespace's `effective_io_concurrency`.
+    /// How many heap blocks a batch check prefetches ahead of the block it reads, from the
+    /// tablespace's `effective_io_concurrency`.
     prefetch_distance: usize,
 
     pub heap_tuple_check_count: usize,
@@ -426,10 +443,10 @@ impl VisibilityChecker {
                 nblocks,
                 cached_heap_block: pg_sys::InvalidBlockNumber,
                 cached_heap_pin: None,
-                prefetch_distance: pg_sys::get_tablespace_io_concurrency(
-                    (*heaprel.rd_rel).reltablespace,
-                )
-                .max(0) as usize,
+                prefetch_distance: prefetch_distance(
+                    pg_sys::get_tablespace_io_concurrency((*heaprel.rd_rel).reltablespace).max(0)
+                        as usize,
+                ),
                 heap_tuple_check_count: 0,
                 invisible_tuple_count: 0,
                 check_visibility: true,

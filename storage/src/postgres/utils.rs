@@ -346,11 +346,14 @@ pub unsafe fn row_to_search_document<'a>(
                 );
             }
         } else if *is_json {
-            for value in
-                TantivyValue::try_from_datum_json(actual_datum, *base_oid).unwrap_or_else(|e| {
-                    panic!("could not parse field `{}`: {e}", search_field.field_name())
-                })
-            {
+            for value in TantivyValue::try_from_datum_json(
+                actual_datum,
+                *base_oid,
+                search_field.json_dynamic(),
+            )
+            .unwrap_or_else(|e| {
+                panic!("could not parse field `{}`: {e}", search_field.field_name())
+            }) {
                 document.add_field_value(
                     search_field.field(),
                     &value.into_tantivy_value(created_by_version),

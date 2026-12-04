@@ -379,6 +379,24 @@ pub(crate) mod pdb {
         custom_typmod = true
     );
 
+    // `pdb.json_dynamic` is a JSON field with per-path typing rules, not a tokenizer: its
+    // options are the rules (see `json_dynamic_typmod_in`). The tokenizer here only applies to
+    // the text casts it shares with the tokenizer types.
+    define_tokenizer_type!(
+        "JsonDynamicDef",
+        JsonDynamic,
+        SearchTokenizer::default(),
+        tokenize_json_dynamic,
+        json_to_json_dynamic,
+        jsonb_to_json_dynamic,
+        uuid_to_json_dynamic,
+        text_array_to_json_dynamic,
+        varchar_array_to_json_dynamic,
+        "json_dynamic",
+        preferred = false,
+        custom_typmod = true
+    );
+
     define_tokenizer_type!(
         "LiteralNormalizedDef",
         LiteralNormalized,
@@ -837,6 +855,34 @@ extension_sql!(
     "#,
     name = "literal_typmod",
     requires = [literal_typmod_in, generic_typmod_out, "literal_definition"]
+);
+
+#[pg_extern(immutable, parallel_safe)]
+fn json_dynamic_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
+    let parsed_typmod = ParsedTypmod::try_from(&typmod_parts).unwrap_or_else(|e| e.report());
+    if let Err(message) = common::api::tokenizers::json_dynamic::parse_json_dynamic(&parsed_typmod)
+    {
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            message,
+            function_name!(),
+        )
+        .report(PgLogLevel::ERROR);
+    }
+    drop(parsed_typmod);
+    save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
+}
+
+extension_sql!(
+    r#"
+        ALTER TYPE pdb.json_dynamic SET (TYPMOD_IN = json_dynamic_typmod_in, TYPMOD_OUT = generic_typmod_out);
+    "#,
+    name = "json_dynamic_typmod",
+    requires = [
+        json_dynamic_typmod_in,
+        generic_typmod_out,
+        "json_dynamic_definition"
+    ]
 );
 
 #[pg_extern(immutable, parallel_safe)]

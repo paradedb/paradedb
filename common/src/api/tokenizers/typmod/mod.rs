@@ -500,6 +500,11 @@ impl ParsedTypmod {
         self.properties.len()
     }
 
+    /// The properties in the order they were written.
+    pub fn iter(&self) -> impl Iterator<Item = &Property> {
+        self.properties.iter()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.properties.is_empty()
     }

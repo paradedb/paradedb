@@ -115,25 +115,25 @@ mod tests {
     const SETUP: &str = "
         SET max_parallel_workers_per_gather = 0;
         CREATE TABLE join_parents (id int, category text);
-        CREATE TABLE join_children (id int PRIMARY KEY, parent_id int NOT NULL, vec vector(3) NOT NULL);
+        CREATE TABLE join_children (id int PRIMARY KEY, parent_id int NOT NULL, vec pdb.vector(3) NOT NULL);
         INSERT INTO join_parents SELECT g, CASE WHEN g % 2 = 0 THEN 'alpha' ELSE 'beta' END
         FROM generate_series(1, 20) g;
         INSERT INTO join_children SELECT g, 1 + g % 20,
-            ARRAY[(g % 7)::real, (g % 5)::real, (g % 3)::real + 1]::vector
+            ARRAY[(g % 7)::real, (g % 5)::real, (g % 3)::real + 1]::pdb.vector
         FROM generate_series(1, 200) g;
         CREATE INDEX join_parents_idx ON join_parents USING paradedb (id, (category::pdb.literal));
         CREATE INDEX join_children_idx ON join_children
-            USING paradedb (id, parent_id, vec vector_cosine_ops);
+            USING paradedb (id, parent_id, vec pdb.vector_cosine_ops);
         ANALYZE join_parents, join_children;";
 
     const JOIN: &str = "
         SELECT c.id, c.parent_id FROM join_children c JOIN join_parents p ON p.id = c.parent_id
         WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.category = 'alpha'
-        ORDER BY c.vec <=> '[1,0,0]'::vector, c.id LIMIT 3";
+        ORDER BY c.vec <=> '[1,0,0]'::pdb.vector, c.id LIMIT 3";
 
     const ALONE: &str = "
         SELECT id FROM join_children WHERE id @@@ pdb.all()
-        ORDER BY vec <=> '[1,0,0]'::vector LIMIT 3";
+        ORDER BY vec <=> '[1,0,0]'::pdb.vector LIMIT 3";
 
     fn explain(query: &str) -> Vec<String> {
         Spi::connect(|client| {

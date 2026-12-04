@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796354201280,
+  "lastUpdate": 1796354228389,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -541703,6 +541703,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15465172727-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354225313,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 32.71990137595596,
+            "unit": "median tps",
+            "extra": "avg tps: 79.79888401673043, max tps: 799.6343643535492, count: 58610"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 18.306658612733813,
+            "unit": "median tps",
+            "extra": "avg tps: 41.97363855264071, max tps: 545.6299667942046, count: 58610"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 67.40717626925007,
+            "unit": "median tps",
+            "extra": "avg tps: 127.61928045170147, max tps: 1222.1031133370118, count: 58610"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 17.921449264013997,
+            "unit": "median tps",
+            "extra": "avg tps: 38.94033423621753, max tps: 410.1674813227189, count: 58610"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 34.05240543752767,
+            "unit": "median tps",
+            "extra": "avg tps: 77.71207697289255, max tps: 859.8154539008772, count: 58610"
+          }
+        ],
+        "publication_id": "15804991277-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -557322,6 +557375,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15465172727-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354228286,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 97.25,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 84.14356538453336, max partition_index_size:MB: 140.2109375, count: 58610"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 9.169055,
+            "unit": "median cpu",
+            "extra": "avg cpu: 13.070331678717347, max cpu: 32.168503, count: 58610"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 85.2890625,
+            "unit": "median mem",
+            "extra": "avg mem: 79.93107698131718, max mem: 149.90234375, count: 58610"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 22.922636,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.076314495644482, max cpu: 32.214767, count: 58610"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 106.0703125,
+            "unit": "median mem",
+            "extra": "avg mem: 98.45126991447705, max mem: 166.078125, count: 58610"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 13.707759,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.205612005983943, max cpu: 32.18391, count: 58610"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 61.984375,
+            "unit": "median mem",
+            "extra": "avg mem: 64.74661153973298, max mem: 156.75390625, count: 58610"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 22.911695,
+            "unit": "median cpu",
+            "extra": "avg cpu: 20.21634039930839, max cpu: 32.15311, count: 58610"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 102.57421875,
+            "unit": "median mem",
+            "extra": "avg mem: 95.82355313459733, max mem: 168.578125, count: 58610"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.900763,
+            "unit": "median cpu",
+            "extra": "avg cpu: 19.242682270049855, max cpu: 32.18391, count: 58610"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 101.5859375,
+            "unit": "median mem",
+            "extra": "avg mem: 92.97348795267446, max mem: 158.7578125, count: 58610"
+          }
+        ],
+        "publication_id": "15804991277-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

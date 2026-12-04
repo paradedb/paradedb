@@ -4,4 +4,4 @@
 __pycache__/
 !RESULTS.md
 !results/
-!results/*.json
+!results/2026-12-04-arm64-after.json

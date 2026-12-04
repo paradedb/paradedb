@@ -45,19 +45,25 @@ IGNORED_CODEGROUPS = {
         "Language alternatives; checked as separate SQL fences "
         "by the standalone inventory."
     ),
-    "reference__indexing__indexing-vectors__group-002": (
+    "reference__indexing__field-types__vector__group-003": (
         "Non-executable distance metric fragments; "
         "covered by the runnable vector index examples."
     ),
 }
-EXTERNAL_INDEXES = "reference/filtering/external-indexes.mdx::fence-"
+EXTERNAL_INDEXES = (
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-"
+)
 SYNONYMS = "reference__full-text__synonyms__"
 SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
 SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
 # SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
 CODEGROUP_SETUP = {
-    "reference__filtering__external-indexes__group-001": [EXTERNAL_INDEXES + "001"],
-    "reference__filtering__external-indexes__group-002": [EXTERNAL_INDEXES + "012"],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
+        EXTERNAL_INDEXES + "001"
+    ],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
+        EXTERNAL_INDEXES + "012"
+    ],
 }
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"

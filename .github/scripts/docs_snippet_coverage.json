@@ -63,9 +63,9 @@
         ["operate/deploy/self-hosted/kubernetes.mdx::fence-008", "5eb0d037605bd31d91eb4ff3a9330bfd54813e30949a390fea52e2104e56563b"],
         ["operate/deploy/self-hosted/kubernetes.mdx::fence-009", "1790a39e4b00ae3e9d326819f57d0a6e652892465b8821c8de451434cf0db9b8"],
         ["operate/deploy/self-hosted/kubernetes.mdx::fence-010", "8864b31559f4eb0f5df5a7be057ec503a8ce8d6e3f8f411cc4a9c64b625de4ad"],
-        ["operate/deploy/self-hosted/kubernetes.mdx::fence-011", "36a89cb4cc1ae00a76849ff10ba5c3f79c8af36b92b66b0562286f99d8ad9874"],
-        ["operate/deploy/self-hosted/kubernetes.mdx::fence-012", "86f489ce9ec1ef4d2665130f3b854c0e31b75f936f7996b5e30fb213c9f16e41"],
-        ["operate/deploy/self-hosted/kubernetes.mdx::fence-013", "324483e2a0732fc7aae29dede0287de57bb76688100853e393598d62e48d4ee0"],
+        ["operate/deploy/self-hosted/kubernetes.mdx::fence-011", "c18ac62fbc9f14fdfa39ad403ff0239f7eb991e89969ee6dac24ad2e27287d8f"],
+        ["operate/deploy/self-hosted/kubernetes.mdx::fence-012", "9d5d24ba80a20d76e997549f4b1c53347b23288415ac29744ba6817c618b1638"],
+        ["operate/deploy/self-hosted/kubernetes.mdx::fence-013", "647e1f64e13bb743ba29700fd495ad2248666782169f5dad6bef1bdf54e803bf"],
         ["operate/deploy/self-hosted/kubernetes.mdx::fence-014", "fce9c0645f3006ea634f17917f5125c61aa6ef83f9d34ac3b776ed57f476e9e5"],
         ["operate/deploy/upgrading.mdx::fence-001", "e98d19b1acf3d62583fa37f47bfb94d762bfe577aee7127ade49758cd548607f"],
         ["operate/deploy/upgrading.mdx::fence-002", "b03f85ad20f6badf2768000e43650c41245c28dea45b35ae2395e5cbfa9523e4"],
@@ -94,11 +94,11 @@
         ["operate/performance-tuning/writes.mdx::fence-004", "0a0bdda59477dce2d6e07b70dbf9013f225a4ca394d3902049cb7ec337bc5d83"],
         ["operate/performance-tuning/writes.mdx::fence-005", "f01c97b3c06d1d89f83b5336834067834e48f5561e369c88b88653d551f2509a"],
         ["operate/performance-tuning/writes.mdx::fence-006", "e98dc0ca2479f7e7afa1a33c71903dfddfb24a5dfc05682bfff481333359e27f"],
-        ["reference/indexing/indexing-vectors.mdx::fence-008", "da88a18a1c0b35e30f651e7ef2321f9500c42cbf133571579bd7c4f8584e328b"],
-        ["reference/indexing/indexing-vectors.mdx::fence-009", "0f9bee7fa2463459d7eeeddb67f0c76e0e5f2e5b2b4083f343a864e359864685"],
-        ["reference/indexing/indexing-vectors.mdx::fence-010", "eed74cfb4dc23a8d63364bbf14902c4ca6e704536971f4f3ff1ac03b5ea9da01"],
-        ["reference/indexing/indexing-vectors.mdx::fence-011", "7231ff621a4a6331838f2bb0f3eb7ff4c6d27cd18bbee4bc5e4edb00ef4a3e99"],
-        ["reference/indexing/indexing-vectors.mdx::fence-012", "ee41a707745850847ae4901f2eb4416ced2e4dcf70b7ae9de579e1880d8fae39"],
+        ["reference/indexing/field-types/vector.mdx::fence-014", "da88a18a1c0b35e30f651e7ef2321f9500c42cbf133571579bd7c4f8584e328b"],
+        ["reference/indexing/field-types/vector.mdx::fence-015", "0f9bee7fa2463459d7eeeddb67f0c76e0e5f2e5b2b4083f343a864e359864685"],
+        ["reference/indexing/field-types/vector.mdx::fence-016", "eed74cfb4dc23a8d63364bbf14902c4ca6e704536971f4f3ff1ac03b5ea9da01"],
+        ["reference/indexing/field-types/vector.mdx::fence-017", "7231ff621a4a6331838f2bb0f3eb7ff4c6d27cd18bbee4bc5e4edb00ef4a3e99"],
+        ["reference/indexing/field-types/vector.mdx::fence-018", "ee41a707745850847ae4901f2eb4416ced2e4dcf70b7ae9de579e1880d8fae39"],
         ["reference/sharding/citus.mdx::fence-001", "119d34cf8d929909300bb8d7ae7101e9d5a6bf62b1b3855068ad38091bd74838"],
         ["start/ai-agents.mdx::fence-001", "a0930f4ee4bbbfd0ad4b4f001ddd60fe62f60e7eebae3b3656e7497c0183fcd5"],
         ["start/install.mdx::fence-001", "b0793d393942d17e39dd486ac5cfa4b8fdd94a1fd90000d3841c25c159c67b12"],
@@ -119,12 +119,12 @@
         ["reference/full-text/phrase.mdx::fence-001", "8d7db0ba81964840f29ec21781a090d662d531b080c6ac77d5628a12d083f745"],
         ["reference/full-text/score.mdx::fence-013", "6aac8d8d36f9e84408b1e35d30b87fd51dc6c28bdc2c6a658a373dc39248aabd"],
         ["reference/full-text/score.mdx::fence-028", "af827f5c3ba0f9b9679eb99ae37e1f98838db75d0f8e83f813a1838be7e8428d"],
-        ["reference/full-text/top-k.mdx::fence-007", "58e614668b82d4bc3419a73563a6a246d43f82d7004be0984065ca2f6f5ad053"],
+        ["reference/filtering-and-sorting/top-k.mdx::fence-007", "58e614668b82d4bc3419a73563a6a246d43f82d7004be0984065ca2f6f5ad053"],
         ["reference/hybrid/rrf.mdx::fence-010", "925fd4cf677e4beb9b3a8e8e552cc0d702adeeba765e54d58a1544eace8d0a98"],
-        ["reference/indexing/create-index.mdx::fence-025", "4e633b3ed3fabffbfc6b1714d556404f9d7e8b89373a835b68584eee19a5e0cf"],
-        ["reference/indexing/indexing-arrays.mdx::fence-001", "a53c59e4fcb1fb2d089ecb0717bd8ed7af87f657b0ab4c21a5930359a429d7c5"],
-        ["reference/indexing/indexing-arrays.mdx::fence-008", "b7f546e2d477cd006794004ab8b9ee22cc93725b905d4a418eed3c3c580d1b86"],
-        ["reference/indexing/indexing-vectors.mdx::fence-007", "7415067b1ac5cfa7d3619a8d3732708b4a0a1d4836dda17547863dd3df81fbde"],
+        ["reference/indexing/create-index.mdx::fence-013", "4e633b3ed3fabffbfc6b1714d556404f9d7e8b89373a835b68584eee19a5e0cf"],
+        ["reference/indexing/field-types/arrays.mdx::fence-001", "a53c59e4fcb1fb2d089ecb0717bd8ed7af87f657b0ab4c21a5930359a429d7c5"],
+        ["reference/indexing/field-types/arrays.mdx::fence-008", "b7f546e2d477cd006794004ab8b9ee22cc93725b905d4a418eed3c3c580d1b86"],
+        ["reference/indexing/field-types/vector.mdx::fence-013", "320d4fa038f8511d9a05155fbab1b01533deb822d1bdc45fbdb5915172d1c8d5"],
         ["reference/indexing/partition-by.mdx::fence-007", "5b50fbf20784a60b3e3564089a64a7db33bbd128fd768a6e56ee0e9efb71a978"],
         ["reference/indexing/partition-by.mdx::fence-008", "b8d44dbb1dfe7d270e33d468d4ac10d5dbe4b9f76219ecd46fd199d426fd9e38"],
         ["reference/indexing/schema-modeling.mdx::fence-001", "3b00634c0483bdb50c4b86362b7cadb3ca82676dfdab67532666b4acdf081a9f"],
@@ -147,24 +147,24 @@
     {
       "reason": "Illustrates an execution-plan limitation, an unsupported query, or a SQL fragment; runnable behavior is covered by the adjacent ORM CodeGroup.",
       "fences": [
-        ["reference/full-text/top-k.mdx::fence-024", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
+        ["reference/filtering-and-sorting/top-k.mdx::fence-024", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
         ["reference/hybrid/rrf.mdx::fence-008", "f7d8850178e0c2e2398089653f723c2022356835554e9379cabb3541d1d386f8"],
-        ["reference/indexing/indexing-composite.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
-        ["reference/indexing/indexing-composite.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
+        ["reference/indexing/32-plus-columns.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
+        ["reference/indexing/32-plus-columns.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
       ]
     },
     {
       "reason": "Requires the custom composite types defined earlier on this page; ordinary whole-row examples are covered by CodeGroups.",
       "fences": [
-        ["reference/indexing/indexing-composite.mdx::fence-002", "2f77d66bad8f6bf96fbf59ea90174fadf8b6dc9e04d8c72f683cde433f715b42"],
-        ["reference/indexing/indexing-composite.mdx::fence-003", "6537a1157cc9ac7a69cfd124868b1b32101d1a36b372958b646a5582e9a12456"]
+        ["reference/indexing/32-plus-columns.mdx::fence-002", "2f77d66bad8f6bf96fbf59ea90174fadf8b6dc9e04d8c72f683cde433f715b42"],
+        ["reference/indexing/32-plus-columns.mdx::fence-003", "6537a1157cc9ac7a69cfd124868b1b32101d1a36b372958b646a5582e9a12456"]
       ]
     },
     {
       "reason": "Depends on the preceding custom expression/partial index and illustrates planner behavior; the corresponding runnable index definition is tested in its CodeGroup.",
       "fences": [
-        ["reference/indexing/indexing-expressions.mdx::fence-007", "d5d86ea0ddfbafd00c411d16d3b4ec8ffd6a286249251d34dfef816d178b96ad"],
-        ["reference/indexing/indexing-expressions.mdx::fence-014", "b719f69cf5653f8ba750810b497ecb1b9f7343c2b6ac6bfc1b115eeeeb0417cc"],
+        ["reference/indexing/field-types/expressions.mdx::fence-007", "d5d86ea0ddfbafd00c411d16d3b4ec8ffd6a286249251d34dfef816d178b96ad"],
+        ["reference/indexing/field-types/expressions.mdx::fence-014", "b719f69cf5653f8ba750810b497ecb1b9f7343c2b6ac6bfc1b115eeeeb0417cc"],
         ["reference/indexing/indexing-partial.mdx::fence-007", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],
         ["reference/indexing/indexing-partial.mdx::fence-008", "82e62b73b8e7a2ac809760a9c466633b4428b7b1ff39417b3741e446bf4ee4aa"]
       ]
@@ -185,34 +185,37 @@
     }
   ],
   "sql": {
-    "reference/filtering/external-indexes.mdx::fence-008": {
+    "reference/indexing/field-types/vector.mdx::fence-019": {
+      "extensions": ["vector"]
+    },
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-008": {
       "setup": [
-        "reference/filtering/external-indexes.mdx::fence-001"
+        "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-001"
       ]
     },
-    "reference/filtering/external-indexes.mdx::fence-009": {
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-009": {
       "setup": [
-        "reference/filtering/external-indexes.mdx::fence-001"
+        "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-001"
       ]
     },
-    "reference/filtering/external-indexes.mdx::fence-010": {
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-010": {
       "setup": [
-        "reference/filtering/external-indexes.mdx::fence-001",
-        "reference/filtering/external-indexes.mdx::fence-009"
+        "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-001",
+        "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-009"
       ]
     },
-    "reference/full-text/top-k.mdx::fence-023": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-023": {
       "warning": "ORDER BY columns cannot be pushed down to the index"
     },
-    "reference/full-text/top-k.mdx::fence-025": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-025": {
       "setup": [
-        "reference/full-text/top-k.mdx::fence-024"
+        "reference/filtering-and-sorting/top-k.mdx::fence-024"
       ]
     },
-    "reference/full-text/top-k.mdx::fence-028": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-028": {
       "warning": "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
     },
-    "reference/full-text/top-k.mdx::fence-030": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-030": {
       "warning": "ORDER BY columns cannot be pushed down to the index"
     }
   }

@@ -319,10 +319,14 @@ impl BaseScan {
         ri_type: RestrictInfoType,
         indexrel: &PgSearchRelation,
         uses_score_or_snippet: bool,
+        has_vector_orderby: bool,
         attempt_pushdown: bool,
         deferred_plan_quals: &mut Vec<String>,
     ) -> Option<Qual> {
-        let mut state = QualExtractState::default();
+        let mut state = QualExtractState {
+            uses_our_operator: has_vector_orderby,
+            ..Default::default()
+        };
         let context = PlannerContext::from_planner(root);
 
         let mut quals = extract_quals(
@@ -335,6 +339,9 @@ impl BaseScan {
             &mut state,
             attempt_pushdown,
         );
+        if has_vector_orderby && restrict_info.is_empty() {
+            quals = Some(Qual::All);
+        }
 
         // If full extraction failed (e.g., baserestrictinfo contains SubPlan from
         // RLS policies alongside our @@@ operator), try partial extraction: extract
@@ -347,7 +354,10 @@ impl BaseScan {
         // is unification possible?
         if quals.is_none() {
             let mut partial_quals = Vec::new();
-            let mut partial_state = QualExtractState::default();
+            let mut partial_state = QualExtractState {
+                uses_our_operator: has_vector_orderby,
+                ..Default::default()
+            };
             let mut all_skipped_are_subplans = true;
             for ri in restrict_info.iter_ptr() {
                 if let Some(qual) = extract_quals(
@@ -485,7 +495,7 @@ impl BaseScan {
 
         // Finally, decide whether we can actually use the extracted quals.
         // We allow custom scan if:
-        // 1. The query uses one of our operators -- i.e. `@@@`. Plain PostgreSQL
+        // 1. The query uses a search operator or indexed vector ordering. Plain PostgreSQL
         //    operators we can lower into a Tantivy predicate (such as
         //    `path <@ 'Top.Science'::ltree`) do NOT count here: they get pushed
         //    down once the scan is chosen, but they don't justify the scan on
@@ -933,15 +943,6 @@ impl CustomScan for BaseScan {
                     builder.args().rti,
                 );
 
-            if matches!(ri_type, RestrictInfoType::None)
-                && !has_window_aggs
-                && !whole_where_folded_away
-            {
-                // this relation has no restrictions (WHERE clause predicates) and no window aggregates,
-                // so there's no need for us to do anything
-                return None;
-            }
-
             let rti = builder.args().rti;
             let (table, bm25_index) = {
                 let rte = builder.args().rte();
@@ -966,6 +967,26 @@ impl CustomScan for BaseScan {
             };
 
             let root = builder.args().root;
+            let source_context = SourceContext::new(rti, table, Some(bm25_index), None);
+            let bm25_index = source_context.indexrel().unwrap();
+            let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
+            let raw_limit_offset = LimitOffset::from_root(root);
+            let has_vector_orderby = raw_limit_offset.is_some()
+                && topk_pathkey_info
+                    .pathkeys()
+                    .and_then(|orders| orders.first())
+                    .is_some_and(|order| {
+                        matches!(order, OrderByStyle::VectorDistance { .. })
+                            && order.direction().is_asc()
+                    });
+
+            if matches!(ri_type, RestrictInfoType::None)
+                && !has_window_aggs
+                && !whole_where_folded_away
+                && !has_vector_orderby
+            {
+                return None;
+            }
 
             // quick look at the target list to see if we might need to do our const projections
             let target_list = (*(*builder.args().root).parse).targetList;
@@ -991,7 +1012,7 @@ impl CustomScan for BaseScan {
                 root,
                 rel,
                 rti,
-                &bm25_index,
+                bm25_index,
                 ri_type,
                 &filtered_restrict_info,
                 is_select,
@@ -1003,8 +1024,9 @@ impl CustomScan for BaseScan {
                 rti,
                 pushable_restrict_info,
                 ri_type,
-                &bm25_index,
+                bm25_index,
                 maybe_needs_const_projections,
+                has_vector_orderby,
                 is_select,
                 &mut deferred_plan_quals,
             );
@@ -1049,9 +1071,6 @@ impl CustomScan for BaseScan {
             // states. Should consider having a separate builder for PrivateData.
             let mut custom_private = PrivateData::default();
 
-            let source_context = SourceContext::new(rti, table, Some(bm25_index), None);
-            let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
-
             #[cfg(feature = "pg15")]
             let baserels = (*builder.args().root).all_baserels;
             #[cfg(not(feature = "pg15"))]
@@ -1079,7 +1098,6 @@ impl CustomScan for BaseScan {
             //     expression is NOT covered by this override — see #5573.
             // `is_limit_pushdown_safe` then gates on topology + predicates +
             // unsafe SRFs.
-            let raw_limit_offset = LimitOffset::from_root(builder.args().root);
             let limit_offset = raw_limit_offset.filter(|lo| {
                 let pg_says_pushable = (*builder.args().root).limit_tuples > -1.0;
                 let unnest_override = classify_target_list_srf(builder.args().root).is_safe();

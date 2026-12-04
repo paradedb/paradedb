@@ -5,8 +5,7 @@
 --   1. Build a BM25 index that names the opclass on the vector column.
 --   2. EXPLAIN three queries — one per distance operator (<->, <=>, <#>).
 --      The matching operator must push down through TopK; the other two
---      must fall back to a regular sort with the planner emitting the
---      "vector metric / opclass mismatch" warning.
+--      must fall back to a regular Postgres sort.
 --   3. Run each query to verify the actual ordering.
 --
 -- We use COSTS OFF for stable EXPLAIN diffs, and a 5-row corpus where
@@ -37,18 +36,18 @@ CREATE INDEX vsp_idx ON vsp
 
 -- match: <-> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
--- mismatch: <=> falls back, planner warns
+-- mismatch: <=> falls back
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 
--- mismatch: <#> falls back, planner warns
+-- mismatch: <#> falls back
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
 
 DROP INDEX vsp_idx;
 
@@ -59,20 +58,20 @@ DROP INDEX vsp_idx;
 CREATE INDEX vsp_idx ON vsp
     USING paradedb (id, label, vec vector_cosine_ops);
 
--- mismatch: <-> falls back, planner warns
+-- mismatch: <-> falls back
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
 -- match: <=> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 
--- mismatch: <#> falls back, planner warns
+-- mismatch: <#> falls back
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
 
 DROP INDEX vsp_idx;
 
@@ -83,20 +82,20 @@ DROP INDEX vsp_idx;
 CREATE INDEX vsp_idx ON vsp
     USING paradedb (id, label, vec vector_ip_ops);
 
--- mismatch: <-> falls back, planner warns
+-- mismatch: <-> falls back
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
--- mismatch: <=> falls back, planner warns
+-- mismatch: <=> falls back
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 
 -- match: <#> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
 
 DROP INDEX vsp_idx;
 
@@ -114,15 +113,15 @@ SET vsp.q = '[1,0,0]';
 
 -- pushes down (Custom Scan / TopKScanExecState), not a Sort fallback
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all()
+SELECT id FROM vsp
     ORDER BY vec <=> current_setting('vsp.q')::vector LIMIT 2;
 -- ... and returns the same ranking as the equivalent literal
-SELECT id FROM vsp WHERE id @@@ pdb.all()
+SELECT id FROM vsp
     ORDER BY vec <=> current_setting('vsp.q')::vector LIMIT 2;
 
 -- changing the GUC changes the ranking (proves no stale plan-time fold)
 SET vsp.q = '[0,0,1]';
-SELECT id FROM vsp WHERE id @@@ pdb.all()
+SELECT id FROM vsp
     ORDER BY vec <=> current_setting('vsp.q')::vector LIMIT 2;
 
 DROP INDEX vsp_idx;
@@ -140,7 +139,7 @@ CREATE INDEX vsp_idx ON vsp
 
 SET plan_cache_mode = force_generic_plan;
 PREPARE vsp_p(vector) AS
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> $1 LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> $1 LIMIT 2;
 
 -- pushes down (Custom Scan / TopKScanExecState), not a Sort fallback
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) EXECUTE vsp_p('[1,0,0]');
@@ -167,8 +166,8 @@ CREATE INDEX vsp_idx ON vsp
 
 -- match: <=> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 
 DROP INDEX vsp_idx;
 
@@ -188,8 +187,8 @@ WHERE i.indexrelid = 'vsp_idx'::regclass AND opc.opcname LIKE 'vector%';
 
 -- match: <-> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
 DROP INDEX vsp_idx;
 
@@ -197,9 +196,8 @@ DROP INDEX vsp_idx;
 -- ============================================================
 -- Search operators (=== / &&& / ||| / ###) with vector ORDER BY
 -- ============================================================
--- The predicate doesn't have to be `@@@ pdb.all()`: the search operators
--- combined with a vector ORDER BY must still push down through TopK,
--- ranking only the rows the predicate matches.
+-- Search operators combined with a vector ORDER BY must still push down
+-- through TopK, ranking only the rows the predicate matches.
 CREATE INDEX vsp_idx ON vsp
     USING paradedb (id, label, vec vector_cosine_ops);
 
@@ -251,25 +249,25 @@ CREATE INDEX vsp_tie_idx ON vsp_tie
 
 -- pushes down: both pathkeys are absorbed by the TopK scan (no Sort node)
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM vsp_tie WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]', id LIMIT 3;
+SELECT id FROM vsp_tie ORDER BY vec <-> '[1,0,0]', id LIMIT 3;
 
 -- LIMIT 3 < the 4-way tie: the three lowest ids must win the heap
-SELECT id FROM vsp_tie WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]', id LIMIT 3;
+SELECT id FROM vsp_tie ORDER BY vec <-> '[1,0,0]', id LIMIT 3;
 
 -- descending tiebreak
-SELECT id FROM vsp_tie WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]', id DESC LIMIT 3;
+SELECT id FROM vsp_tie ORDER BY vec <-> '[1,0,0]', id DESC LIMIT 3;
 
 -- OFFSET pagination across the tie is deterministic and non-overlapping
-SELECT id FROM vsp_tie WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]', id LIMIT 2 OFFSET 2;
+SELECT id FROM vsp_tie ORDER BY vec <-> '[1,0,0]', id LIMIT 2 OFFSET 2;
 
 -- LIMIT past the tie group: farther rows are ordered by distance, not tiebreak
-SELECT id FROM vsp_tie WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]', id LIMIT 6;
+SELECT id FROM vsp_tie ORDER BY vec <-> '[1,0,0]', id LIMIT 6;
 
 -- two tiebreak keys: cat ASC then id DESC within equal distance
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id, cat FROM vsp_tie WHERE id @@@ pdb.all()
+SELECT id, cat FROM vsp_tie
     ORDER BY vec <-> '[1,0,0]', cat, id DESC LIMIT 4;
-SELECT id, cat FROM vsp_tie WHERE id @@@ pdb.all()
+SELECT id, cat FROM vsp_tie
     ORDER BY vec <-> '[1,0,0]', cat, id DESC LIMIT 4;
 
 DROP TABLE vsp_tie;

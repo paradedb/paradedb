@@ -14,17 +14,14 @@ canonical: https://www.paradedb.com/docs/reference/vector/querying
 
 Vector search returns the rows whose embeddings are closest to a query vector. In ParadeDB, this is an `ORDER BY <distance> ... LIMIT k` query over a vector column in the ParadeDB index.
 
-When one of ParadeDB's [search operators](/reference/filtering/indexed) is present at the same level as the `ORDER BY ... LIMIT`, ParadeDB can accelerate the vector search query.
-
 ## Unfiltered Nearest Neighbors
 
-When you are not filtering, use `pdb.all()`, which matches every row:
+When you are not filtering, order by vector distance and specify a limit:
 
 <CodeGroup>
 ```sql SQL
 SELECT id, description
 FROM mock_items
-WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
 ```
@@ -37,20 +34,16 @@ const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 await db
   .select({ id: mockItems.id, description: mockItems.description })
   .from(mockItems)
-  .where(search.all(mockItems.id))
   .orderBy(search.cosineDistance(mockItems.embedding, queryEmbedding))
   .limit(5);
 ```
 
 ```python Django
-from paradedb import All, ParadeDB
 from paradedb.vector import CosineDistance
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
-MockItem.objects.filter(
-    id=ParadeDB(All())
-).order_by(
+MockItem.objects.order_by(
     CosineDistance('embedding', query_embedding)
 ).values('id', 'description')[:5]
 ```
@@ -58,13 +51,12 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
 stmt = (
     select(MockItem.id, MockItem.description)
-    .where(search.all(MockItem.id))
     .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
     .limit(5)
 )
@@ -85,7 +77,7 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
 await dbContext
-    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
@@ -93,12 +85,6 @@ await dbContext
 ```
 
 </CodeGroup>
-
-<Note>
-  Rails' `nearest` adds the match-all predicate automatically when the relation
-  has no other search predicate, and defaults the metric to the one the index
-  was built with.
-</Note>
 
 The `<=>` operator computes cosine distance, so this returns the five rows whose embeddings are nearest the query vector `[1, 2, 3, 4, 5, 6, 7, 8]`.
 
@@ -112,8 +98,7 @@ This operator must match the distance metric used by the index. Otherwise, Parad
 
 ## Filtered Nearest Neighbors
 
-A filtered nearest-neighbor query needs a [ParadeDB search operator](/reference/filtering/indexed#non-text-columns) to use the vector index.
-You can filter directly with a ParadeDB operator such as `===`, or use a standard SQL filter such as `=` with `WHERE id @@@ pdb.all() AND <your filter>`.
+To search within a subset of rows, add regular SQL filters on [indexed columns](/reference/filtering/indexed), or use a ParadeDB search operator for text search.
 
 The following query uses `===` to find the nearest neighbors among rows whose `category` contains the term `footwear`.
 Note the lowercase `footwear` — the default tokenizer lowercases terms, so `Footwear` would not match.
@@ -212,7 +197,6 @@ Rows whose embeddings are equidistant from the query vector are returned in an a
 ```sql SQL
 SELECT id, description
 FROM mock_items
-WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', id
 LIMIT 5;
 ```
@@ -225,7 +209,6 @@ const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 await db
   .select({ id: mockItems.id, description: mockItems.description })
   .from(mockItems)
-  .where(search.all(mockItems.id))
   .orderBy(
     search.cosineDistance(mockItems.embedding, queryEmbedding),
     mockItems.id,
@@ -234,14 +217,11 @@ await db
 ```
 
 ```python Django
-from paradedb import All, ParadeDB
 from paradedb.vector import CosineDistance
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
-MockItem.objects.filter(
-    id=ParadeDB(All())
-).order_by(
+MockItem.objects.order_by(
     CosineDistance('embedding', query_embedding), 'id'
 ).values('id', 'description')[:5]
 ```
@@ -249,13 +229,12 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
 stmt = (
     select(MockItem.id, MockItem.description)
-    .where(search.all(MockItem.id))
     .order_by(vector.cosine_distance(MockItem.embedding, query_embedding), MockItem.id)
     .limit(5)
 )
@@ -277,7 +256,7 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
 await dbContext
-    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .ThenBy(item => item.Id)
     .Select(item => new { item.Id, item.Description })

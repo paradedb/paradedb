@@ -34,6 +34,8 @@ SELECT '[1,0]'::pdb.vector <-> '[1]';
 
 -- Binary output and text round trips
 SELECT encode(paradedb.vector_send('[1,2]'::pdb.vector), 'hex') AS binary;
+SELECT proisstrict AS receive_is_strict
+FROM pg_proc WHERE oid = 'paradedb.vector_recv(internal,oid,integer)'::regprocedure;
 SELECT '[1.2345678,1e-40,3.4028235e38]'::pdb.vector::text::pdb.vector
        = '[1.2345678,1e-40,3.4028235e38]'::pdb.vector AS text_roundtrip;
 
@@ -152,7 +154,8 @@ ORDER BY embedding::pdb.vector <=> '[1,0,0]'::pdb.vector LIMIT 2;
 SELECT id FROM compatible_vectors WHERE id @@@ pdb.all()
 ORDER BY embedding::pdb.vector <=> '[1,0,0]'::pdb.vector LIMIT 2;
 
--- Binary COPY from pgvector to native vectors and dimension validation
+-- Binary COPY from pgvector to native vectors, NULLs, and dimension validation
+INSERT INTO compatible_vectors VALUES (3, NULL);
 SELECT current_setting('data_directory') || '/pdb_vector_lifecycle.copy' AS vector_copy_path \gset
 COPY compatible_vectors TO :'vector_copy_path' (FORMAT BINARY);
 CREATE TABLE binary_vectors (id integer, embedding pdb.vector(3));
@@ -222,6 +225,26 @@ SELECT id FROM relocated_native_vectors WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[1,0,0]' LIMIT 2;
 CREATE SCHEMA vector_ext;
 CREATE EXTENSION vector WITH SCHEMA vector_ext;
+-- Dropping compatibility aliases in public preserves native columns in other schemas
+CREATE SCHEMA native_data;
+CREATE TABLE native_data.native_vectors (id integer PRIMARY KEY, embedding pdb.vector(3));
+INSERT INTO native_data.native_vectors VALUES (1, '[1,0,0]'), (2, '[0,1,0]');
+CREATE INDEX native_vectors_idx ON native_data.native_vectors
+USING paradedb (id, embedding pdb.vector_cosine_ops);
+DROP SCHEMA public CASCADE;
+SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'pg_search') AS pg_search_preserved;
+SELECT id FROM native_data.native_vectors WHERE id @@@ pdb.all()
+ORDER BY embedding <=> '[1,0,0]' LIMIT 2;
+SELECT '[1,2,3]'::vector_ext.vector::pdb.vector AS native;
+SELECT count(*) AS extension_owned_casts
+FROM pg_cast c JOIN pg_depend d ON d.classid = 'pg_cast'::regclass AND d.objid = c.oid
+WHERE d.deptype = 'e' AND d.refobjid = (SELECT oid FROM pg_extension WHERE extname = 'pg_search')
+  AND ((c.castsource = 'vector_ext.vector'::regtype AND c.casttarget = 'pdb.vector'::regtype)
+    OR (c.castsource = 'pdb.vector'::regtype AND c.casttarget = 'vector_ext.vector'::regtype));
+SELECT count(*) AS extension_owned_opclasses
+FROM pg_opclass c JOIN pg_depend d ON d.classid = 'pg_opclass'::regclass AND d.objid = c.oid
+WHERE c.opcnamespace = 'vector_ext'::regnamespace
+  AND d.deptype = 'e' AND d.refobjid = (SELECT oid FROM pg_extension WHERE extname = 'pg_search');
 DROP EXTENSION pg_search CASCADE;
 SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector') AS pgvector_preserved;
 

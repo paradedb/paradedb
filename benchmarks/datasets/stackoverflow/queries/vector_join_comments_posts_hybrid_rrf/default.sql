@@ -1,4 +1,5 @@
 -- @query_set vector
+-- @mvcc_sensitive
 SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; WITH lexical AS (
     SELECT
         p.id,

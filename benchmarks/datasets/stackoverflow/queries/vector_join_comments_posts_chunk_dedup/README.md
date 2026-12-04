@@ -11,3 +11,4 @@
 
 - `inner.sql`: `JOIN` on the integer key.
 - `semi.sql`: `IN (SELECT ...)` on the integer key.
+- `inner_uuid.sql`: `JOIN` on the UUID key.

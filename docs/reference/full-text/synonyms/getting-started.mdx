@@ -339,9 +339,9 @@ foreach (var rule in File.ReadLines("synonyms.txt"))
 
 ## Tokenizers
 
-A synonym index tokenizes its rules, and a query uses it only if the query uses the same tokenizer.
-The query normally uses the field's tokenizer, or its configured [search tokenizer](/reference/tokenizers/search-tokenizer).
-For example, the following index is used when the query uses `pdb.simple('stemmer=english')`.
+For synonym rules to apply, the query must use the same tokenizer as the synonym index.
+Queries use the field's tokenizer by default, or the [search tokenizer](/reference/tokenizers/search-tokenizer) if one is configured.
+In the example below, the synonym index uses `pdb.simple('stemmer=english')`, so queries must use that tokenizer too.
 
 <CodeGroup>
 ```sql SQL

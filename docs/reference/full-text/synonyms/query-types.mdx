@@ -151,8 +151,9 @@ await dbContext
 
 ## Phrase
 
-[`###`](/reference/full-text/phrase) keeps the words together and in order. The rule `sneakers => running shoes`
-turns `sleek sneakers` into the phrase `sleek running shoes`, finding `Sleek running shoes`.
+[`pdb.expand`](/reference/full-text/synonyms/getting-started) applies synonym rules to matching words or phrases within the query.
+With `sneakers => running shoes`, it replaces `sneakers` in `sleek sneakers` and leaves `sleek` unchanged.
+[`###`](/reference/full-text/phrase) then searches for `sleek running shoes` together and in order, finding `Sleek running shoes`.
 
 <CodeGroup>
 ```sql SQL

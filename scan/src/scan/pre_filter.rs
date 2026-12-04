@@ -473,6 +473,7 @@ pub fn try_convert_rank_lookup_to_query(
                 &owned_value,
                 tantivy_field_type,
                 None,
+                None,
                 index_created_by_version,
             )
             .ok()?;
@@ -531,6 +532,7 @@ pub fn try_convert_rank_lookup_to_query(
                 *tantivy_field,
                 &owned_value,
                 tantivy_field_type,
+                None,
                 None,
                 index_created_by_version,
             )
@@ -1507,6 +1509,7 @@ fn extract_conjunct_term_bounds(
                 &owned,
                 self.tantivy_field_type,
                 None,
+                None,
                 self.index_created_by_version,
             ) else {
                 return;
@@ -2173,6 +2176,7 @@ fn try_convert_in_list_to_query(
                 tantivy_field,
                 &owned_value,
                 tantivy_field_type,
+                None,
                 None,
                 index_created_by_version,
             )

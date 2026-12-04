@@ -47,16 +47,16 @@ sample, final plans, settings, source references, fixture hashes, and returned I
 ## Datum microbenchmarks
 
 | Dimensions | Operator | main / pgvector (ns/call) | Native (ns/call) | Native / main |
-| ---------- | -------- | ------------------------ | ---------------- | ------------- |
-| 128 | `<->` | 7.01 | 15.63 | 2.232x |
-| 128 | `<=>` | 10.36 | 18.55 | 1.790x |
-| 128 | `<#>` | 6.57 | 15.61 | 2.376x |
-| 768 | `<->` | 40.75 | 44.41 | 1.090x |
-| 768 | `<=>` | 52.00 | 53.78 | 1.034x |
-| 768 | `<#>` | 35.21 | 45.02 | 1.278x |
-| 1536 | `<->` | 79.02 | 83.98 | 1.063x |
-| 1536 | `<=>` | 103.10 | 96.89 | 0.940x |
-| 1536 | `<#>` | 71.24 | 78.30 | 1.099x |
+| ---------- | -------- | ------------------------- | ---------------- | ------------- |
+| 128        | `<->`    | 7.01                      | 15.63            | 2.232x        |
+| 128        | `<=>`    | 10.36                     | 18.55            | 1.790x        |
+| 128        | `<#>`    | 6.57                      | 15.61            | 2.376x        |
+| 768        | `<->`    | 40.75                     | 44.41            | 1.090x        |
+| 768        | `<=>`    | 52.00                     | 53.78            | 1.034x        |
+| 768        | `<#>`    | 35.21                     | 45.02            | 1.278x        |
+| 1536       | `<->`    | 79.02                     | 83.98            | 1.063x        |
+| 1536       | `<=>`    | 103.10                    | 96.89            | 0.940x        |
+| 1536       | `<#>`    | 71.24                     | 78.30            | 1.099x        |
 
 ## Unindexed table scans
 
@@ -66,35 +66,35 @@ client latency, and text parameter parsing.
 
 | Dimensions | Operator | main / pgvector (ms) | Native (ms) | Native / main |
 | ---------- | -------- | -------------------- | ----------- | ------------- |
-| 128 | `<->` | 6.34 | 6.90 | 1.089x |
-| 128 | `<=>` | 6.26 | 7.19 | 1.148x |
-| 128 | `<#>` | 6.29 | 6.92 | 1.100x |
-| 768 | `<->` | 154.68 | 162.47 | 1.050x |
-| 768 | `<=>` | 151.08 | 157.26 | 1.041x |
-| 768 | `<#>` | 149.25 | 160.66 | 1.076x |
-| 1536 | `<->` | 248.59 | 274.22 | 1.103x |
-| 1536 | `<=>` | 242.12 | 249.58 | 1.031x |
-| 1536 | `<#>` | 246.21 | 260.48 | 1.058x |
+| 128        | `<->`    | 6.34                 | 6.90        | 1.089x        |
+| 128        | `<=>`    | 6.26                 | 7.19        | 1.148x        |
+| 128        | `<#>`    | 6.29                 | 6.92        | 1.100x        |
+| 768        | `<->`    | 154.68               | 162.47      | 1.050x        |
+| 768        | `<=>`    | 151.08               | 157.26      | 1.041x        |
+| 768        | `<#>`    | 149.25               | 160.66      | 1.076x        |
+| 1536       | `<->`    | 248.59               | 274.22      | 1.103x        |
+| 1536       | `<=>`    | 242.12               | 249.58      | 1.031x        |
+| 1536       | `<#>`    | 246.21               | 260.48      | 1.058x        |
 
 ## Regression found and changes made
 
 The first release-build comparison used the prior native implementation at
 `d2a44dd07602ade4262a41b0cc3c4d3702f6ce15`, against the same `main` revision
 and identical 100,000-row fixtures. It used 100,000 calls per micro sample,
-two warmups, and five retained samples. Its [raw output](results/2026-12-04-arm64-before.json)
-is retained separately; the following before/after values come from separate runs.
+two warmups, and five retained samples. The following before/after values come
+from separate runs; only the final comparison's raw output is checked in.
 
 | Dimensions | Operator | Prior native (ns/call) | Optimized native (ns/call) |
 | ---------- | -------- | ---------------------- | -------------------------- |
-| 128 | `<->` | 70.29 | 15.63 |
-| 128 | `<=>` | 88.41 | 18.55 |
-| 128 | `<#>` | 30.56 | 15.61 |
-| 768 | `<->` | 404.68 | 44.41 |
-| 768 | `<=>` | 471.18 | 53.78 |
-| 768 | `<#>` | 86.32 | 45.02 |
-| 1536 | `<->` | 777.74 | 83.98 |
-| 1536 | `<=>` | 927.03 | 96.89 |
-| 1536 | `<#>` | 167.40 | 78.30 |
+| 128        | `<->`    | 70.29                  | 15.63                      |
+| 128        | `<=>`    | 88.41                  | 18.55                      |
+| 128        | `<#>`    | 30.56                  | 15.61                      |
+| 768        | `<->`    | 404.68                 | 44.41                      |
+| 768        | `<=>`    | 471.18                 | 53.78                      |
+| 768        | `<#>`    | 86.32                  | 45.02                      |
+| 1536       | `<->`    | 777.74                 | 83.98                      |
+| 1536       | `<=>`    | 927.03                 | 96.89                      |
+| 1536       | `<#>`    | 167.40                 | 78.30                      |
 
 The original implementation already borrowed datum storage. Its serial distance
 reductions still prevented effective SIMD execution. Native SQL operators now

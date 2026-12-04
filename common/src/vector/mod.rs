@@ -126,22 +126,18 @@ impl PgVector {
     }
 
     pub fn dot(&self, other: &[f32]) -> f32 {
-        dot_product(&self.0, other)
-    }
-}
-
-pub fn dot_product(left: &[f32], right: &[f32]) -> f32 {
-    assert_eq!(left.len(), right.len(), "vector dimension mismatch");
-    let mut sums = [0.0; DOT_PRODUCT_LANES];
-    let (rows, row_tail) = left.as_chunks::<DOT_PRODUCT_LANES>();
-    let (others, other_tail) = right.as_chunks::<DOT_PRODUCT_LANES>();
-    for (row, other) in rows.iter().zip(others) {
-        for lane in 0..DOT_PRODUCT_LANES {
-            sums[lane] += row[lane] * other[lane];
+        assert_eq!(self.0.len(), other.len(), "vector dimension mismatch");
+        let mut sums = [0.0; DOT_PRODUCT_LANES];
+        let (rows, row_tail) = self.0.as_chunks::<DOT_PRODUCT_LANES>();
+        let (others, other_tail) = other.as_chunks::<DOT_PRODUCT_LANES>();
+        for (row, other) in rows.iter().zip(others) {
+            for lane in 0..DOT_PRODUCT_LANES {
+                sums[lane] += row[lane] * other[lane];
+            }
         }
+        let tail: f32 = row_tail.iter().zip(other_tail).map(|(a, b)| a * b).sum();
+        sums.iter().sum::<f32>() + tail
     }
-    let tail: f32 = row_tail.iter().zip(other_tail).map(|(a, b)| a * b).sum();
-    sums.iter().sum::<f32>() + tail
 }
 
 impl FromDatum for PgVector {

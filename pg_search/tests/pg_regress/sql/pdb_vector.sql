@@ -31,6 +31,9 @@ SELECT '[1,0]'::pdb.vector <-> '[4,4]' AS l2,
        '[1,2]'::pdb.vector <#> '[3,4]' AS negative_inner_product,
        '[1,0]'::pdb.vector <=> '[0,1]' AS cosine;
 SELECT '[1,0]'::pdb.vector <-> '[1]';
+SELECT '[3e38,0]'::pdb.vector <=> '[3e38,0]' AS large_cosine,
+       '[1e-40,0]'::pdb.vector <=> '[1e-40,0]' AS tiny_cosine,
+       '[0,0]'::pdb.vector <=> '[0,0]' AS zero_cosine;
 
 -- Binary output and text round trips
 SELECT encode(paradedb.vector_send('[1,2]'::pdb.vector), 'hex') AS binary;

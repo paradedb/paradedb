@@ -67,6 +67,14 @@ SELECT '[1,0]'::pdb.vector <-> '[4,4]' AS l2,
 
 SELECT '[1,0]'::pdb.vector <-> '[1]';
 ERROR:  vector dimensions differ: 2 and 1
+SELECT '[3e38,0]'::pdb.vector <=> '[3e38,0]' AS large_cosine,
+       '[1e-40,0]'::pdb.vector <=> '[1e-40,0]' AS tiny_cosine,
+       '[0,0]'::pdb.vector <=> '[0,0]' AS zero_cosine;
+ large_cosine | tiny_cosine | zero_cosine 
+--------------+-------------+-------------
+            0 |           0 |         NaN
+(1 row)
+
 -- Binary output and text round trips
 SELECT encode(paradedb.vector_send('[1,2]'::pdb.vector), 'hex') AS binary;
           binary          

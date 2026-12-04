@@ -101,47 +101,26 @@ pub mod pdb {
     where
         D: serde::Deserializer<'de>,
     {
-        use serde::de::{Error, IgnoredAny, MapAccess, Visitor};
-
-        struct ProximityVisitor;
-
-        impl<'de> Visitor<'de> for ProximityVisitor {
-            type Value = ProximityClause;
-
-            fn expecting(&self, f: &mut Formatter) -> std::fmt::Result {
-                f.write_str("a proximity query")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let (mut clause, mut left, mut distance, mut right) = (None, None, None, None);
-                while let Some(key) = map.next_key::<String>()? {
-                    match key.as_str() {
-                        "clause" => clause = Some(map.next_value::<ProximityClause>()?),
-                        "left" => left = Some(map.next_value::<ProximityClause>()?),
-                        "distance" => distance = Some(map.next_value::<ProximityDistance>()?),
-                        "right" => right = Some(map.next_value::<ProximityClause>()?),
-                        _ => {
-                            map.next_value::<IgnoredAny>()?;
-                        }
-                    }
-                }
-                match (clause, left, distance, right) {
-                    (Some(clause), None, None, None) => Ok(clause),
-                    (None, Some(left), Some(distance), Some(right)) => {
-                        Ok(ProximityClause::Proximity {
-                            left: Box::new(left),
-                            distance,
-                            right: Box::new(right),
-                        })
-                    }
-                    _ => Err(A::Error::custom(
-                        "a proximity query has either `clause`, or `left`, `distance` and `right`",
-                    )),
-                }
-            }
+        #[derive(Deserialize)]
+        struct Shape {
+            clause: Option<ProximityClause>,
+            left: Option<ProximityClause>,
+            distance: Option<ProximityDistance>,
+            right: Option<ProximityClause>,
         }
 
-        deserializer.deserialize_map(ProximityVisitor)
+        let shape = Shape::deserialize(deserializer)?;
+        match (shape.clause, shape.left, shape.distance, shape.right) {
+            (Some(clause), None, None, None) => Ok(clause),
+            (None, Some(left), Some(distance), Some(right)) => Ok(ProximityClause::Proximity {
+                left: Box::new(left),
+                distance,
+                right: Box::new(right),
+            }),
+            _ => Err(serde::de::Error::custom(
+                "a proximity query has either `clause`, or `left`, `distance` and `right`",
+            )),
+        }
     }
 
     #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]

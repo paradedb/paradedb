@@ -43,7 +43,7 @@ impl ProximityQuery {
         Ok(self
             .clause
             .terms(self.field, segment_reader)?
-            .map(|t| Term::from_field_text(self.field, t.as_str())))
+            .map(|t| Term::from_field_text(self.field, &t)))
     }
 }
 
@@ -119,8 +119,8 @@ impl ProximityWeight {
 
         // Without scoring, a document only needs one span.
         let first_only = weight_opt.is_none();
-        let mut source = SpanSource::build(field, reader, &self.query.clause, first_only)?;
-        if source.seek(0) == TERMINATED {
+        let source = SpanSource::build(field, reader, &self.query.clause, first_only)?;
+        if source.doc() == TERMINATED {
             return Ok(None);
         }
         Ok(Some(ProximityScorer {
@@ -133,10 +133,10 @@ impl ProximityWeight {
 
 impl Weight for ProximityWeight {
     fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
-        Ok(self
-            .prox_scorer(reader, boost)?
-            .map(|scorer| Box::new(scorer) as Box<dyn Scorer>)
-            .unwrap_or_else(|| Box::new(EmptyScorer) as Box<dyn Scorer>))
+        Ok(match self.prox_scorer(reader, boost)? {
+            Some(scorer) => Box::new(scorer),
+            None => Box::new(EmptyScorer),
+        })
     }
 
     fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {

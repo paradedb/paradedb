@@ -86,20 +86,6 @@ mod pdb {
         }
     }
 
-    pub enum ProxTermStyle<'a> {
-        Term(Cow<'a, str>),
-        Regex(&'a Regex, usize),
-    }
-
-    impl<'a> ProxTermStyle<'a> {
-        pub fn as_str(&self) -> &str {
-            match self {
-                ProxTermStyle::Term(term) => term.as_ref(),
-                ProxTermStyle::Regex(regex, ..) => regex.as_str(),
-            }
-        }
-    }
-
     impl ProximityClause {
         /// Whether this clause can stand as a query on its own, rather than only as an operand.
         pub fn is_query(&self) -> bool {
@@ -155,23 +141,20 @@ mod pdb {
             }
         }
 
+        /// The terms of this clause. Without a segment, a regex stands for itself, as its pattern.
         pub fn terms<'a>(
             &'a self,
             field: Field,
             segment_reader: Option<&'a SegmentReader>,
-        ) -> tantivy::Result<impl Iterator<Item = ProxTermStyle<'a>>> {
-            let iter: Box<dyn Iterator<Item = ProxTermStyle>> = match self {
+        ) -> tantivy::Result<impl Iterator<Item = Cow<'a, str>>> {
+            let iter: Box<dyn Iterator<Item = Cow<str>>> = match self {
                 ProximityClause::Uninitialized => Box::new(std::iter::empty()),
-                ProximityClause::Term(term) => Box::new(std::iter::once(ProxTermStyle::Term(
-                    Cow::Borrowed(term.as_str()),
-                ))),
-                ProximityClause::Regex {
-                    pattern,
-                    max_expansions,
-                } if segment_reader.is_none() => Box::new(std::iter::once(ProxTermStyle::Regex(
-                    pattern,
-                    *max_expansions,
-                ))),
+                ProximityClause::Term(term) => {
+                    Box::new(std::iter::once(Cow::Borrowed(term.as_str())))
+                }
+                ProximityClause::Regex { pattern, .. } if segment_reader.is_none() => {
+                    Box::new(std::iter::once(Cow::Borrowed(pattern.as_str())))
+                }
                 ProximityClause::Regex {
                     pattern,
                     max_expansions,
@@ -191,9 +174,7 @@ mod pdb {
                     while terms.len() < *max_expansions
                         && let Some((bytes, ..)) = term_stream.next()
                     {
-                        terms.push(ProxTermStyle::Term(Cow::Owned(
-                            String::from_utf8_lossy(bytes).to_string(),
-                        )));
+                        terms.push(Cow::Owned(String::from_utf8_lossy(bytes).into_owned()));
                     }
                     Box::new(terms.into_iter())
                 }

@@ -1128,39 +1128,46 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
 
 #[rstest]
 fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
+    // Four segments make the custom scan want three workers. The `parallel_workers` reloption
+    // turns off the rows-per-worker limit, which would allow none at this size.
     r#"
     SET max_parallel_workers = 8;
-    SET max_parallel_workers_per_gather = 2;
     SET paradedb.enable_aggregate_custom_scan = false;
+    SET parallel_setup_cost = 0;
+    SET parallel_tuple_cost = 0;
 
-    CREATE TABLE t (id bigint);
-    INSERT INTO t (id) SELECT x FROM generate_series(1, 1000000) x;
-    CREATE INDEX t_idx ON t USING paradedb (id);
+    CREATE TABLE t (id bigint) WITH (parallel_workers = 8);
+    CREATE INDEX t_idx ON t USING paradedb (id)
+        WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
+    INSERT INTO t (id) SELECT x FROM generate_series(1, 1000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(1001, 2000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(2001, 3000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(3001, 4000) x;
     "#
     .execute(&mut conn);
 
-    let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
-            .fetch_one::<(Value,)>(&mut conn);
-    let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
-    eprintln!("{plan:#?}");
-    assert_eq!(
-        plan.get("Workers Planned"),
-        Some(&Value::Number(Number::from(2)))
+    fn workers_planned(conn: &mut PgConnection) -> Option<u64> {
+        let (plan,) =
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
+                .fetch_one::<(Value,)>(conn);
+        eprintln!("{plan:#?}");
+        plan.pointer("/0/Plan/Plans/0/Workers Planned")
+            .and_then(Value::as_u64)
+    }
+
+    "SET max_parallel_workers_per_gather = 8".execute(&mut conn);
+    let uncapped = workers_planned(&mut conn).unwrap_or(0);
+    assert!(
+        uncapped > 2,
+        "the fixture must want more workers than the cap below, got {uncapped}"
     );
+
+    "SET max_parallel_workers_per_gather = 2".execute(&mut conn);
+    assert_eq!(workers_planned(&mut conn), Some(2));
 
     "SET paradedb.enable_custom_scan = false".execute(&mut conn);
     "SET enable_indexonlyscan = off".execute(&mut conn);
-
-    let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
-            .fetch_one::<(Value,)>(&mut conn);
-    let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
-    eprintln!("{plan:#?}");
-    assert_eq!(
-        plan.get("Workers Planned"),
-        Some(&Value::Number(Number::from(2)))
-    );
+    assert_eq!(workers_planned(&mut conn), Some(2));
 }
 
 #[rstest]

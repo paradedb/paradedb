@@ -106,15 +106,15 @@ drop_snippet_indexes() {
 create_snippet_synonyms() {
   local snippet_file="${1:-}"
   case "${snippet_file##*/}" in
-  reference__full-text__synonyms__getting-started__group-001.*)
-    run_psql_file "${VERIFY_DIR}/fixtures/synonyms-drop.sql"
-    ;;
-  reference__full-text__synonyms__getting-started__group-002.*)
-    run_psql_file "${VERIFY_DIR}/fixtures/synonyms-table.sql"
-    ;;
-  *)
-    run_psql_file "${VERIFY_DIR}/fixtures/synonyms.sql"
-    ;;
+    reference__full-text__synonyms__getting-started__group-001.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-drop.sql"
+      ;;
+    reference__full-text__synonyms__getting-started__group-002.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-table.sql"
+      ;;
+    *)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms.sql"
+      ;;
   esac
 }
 

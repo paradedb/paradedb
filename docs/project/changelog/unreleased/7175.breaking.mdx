@@ -1,0 +1,10 @@
+---
+header: breaking
+title: Proximity matching
+---
+
+- A nested proximity clause is measured from its first and last tokens. In order, `('a' ##>1##> 'b') ##>0##> 'c'` no longer matches `a c b`, since `c` sits inside the clause rather than after it, and a token is no longer paired with itself across two levels: `('a' ##>0##> 'b') ##>0##> 'b'` no longer matches `a b`. In any order, a clause overlapping or containing the other one is near it.
+- A proximity clause inside `pdb.prox_array` is matched as a whole rather than as its separate terms.
+- Proximity scores change, for nested and flat clauses alike: a document scores by the number of positions a match starts at, counted in both directions with `##`.
+- `max_expansions` of `pdb.prox_regex` is applied: a regex expands to the first `max_expansions` matching terms of each index segment, in dictionary order. A `max_expansions` below `1` is an error.
+- `pdb.proximity` serializes as `{"proximity": {"clause": ...}}`. The previous shape is still read, but earlier releases cannot read the new one: a `pdb.query` value stored as text, in a table or a view, does not parse after a downgrade.

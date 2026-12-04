@@ -104,6 +104,18 @@ SELECT count(*) FROM expensive_estimate_titles WHERE lang === 'ja' AND NOT (titl
 SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_titles WHERE lang === 'ja' AND NOT (title ||| 'naruto'::pdb.fuzzy(1))$$) AS negated_match,
        expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_titles WHERE lang === 'ja' AND NOT (title === 'naruto'::pdb.fuzzy(1))$$) AS negated_term;
 
+-- A proximity with a regex clause gets the estimate of a regex, 1% of the rows; without one, the estimate comes from the index.
+CREATE TABLE expensive_estimate_bodies (id int PRIMARY KEY, body text);
+INSERT INTO expensive_estimate_bodies SELECT g, 'running shoes ' || md5(g::text) FROM generate_series(1, 10000) g;
+CREATE INDEX expensive_estimate_bodies_idx ON expensive_estimate_bodies USING paradedb (id, body);
+ANALYZE expensive_estimate_bodies;
+SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ (pdb.prox_regex('sho.*') ##0## 'running')$$) AS regex_proximity,
+       expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ ('shoes' ##0## 'running')$$) AS proximity;
+-- An exclusion only narrows its include, so a regex there does not make the estimate a regex one.
+SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ pdb.prox_not(pdb.prox_regex('sho.*'), 'running')$$) AS regex_include,
+       expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_bodies WHERE body @@@ pdb.prox_not('shoes', pdb.prox_regex('run.*'))$$) AS regex_exclude;
+DROP TABLE expensive_estimate_bodies;
+
 -- With the heuristic off, every estimate comes from the index.
 SET paradedb.enable_heuristic_selectivity = off;
 SELECT expensive_estimate_plan_rows($$SELECT id FROM expensive_estimate_titles WHERE title ||| 'naruto'::pdb.fuzzy(1)$$) AS match_op,

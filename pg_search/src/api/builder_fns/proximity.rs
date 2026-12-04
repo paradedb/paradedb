@@ -37,6 +37,8 @@ pub mod pdb {
     pub fn prox_regex(regex: String, max_expansions: default!(i32, 50)) -> ProximityClause {
         let max_expansions: usize = max_expansions
             .try_into()
+            .ok()
+            .filter(|&max_expansions| max_expansions >= 1)
             .expect("max_expansions should be between 1 and u32::MAX");
         ProximityClause::Regex {
             pattern: Regex::new(&regex).unwrap_or_else(|e| panic!("{e}")),
@@ -83,21 +85,42 @@ pub mod pdb {
         }
     }
 
+    /// The matches of `include` that no match of `exclude` overlaps or comes close to. A `NULL`
+    /// distance only rejects an overlapping exclusion on that side; `n` also rejects one with up
+    /// to `n` tokens between it and the match. Non-strict so that a `NULL` distance is accepted,
+    /// but a `NULL` clause still gives `NULL`.
+    #[pg_extern(immutable, parallel_safe)]
+    pub fn prox_not(
+        include: Option<ProximityClause>,
+        exclude: Option<ProximityClause>,
+        pre_distance: default!(Option<i32>, "NULL"),
+        post_distance: default!(Option<i32>, "NULL"),
+    ) -> Option<ProximityClause> {
+        let (include, exclude) = (include?, exclude?);
+        if include.is_incomplete() || exclude.is_incomplete() {
+            panic!("prox_not requires complete include and exclude proximity clauses");
+        }
+        let distance = |distance: Option<i32>, name: &str| {
+            distance.map(|distance| {
+                u32::try_from(distance)
+                    .unwrap_or_else(|_| panic!("{name} should be NULL or at least 0"))
+            })
+        };
+        Some(ProximityClause::Not {
+            include: Box::new(include),
+            exclude: Box::new(exclude),
+            pre_distance: distance(pre_distance, "pre_distance"),
+            post_distance: distance(post_distance, "post_distance"),
+        })
+    }
+
     #[builder_fn]
     #[pg_extern(immutable, parallel_safe, name = "proximity")]
     pub fn proximity(prox: crate::query::proximity::ProximityClause) -> pdb::Query {
-        match prox {
-            crate::query::proximity::ProximityClause::Proximity {
-                left,
-                distance,
-                right,
-            } => pdb::Query::Proximity {
-                left: *left,
-                distance,
-                right: *right,
-            },
-            _ => panic!("prox must be a complete ProximityClause"),
+        if !crate::query::proximity::ProximityClause::is_query(&prox) {
+            panic!("prox must be a complete ProximityClause");
         }
+        pdb::Query::Proximity { clause: prox }
     }
 
     #[builder_fn]
@@ -111,9 +134,11 @@ pub mod pdb {
             .try_into()
             .expect("distance should not be out of bounds `[0..]`");
         pdb::Query::Proximity {
-            left,
-            distance: ProximityDistance::AnyOrder(distance),
-            right,
+            clause: crate::query::proximity::ProximityClause::Proximity {
+                left: Box::new(left),
+                distance: ProximityDistance::AnyOrder(distance),
+                right: Box::new(right),
+            },
         }
     }
 
@@ -128,9 +153,11 @@ pub mod pdb {
             .try_into()
             .expect("distance should not be out of bounds `[0..]`");
         pdb::Query::Proximity {
-            left,
-            distance: ProximityDistance::InOrder(distance),
-            right,
+            clause: crate::query::proximity::ProximityClause::Proximity {
+                left: Box::new(left),
+                distance: ProximityDistance::InOrder(distance),
+                right: Box::new(right),
+            },
         }
     }
 }

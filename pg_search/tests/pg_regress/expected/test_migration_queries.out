@@ -495,8 +495,8 @@ ORDER BY id;
 -- proximity unordered
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM products WHERE description @@@ ('running' ##3## 'shoes') ORDER BY id;
-                                                                             QUERY PLAN                                                                              
----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                          QUERY PLAN                                                                                          
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on products
@@ -504,7 +504,7 @@ SELECT * FROM products WHERE description @@@ ('running' ##3## 'shoes') ORDER BY 
          Index: search_idx
          Exec Method: NormalScanExecState
          Scores: false
-         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","left":{"term":"running"},"distance":{"any_order":3},"right":{"term":"shoes"}}}}}
+         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","clause":{"proximity":{"left":{"term":"running"},"distance":{"any_order":3},"right":{"term":"shoes"}}}}}}}
 (8 rows)
 
 SELECT * FROM products WHERE description @@@ ('running' ##3## 'shoes') ORDER BY id;
@@ -517,8 +517,8 @@ SELECT * FROM products WHERE description @@@ ('running' ##3## 'shoes') ORDER BY 
 -- proximity ordered
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM products WHERE description @@@ ('running' ##> 3 ##> 'shoes') ORDER BY id;
-                                                                             QUERY PLAN                                                                             
---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                         QUERY PLAN                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on products
@@ -526,7 +526,7 @@ SELECT * FROM products WHERE description @@@ ('running' ##> 3 ##> 'shoes') ORDER
          Index: search_idx
          Exec Method: NormalScanExecState
          Scores: false
-         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","left":{"term":"running"},"distance":{"in_order":3},"right":{"term":"shoes"}}}}}
+         Tantivy Query: {"with_index":{"query":{"proximity":{"field":"description","clause":{"proximity":{"left":{"term":"running"},"distance":{"in_order":3},"right":{"term":"shoes"}}}}}}}
 (8 rows)
 
 SELECT * FROM products WHERE description @@@ ('running' ##> 3 ##> 'shoes') ORDER BY id;

@@ -27,7 +27,7 @@ use crate::postgres::catalog::OidExt;
 use crate::postgres::catalog::is_vector_oid;
 #[cfg(feature = "pg_test")]
 use crate::postgres::rel::PgSearchRelation;
-use crate::vector::{MAX_VECTOR_DIMENSIONS, PgVector, invalid_vector};
+use crate::vector::{MAX_VECTOR_DIMENSIONS, PgVector, PgVectorRef, dot_product, invalid_vector};
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "pg_test")]
 use pgrx::JsonB;
@@ -37,6 +37,7 @@ use pgrx::prelude::*;
 use pgrx::{AnyArray, Internal, PgList, Spi, direct_function_call, pg_sys};
 use std::cmp::Ordering;
 use std::ffi::{CStr, CString};
+use std::mem::size_of_val;
 #[cfg(feature = "pg_test")]
 use tantivy::vector::diagnostics::{
     VectorAuditMoments, VectorErrorAuditMeasurements, VectorErrorConeAuditMeasurements,
@@ -76,11 +77,11 @@ fn vector_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_out(input: PgVector) -> CString {
+fn vector_out(input: PgVectorRef<'_>) -> CString {
     CString::new(format!(
         "[{}]",
         input
-            .0
+            .as_slice()
             .iter()
             .map(f32::to_string)
             .collect::<Vec<_>>()
@@ -139,11 +140,11 @@ unsafe fn vector_recv(mut input: Internal, _typoid: pg_sys::Oid, typmod: i32) ->
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_send(input: PgVector) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(2 * size_of::<i16>() + input.0.len() * size_of::<f32>());
-    bytes.extend_from_slice(&(input.0.len() as i16).to_be_bytes());
+fn vector_send(input: PgVectorRef<'_>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 * size_of::<i16>() + size_of_val(input.as_slice()));
+    bytes.extend_from_slice(&(input.as_slice().len() as i16).to_be_bytes());
     bytes.extend_from_slice(&0_i16.to_be_bytes());
-    for value in input.0 {
+    for value in input.as_slice() {
         bytes.extend_from_slice(&value.to_be_bytes());
     }
     bytes
@@ -217,50 +218,50 @@ fn float8_array_to_vector(input: Array<f64>, typmod: i32, _explicit: bool) -> Pg
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_to_float4_array(input: PgVector) -> Vec<f32> {
-    input.0
+fn vector_to_float4_array(input: PgVectorRef<'_>) -> Vec<f32> {
+    input.as_slice().to_vec()
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_dims(input: PgVector) -> i32 {
-    input.0.len() as i32
+fn vector_dims(input: PgVectorRef<'_>) -> i32 {
+    input.as_slice().len() as i32
 }
 
-fn matching_dimensions(left: &PgVector, right: &PgVector) {
-    if left.0.len() != right.0.len() {
+fn matching_dimensions(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) {
+    if left.as_slice().len() != right.as_slice().len() {
         invalid_vector(format!(
             "vector dimensions differ: {} and {}",
-            left.0.len(),
-            right.0.len()
+            left.as_slice().len(),
+            right.as_slice().len()
         ));
     }
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_l2_distance(left: PgVector, right: PgVector) -> f64 {
+fn vector_l2_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
     let squared: f32 = left
-        .0
+        .as_slice()
         .iter()
-        .zip(&right.0)
+        .zip(right.as_slice())
         .map(|(a, b)| (a - b).powi(2))
         .sum();
     f64::from(squared).sqrt()
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_negative_inner_product(left: PgVector, right: PgVector) -> f64 {
+fn vector_negative_inner_product(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
-    -f64::from(left.dot(&right.0))
+    -f64::from(dot_product(left.as_slice(), right.as_slice()))
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_cosine_distance(left: PgVector, right: PgVector) -> f64 {
+fn vector_cosine_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
     let mut dot = 0.0_f64;
     let mut norm_left = 0.0_f64;
     let mut norm_right = 0.0_f64;
-    for (&a, &b) in left.0.iter().zip(&right.0) {
+    for (&a, &b) in left.as_slice().iter().zip(right.as_slice()) {
         let (a, b) = (f64::from(a), f64::from(b));
         dot += a * b;
         norm_left += a * a;
@@ -269,17 +270,17 @@ fn vector_cosine_distance(left: PgVector, right: PgVector) -> f64 {
     1.0 - (dot / (norm_left * norm_right).sqrt()).clamp(-1.0, 1.0)
 }
 
-fn compare(left: &PgVector, right: &PgVector) -> Ordering {
-    left.0
+fn compare(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) -> Ordering {
+    left.as_slice()
         .iter()
-        .zip(&right.0)
+        .zip(right.as_slice())
         .map(|(a, b)| a.partial_cmp(b).expect("vector elements must be finite"))
         .find(|&ordering| ordering != Ordering::Equal)
-        .unwrap_or_else(|| left.0.len().cmp(&right.0.len()))
+        .unwrap_or_else(|| left.as_slice().len().cmp(&right.as_slice().len()))
 }
 
 #[pg_extern(immutable, parallel_safe)]
-fn vector_cmp(left: PgVector, right: PgVector) -> i32 {
+fn vector_cmp(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> i32 {
     match compare(&left, &right) {
         Ordering::Less => -1,
         Ordering::Equal => 0,
@@ -290,7 +291,7 @@ fn vector_cmp(left: PgVector, right: PgVector) -> i32 {
 macro_rules! comparison {
     ($name:ident, $test:expr) => {
         #[pg_extern(immutable, parallel_safe)]
-        fn $name(left: PgVector, right: PgVector) -> bool {
+        fn $name(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> bool {
             ($test)(compare(&left, &right))
         }
     };

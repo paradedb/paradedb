@@ -39,6 +39,17 @@ FROM pg_proc WHERE oid = 'paradedb.vector_recv(internal,oid,integer)'::regproced
 SELECT '[1.2345678,1e-40,3.4028235e38]'::pdb.vector::text::pdb.vector
        = '[1.2345678,1e-40,3.4028235e38]'::pdb.vector AS text_roundtrip;
 
+-- Base-table scans, short varlena headers, NULLs, and all distance operators
+CREATE TABLE scalar_vectors (id integer, vec pdb.vector(3));
+INSERT INTO scalar_vectors VALUES (1, '[1,0,0]'), (2, '[0,1,0]'), (3, NULL);
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id FROM scalar_vectors ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+SELECT id, paradedb.vector_dims(vec) AS dimensions,
+       vec <-> vec AS l2, vec <#> vec AS negative_inner_product,
+       vec <=> vec AS cosine, paradedb.vector_cmp(vec, vec) AS comparison
+FROM scalar_vectors ORDER BY id;
+DROP TABLE scalar_vectors;
+
 -- Native vector indexing and TopK planning
 CREATE TABLE native_vectors (id integer PRIMARY KEY, label text, vec pdb.vector(3));
 INSERT INTO native_vectors VALUES
@@ -84,7 +95,19 @@ INSERT INTO native_vector_toast
 SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
 SELECT paradedb.vector_dims(vec) AS dimensions,
        vec = vec::text::pdb.vector AS text_roundtrip,
-       vec <-> vec AS self_distance FROM native_vector_toast;
+       vec <-> vec AS self_distance,
+       vec <#> vec AS negative_inner_product,
+       vec <=> vec AS cosine FROM native_vector_toast;
+ALTER TABLE native_vector_toast ALTER COLUMN vec SET STORAGE EXTENDED;
+ALTER TABLE native_vector_toast ALTER COLUMN vec SET COMPRESSION pglz;
+TRUNCATE native_vector_toast;
+INSERT INTO native_vector_toast
+SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
+SELECT paradedb.vector_dims(vec) AS dimensions,
+       vec = vec::text::pdb.vector AS text_roundtrip,
+       vec <-> vec AS self_distance,
+       vec <#> vec AS negative_inner_product,
+       vec <=> vec AS cosine FROM native_vector_toast;
 DROP TABLE native_vector_toast;
 
 SET client_min_messages = warning;

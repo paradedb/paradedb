@@ -339,9 +339,12 @@ foreach (var rule in File.ReadLines("synonyms.txt"))
 
 ## Tokenizers
 
-A query can use a synonym index only when both use the same tokenizer.
-Queries use the field's tokenizer by default, or the [search tokenizer](/reference/tokenizers/search-tokenizer) if one is configured.
-In the example below, the synonym index uses `pdb.simple('stemmer=english')`, so queries must use that tokenizer too.
+For correct results, it is important that the synonym index uses the same tokenizer as the field being searched against.
+This is because at query time, the query is tokenized using the field's tokenizer, and then those tokens are used to search
+the synonym index.
+
+For example, if the field `description` is configured to use `pdb.simple('stemmer=english')`, the synonym rule should be
+indexed using that same tokenizer.
 
 <CodeGroup>
 ```sql SQL
@@ -396,7 +399,7 @@ await dbContext.Database.ExecuteSqlRawAsync("""
 
 </CodeGroup>
 
-If your queries use different tokenizers, create one synonym index for each tokenizer on the same table.
+If your queries require different tokenizers for different fields, create one synonym index for each tokenizer on the same table.
 
 ## Configuration
 

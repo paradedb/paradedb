@@ -15,8 +15,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-//! The vector search summary of each table a Join Scan reads by vector distance, for EXPLAIN
-//! ANALYZE.
+//! The vector search summary of each table a Join Scan reads by vector distance, and the
+//! segments of every table it reads, for EXPLAIN ANALYZE.
 
 use std::sync::Arc;
 
@@ -24,6 +24,7 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::metrics::MetricsSet;
 use datafusion_distributed::DistributedLeafExec;
 
+use super::scan_state::JoinScanState;
 use crate::index::reader::vector_scan_stats::VectorScanSummary;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::rel::PgSearchRelation;
@@ -55,9 +56,14 @@ fn scan_leaves<'a>(
     }
 }
 
-/// Adds a `Vector Search` group per table read by vector distance, from the sum of that table's
-/// leaf metrics.
-pub(super) fn explain_vector_tables(plan: &Arc<dyn ExecutionPlan>, explainer: &mut Explainer) {
+/// Adds, when any table is read by vector distance, a `Vector Search` group per such table and a
+/// `Segments` group with one line per table. Segment counts come from each table's index
+/// metadata once; probe counters are the sum of the table's leaf metrics.
+pub(super) fn explain_vector_tables(
+    state: &JoinScanState,
+    plan: &Arc<dyn ExecutionPlan>,
+    explainer: &mut Explainer,
+) {
     let mut leaves = Vec::new();
     scan_leaves(plan, &mut leaves);
     if leaves
@@ -103,6 +109,35 @@ pub(super) fn explain_vector_tables(plan: &Arc<dyn ExecutionPlan>, explainer: &m
         };
         explainer.add_vector_search(Some(table.first.table_alias()), &summary);
     }
+
+    let sources = state.join_clause.plan.sources();
+    explainer.add_group("Segments", |explainer| {
+        for table in &tables {
+            let scan = table.first;
+            let manifest = sources
+                .iter()
+                .filter(|source| u32::from(source.scan_info.indexrelid) == scan.indexrelid)
+                .find(|source| {
+                    source
+                        .scan_info
+                        .alias
+                        .as_deref()
+                        .is_none_or(|alias| alias == scan.table_alias())
+                })
+                .and_then(|source| state.source_manifests.get(source.plan_position));
+            let Some(manifest) = manifest else {
+                continue;
+            };
+            let pruning = scan.segment_pruning();
+            explainer.add_table_segments(
+                scan.table_alias(),
+                pruning.candidate_segments as u64,
+                pruning.pruned_segments as u64,
+                &manifest.segment_kinds(),
+                Some(&manifest.open_stats()),
+            );
+        }
+    });
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -203,7 +238,7 @@ mod tests {
     }
 
     /// Every counter in the Join Scan's header for a table is the sum of that table's leaf
-    /// metrics, and its probed segment counts match the same scan run alone.
+    /// metrics, and its segment counts match the same scan run alone.
     #[pg_test]
     fn join_header_sums_leaf_metrics() {
         Spi::run(SETUP).unwrap();
@@ -224,6 +259,12 @@ mod tests {
             assert_eq!(leaves.get(name), Some(value), "{name}: {lines:#?}");
         }
         assert!(node["vector_segments_flat"] + node["vector_segments_ivf"] > 0);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.trim().starts_with("c: included=")),
+            "{lines:#?}"
+        );
 
         let alone = header(&explain(ALONE), "ParadeDB Base Scan");
         for name in [

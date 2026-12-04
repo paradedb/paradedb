@@ -1715,7 +1715,7 @@ impl CustomScan for JoinScan {
                     state.custom_state().runtime.is_some(),
                     explainer,
                 );
-                vector_explain::explain_vector_tables(&plan, explainer);
+                vector_explain::explain_vector_tables(state.custom_state(), &plan, explainer);
                 explain_physical_plan(&plan, explainer);
             }
 

@@ -149,6 +149,24 @@ impl SearchQueryInput {
         found
     }
 
+    pub fn collect_uncovered_heap_filters_into(
+        &self,
+        out: &mut std::collections::BTreeSet<String>,
+    ) {
+        self.visit_ref(&mut |sqi| {
+            if let SearchQueryInput::HeapFilter {
+                always_filters,
+                uses_tid_bitmap: false,
+                ..
+            } = sqi
+            {
+                for filter in always_filters {
+                    out.insert(filter.heap_filter.clone());
+                }
+            }
+        });
+    }
+
     pub fn has_score_filter(&self) -> bool {
         let mut found = false;
         self.visit_ref(&mut |sqi| {
@@ -410,5 +428,129 @@ pub trait SolvePostgresExpressions {
         if let Some(cell) = self.bitmap_source_cell(planstate) {
             self.attach_bitmap_cell(&cell);
         }
+    }
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    use super::*;
+    use crate::query::heap_field_filter::HeapFieldFilter;
+    use std::collections::BTreeSet;
+
+    // The node is never evaluated. `eval_state` stays unset, `PostgresPointer` has no
+    // `Drop`, and a null node serializes as none, so cleanup does not touch it.
+    fn make_filter(desc: &str) -> HeapFieldFilter {
+        unsafe { HeapFieldFilter::new(std::ptr::null_mut(), desc.to_string()) }
+    }
+
+    fn make_heap_filter(
+        indexed_query: SearchQueryInput,
+        always_filters: Vec<&str>,
+        recheck_filters: Vec<&str>,
+        uses_tid_bitmap: bool,
+    ) -> SearchQueryInput {
+        SearchQueryInput::HeapFilter {
+            indexed_query: Box::new(indexed_query),
+            always_filters: always_filters.into_iter().map(make_filter).collect(),
+            recheck_filters: recheck_filters.into_iter().map(make_filter).collect(),
+            uses_tid_bitmap,
+            bitmap_consumer_id: uses_tid_bitmap.then_some(0),
+            bitmap_cell: None,
+        }
+    }
+
+    #[pgrx::pg_test]
+    fn collects_uncovered_heap_filters_deduped_and_sorted() {
+        let query = SearchQueryInput::Boolean {
+            must: vec![
+                make_heap_filter(
+                    SearchQueryInput::All,
+                    vec!["(z > 1)", "(a = 2)"],
+                    vec![],
+                    false,
+                ),
+                make_heap_filter(
+                    SearchQueryInput::All,
+                    vec!["(a = 2)", "(m < 5)"],
+                    vec![],
+                    false,
+                ),
+            ],
+            should: vec![],
+            must_not: vec![],
+            minimum_should_match: None,
+        };
+
+        let mut filters = BTreeSet::new();
+        query.collect_uncovered_heap_filters_into(&mut filters);
+
+        assert_eq!(
+            filters.into_iter().collect::<Vec<_>>(),
+            vec!["(a = 2)", "(m < 5)", "(z > 1)"]
+        );
+    }
+
+    #[pgrx::pg_test]
+    fn excludes_bitmap_covered_heap_filters_including_lossy_always_filters() {
+        let exact_covered = make_heap_filter(
+            SearchQueryInput::All,
+            vec![],
+            vec!["(specialty = 'cardiology'::text)"],
+            true,
+        );
+        let lossy_covered = make_heap_filter(
+            exact_covered,
+            vec!["starts_with(specialty, 'card'::text)"],
+            vec![],
+            true,
+        );
+
+        let mut filters = BTreeSet::new();
+        lossy_covered.collect_uncovered_heap_filters_into(&mut filters);
+
+        assert!(filters.is_empty());
+    }
+
+    #[pgrx::pg_test]
+    fn collects_uncovered_nested_inside_covered_and_boolean_branches() {
+        let inner_uncovered = make_heap_filter(
+            SearchQueryInput::All,
+            vec!["(cat_c = 'c1'::text)"],
+            vec![],
+            false,
+        );
+        let outer_covered =
+            make_heap_filter(inner_uncovered, vec![], vec!["(cat_a = 'a1'::text)"], true);
+        let query = SearchQueryInput::Boolean {
+            must: vec![outer_covered],
+            should: vec![SearchQueryInput::Boost {
+                query: Box::new(make_heap_filter(
+                    SearchQueryInput::All,
+                    vec!["(flag = true)"],
+                    vec![],
+                    false,
+                )),
+                factor: 2.0,
+            }],
+            must_not: vec![SearchQueryInput::WithIndex {
+                oid: 42.into(),
+                query: Box::new(make_heap_filter(
+                    SearchQueryInput::All,
+                    vec!["(archived = true)"],
+                    vec![],
+                    false,
+                )),
+            }],
+            minimum_should_match: None,
+        };
+
+        let mut filters = BTreeSet::new();
+        query.collect_uncovered_heap_filters_into(&mut filters);
+
+        assert_eq!(
+            filters.into_iter().collect::<Vec<_>>(),
+            vec!["(archived = true)", "(cat_c = 'c1'::text)", "(flag = true)",]
+        );
     }
 }

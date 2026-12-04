@@ -586,10 +586,10 @@ pub fn init() {
         GucRegistry::define_enum_guc_with_hooks(
             c"paradedb.planner_warnings",
             c"Controls ParadeDB planning and execution diagnostics",
-            c"When set to 'warning' (default), logs warnings about scan fallbacks, filter spills, \
-              and stale visibility maps. When set to 'error', raises an error instead, except \
-              during EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
-              Changing this setting invalidates cached plans.",
+            c"When set to 'warning' (default), logs warnings about scan fallbacks, heap filters, \
+              filter spills, and stale visibility maps. When set to 'error', raises an error \
+              instead, except during EXPLAIN without ANALYZE. When set to 'off', suppresses these \
+              diagnostics. Changing this setting invalidates cached plans.",
             &PLANNER_WARNINGS,
             GucContext::Userset,
             GucFlags::default(),

@@ -1937,6 +1937,19 @@ impl RelNode {
             RelNode::Unnest(u) => u.input.visit_queries(f),
         }
     }
+
+    pub fn warn_heap_filters(&self) {
+        for source in self.sources() {
+            let mut filters = std::collections::BTreeSet::new();
+            for query in source.scan_info.mode.queries() {
+                query.collect_uncovered_heap_filters_into(&mut filters);
+            }
+            if !filters.is_empty() {
+                let heap_rel = PgSearchRelation::open(source.scan_info.heaprelid);
+                crate::postgres::planner_warnings::warn_heap_filter(heap_rel.name(), &filters);
+            }
+        }
+    }
 }
 
 /// Finds an output-visible equivalent for `(pruned_rti, pruned_attno)` by

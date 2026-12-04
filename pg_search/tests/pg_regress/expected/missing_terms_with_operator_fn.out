@@ -26,6 +26,7 @@ BEGIN;
 ALTER EXTENSION pg_search DROP FUNCTION paradedb.terms_with_operator;
 DROP FUNCTION paradedb.terms_with_operator;
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM missing_fn WHERE id = ANY(ARRAY[3]) AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query uses a heap filter on table "missing_fn" for predicate: (id = ANY ('{3}'::integer[])). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                         QUERY PLAN                                                                                                         
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -41,6 +42,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM missing_fn WHERE id =
 (10 rows)
 
 SELECT * FROM missing_fn WHERE id = ANY(ARRAY[3]) AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query uses a heap filter on table "missing_fn" for predicate: (id = ANY ('{3}'::integer[])). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   3

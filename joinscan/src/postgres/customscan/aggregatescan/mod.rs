@@ -807,21 +807,40 @@ impl CustomScan for AggregateScan {
         }
         let shape = match builder.custom_private() {
             PrivateData::Tantivy {
+                indexrelid,
                 heap_rti,
                 aggregate_clause,
                 ..
-            } => PlanShape::Tantivy {
-                heap_rti: *heap_rti,
-                replace_aggrefs: aggregate_clause.planner_should_replace_aggrefs(),
-            },
+            } => {
+                let mut heap_filters = std::collections::BTreeSet::new();
+                aggregate_clause.visit_queries(&mut |q| {
+                    q.collect_uncovered_heap_filters_into(&mut heap_filters)
+                });
+                if !heap_filters.is_empty() {
+                    let index_rel = PgSearchRelation::open(*indexrelid);
+                    let table_name = index_rel
+                        .heap_relation()
+                        .map(|r| r.name().to_string())
+                        .unwrap_or_else(|| index_rel.name().to_string());
+                    crate::postgres::planner_warnings::warn_heap_filter(&table_name, &heap_filters);
+                }
+                PlanShape::Tantivy {
+                    heap_rti: *heap_rti,
+                    replace_aggrefs: aggregate_clause.planner_should_replace_aggrefs(),
+                }
+            }
             PrivateData::DataFusion {
+                plan,
                 multi_table_clause_count,
                 parallel_mode_ok,
                 ..
-            } => PlanShape::DataFusion {
-                clause_count: *multi_table_clause_count,
-                parallel_mode_ok: *parallel_mode_ok,
-            },
+            } => {
+                plan.warn_heap_filters();
+                PlanShape::DataFusion {
+                    clause_count: *multi_table_clause_count,
+                    parallel_mode_ok: *parallel_mode_ok,
+                }
+            }
         };
 
         match shape {

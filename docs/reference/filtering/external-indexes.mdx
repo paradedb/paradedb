@@ -38,6 +38,7 @@ Next, run a query that combines a ParadeDB text search with a geometric filter:
 
 <CodeGroup>
 ```sql SQL
+SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_geo
 WHERE description ||| 'running shoes'
@@ -136,7 +137,7 @@ WHERE description ||| 'running shoes'
 ORDER BY id LIMIT 10;
 ```
 
-Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row.
+Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row. The `EXPLAIN` warns that this `location` predicate is a heap filter.
 Now add an index on `location` that can answer this kind of containment filter.
 
 ```sql
@@ -197,6 +198,7 @@ Combine text search with a descendant filter using `AND`:
 
 <CodeGroup>
 ```sql SQL
+SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_paths
 WHERE description ||| 'running shoes'

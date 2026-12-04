@@ -19,8 +19,9 @@
 //! (`paradedb.spill_to_disk = on`) across serial and MPP execution and the plan
 //! shapes that upstream DataFusion can spill (`AggregateExec`, `RepartitionExec`).
 
+use async_std::task::block_on;
 use rstest::*;
-use sqlx::{PgConnection, Row};
+use sqlx::{Connection, PgConnection, Row};
 use tests::fixtures::*;
 
 const MPP_SPILL_WORK_MEM: &str = "4MB";
@@ -364,26 +365,15 @@ fn fetch_sorted_rows(conn: &mut PgConnection, query: &str) -> Vec<String> {
     formatted
 }
 
-#[rstest]
-#[case::multi_type_group_by(SpillShape::MultiType)]
-#[case::dependent_row_value_group_by(SpillShape::DependentRowValue)]
-#[case::small_build_join_group_by(SpillShape::SmallBuildJoin)]
-fn datafusion_spill_to_disk(
-    // Run cases serially so concurrent MPP worker pools and `CREATE DATABASE` / `DROP DATABASE`
-    // churn do not perturb Stage 2 partition overlap near tight `work_mem` thresholds.
-    #[from(serial_conn)] mut conn: SerialConn,
-    #[case] shape: SpillShape,
-    #[values(ExecutionMode::Serial, ExecutionMode::Mpp)] mode: ExecutionMode,
-) {
-    setup_spill_tables(&mut conn);
-    configure_candidate_gucs(&mut conn, mode, shape);
+fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode: ExecutionMode) {
+    configure_candidate_gucs(conn, mode, shape);
 
     let (bm25_query, pg_query) = shape.queries();
 
     // 1. With `paradedb.spill_to_disk = off` (default), exceeding `work_mem` must fail cleanly.
-    "SET paradedb.spill_to_disk TO off;".execute(&mut conn);
+    "SET paradedb.spill_to_disk TO off;".execute(conn);
     let err = bm25_query
-        .fetch_dynamic_result(&mut conn)
+        .fetch_dynamic_result(conn)
         .expect_err("expected query to fail on work_mem overflow with spill_to_disk=off");
     let err_text = err.to_string();
     assert!(
@@ -396,10 +386,10 @@ fn datafusion_spill_to_disk(
 
     // 2. With `paradedb.spill_to_disk = on`, `EXPLAIN (ANALYZE, VERBOSE)` must confirm the
     // expected plan shape and a non-zero `spill_count`.
-    "SET paradedb.spill_to_disk TO on;".execute(&mut conn);
+    "SET paradedb.spill_to_disk TO on;".execute(conn);
     let explain_lines: Vec<String> =
         format!("EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, BUFFERS OFF) {bm25_query}")
-            .fetch_scalar(&mut conn);
+            .fetch_scalar(conn);
     let plan_text = explain_lines.join("\n");
 
     assert!(
@@ -429,7 +419,7 @@ fn datafusion_spill_to_disk(
     );
 
     // 3. Verify exact result parity against native PostgreSQL execution.
-    let candidate_rows = fetch_sorted_rows(&mut conn, bm25_query);
+    let candidate_rows = fetch_sorted_rows(conn, bm25_query);
     assert!(
         candidate_rows.len() > 25_000,
         "expected >25k groups after filtering and MVCC churn, got {}",
@@ -442,13 +432,35 @@ fn datafusion_spill_to_disk(
     SET paradedb.enable_join_custom_scan TO off;
     SET work_mem TO '256MB';
     "#
-    .execute(&mut conn);
-    let baseline_rows = fetch_sorted_rows(&mut conn, pg_query);
+    .execute(conn);
+    let baseline_rows = fetch_sorted_rows(conn, pg_query);
 
     assert_eq!(
         candidate_rows, baseline_rows,
         "spilled custom scan results differed from PostgreSQL for {mode:?} {shape:?}"
     );
+}
+
+#[rstest]
+fn datafusion_spill_to_disk(database: Db) {
+    // The cases only read the fixture, so they share one build of it. Each case runs in a new
+    // session, so no setting or memory reservation carries over from the previous one.
+    let mut conn = block_on(database.connection());
+    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;".execute(&mut conn);
+    setup_spill_tables(&mut conn);
+    block_on(conn.close()).expect("close the setup connection");
+
+    for shape in [
+        SpillShape::MultiType,
+        SpillShape::DependentRowValue,
+        SpillShape::SmallBuildJoin,
+    ] {
+        for mode in [ExecutionMode::Serial, ExecutionMode::Mpp] {
+            let mut conn = block_on(database.connection());
+            assert_spills_like_postgres(&mut conn, shape, mode);
+            block_on(conn.close()).expect("close the case connection");
+        }
+    }
 }
 
 #[test]

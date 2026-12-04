@@ -39,7 +39,6 @@ Next, run a query that combines a ParadeDB text search with a geometric filter:
 <CodeGroup>
 ```sql SQL
 SET paradedb.planner_warnings = 'off';
-
 SELECT id, description
 FROM mock_items_geo
 WHERE description ||| 'running shoes'
@@ -200,7 +199,6 @@ Combine text search with a descendant filter using `AND`:
 <CodeGroup>
 ```sql SQL
 SET paradedb.planner_warnings = 'off';
-
 SELECT id, description
 FROM mock_items_paths
 WHERE description ||| 'running shoes'

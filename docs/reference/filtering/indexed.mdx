@@ -167,7 +167,6 @@ Suppose we have a text filter that looks for an exact string match like `categor
 <CodeGroup>
 ```sql SQL
 SET paradedb.planner_warnings = 'off';
-
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category = 'Footwear';
@@ -245,7 +244,6 @@ Pushdown of set filters over text columns also requires the literal tokenizer:
 <CodeGroup>
 ```sql SQL
 SET paradedb.planner_warnings = 'off';
-
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category IN ('Footwear', 'Apparel');

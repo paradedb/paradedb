@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796369741068,
+  "lastUpdate": 1796369759912,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -42729,6 +42729,104 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15599263564-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "645462bf67c6b6f09e3d9e86a16005284ae964a3",
+          "message": "chore: Standardize benchmark label triggers (#7785)\n\n## What changed\n\nAccept the standardized benchmark label names alongside their existing\nnames. Update the benchmark docs and remove only the label that\ntriggered each run.\n\n| Current label | New label |\n| --- | --- |\n| `benchmark-cohere-pg_search` | `benchmark-cohere-pg-search` |\n| `benchmark-hn-vector` | `benchmark-hn-pg-search` |\n| `benchmark-hn-pg_vectorsearch` | `benchmark-hn-pg-vectorsearch` |\n| `benchmark-msmarco-pg_search` | `benchmark-msmarco-pg-search` |\n| `benchmark-msmarco-pg_vectorsearch` |\n`benchmark-msmarco-pg-vectorsearch` |\n| `benchmark-cohere-router-quality` |\n`benchmark-cohere-pg-search-router-quality` |\n| `benchmark-benchmarker` | `benchmark-benchmarker-all` |\n\nRetire the global aggregate trigger (`benchmarks`, briefly renamed to\n`benchmark-all`). Keep the Benchmarker-only aggregate for its three text\ndatasets.\n\nPR branches with older workflow files should update from main before\nusing the new names.\n\n## Validation\n\n- actionlint passed for all six changed benchmark workflows.\n- git diff --check passed.",
+          "timestamp": "2026-12-04T03:51:27Z",
+          "url": "https://github.com/paradedb/paradedb/commit/645462bf67c6b6f09e3d9e86a16005284ae964a3"
+        },
+        "date": 1796369758605,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p50 latency",
+            "value": 1.28,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p95 latency",
+            "value": 3.618,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p99 latency",
+            "value": 10.988,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p50 latency",
+            "value": 1.56,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p95 latency",
+            "value": 4.027,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p99 latency",
+            "value": 6.49,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p50 latency",
+            "value": 2.052,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p95 latency",
+            "value": 7.349,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p99 latency",
+            "value": 10.18,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p50 latency",
+            "value": 2.554,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p95 latency",
+            "value": 7.01,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p99 latency",
+            "value": 9.885,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p50 latency",
+            "value": 1.935,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p95 latency",
+            "value": 6.347,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p99 latency",
+            "value": 10.532,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "15817072083-latency"
       }
     ],
     "benchmarker wikipedia (throughput)": [
@@ -49950,6 +50048,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15599263564-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "645462bf67c6b6f09e3d9e86a16005284ae964a3",
+          "message": "chore: Standardize benchmark label triggers (#7785)\n\n## What changed\n\nAccept the standardized benchmark label names alongside their existing\nnames. Update the benchmark docs and remove only the label that\ntriggered each run.\n\n| Current label | New label |\n| --- | --- |\n| `benchmark-cohere-pg_search` | `benchmark-cohere-pg-search` |\n| `benchmark-hn-vector` | `benchmark-hn-pg-search` |\n| `benchmark-hn-pg_vectorsearch` | `benchmark-hn-pg-vectorsearch` |\n| `benchmark-msmarco-pg_search` | `benchmark-msmarco-pg-search` |\n| `benchmark-msmarco-pg_vectorsearch` |\n`benchmark-msmarco-pg-vectorsearch` |\n| `benchmark-cohere-router-quality` |\n`benchmark-cohere-pg-search-router-quality` |\n| `benchmark-benchmarker` | `benchmark-benchmarker-all` |\n\nRetire the global aggregate trigger (`benchmarks`, briefly renamed to\n`benchmark-all`). Keep the Benchmarker-only aggregate for its three text\ndatasets.\n\nPR branches with older workflow files should update from main before\nusing the new names.\n\n## Validation\n\n- actionlint passed for all six changed benchmark workflows.\n- git diff --check passed.",
+          "timestamp": "2026-12-04T03:51:27Z",
+          "url": "https://github.com/paradedb/paradedb/commit/645462bf67c6b6f09e3d9e86a16005284ae964a3"
+        },
+        "date": 1796369759879,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) QPS",
+            "value": 543.32,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) QPS",
+            "value": 492.24,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) QPS",
+            "value": 259.12,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) QPS",
+            "value": 252.12,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) QPS",
+            "value": 361.56,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "15817072083-throughput"
       }
     ],
     "benchmarker stackexchange (throughput)": [

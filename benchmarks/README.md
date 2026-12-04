@@ -30,6 +30,10 @@ Manual `workflow_dispatch` runs on both the query and vector workflows also acce
 
 ## Running Query Benchmarks Locally
 
+For SQL vector distance functions and unindexed `ORDER BY ... LIMIT 10` scans,
+see the [vector distance benchmarks](vector-distance/README.md). They compare
+pgvector on `main` with native `pdb.vector` using identical data.
+
 The `benchmarks` binary also runs single-query latency benchmarks locally against a Postgres instance. After setup, each query runs until a 3-run window shows <0.1% variance/mean (or 10 runs pass), then `--runs` samples are taken for hot measurements. The cold measurement is always recorded from the first run.
 
 ### Prerequisites

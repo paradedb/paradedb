@@ -431,12 +431,15 @@ pub trait SolvePostgresExpressions {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
 mod tests {
     use super::*;
     use crate::query::heap_field_filter::HeapFieldFilter;
     use std::collections::BTreeSet;
 
+    // The node is never evaluated. `eval_state` stays unset, `PostgresPointer` has no
+    // `Drop`, and a null node serializes as none, so cleanup does not touch it.
     fn make_filter(desc: &str) -> HeapFieldFilter {
         unsafe { HeapFieldFilter::new(std::ptr::null_mut(), desc.to_string()) }
     }
@@ -457,7 +460,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[pgrx::pg_test]
     fn collects_uncovered_heap_filters_deduped_and_sorted() {
         let query = SearchQueryInput::Boolean {
             must: vec![
@@ -488,7 +491,7 @@ mod tests {
         );
     }
 
-    #[test]
+    #[pgrx::pg_test]
     fn excludes_bitmap_covered_heap_filters_including_lossy_always_filters() {
         let exact_covered = make_heap_filter(
             SearchQueryInput::All,
@@ -509,7 +512,7 @@ mod tests {
         assert!(filters.is_empty());
     }
 
-    #[test]
+    #[pgrx::pg_test]
     fn collects_uncovered_nested_inside_covered_and_boolean_branches() {
         let inner_uncovered = make_heap_filter(
             SearchQueryInput::All,

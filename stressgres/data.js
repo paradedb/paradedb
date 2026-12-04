@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796113233231,
+  "lastUpdate": 1796354093155,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -391287,6 +391287,137 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15464471725-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354090444,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 13.919356236278105,
+            "unit": "median tps",
+            "extra": "avg tps: 12.571278673357654, max tps: 16.50006520600578, count: 58996"
+          },
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 3.141826929239944,
+            "unit": "median tps",
+            "extra": "avg tps: 3.5740434121276805, max tps: 13.413090650383554, count: 58996"
+          },
+          {
+            "name": "Upsert 1 - Primary - tps",
+            "value": 155.74611954215794,
+            "unit": "median tps",
+            "extra": "avg tps: 161.10138481189477, max tps: 308.00098095943196, count: 58996"
+          },
+          {
+            "name": "Upsert 10 - Primary - tps",
+            "value": 178.35390044760206,
+            "unit": "median tps",
+            "extra": "avg tps: 187.5561204716321, max tps: 401.8303720590689, count: 58996"
+          },
+          {
+            "name": "Upsert 11 - Primary - tps",
+            "value": 192.062018488298,
+            "unit": "median tps",
+            "extra": "avg tps: 196.89862559994418, max tps: 399.22151346, count: 58996"
+          },
+          {
+            "name": "Upsert 12 - Primary - tps",
+            "value": 168.8969323439971,
+            "unit": "median tps",
+            "extra": "avg tps: 169.76743784353818, max tps: 272.07542190067335, count: 58996"
+          },
+          {
+            "name": "Upsert 13 - Primary - tps",
+            "value": 171.89477082380535,
+            "unit": "median tps",
+            "extra": "avg tps: 180.47959962269132, max tps: 281.99859637686876, count: 58996"
+          },
+          {
+            "name": "Upsert 14 - Primary - tps",
+            "value": 170.84459970016457,
+            "unit": "median tps",
+            "extra": "avg tps: 172.14618478327347, max tps: 290.42547414552064, count: 58996"
+          },
+          {
+            "name": "Upsert 15 - Primary - tps",
+            "value": 155.43877019384507,
+            "unit": "median tps",
+            "extra": "avg tps: 155.8007460132106, max tps: 398.9030143290845, count: 58996"
+          },
+          {
+            "name": "Upsert 16 - Primary - tps",
+            "value": 152.9052752507065,
+            "unit": "median tps",
+            "extra": "avg tps: 161.0265194542547, max tps: 478.4226643474577, count: 58996"
+          },
+          {
+            "name": "Upsert 2 - Primary - tps",
+            "value": 162.7962025909539,
+            "unit": "median tps",
+            "extra": "avg tps: 171.26663682571572, max tps: 398.46358743379534, count: 58996"
+          },
+          {
+            "name": "Upsert 3 - Primary - tps",
+            "value": 163.3803004838554,
+            "unit": "median tps",
+            "extra": "avg tps: 170.36484836250827, max tps: 445.0244066659778, count: 58996"
+          },
+          {
+            "name": "Upsert 4 - Primary - tps",
+            "value": 163.1969764417172,
+            "unit": "median tps",
+            "extra": "avg tps: 172.41198285649028, max tps: 462.8174919094162, count: 58996"
+          },
+          {
+            "name": "Upsert 5 - Primary - tps",
+            "value": 152.88343789646677,
+            "unit": "median tps",
+            "extra": "avg tps: 166.80042319622925, max tps: 348.5779286979441, count: 58996"
+          },
+          {
+            "name": "Upsert 6 - Primary - tps",
+            "value": 154.0638911351379,
+            "unit": "median tps",
+            "extra": "avg tps: 171.07745536922786, max tps: 390.08354848888183, count: 58996"
+          },
+          {
+            "name": "Upsert 7 - Primary - tps",
+            "value": 173.0477457548807,
+            "unit": "median tps",
+            "extra": "avg tps: 177.76036086249758, max tps: 492.63267086688967, count: 58996"
+          },
+          {
+            "name": "Upsert 8 - Primary - tps",
+            "value": 171.17340193525752,
+            "unit": "median tps",
+            "extra": "avg tps: 180.45101137396276, max tps: 356.2003974469937, count: 58996"
+          },
+          {
+            "name": "Upsert 9 - Primary - tps",
+            "value": 176.47052932872907,
+            "unit": "median tps",
+            "extra": "avg tps: 183.79928118747483, max tps: 316.7911502960925, count: 58996"
+          }
+        ],
+        "publication_id": "15802273968-tps"
       }
     ],
     "pg_search bulk-update-merge-pressure.toml Performance - Other Metrics": [
@@ -410926,6 +411057,275 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15464471725-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354093050,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 13.681709,
+            "unit": "median cpu",
+            "extra": "avg cpu: 14.777663812363583, max cpu: 36.277752, count: 58996"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 52.55078125,
+            "unit": "median mem",
+            "extra": "avg mem: 52.53005434160791, max mem: 52.55078125, count: 58996"
+          },
+          {
+            "name": "Background Merging - Primary - cpu",
+            "value": 4.5368624,
+            "unit": "median cpu",
+            "extra": "avg cpu: 2.3738820857202203, max cpu: 4.5779686, count: 58996"
+          },
+          {
+            "name": "Background Merging - Primary - mem",
+            "value": 36.04296875,
+            "unit": "median mem",
+            "extra": "avg mem: 35.98204585639281, max mem: 36.046875, count: 58996"
+          },
+          {
+            "name": "Background Merging - Primary - merged_away",
+            "value": 1279,
+            "unit": "median merged_away",
+            "extra": "avg merged_away: 1246.4837107600515, max merged_away: 1649.0, count: 58996"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 22.878933,
+            "unit": "median cpu",
+            "extra": "avg cpu: 23.67390256389356, max cpu: 32.292168, count: 58996"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 117.4921875,
+            "unit": "median mem",
+            "extra": "avg mem: 116.87550327829429, max mem: 161.4921875, count: 58996"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 14094,
+            "unit": "median block_count",
+            "extra": "avg block_count: 13649.412044884399, max block_count: 14100.0, count: 58996"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 13,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 13.280137636449929, max segment_count: 25.0, count: 58996"
+          },
+          {
+            "name": "Upsert 1 - Primary - cpu",
+            "value": 17.977528,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.90219624003714, max cpu: 32.15311, count: 58996"
+          },
+          {
+            "name": "Upsert 1 - Primary - mem",
+            "value": 98.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 102.30307689027646, max mem: 228.91796875, count: 58996"
+          },
+          {
+            "name": "Upsert 10 - Primary - cpu",
+            "value": 17.843866,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.724942039361668, max cpu: 32.292168, count: 58996"
+          },
+          {
+            "name": "Upsert 10 - Primary - mem",
+            "value": 62.67578125,
+            "unit": "median mem",
+            "extra": "avg mem: 85.72092639225541, max mem: 225.04296875, count: 58996"
+          },
+          {
+            "name": "Upsert 11 - Primary - cpu",
+            "value": 13.766731,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.290274725314564, max cpu: 32.10702, count: 58996"
+          },
+          {
+            "name": "Upsert 11 - Primary - mem",
+            "value": 100.62890625,
+            "unit": "median mem",
+            "extra": "avg mem: 107.55656871864194, max mem: 215.1796875, count: 58996"
+          },
+          {
+            "name": "Upsert 12 - Primary - cpu",
+            "value": 13.81295,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.51316738898656, max cpu: 32.230217, count: 58996"
+          },
+          {
+            "name": "Upsert 12 - Primary - mem",
+            "value": 78.67578125,
+            "unit": "median mem",
+            "extra": "avg mem: 85.36534057923419, max mem: 176.98046875, count: 58996"
+          },
+          {
+            "name": "Upsert 13 - Primary - cpu",
+            "value": 17.860464,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.815235414180748, max cpu: 32.307693, count: 58996"
+          },
+          {
+            "name": "Upsert 13 - Primary - mem",
+            "value": 102.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 99.10190958391247, max mem: 258.171875, count: 58996"
+          },
+          {
+            "name": "Upsert 14 - Primary - cpu",
+            "value": 18.011257,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.050098823823575, max cpu: 32.214767, count: 58996"
+          },
+          {
+            "name": "Upsert 14 - Primary - mem",
+            "value": 100.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 103.73969037625432, max mem: 242.65234375, count: 58996"
+          },
+          {
+            "name": "Upsert 15 - Primary - cpu",
+            "value": 17.935545,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.691418997610118, max cpu: 32.276657, count: 58996"
+          },
+          {
+            "name": "Upsert 15 - Primary - mem",
+            "value": 78.67578125,
+            "unit": "median mem",
+            "extra": "avg mem: 78.21962631735626, max mem: 173.85546875, count: 58996"
+          },
+          {
+            "name": "Upsert 16 - Primary - cpu",
+            "value": 18.087612,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.39888672852359, max cpu: 32.137733, count: 58996"
+          },
+          {
+            "name": "Upsert 16 - Primary - mem",
+            "value": 104.671875,
+            "unit": "median mem",
+            "extra": "avg mem: 115.48929270628517, max mem: 295.16015625, count: 58996"
+          },
+          {
+            "name": "Upsert 2 - Primary - cpu",
+            "value": 17.943926,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.617119589066426, max cpu: 32.214767, count: 58996"
+          },
+          {
+            "name": "Upsert 2 - Primary - mem",
+            "value": 114.6875,
+            "unit": "median mem",
+            "extra": "avg mem: 101.4498460435877, max mem: 126.3359375, count: 58996"
+          },
+          {
+            "name": "Upsert 3 - Primary - cpu",
+            "value": 17.72035,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.753594418528937, max cpu: 32.26116, count: 58996"
+          },
+          {
+            "name": "Upsert 3 - Primary - mem",
+            "value": 94.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 100.81735394401738, max mem: 215.8828125, count: 58996"
+          },
+          {
+            "name": "Upsert 4 - Primary - cpu",
+            "value": 17.918806,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.645995194268256, max cpu: 32.15311, count: 58996"
+          },
+          {
+            "name": "Upsert 4 - Primary - mem",
+            "value": 116.6875,
+            "unit": "median mem",
+            "extra": "avg mem: 99.95661702700183, max mem: 160.6953125, count: 58996"
+          },
+          {
+            "name": "Upsert 5 - Primary - cpu",
+            "value": 18.079096,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.141180809432576, max cpu: 32.292168, count: 58996"
+          },
+          {
+            "name": "Upsert 5 - Primary - mem",
+            "value": 102.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 102.99444645876416, max mem: 297.984375, count: 58996"
+          },
+          {
+            "name": "Upsert 6 - Primary - cpu",
+            "value": 18.07059,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.115235918075303, max cpu: 32.214767, count: 58996"
+          },
+          {
+            "name": "Upsert 6 - Primary - mem",
+            "value": 148.6875,
+            "unit": "median mem",
+            "extra": "avg mem: 135.1306727230448, max mem: 290.9453125, count: 58996"
+          },
+          {
+            "name": "Upsert 7 - Primary - cpu",
+            "value": 17.761332,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.55908939750355, max cpu: 32.168503, count: 58996"
+          },
+          {
+            "name": "Upsert 7 - Primary - mem",
+            "value": 74.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 86.85163414150959, max mem: 216.08984375, count: 58996"
+          },
+          {
+            "name": "Upsert 8 - Primary - cpu",
+            "value": 17.994377,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.88931345822346, max cpu: 32.137733, count: 58996"
+          },
+          {
+            "name": "Upsert 8 - Primary - mem",
+            "value": 62.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 83.96773410750305, max mem: 212.0078125, count: 58996"
+          },
+          {
+            "name": "Upsert 9 - Primary - cpu",
+            "value": 17.910448,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.82968310576714, max cpu: 32.137733, count: 58996"
+          },
+          {
+            "name": "Upsert 9 - Primary - mem",
+            "value": 94.66796875,
+            "unit": "median mem",
+            "extra": "avg mem: 105.20410454204523, max mem: 261.81640625, count: 58996"
+          }
+        ],
+        "publication_id": "15802273968-other"
       }
     ],
     "pg_search single-node-planner-paths.toml Performance - TPS": [

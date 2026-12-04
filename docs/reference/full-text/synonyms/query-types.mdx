@@ -4,13 +4,22 @@ description: Use synonyms with match, phrase, fuzzy, and query parser queries
 canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/query-types
 ---
 
-The following query types support synonym expansion using the rules from [Getting Started with Synonyms](/reference/full-text/synonyms/getting-started).
+`pdb.expand(query, rule)` adds synonym expansion to a query using the rules from
+[Getting Started with Synonyms](/reference/full-text/synonyms/getting-started).
+It passes the query string and synonym rules to the search operator, which determines how the query is interpreted.
+
+During search, the query string is broken into tokens. Each token, or sequence of tokens matching a multi-word rule,
+is replaced with its set of synonym alternatives. Tokens without a matching rule stay unchanged.
+Equivalence rules include the original tokens among the alternatives; directed rules use only the replacements.
+
+Each set of alternatives forms a synonym group. A token without a matching rule forms a group containing only itself.
+The query type determines how these groups must match, as described below.
 If you require synonym support on additional query types, please [open a GitHub issue](https://github.com/paradedb/paradedb/issues).
 
 ## Match Conjunction
 
-[`&&&`](/reference/full-text/match#match-conjunction) requires **all** parts of the query to match.
-This example requires `leather` and any of `couch`, `sofa`, or `divan`. It finds `Classic leather sofa`.
+[`&&&`](/reference/full-text/match#match-conjunction) requires **all** synonym groups to match.
+Within each group, **any** alternative can match.
 
 <CodeGroup>
 ```sql SQL
@@ -80,8 +89,8 @@ await dbContext
 
 ## Match Disjunction
 
-[`|||`](/reference/full-text/match#match-disjunction) requires **any** part of the query to match.
-This example matches descriptions containing `leather`, `couch`, `sofa`, or `divan`.
+[`|||`](/reference/full-text/match#match-disjunction) requires **any** synonym group to match.
+A match for **any** alternative in any group is enough.
 
 <CodeGroup>
 ```sql SQL
@@ -151,9 +160,8 @@ await dbContext
 
 ## Phrase
 
-[`pdb.expand`](/reference/full-text/synonyms/getting-started) applies synonym rules to matching words or phrases within the query.
-With `sneakers => running shoes`, it replaces `sneakers` in `sleek sneakers` and leaves `sleek` unchanged.
-[`###`](/reference/full-text/phrase) then searches for `sleek running shoes` together and in order, finding `Sleek running shoes`.
+[`###`](/reference/full-text/phrase) requires **all** synonym groups to match together and in order.
+Each group can match **any** of its alternatives, including alternatives containing multiple words.
 
 <CodeGroup>
 ```sql SQL
@@ -292,6 +300,7 @@ await dbContext
 ## Fuzzy Matching
 
 [Fuzzy matching](/reference/full-text/fuzzy) applies to the search text, while synonyms remain exact matches.
+Synonym rules are looked up using the query tokens without fuzzy matching, so misspelled tokens do not match rule keys.
 
 <CodeGroup>
 ```sql SQL
@@ -359,11 +368,11 @@ await dbContext
 
 </CodeGroup>
 
-This matches `sofas` through fuzzy matching but does not look up misspelled synonym keys.
-
 ## Query Parser
 
-To add synonym support to the [ParadeDB query parser](/reference/full-text/query-parser) syntax, use the `@@@` operator.
+[`@@@`](/reference/full-text/query-parser) parses the query string before expanding its terms and quoted phrases.
+Boolean operators, grouping, and phrase constraints still apply to the expanded synonym groups.
+Use quotes around multi-word synonym keys so the parser treats them as a phrase.
 
 <CodeGroup>
 ```sql SQL

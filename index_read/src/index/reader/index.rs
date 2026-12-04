@@ -17,7 +17,6 @@
 
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fmt::{Debug, Display};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -39,6 +38,7 @@ use crate::index::reader::sort_by_range::SortByRange;
 use crate::index::reader::vector::{
     SharedVectorRouting, VectorFilterWeight, VectorRoutingResults, probe_params,
 };
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
@@ -67,7 +67,6 @@ use tantivy::collector::sort_key::{
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
-use tantivy::directory::error::Incompatibility;
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
     ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
@@ -75,9 +74,8 @@ use tantivy::query::{
 use tantivy::schema::Field;
 use tantivy::snippet::SnippetGenerator;
 use tantivy::vector::{
-    ProbeStats, TopClustersBySimilarityCollector, TopDocsByVectorSimilarity,
-    TopDocsByVectorSimilarityBuilder, VectorFilterStrategy, VectorSearchBudget, VectorSegment,
-    VectorSimilarityFruit,
+    TopClustersBySimilarityCollector, TopDocsByVectorSimilarity, TopDocsByVectorSimilarityBuilder,
+    VectorFilterStrategy, VectorSearchBudget, VectorSegment, VectorSimilarityFruit,
 };
 use tantivy::{
     DateTime, DocAddress, DocId, DocSet, IndexReader, ReloadPolicy, Score, Searcher,
@@ -212,8 +210,8 @@ pub struct TopKSearch {
     pub results: Vec<(SearchIndexScore, DocAddress)>,
     /// Optional aggregations.
     pub aggregation_results: Option<IntermediateAggregationResults>,
-    /// Per-segment collector metrics.
-    pub segment_info: BTreeMap<SegmentId, serde_json::Value>,
+    /// Per-segment vector scan statistics.
+    pub vector_stats: VectorScanStats,
 }
 
 impl TopKSearch {
@@ -224,19 +222,19 @@ impl TopKSearch {
         Self {
             results,
             aggregation_results,
-            segment_info: BTreeMap::new(),
+            vector_stats: VectorScanStats::default(),
         }
     }
 
-    pub fn with_segment_info(
+    pub fn with_vector_stats(
         results: Vec<(SearchIndexScore, DocAddress)>,
         aggregation_results: Option<IntermediateAggregationResults>,
-        segment_info: BTreeMap<SegmentId, serde_json::Value>,
+        vector_stats: VectorScanStats,
     ) -> Self {
         Self {
             results,
             aggregation_results,
-            segment_info,
+            vector_stats,
         }
     }
 
@@ -272,17 +270,7 @@ impl TopKSearch {
     }
 }
 
-/// Whether this build must rebuild the index before it can read the vectors `error` came from.
-pub fn needs_rebuild(error: &tantivy::TantivyError) -> bool {
-    matches!(
-        error,
-        tantivy::TantivyError::IncompatibleIndex(
-            Incompatibility::VectorFormatMismatch { .. }
-                | Incompatibility::CentroidFormatMismatch { .. }
-                | Incompatibility::VectorRouterMismatch { .. },
-        )
-    )
-}
+pub use crate::index::needs_rebuild;
 
 /// Builds the PostgreSQL error for vector storage this build can't read without a rebuild.
 pub fn vector_format_error_report(
@@ -303,25 +291,6 @@ fn report_vector_error(index_name: &str, error: &tantivy::TantivyError) {
     if let Some(report) = vector_format_error_report(index_name, error) {
         report.report(PgLogLevel::ERROR);
     }
-}
-
-fn probe_stats_to_segment_info(
-    segment_ids: &[SegmentId],
-    stats: &[ProbeStats],
-) -> BTreeMap<SegmentId, serde_json::Value> {
-    assert_eq!(
-        segment_ids.len(),
-        stats.len(),
-        "vector Fruit must yield one ProbeStats per collected segment"
-    );
-    segment_ids
-        .iter()
-        .zip(stats.iter())
-        .map(|(id, s)| {
-            let value = serde_json::to_value(s).expect("ProbeStats should serialize to JSON");
-            (*id, value)
-        })
-        .collect()
 }
 
 /// Base filter applied to a segment during a Random Access (`RA`) point lookup.
@@ -801,7 +770,7 @@ pub struct SearchIndexReader {
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_filter_strategy: Option<VectorFilterStrategy>,
     /// Whether a Top K vector search returns per-segment scan statistics in
-    /// [`TopKSearch::segment_info`]. A scan whose statistics nothing reads turns it off.
+    /// [`TopKSearch::vector_stats`]. A scan whose statistics nothing reads turns it off.
     pub vector_segment_info: bool,
     pruning_estimate: OnceLock<SegmentPruningEstimate>,
     candidate_segments: Arc<[OnceLock<bool>]>,
@@ -1443,10 +1412,14 @@ impl SearchIndexReader {
         self.scan_init_ns = self.scan_init_ns.saturating_add(elapsed_ns);
     }
 
-    /// This reader's segment view, for other readers to replay through
-    /// [`MvccSatisfies::ParallelWorker`].
+    /// This reader's segment metadata, without selecting a mutable representation.
     pub fn segment_view(&self) -> SegmentView {
         SegmentView::capture(self.searcher.segment_readers(), &self.directory)
+    }
+
+    /// Freeze this reader's mutable representation for [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
+        self.segment_view().for_parallel_workers(&self.directory)
     }
 
     /// Take over this reader's pins on its segments, so they outlive the reader. See
@@ -2446,8 +2419,7 @@ impl SearchIndexReader {
     ///
     /// `parallel_state_holding_shared_threshold` should only be passed if we intend to query with a shared_threshold
     ///
-    /// Fruit-side metrics (e.g. vector probe stats) are returned as opaque
-    /// per-segment JSON in [`TopKSearch::segment_info`].
+    /// Vector probe statistics are returned per segment in [`TopKSearch::vector_stats`].
     #[allow(clippy::too_many_arguments)]
     pub fn search_top_k_in_segments(
         &self,
@@ -2770,33 +2742,29 @@ impl SearchIndexReader {
                     ),
                 };
                 let segment_ids = collected_ids.into_inner();
-                let mut segment_info = if self.vector_segment_info {
-                    probe_stats_to_segment_info(&segment_ids, &fruit.stats)
-                } else {
-                    BTreeMap::new()
-                };
-                if let Some(first_segment) = segment_ids.first()
-                    && let Some(serde_json::Value::Object(stats)) =
-                        segment_info.get_mut(first_segment)
-                {
-                    let segment_scan_init = stats
-                        .get("scan_init_ns")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0);
-                    stats.insert(
-                        "scan_init_ns".to_string(),
-                        segment_scan_init.saturating_add(self.scan_init_ns).into(),
+                let mut vector_stats = VectorScanStats::default();
+                if self.vector_segment_info {
+                    assert_eq!(
+                        segment_ids.len(),
+                        fruit.stats.len(),
+                        "vector Fruit must yield one ProbeStats per collected segment"
                     );
+                    for (segment, stats) in segment_ids.iter().zip(fruit.stats) {
+                        vector_stats.record(*segment, stats);
+                    }
+                    if let Some(first) = segment_ids.first() {
+                        vector_stats.add_reader_init_ns(*first, self.scan_init_ns);
+                    }
                 }
-                if let Some(stats) = &self.directory.io_stats {
-                    stats.attach(&mut segment_info);
+                if let Some(trace) = &self.directory.io_stats {
+                    vector_stats.record_buffers(trace.take_segments());
                 }
                 let scored_results: Vec<(SearchIndexScore, DocAddress)> = fruit
                     .results
                     .into_iter()
                     .map(|(score, doc_address)| (SearchIndexScore { bm25: score }, doc_address))
                     .collect();
-                TopKSearch::with_segment_info(scored_results, aggregation_results, segment_info)
+                TopKSearch::with_vector_stats(scored_results, aggregation_results, vector_stats)
             }
         }
     }
@@ -3827,7 +3795,6 @@ impl SearchIndexReader {
             self.need_scores,
             self.searcher.clone(),
         ));
-        let _ = unconstrained_weight.get();
         let constrained_weight = partition_bounds.map(|bounds| {
             let range_query = Box::new(ConstScoreQuery::new(self.make_query(bounds, None), 0.0));
             unconstrained_weight.and_query(range_query)
@@ -3872,13 +3839,18 @@ impl SearchIndexManifest {
         Ok(Self(Rc::new(SearchIndexManifestInner { components })))
     }
 
-    /// This manifest's segment view, for other readers to replay through
-    /// [`MvccSatisfies::ParallelWorker`].
+    /// This manifest's segment metadata, without selecting a mutable representation.
     pub fn segment_view(&self) -> SegmentView {
         SegmentView::capture(
             self.components().searcher.segment_readers(),
             &self.components().directory,
         )
+    }
+
+    /// Freeze this manifest's mutable representation for [`MvccSatisfies::ParallelWorker`].
+    pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
+        self.segment_view()
+            .for_parallel_workers(&self.components().directory)
     }
 }
 
@@ -3946,19 +3918,76 @@ impl ErasedFeatures {
 mod tests {
     use super::test_support::{INDEX_COMPONENT_OPENS, segmented_index_fixture};
     use super::*;
+    use std::collections::BTreeMap;
+
+    /// Blocks the trace counted for `segment` since its last reset, taking every segment's
+    /// counters.
+    fn blocks_fetched(trace: &io_stats::Trace, segment: SegmentId) -> u64 {
+        let mut map = serde_json::Map::new();
+        if let Some(buffers) = trace.take_segments().get(&segment) {
+            buffers.write_json(&mut map);
+        }
+        map.get("blocks_fetched")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    }
     use crate::index::segment_pruning::{InjectedStatsFailure, STATS_OPENS, inject_stats_failure};
     use crate::index::stats::SegmentStats;
+    use crate::postgres::storage::mutable_cache;
     use crate::query::pdb_query::pdb;
     use crate::query::pdb_query::to_search_query_input;
     use crate::scan::range_partitioning::RangePartitioning;
     use pgrx::prelude::*;
+    use std::iter::empty;
     use std::ops::Bound;
+    use std::sync::atomic::Ordering as AtomicOrdering;
     use tantivy::index::SegmentComponent;
     use tantivy::vector::PostFilterStage;
 
     use super::test_support::{
         assert_pruning_matches_tantivy, open_index, open_snapshot_reader, range_query, term_query,
     };
+
+    #[pg_test]
+    fn topk_without_assigned_segments_skips_scoring_preparation() {
+        let (index, _) = segmented_index_fixture("unassigned_topk", 2, true);
+        let reader = open_snapshot_reader(&index, term_query("title", "silver"), true);
+        let mutable = reader
+            .segment_ids()
+            .into_iter()
+            .find(|id| reader.directory.is_mutable(id))
+            .unwrap();
+        let collector = TopDocs::with_limit(10).order_by_score();
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable),
+            Some(false)
+        );
+        let fruits = reader.collect_segment_readers_by_query_kind(empty(), None, &collector);
+        assert!(fruits.is_empty());
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable),
+            Some(false)
+        );
+
+        let fruits = reader.collect_segment_readers_by_query_kind(
+            reader
+                .candidate_segment_readers()
+                .map(|(ordinal, segment)| (ordinal, segment, SegmentQueryKind::Unconstrained)),
+            None,
+            &collector,
+        );
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable),
+            Some(true)
+        );
+        assert_eq!(
+            collector.merge_fruits(fruits).unwrap(),
+            reader
+                .searcher
+                .search(reader.query().as_ref(), &collector)
+                .unwrap()
+        );
+    }
 
     #[pg_test]
     fn bitmap_postings_are_requested_only_for_counts() {
@@ -5264,7 +5293,7 @@ mod tests {
                     assert_eq!(node["Worker Selection"], "Vector work", "{plan}");
                     if predicate.contains("heap_value") {
                         assert_eq!(
-                            node["Vector Filtering"], "Deferred until execution",
+                            node["Vector Search"]["Filtering"], "Deferred until execution",
                             "{plan}"
                         );
                         assert!(
@@ -5355,10 +5384,8 @@ mod tests {
             assert_eq!(ids.len(), 3);
             let segments = ids.iter().copied().enumerate().map(|(i, id)| {
                 if i > 0 {
-                    let mut info = BTreeMap::from([(ids[i - 1], serde_json::json!({}))]);
-                    trace.attach(&mut info);
                     assert!(
-                        info[&ids[i - 1]]["blocks_fetched"].as_u64().unwrap_or(0) > 0,
+                        blocks_fetched(&trace, ids[i - 1]) > 0,
                         "collection must finish before claiming the next segment: {order:?}"
                     );
                 }
@@ -5624,10 +5651,8 @@ mod tests {
                     let first_id = ids[0];
                     let ids = ids.into_iter().inspect(|_| {
                         if individual_segments && expected_segments == 2 && checked_out.get() == 1 {
-                            let mut info = BTreeMap::from([(first_id, serde_json::json!({}))]);
-                            trace.attach(&mut info);
                             assert!(
-                                info[&first_id]["blocks_fetched"].as_u64().unwrap_or(0) > 0,
+                                blocks_fetched(&trace, first_id) > 0,
                                 "collection must finish before claiming another segment"
                             );
                         }
@@ -5652,7 +5677,8 @@ mod tests {
                             .unwrap();
                         assert!((lo..=hi).contains(&id), "excluded segment returned id {id}");
                     }
-                    assert_eq!(top.segment_info.len(), expected_segments);
+                    let segment_info = top.vector_stats.segment_info();
+                    assert_eq!(segment_info.len(), expected_segments);
                     let returned_segments = docs
                         .iter()
                         .map(|doc| {
@@ -5663,7 +5689,7 @@ mod tests {
                         })
                         .collect::<HashSet<_>>();
                     assert_eq!(
-                        top.segment_info.keys().copied().collect::<HashSet<_>>(),
+                        segment_info.keys().copied().collect::<HashSet<_>>(),
                         returned_segments,
                         "statistics must name the actual returned segments, regardless of input order"
                     );
@@ -5846,8 +5872,9 @@ mod tests {
                 0,
                 true,
             ),
-            // A negative `minimum_should_match` compiles to a huge `usize`; the compiled shape
-            // stays authoritative under NOT.
+            // A negative `minimum_should_match` compiles to `usize::MAX`, which exceeds the
+            // single `should` clause so Tantivy rewrites the negated branch to an empty weight
+            // (leaving `id` unexcluded). Pruning must stay sound under NOT.
             (
                 boolean(
                     vec![id.clone()],
@@ -5859,7 +5886,7 @@ mod tests {
                         minimum_should_match: Some(-1),
                     }],
                 ),
-                0,
+                10,
                 true,
             ),
         ];
@@ -6227,7 +6254,57 @@ mod tests {
             Some(true)
         );
 
+        let cache_state = || {
+            mutable_cache::load_cache().map(|cache| {
+                let _guard = cache.lock.acquire_exclusive();
+                unsafe { cache.slots() }
+                    .iter()
+                    .filter(|slot| slot.key.index_oid == index_rel.oid())
+                    .map(|slot| {
+                        (
+                            slot.key,
+                            slot.active_readers.load(AtomicOrdering::Acquire),
+                            slot.usage_count.load(AtomicOrdering::Relaxed),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = cache_state();
+        Spi::run("EXPLAIN SELECT id FROM mutable_stats_test WHERE title ||| 'silver'").unwrap();
+        assert_eq!(
+            cache_state(),
+            before,
+            "EXPLAIN must not pin or heat mutable slots"
+        );
+        let manifest = SearchIndexManifest::capture(&index_rel, MvccSatisfies::Snapshot).unwrap();
+        assert_eq!(manifest.segment_view().len(), 2);
+        assert_eq!(
+            cache_state(),
+            before,
+            "manifest capture must not pin or heat slots"
+        );
+        assert_eq!(
+            manifest
+                .components()
+                .directory
+                .mutable_segment_materialized(&mutable_id),
+            Some(false),
+            "capturing a manifest must not open cached mutable contents"
+        );
+
         let reader = open_snapshot_reader(&index_rel, SearchQueryInput::All, false);
+        let _fast_fields = FFHelper::for_ctid(&reader);
+        assert_eq!(
+            cache_state(),
+            before,
+            "reading segment metadata must not pin or heat mutable slots"
+        );
+        assert_eq!(
+            reader.directory.mutable_segment_materialized(&mutable_id),
+            Some(false),
+            "constructing a fast-field helper must not open cached mutable contents"
+        );
         let field = reader.schema().search_field("id").unwrap();
         assert_eq!(reader.segment_ids().len(), 2);
         let snapshot = reader.segment_stats_snapshot();
@@ -6335,8 +6412,7 @@ mod tests {
         assert!(
             merger
                 .merge_segments(&segment_ids)
-                .expect("foreground merge")
-                .is_some(),
+                .expect("foreground merge"),
             "the test must replace the original segment generation"
         );
         unsafe { pgrx::pg_sys::CommandCounterIncrement() };
@@ -6349,28 +6425,5 @@ mod tests {
             "execution after the merge must resolve the new segment generation"
         );
         Spi::run("DEALLOCATE merge_freshness_query; RESET plan_cache_mode;").unwrap();
-    }
-}
-
-#[cfg(test)]
-mod vector_probe_stats_tests {
-    use super::{ProbeStats, SegmentId, probe_stats_to_segment_info};
-    use tantivy::vector::VectorIoStats;
-
-    // Exact-scoring I/O is exposed as additive scalar counters in per-segment EXPLAIN data.
-    #[test]
-    fn exact_io_counters_are_flat_segment_fields() {
-        let id = SegmentId::from_bytes([7; 16]);
-        let mut stats = ProbeStats::default();
-        stats.exact_io = VectorIoStats {
-            reads: 3,
-            bytes_read: 64,
-            storage_blocks: 5,
-        };
-        let info = probe_stats_to_segment_info(&[id], &[stats]);
-        assert_eq!(info[&id]["exact_reads"], 3);
-        assert_eq!(info[&id]["exact_bytes_read"], 64);
-        assert_eq!(info[&id]["exact_storage_blocks"], 5);
-        assert!(info[&id].get("exact_io").is_none());
     }
 }

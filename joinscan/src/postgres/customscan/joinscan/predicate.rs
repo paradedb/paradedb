@@ -100,7 +100,8 @@ pub unsafe fn transform_to_search_expr(
         if node.is_null() {
             return false;
         }
-        node = super::build::strip_node_wrappers(node);
+        // The caller supplies an expression tree owned by the planner.
+        node = unsafe { super::build::strip_node_wrappers(node) };
         if node.is_null() {
             return false;
         }
@@ -333,9 +334,9 @@ pub unsafe fn resolve_join_conditions(
         jointype,
         pg_sys::JoinType::JOIN_SEMI | pg_sys::JoinType::JOIN_ANTI
     );
-    #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+    #[cfg(not(feature = "pg15"))]
     let is_semi_or_anti = is_semi_or_anti || jointype == pg_sys::JoinType::JOIN_RIGHT_ANTI;
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     let is_semi_or_anti = is_semi_or_anti || jointype == pg_sys::JoinType::JOIN_RIGHT_SEMI;
 
     let mut absorbed_clauses: Vec<*mut pg_sys::Node> = Vec::new();

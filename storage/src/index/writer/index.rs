@@ -24,23 +24,29 @@ use std::sync::Arc;
 use tantivy::index::SegmentId;
 use tantivy::indexer::merger::IndexMerger;
 use tantivy::indexer::{AddOperation, IndexWriterOptions, SegmentWriter};
-use tantivy::schema::Field;
+use tantivy::schema::{Field, Value};
+use tantivy::vector::{VectorBuildReport, VectorRowsWriter};
 use tantivy::{
-    Directory, Index, IndexMeta, IndexWriter, Opstamp, Segment, SegmentMeta, TantivyDocument,
+    Directory, DocId, Index, IndexMeta, IndexSortByField, IndexWriter, MergePhase, Opstamp, Order,
+    Segment, SegmentMeta, TantivyDocument,
     directory::{ManagedDirectory, RamDirectory, TerminatingWrite},
 };
 
+use crate::api::CTID_FIELD_NAME;
 use crate::index::ctid_map;
 use crate::index::directory::build::BuildDirectory;
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies};
-use crate::index::reader::index::needs_rebuild;
+use crate::index::mvcc::{LoadedSegmentMetaEntry, MVCCDirectory, MvccSatisfies};
+use crate::index::needs_rebuild;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartition};
+use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
+use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::utils::{format_bytes, format_u64_ctid};
 use crate::schema::SearchIndexSchema;
 use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{IntoDatum, PgLogLevel, PgSqlErrorCode, direct_function_call, function_name};
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
 use std::io::Write;
 
 struct PendingSegment {
@@ -169,10 +175,29 @@ impl DiskSpaceGuard {
     /// Error out if the remaining segments are projected not to fit within the tablespace's
     /// available space.
     fn check(&self) -> Result<()> {
-        self.check_available(self.indexrel.available_disk_bytes(), "index's tablespace")
+        self.check_written(0)
+    }
+
+    /// [`Self::check`] when `written_bytes` of the output being written are on the tablespace
+    /// already and so are not required of its available space.
+    fn check_written(&self, written_bytes: u64) -> Result<()> {
+        self.check_required(
+            self.indexrel.available_disk_bytes(),
+            "index's tablespace",
+            written_bytes,
+        )
     }
 
     fn check_available(&self, available_bytes: Option<u64>, location: &str) -> Result<()> {
+        self.check_required(available_bytes, location, 0)
+    }
+
+    fn check_required(
+        &self,
+        available_bytes: Option<u64>,
+        location: &str,
+        written_bytes: u64,
+    ) -> Result<()> {
         let Some(segment_bytes) = self.segment_bytes else {
             // no sample yet: we can't estimate segment size until one has been written
             return Ok(());
@@ -180,7 +205,9 @@ impl DiskSpaceGuard {
 
         // Leave headroom for the output currently being written.
         let projected_segments = (self.remaining_segments as u64).saturating_add(1);
-        let required = segment_bytes.saturating_mul(projected_segments);
+        let required = segment_bytes
+            .saturating_mul(projected_segments)
+            .saturating_sub(written_bytes);
 
         let Some(available_bytes) = available_bytes else {
             return Ok(());
@@ -208,12 +235,13 @@ impl DiskSpaceGuard {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
-    let bytes = bytes.min(i64::MAX as u64) as i64;
-    unsafe {
-        direct_function_call::<String>(pg_sys::pg_size_pretty, &[bytes.into_datum()])
-            .expect("pg_size_pretty should not return NULL")
-    }
+/// A final segment an index build wrote.
+pub struct BuiltSegment {
+    pub meta: SegmentMeta,
+    /// The segment's size, from its metadata entry.
+    pub bytes: u64,
+    /// The report of the segment's IVF build; `None` for a flat or non-vector segment.
+    pub vector: Option<VectorBuildReport>,
 }
 
 /// Unlike Tantivy's IndexWriter, the SerialIndexWriter does not spin up any threads.
@@ -239,6 +267,77 @@ struct BuildSegments {
     index: Index,
     disk_guard: Option<DiskSpaceGuard>,
     sampled_docs: Option<u32>,
+    /// Bytes streamed into the index relation for the documents of the sampled staged segment.
+    sampled_streamed_bytes: u64,
+    /// Set while the partition being written streams its vector rows.
+    streamed: Option<StreamedPartition>,
+}
+
+/// A partition whose full-precision vector rows go straight into its final segment: the staged
+/// segments hold every other field, and the partition's merge finishes the segment the rows
+/// opened.
+struct StreamedPartition {
+    field: Field,
+    /// The partition's final segment and its rows, created at the first document.
+    target: Option<(Segment, VectorRowsWriter)>,
+    /// The next document's id in the final segment: documents are numbered as they are inserted.
+    next_doc: DocId,
+    /// The ctid of the last document inserted.
+    last_ctid: Option<u64>,
+}
+
+impl StreamedPartition {
+    /// Moves the vector of `document`, the row at `ctid`, into the final segment as the row of
+    /// the next document, and returns the document for the staged segment, without the vector.
+    ///
+    /// Ctids ascend: the final segment orders its documents by ctid, and the rows are numbered
+    /// in insertion order.
+    fn take_row(
+        &mut self,
+        index: &Index,
+        document: TantivyDocument,
+        ctid: u64,
+    ) -> Result<TantivyDocument> {
+        if let Some(last) = self.last_ctid.filter(|&last| ctid <= last) {
+            anyhow::bail!(
+                "internal error: a partition that streams its vector rows received ctid {} \
+                 after ctid {}",
+                format_u64_ctid(ctid),
+                format_u64_ctid(last)
+            );
+        }
+        self.last_ctid = Some(ctid);
+        let doc = self.next_doc;
+        self.next_doc += 1;
+        if self.target.is_none() {
+            let target = index.new_segment();
+            let rows = VectorRowsWriter::create(&target, self.field)?;
+            self.target = Some((target, rows));
+        }
+        // A value that is not bytes stays in the document, for the staged writer to refuse.
+        let Some(row) = document
+            .get_first(self.field)
+            .and_then(|value| value.as_bytes())
+        else {
+            return Ok(document);
+        };
+        let (_, rows) = self.target.as_mut().expect("the target was just created");
+        rows.push(doc, row)?;
+        let mut staged = TantivyDocument::new();
+        for (field, value) in document.field_values() {
+            if field != self.field {
+                staged.add_field_value(field, value);
+            }
+        }
+        Ok(staged)
+    }
+
+    /// Bytes streamed into the index relation so far.
+    fn bytes_written(&self) -> u64 {
+        self.target
+            .as_ref()
+            .map_or(0, |(_, rows)| rows.bytes_written())
+    }
 }
 
 impl SerialIndexWriter {
@@ -261,20 +360,94 @@ impl SerialIndexWriter {
             index,
             disk_guard: None,
             sampled_docs: None,
+            sampled_streamed_bytes: 0,
+            streamed: None,
         });
         Ok(writer)
     }
 
-    pub fn persist_build_segments(&mut self, metas: &[SegmentMeta]) -> Result<Option<SegmentMeta>> {
+    /// Starts a partition of `ctids` rows on a build writer that drains partitions, before its
+    /// first document.
+    ///
+    /// The partition streams its vector rows when the index sorts by `ctid` ascending, so that
+    /// the staged segments stack in insertion order; has one vector field, f32 and quantized;
+    /// and the partition's rows reach the clustering threshold. Any other partition stages its
+    /// rows with the rest of each document.
+    pub fn begin_partition(&mut self, ctids: usize) {
+        assert!(
+            self.pending_segment.is_none(),
+            "a partition starts before its first document"
+        );
+        let settings = self.index.settings();
+        let ctid_ascending = IndexSortByField {
+            field: CTID_FIELD_NAME.to_string(),
+            order: Order::Asc,
+        };
+        let field = VectorRowsWriter::field_for(&self.index).filter(|_| {
+            settings.sort_by_field.as_ref() == Some(&ctid_ascending)
+                && ctids >= settings.vector_clustering_threshold()
+        });
+        let build = self.build.as_mut().expect("writer must be an index build");
+        build.streamed = field.map(|field| StreamedPartition {
+            field,
+            target: None,
+            next_doc: 0,
+            last_ctid: None,
+        });
+    }
+
+    /// Makes `metas`, staged by this build, into one final segment of the index: copied when it is a
+    /// single segment that needs no clustering, merged otherwise. `None` when `metas` is empty.
+    ///
+    /// A merge reports each of its phases to `progress` before it begins, on this thread; a copy
+    /// reports none.
+    pub fn persist_build_segments(
+        &mut self,
+        metas: &[SegmentMeta],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<Option<BuiltSegment>> {
         if metas.is_empty() {
             return Ok(None);
         }
         pgrx::check_for_interrupts();
+        let build = self.build.as_mut().expect("writer must be an index build");
+        let streamed = build.streamed.take();
         if let Some(disk_guard) = &self.disk_guard {
-            disk_guard.check()?;
+            // A streamed partition's rows are in the index relation already.
+            disk_guard.check_written(streamed.as_ref().map_or(0, |s| s.bytes_written()))?;
         }
-        let build = self.build.as_ref().expect("writer must be an index build");
-        let segment = if let [meta] = metas
+        let (segment, vector) = if let Some(StreamedPartition {
+            target: Some((target, rows)),
+            next_doc,
+            ..
+        }) = streamed
+        {
+            // The rows are in the target in insertion order, one document id per insert: the
+            // staged segments must hold exactly those documents. The merge checks that they stack.
+            let staged_docs: u64 = metas.iter().map(|meta| u64::from(meta.max_doc())).sum();
+            anyhow::ensure!(
+                staged_docs == u64::from(next_doc),
+                "internal error: {staged_docs} staged documents for {next_doc} documents with \
+                 streamed vector rows"
+            );
+            let segments: Vec<_> = metas
+                .iter()
+                .map(|meta| build.index.segment(meta.clone()))
+                .collect();
+            let directory = self.index.directory().clone();
+            let merger = IndexMerger::open(
+                self.index.schema(),
+                self.index.settings().clone(),
+                &segments,
+                Box::new(move || directory.wants_cancel()),
+                true,
+            )?;
+            let num_docs = merger.write_with_progress(&target, Some(rows), progress)?;
+            (
+                target.with_max_doc(num_docs),
+                merger.take_vector_build_report(),
+            )
+        } else if let [meta] = metas
             && (!self.schema.has_vector_field()
                 || (meta.num_docs() as usize) < self.index.settings().vector_clustering_threshold())
         {
@@ -293,7 +466,7 @@ impl SerialIndexWriter {
                 }
                 target.terminate()?;
             }
-            self.index.segment(meta.clone())
+            (self.index.segment(meta.clone()), None)
         } else {
             let segments: Vec<_> = metas
                 .iter()
@@ -308,8 +481,11 @@ impl SerialIndexWriter {
                 true,
             )?;
             let target = self.index.new_segment();
-            let num_docs = merger.write(&target)?;
-            target.with_max_doc(num_docs)
+            let num_docs = merger.write_with_progress(&target, None, progress)?;
+            (
+                target.with_max_doc(num_docs),
+                merger.take_vector_build_report(),
+            )
         };
         let meta = self.commit_segment(segment)?;
         let build = self.build.as_ref().unwrap();
@@ -319,7 +495,25 @@ impl SerialIndexWriter {
         {
             build.directory.delete(&path)?;
         }
-        Ok(Some(meta))
+        // SAFETY: the lookup only reads the entry just committed; its size goes to the build's
+        // report and no write to the list depends on it.
+        let bytes = unsafe {
+            MetaPage::open(&self.indexrel)
+                .segment_metas()
+                .lookup(|entry| entry.segment_id() == meta.id())?
+                .byte_size()
+        };
+        Ok(Some(BuiltSegment {
+            meta,
+            bytes,
+            vector,
+        }))
+    }
+
+    /// The final segment a streamed partition is filling, from its first row on.
+    pub fn build_target(&self) -> Option<SegmentId> {
+        let (target, _) = self.build.as_ref()?.streamed.as_ref()?.target.as_ref()?;
+        Some(target.id())
     }
 
     /// Attach separate guards for temporary staging and final writes to the index tablespace.
@@ -349,12 +543,18 @@ impl SerialIndexWriter {
             build.directory.available_disk_bytes(),
             "temporary tablespace",
         )?;
-        let final_bytes = (bytes as u128 * docs_per_final_segment as u128)
+        // The final segment holds what the sampled documents staged and what they streamed.
+        let final_bytes = ((bytes as u128 + build.sampled_streamed_bytes as u128)
+            * docs_per_final_segment as u128)
             .div_ceil(docs as u128)
             .min(u64::MAX as u128) as u64;
+        let streamed_bytes = build
+            .streamed
+            .as_ref()
+            .map_or(0, StreamedPartition::bytes_written);
         if let Some(guard) = &mut self.disk_guard {
             guard.set_segment_bytes(final_bytes);
-            guard.check()?;
+            guard.check_written(streamed_bytes)?;
         }
         Ok(Some(final_bytes))
     }
@@ -497,6 +697,17 @@ impl SerialIndexWriter {
         ctid: u64,
         on_finalize: OnFinalize,
     ) -> Result<Option<SegmentMeta>> {
+        if let Some(build) = self.build.as_mut()
+            && let Some(streamed) = build.streamed.as_mut()
+        {
+            if streamed.target.is_none()
+                && let Some(disk_guard) = &self.disk_guard
+            {
+                // The rows start to fill the index relation here, ahead of the partition's merge.
+                disk_guard.check()?;
+            }
+            document = streamed.take_row(&self.index, document, ctid)?;
+        }
         document.add_u64(self.ctid_field, ctid);
 
         if self.pending_segment.is_none() {
@@ -612,6 +823,10 @@ impl SerialIndexWriter {
                         build.directory.segment_byte_size(finalized_segment.id()),
                     );
                     build.sampled_docs = Some(finalized_segment.meta().max_doc());
+                    build.sampled_streamed_bytes = build
+                        .streamed
+                        .as_ref()
+                        .map_or(0, StreamedPartition::bytes_written);
                 }
                 guard.check_available(
                     build.directory.available_disk_bytes(),
@@ -697,7 +912,7 @@ impl SearchIndexMerger {
             return Ok(unsupported);
         }
         for segment in self.index.searchable_segments()? {
-            if !candidates.contains_key(&segment.id()) {
+            if !candidates.contains_key(&segment.id()) || self.directory.is_mutable(&segment.id()) {
                 continue;
             }
             match segment.validate_vector_format() {
@@ -746,23 +961,78 @@ pub trait Mergeable {
     /// Once the segments are merged, we drop the pin held on each one which allows for subsequent
     /// merges to potentially use their previously-occupied space.
     ///
+    /// Returns whether the input segments were replaced, even if no indexed rows remain.
+    /// An ordinary merge returns false when entirely deferred inputs cannot be consolidated.
+    ///
     /// It is your responsibility to ensure any necessary locking is handled externally
     ///
     /// # Panics
     ///
     /// Will panic if a segment_id has already been merged or if our internal tantivy communications
     /// channels fail for some reason.
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<Option<SegmentMeta>>;
+    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<bool> {
+        self.merge_segments_with_progress(segment_ids, &mut |_| {})
+    }
+
+    /// Merge while reporting typed phases synchronously on the calling thread.
+    fn merge_segments_with_progress(
+        &mut self,
+        segment_ids: &[SegmentId],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<bool>;
 }
 
 impl Mergeable for SearchIndexMerger {
-    fn merge_segments(&mut self, segment_ids: &[SegmentId]) -> Result<Option<SegmentMeta>> {
+    fn merge_segments_with_progress(
+        &mut self,
+        segment_ids: &[SegmentId],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<bool> {
         assert!(
             segment_ids
                 .iter()
                 .all(|segment_id| !self.merged_segment_ids.contains(segment_id)),
             "segment was already merged by this merger instance"
         );
+
+        // Materialize mutable inputs to discover deferred CTIDs; immutable inputs are unchanged.
+        for segment_id in segment_ids {
+            self.directory.memory_directory(segment_id)?;
+        }
+        // Skip unchanged deferred inputs unless VACUUM can remove CTIDs or consolidation helps.
+        if matches!(&*self.directory.mvcc_style, MvccSatisfies::Mergeable) {
+            let mutable_segment_rows = self
+                .directory
+                .indexrel()
+                .mutable_segment_rows()
+                .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
+            let entries = self.directory.all_entries.lock();
+            let mut deferred_count = 0;
+            let entirely_deferred = segment_ids.iter().all(|segment_id| {
+                let Some(LoadedSegmentMetaEntry::Memory {
+                    tantivy_meta,
+                    directory,
+                    ..
+                }) = entries.get(segment_id)
+                else {
+                    return false;
+                };
+                let count = directory
+                    .get()
+                    .expect("mutable input was materialized")
+                    .deferred_ctids
+                    .len();
+                deferred_count += count;
+                count > 0
+                    && count <= mutable_segment_rows
+                    && count == tantivy_meta.num_docs() as usize
+            });
+            if entirely_deferred
+                && deferred_count.div_ceil(mutable_segment_rows) >= segment_ids.len()
+            {
+                return Ok(false);
+            }
+        }
 
         let mut writer: IndexWriter = self.index.writer_with_options(
             IndexWriterOptions::builder()
@@ -778,7 +1048,7 @@ impl Mergeable for SearchIndexMerger {
         // `MergeEntry` before unwinding (see https://github.com/paradedb/paradedb/issues/6962).
         // The block writers underneath do check for interrupts; an entry orphaned by such an
         // ERROR is retired by `MergeEntry::is_live` once its xmin is no longer in progress.
-        let new_segment = writer.merge_foreground(segment_ids, true)?;
+        let new_segment = writer.merge_foreground_with_progress(segment_ids, true, progress)?;
 
         if let Some(new_segment) = new_segment.as_ref() {
             // Use the same cached Tantivy metas as the merger, including VACUUM's filtered counts.
@@ -816,7 +1086,7 @@ impl Mergeable for SearchIndexMerger {
             self.merged_segment_ids.extend(segment_ids.iter().cloned());
         }
 
-        Ok(new_segment)
+        Ok(true)
     }
 }
 
@@ -958,10 +1228,24 @@ mod tests {
         assert_eq!(before.index.searchable_segment_metas().unwrap().len(), 1);
         drop(before);
 
-        let merged = writer.persist_build_segments(&metas[..2]).unwrap().unwrap();
-        assert_eq!(merged.num_docs(), 4);
-        let promoted = writer.persist_build_segments(&metas[2..]).unwrap().unwrap();
-        assert_eq!(promoted.id(), metas[2].id());
+        let mut phases = Vec::new();
+        let merged = writer
+            .persist_build_segments(&metas[..2], &mut |phase| phases.push(format!("{phase:?}")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(merged.meta.num_docs(), 4);
+        assert_eq!(phases.first().map(String::as_str), Some("DocIdMapping"));
+        assert!(phases.iter().any(|phase| phase == "Vectors"), "{phases:?}");
+        phases.clear();
+        let promoted = writer
+            .persist_build_segments(&metas[2..], &mut |phase| phases.push(format!("{phase:?}")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(promoted.meta.id(), metas[2].id());
+        assert!(
+            phases.is_empty(),
+            "a copied segment runs no merge: {phases:?}"
+        );
         assert!(
             writer
                 .build
@@ -993,6 +1277,62 @@ mod tests {
                 .unwrap(),
             5
         );
+    }
+
+    /// A partition that streams its vector rows refuses a document whose ctid does not ascend,
+    /// and takes the next ascending one.
+    #[pg_test]
+    fn test_streamed_partition_refuses_unordered_ctid() {
+        Spi::run(
+            r#"
+            CREATE EXTENSION IF NOT EXISTS vector;
+            SET paradedb.vector_clustering_threshold = 50;
+            CREATE TABLE streamed_order (id BIGINT, emb vector(64));
+            CREATE INDEX streamed_order_idx ON streamed_order USING paradedb
+                (id, emb vector_cosine_ops);
+            "#,
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'streamed_order_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let indexrel = PgSearchRelation::open(oid);
+        let config = IndexWriterConfig::new(NonZeroUsize::new(64 << 20).unwrap());
+        let mut writer = SerialIndexWriter::for_build(&indexrel, config, 0).unwrap();
+        let emb = writer.schema().search_field("emb").unwrap().field();
+        let document = || {
+            let mut document = TantivyDocument::new();
+            document.add_vector(emb, &[0.25f32; 64]);
+            document
+        };
+        let ctid = |block: u64, offset: u64| (block << 16) | offset;
+
+        writer.begin_partition(50);
+        assert!(writer.build.as_ref().unwrap().streamed.is_some());
+        assert!(
+            writer
+                .insert(document(), ctid(1, 2), || {})
+                .unwrap()
+                .is_none()
+        );
+        for (refused, name) in [(ctid(1, 2), "(1,2)"), (ctid(0, 7), "(0,7)")] {
+            let error = writer
+                .insert(document(), refused, || {})
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&format!("received ctid {name} after ctid (1,2)")),
+                "{error}"
+            );
+        }
+        assert!(
+            writer
+                .insert(document(), ctid(1, 3), || {})
+                .unwrap()
+                .is_none()
+        );
+        let streamed = writer.build.as_ref().unwrap().streamed.as_ref().unwrap();
+        assert_eq!(streamed.next_doc, 2);
     }
 
     #[pg_test]

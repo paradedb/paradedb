@@ -109,8 +109,10 @@ This operator must match the distance metric used by the index. Otherwise, Parad
 
 ## Filtered Nearest Neighbors
 
-To search within a subset of rows, replace `pdb.all()` with a real predicate using any of the [search operators](/reference/filtering-and-sorting/filtering/indexed#non-text-columns).
-For instance, the following query finds the nearest neighbors among results whose `category` contains the term `footwear`.
+A filtered nearest-neighbor query needs a [ParadeDB search operator](/reference/filtering-and-sorting/filtering/indexed#non-text-columns) to use the vector index.
+You can filter directly with a ParadeDB operator such as `===`, or use a standard SQL filter such as `=` with `WHERE id @@@ pdb.all() AND <your filter>`.
+
+The following query uses `===` to find the nearest neighbors among rows whose `category` contains the term `footwear`.
 Note the lowercase `footwear` — the default tokenizer lowercases terms, so `Footwear` would not match.
 
 <CodeGroup>
@@ -298,12 +300,15 @@ LIMIT 5;
 
 <Accordion title="Expected Response">
 ```csv
-                               QUERY PLAN
-------------------------------------------------------------------------
- Limit
-   ->  Custom Scan (ParadeDB Base Scan) on mock_items
+                                            QUERY PLAN
+--------------------------------------------------------------------------------------------------
+ Limit  (cost=10.00..10.06 rows=5 width=44)
+   ->  Custom Scan (ParadeDB Base Scan) on mock_items  (cost=10.00..10.06 rows=5 width=44)
          Table: mock_items
          Index: search_idx
+         Segment Count: 1
+         Vector Search:
+           Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: embedding <=> vector asc

@@ -10,7 +10,8 @@ name: Benchmark pg_search (Benchmarker)
 
 on:
   schedule:
-    - cron: "30 11 * * *" # Daily at 11:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 22 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled] # Opt in with `benchmarks`, `benchmark-benchmarker` (all), or `benchmark-benchmarker-{hackernews,stackexchange,wikipedia}`.
   workflow_dispatch:
@@ -107,7 +108,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Build ParadeDB Image
         id: build_image
@@ -261,7 +262,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker
@@ -408,7 +409,7 @@ jobs:
       actions: read
       checks: read
     steps:
-      - name: Notify Slack on Failure (Push only)
+      - name: Notify Slack on Failure
         uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions

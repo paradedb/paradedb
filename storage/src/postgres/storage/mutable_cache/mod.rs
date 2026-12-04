@@ -41,21 +41,18 @@
 //!
 //! ### Snapshot Isolation
 //!
-//! A mutable segment advances via an append-only log, whose prefix is deterministically identified
-//! by the pair `(max_doc, num_deleted_docs)`, represented by [`MutableSegmentBound`].
-//!
-//! [`MutableCacheKey`] incorporates `database_oid`, `index_oid`, `segment_id`, and `bound`. Keying on
-//! `bound` ensures that queries capturing a specific snapshot view continue hitting the cache even after
-//! subsequent concurrent DML appends new rows to the mutable segment log.
+//! Append-only mutable logs are cached as immutable ranges. A query reuses cached ranges
+//! and indexes only missing or coalesced ranges. Each mutable segment uses at most
+//! [`MAX_CHUNKS_PER_SEGMENT`] ranges, merging the smallest adjacent pairs when over budget.
+//! Each range is exposed as a separate Tantivy segment, and parallel workers replay the leader's exact ranges.
+//! Legacy logs containing removals still require an exact [`MutableSegmentVersion`].
 //!
 //! ### Concurrency Control
 //!
 //! Slot access is synchronized via a dedicated named `LWLock` tranche (`pg_search_mutable_cache`).
-//! Concurrent segment builds coordinate via a dedicated in-flight build table and [`ConditionVariable`].
-//! Exactly one worker claims an in-flight build entry to index a given key in private backend memory,
-//! while concurrent backends and parallel workers sleep on a [`ConditionVariable`]. If a builder process
-//! dies or aborts, waiting workers detect that the builder PID is no longer alive (`is_pid_alive`),
-//! reset the in-flight entry, and allow another worker to retry.
+//! One backend builds each missing range while other readers wait for its publication.
+//! Readers fall back to private builds when shared resources are unavailable. Range planning reads only
+//! slot metadata; file access acquires pins and materializes missing ranges lazily.
 //!
 //! ### Implicit Binary Tree Slab Allocation
 //!
@@ -69,11 +66,12 @@
 //!
 //! ### Eager Reclamation
 //!
-//! - When a newer bound for a segment is cached, earlier bounds transition to [`SlotState::Superseded`].
+//! - When a combined range is cached, contained ranges transition to [`SlotState::Superseded`].
 //! - Any superseded slot whose active reader count has dropped to zero is immediately freed back to the
 //!   [`SlabPool`], recycling the memory block for the next write commit.
 //! - When in-flight queries reading a superseded bound finish, [`ActiveReaderGuard::drop`] immediately
 //!   returns the slab to the pool.
+//! - Disjoint chunks remain reusable until invalidation or clock-sweep eviction.
 //!
 //! Reclaiming superseded slabs reduces eviction pressure on other tables. When memory or slots
 //! run out, the clock sweep can still evict unpinned entries belonging to any table.
@@ -112,7 +110,9 @@ pub use slab_pool::{ArenaSpan, SlabPool};
 
 use pgrx::pg_sys;
 use std::cell::UnsafeCell;
+use std::cmp::Reverse;
 use std::ffi::c_void;
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use tantivy::Directory;
@@ -123,13 +123,20 @@ use crate::postgres::condition_variable::ConditionVariable;
 use crate::postgres::customscan::mpp::drop_on_main_thread;
 use crate::postgres::locks::{LWLock, LWLockExclusiveGuard};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::block::{MutableSegmentBound, SegmentMetaEntry};
+use crate::postgres::storage::block::{
+    MutableChunkBounds, MutableSegmentVersion, SegmentMetaEntry,
+};
 
 /// Maximum number of tracked segment slots in the shared-memory header.
 pub const MAX_SLOTS: usize = 256;
 
+/// Maximum number of chunks in a mutable segment's current query layout, excluding retired pins.
+pub const MAX_CHUNKS_PER_SEGMENT: usize = 8;
+
 /// Maximum number of concurrent in-flight segment builds tracked in shared memory.
 pub const MAX_INFLIGHT_BUILDS: usize = 16;
+
+const MAX_USAGE_COUNT: u32 = 5;
 
 static MUTABLE_CACHE: AtomicPtr<MutableCacheHeader> = AtomicPtr::new(std::ptr::null_mut());
 static BACKEND_EXIT_REGISTERED: AtomicBool = AtomicBool::new(false);
@@ -141,7 +148,7 @@ static mut PREV_OBJECT_ACCESS_HOOK: pg_sys::object_access_hook_type = None;
 /// Unique identifier for a materialized mutable segment bound in shared memory.
 ///
 /// Keys are matched on `database_oid`, `index_oid`, and `segment_id` (a 16-byte Tantivy UUID),
-/// paired with a specific [`MutableSegmentBound`] `(max_doc, num_deleted_docs)`.
+/// paired with a specific [`MutableSegmentVersion`] `(max_doc, num_deleted_docs)`.
 ///
 /// While exact equality `==` checks for an identical snapshot prefix, [`Self::matches_segment`]
 /// checks if two keys represent the same underlying mutable segment across different bounds.
@@ -154,8 +161,9 @@ pub struct MutableCacheKey {
     pub index_oid: pg_sys::Oid,
     /// 16-byte UUID of the mutable segment.
     pub segment_id: [u8; 16],
+    pub start_doc: u32,
     /// Snapshot prefix bound (max_doc, num_deleted_docs).
-    pub bound: MutableSegmentBound,
+    pub bound: MutableSegmentVersion,
 }
 
 impl MutableCacheKey {
@@ -172,6 +180,7 @@ impl MutableCacheKey {
             database_oid,
             index_oid,
             segment_id: *meta.segment_id().uuid_bytes(),
+            start_doc: 0,
             bound,
         })
     }
@@ -218,7 +227,8 @@ impl InflightBuild {
                 database_oid: pg_sys::Oid::INVALID,
                 index_oid: pg_sys::Oid::INVALID,
                 segment_id: [0u8; 16],
-                bound: MutableSegmentBound {
+                start_doc: 0,
+                bound: MutableSegmentVersion {
                     max_doc: 0,
                     num_deleted_docs: 0,
                 },
@@ -273,6 +283,10 @@ impl SlotState {
 pub struct CacheSlot {
     /// Key identifying the database, index, segment UUID, and snapshot bound.
     pub key: MutableCacheKey,
+    /// Identifies this cached build so parallel workers can use their leader's exact
+    /// contents, even after cache invalidation. Rebuilding with the TOAST fallback can
+    /// change term numbers without changing the segment ID.
+    pub generation: u64,
     /// Location and power-of-two order of the packed segment data in the arena.
     pub span: ArenaSpan,
     /// Count of active readers currently holding slices in this slot.
@@ -303,7 +317,8 @@ impl CacheSlot {
                 database_oid: pg_sys::Oid::INVALID,
                 index_oid: pg_sys::Oid::INVALID,
                 segment_id: [0u8; 16],
-                bound: MutableSegmentBound {
+                start_doc: 0,
+                bound: MutableSegmentVersion {
                     max_doc: 0,
                     num_deleted_docs: 0,
                 },
@@ -313,6 +328,7 @@ impl CacheSlot {
                 len: 0,
                 order: 0,
             },
+            generation: 0,
             active_readers: AtomicU32::new(0),
             usage_count: AtomicU32::new(0),
             state: AtomicU32::new(SlotState::Empty as u32),
@@ -433,7 +449,7 @@ impl MutableCacheHeader {
         std::ptr::addr_of_mut!((*ptr).arena_capacity).write(arena_capacity);
         (*ptr).cv.init();
         (*ptr).clock_hand.store(0, Ordering::Relaxed);
-        (*ptr).next_build_attempt.store(0, Ordering::Relaxed);
+        (*ptr).next_build_attempt.store(1, Ordering::Relaxed);
         (*(*ptr).slab_pool.get()).init(arena_capacity as usize);
         for build in &mut *(*ptr).inflight_builds.get() {
             *build = InflightBuild::empty();
@@ -527,7 +543,7 @@ impl MutableCacheHeader {
         slots: &mut [CacheSlot],
         slab_pool: &mut SlabPool,
     ) -> Option<ArenaSpan> {
-        let max_steps = MAX_SLOTS * 6;
+        let max_steps = MAX_SLOTS * (MAX_USAGE_COUNT as usize + 1);
         for _ in 0..max_steps {
             let idx = (self.clock_hand.fetch_add(1, Ordering::Relaxed) as usize) % MAX_SLOTS;
             let slot = &mut slots[idx];
@@ -571,7 +587,7 @@ impl MutableCacheHeader {
         slots: &mut [CacheSlot],
         slab_pool: &mut SlabPool,
     ) -> Option<usize> {
-        let max_steps = MAX_SLOTS * 6;
+        let max_steps = MAX_SLOTS * (MAX_USAGE_COUNT as usize + 1);
         for _ in 0..max_steps {
             let idx = (self.clock_hand.fetch_add(1, Ordering::Relaxed) as usize) % MAX_SLOTS;
             let slot = &mut slots[idx];
@@ -728,8 +744,7 @@ unsafe fn is_pid_alive(pid: pg_sys::pid_t) -> bool {
 
 struct InflightBuildGuard {
     inflight_index: usize,
-    key: MutableCacheKey,
-    builder_pid: pg_sys::pid_t,
+    build: InflightBuild,
     completed: bool,
 }
 
@@ -747,7 +762,7 @@ impl Drop for InflightBuildGuard {
         let inflights = unsafe { cache.inflight_builds_mut(&guard) };
         if self.inflight_index < inflights.len() {
             let entry = &mut inflights[self.inflight_index];
-            if entry.builder_pid == self.builder_pid && entry.key == self.key {
+            if *entry == self.build {
                 *entry = InflightBuild::empty();
                 cache.cv.broadcast();
             }
@@ -755,37 +770,7 @@ impl Drop for InflightBuildGuard {
     }
 }
 
-/// Retrieve a cached directory for `key`, or build and install it using `build_fn`.
-///
-/// # Concurrency & Lifecycle
-///
-/// 1. **Cache Hit**: Checks `slots` for an existing [`SlotState::Ready`] entry matching `key`.
-///    If found, increments `active_readers` and the saturated `usage_count` (0..=5), returning a zero-copy
-///    [`SharedMemoryDirectory`] pointing directly to the contiguous slab in shared memory.
-/// 2. **In-Flight Coordination**: If another worker is already building the segment, waits on
-///    [`ConditionVariable`]. If the builder process crashed or was killed (`!is_pid_alive`), resets the
-///    in-flight entry and allows another worker to take over.
-/// 3. **Segment Building & Packing**: Exactly one worker builds the segment in private backend memory
-///    via `build_fn`, packs all component files into a single contiguous buffer with a TOC ([`pack::pack_segment`]),
-///    and allocates a power-of-two slab from [`SlabPool`].
-/// 4. **Eager Supersession**: Older bounds for the same segment UUID are transitioned to [`SlotState::Superseded`].
-///    If an older bound has zero active readers, its slab is immediately freed back to the [`SlabPool`].
-/// 5. **Unshared Fallback**: If the shared arena or slot table is full and cannot be evicted (e.g., all memory
-///    is pinned by active readers), returns backend-private `RamDirectory` without failing the query.
-///    Waiters whose build finished without a cached entry also build privately, in parallel.
-pub fn get_or_build(
-    key: &MutableCacheKey,
-    build_fn: impl FnOnce() -> anyhow::Result<RamDirectory>,
-) -> anyhow::Result<Arc<dyn Directory>> {
-    if !crate::gucs::enable_mutable_segment_cache() {
-        let ram_dir = build_fn()?;
-        return Ok(Arc::new(ram_dir));
-    }
-    let Some(cache) = load_cache() else {
-        let ram_dir = build_fn()?;
-        return Ok(Arc::new(ram_dir));
-    };
-
+fn register_backend_exit() {
     if !BACKEND_EXIT_REGISTERED.load(Ordering::Relaxed) {
         // FATAL exits skip Rust destructors, including the query's scan state.
         unsafe {
@@ -793,52 +778,170 @@ pub fn get_or_build(
         }
         BACKEND_EXIT_REGISTERED.store(true, Ordering::Relaxed);
     }
+}
 
-    let mut awaited_build = None;
+fn pin_cached_directory(
+    cache: &MutableCacheHeader,
+    slot_index: usize,
+    slot: &CacheSlot,
+    guard: LWLockExclusiveGuard<'_>,
+) -> Option<(Arc<dyn Directory>, u64)> {
+    let generation = slot.generation;
+    let slice_ptr = unsafe { cache.arena_slice().as_ptr().add(slot.span.offset as usize) };
+    let slice_len = slot.span.len as usize;
+    slot.active_readers.fetch_add(1, Ordering::AcqRel);
+    BACKEND_READERS[slot_index].fetch_add(1, Ordering::Relaxed);
+    slot.usage_count.store(
+        (slot.usage_count.load(Ordering::Relaxed) + 1).min(MAX_USAGE_COUNT),
+        Ordering::Relaxed,
+    );
+    let reader_guard = Arc::new(ActiveReaderGuard { slot_index });
+    drop(guard);
+    let slice = unsafe { slice::from_raw_parts(slice_ptr, slice_len) };
+    let toc = pack::unpack_toc(slice)?;
+    Some((
+        Arc::new(SharedMemoryDirectory::new(
+            slice_ptr,
+            slice_len,
+            reader_guard,
+            toc,
+        )),
+        generation,
+    ))
+}
+
+/// Pin a ready entry, or an exact generation still held by another reader after invalidation.
+pub fn get(key: &MutableCacheKey, generation: Option<u64>) -> Option<(Arc<dyn Directory>, u64)> {
+    let cache = load_cache()?;
+    register_backend_exit();
+    let guard = cache.lock.acquire_exclusive();
+    let (index, slot) = unsafe { cache.slots() }
+        .iter()
+        .enumerate()
+        .find(|(_, slot)| {
+            slot.key == *key
+                && match generation {
+                    Some(generation) => {
+                        slot.generation == generation
+                            && slot.state() != SlotState::Empty
+                            && slot.active_readers.load(Ordering::Acquire) > 0
+                    }
+                    None => slot.state() == SlotState::Ready,
+                }
+        })?;
+    pin_cached_directory(cache, index, slot, guard)
+}
+
+fn cached_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
+    if !crate::gucs::enable_mutable_segment_cache() || key.bound.num_deleted_docs != 0 {
+        return Vec::new();
+    }
+    let Some(cache) = load_cache() else {
+        return Vec::new();
+    };
+    let _guard = cache.lock.acquire_exclusive();
+    let slots = unsafe { cache.slots() };
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < key.bound.max_doc {
+        let candidate = slots
+            .iter()
+            .filter(|slot| {
+                slot.state() == SlotState::Ready
+                    && slot.key.matches_segment(key)
+                    && slot.key.start_doc >= start
+                    && slot.key.bound.num_deleted_docs == 0
+                    && slot.key.bound.max_doc > slot.key.start_doc
+                    && slot.key.bound.max_doc <= key.bound.max_doc
+            })
+            .min_by_key(|slot| (slot.key.start_doc, Reverse(slot.key.bound.max_doc)));
+        let Some(slot) = candidate else {
+            break;
+        };
+        let range = MutableChunkBounds {
+            start: slot.key.start_doc,
+            end: slot.key.bound.max_doc,
+        };
+        chunks.push(range);
+        start = range.end;
+    }
+
+    chunks
+}
+
+/// Plan contiguous ranges without pinning cache entries. File access resolves each range lazily.
+pub fn plan_chunks(key: &MutableCacheKey) -> Vec<MutableChunkBounds> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    for range in cached_chunks(key) {
+        if start < range.start {
+            chunks.push(MutableChunkBounds {
+                start,
+                end: range.start,
+            });
+        }
+        start = range.end;
+        chunks.push(range);
+    }
+    if start < key.bound.max_doc {
+        chunks.push(MutableChunkBounds {
+            start,
+            end: key.bound.max_doc,
+        });
+    }
+    while chunks.len() > MAX_CHUNKS_PER_SEGMENT {
+        let index = chunks
+            .windows(2)
+            .enumerate()
+            .min_by_key(|(_, pair)| pair[1].end - pair[0].start)
+            .map(|(index, _)| index)
+            .expect("over-budget layout has adjacent chunks");
+        chunks[index].end = chunks.remove(index + 1).end;
+    }
+    chunks
+}
+
+/// Reuse an exact range, waiting for an existing builder or claiming the build when absent.
+pub fn get_or_build(
+    key: &MutableCacheKey,
+    build_fn: impl FnOnce() -> anyhow::Result<RamDirectory>,
+) -> anyhow::Result<(Arc<dyn Directory>, Option<u64>)> {
+    if !crate::gucs::enable_mutable_segment_cache() {
+        let ram_dir = build_fn()?;
+        return Ok((Arc::new(ram_dir), None));
+    }
+    let Some(cache) = load_cache() else {
+        let ram_dir = build_fn()?;
+        return Ok((Arc::new(ram_dir), None));
+    };
+
+    register_backend_exit();
+
     loop {
-        let guard = cache.lock.acquire_exclusive();
+        let mut guard = cache.lock.acquire_exclusive();
         let slots = unsafe { cache.slots_mut(&guard) };
 
-        // 1. Check for existing Ready entry
-        for (idx, slot) in slots.iter().enumerate() {
-            if slot.state() == SlotState::Ready && slot.key == *key {
-                slot.active_readers.fetch_add(1, Ordering::AcqRel);
-                BACKEND_READERS[idx].fetch_add(1, Ordering::Relaxed);
-                let _ = slot
-                    .usage_count
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |u| {
-                        Some((u + 1).min(5))
-                    });
-                let reader_guard = Arc::new(ActiveReaderGuard { slot_index: idx });
-                let slice_ptr =
-                    unsafe { (cache.arena_slice().as_ptr()).add(slot.span.offset as usize) };
-                let slice_len = slot.span.len as usize;
-                let slice = unsafe { std::slice::from_raw_parts(slice_ptr, slice_len) };
-                drop(guard);
-                let toc =
-                    pack::unpack_toc(slice).expect("invalid cached segment table of contents");
-                return Ok(Arc::new(SharedMemoryDirectory::new(
-                    slice_ptr,
-                    slice_len,
-                    reader_guard,
-                    toc,
-                )));
+        if let Some((idx, slot)) = slots
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| slot.state() == SlotState::Ready && slot.key == *key)
+        {
+            if let Some((directory, generation)) = pin_cached_directory(cache, idx, slot, guard) {
+                return Ok((directory, Some(generation)));
             }
+            guard = cache.lock.acquire_exclusive();
         }
 
         // 2. Check if another worker is building
         let inflights = unsafe { cache.inflight_builds_mut(&guard) };
-        if let Some(awaited) = awaited_build
-            && !inflights.contains(&awaited)
-        {
-            drop(guard);
-            return Ok(Arc::new(build_fn()?));
-        }
         let mut in_flight_building = false;
         for build in inflights.iter_mut() {
             if !build.is_empty() && build.key == *key {
+                if build.builder_pid == unsafe { pg_sys::MyProcPid } {
+                    drop(guard);
+                    return Ok((Arc::new(build_fn()?), None));
+                }
                 if unsafe { is_pid_alive(build.builder_pid) } {
-                    awaited_build = Some(*build);
                     in_flight_building = true;
                     break;
                 } else {
@@ -855,7 +958,6 @@ pub fn get_or_build(
             drop(guard);
             cache.cv.sleep();
             ConditionVariable::cancel_sleep();
-            pgrx::check_for_interrupts();
             continue;
         }
 
@@ -876,7 +978,7 @@ pub fn get_or_build(
         let Some(build_idx) = claim_build_idx else {
             drop(guard);
             let ram_dir = build_fn()?;
-            return Ok(Arc::new(ram_dir));
+            return Ok((Arc::new(ram_dir), None));
         };
 
         // Claim inflight build
@@ -884,34 +986,38 @@ pub fn get_or_build(
         inflights[build_idx].key = *key;
         inflights[build_idx].builder_pid = my_pid;
         inflights[build_idx].attempt = cache.next_build_attempt.fetch_add(1, Ordering::Relaxed);
+        let build = inflights[build_idx];
 
         drop(guard);
 
         // We are now the designated builder
         let mut build_guard = InflightBuildGuard {
             inflight_index: build_idx,
-            key: *key,
-            builder_pid: my_pid,
+            build,
             completed: false,
         };
 
         let ram_dir = build_fn()?;
 
-        let segment_id = SegmentId::from_bytes(key.segment_id);
-        let packed_bytes = pack::pack_segment(&ram_dir, &segment_id, cache.arena_capacity as usize)
-            .expect("failed to pack mutable segment for caching");
-        let Some(packed_bytes) = packed_bytes else {
-            return Ok(Arc::new(ram_dir));
-        };
+        let segment_id = MutableChunkBounds {
+            start: key.start_doc,
+            end: key.bound.max_doc,
+        }
+        .map_segment_id(SegmentId::from_bytes(key.segment_id));
+        let packed_bytes =
+            match pack::pack_segment(&ram_dir, &segment_id, cache.arena_capacity as usize) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) | Err(_) => return Ok((Arc::new(ram_dir), None)),
+            };
 
         let guard = cache.lock.acquire_exclusive();
 
         // Verify that our inflight build was not cancelled while indexing
         let inflights = unsafe { cache.inflight_builds_mut(&guard) };
-        if inflights[build_idx].key != *key || inflights[build_idx].builder_pid != my_pid {
+        if inflights[build_idx] != build {
             build_guard.completed = true;
             drop(guard);
-            return Ok(Arc::new(ram_dir));
+            return Ok((Arc::new(ram_dir), None));
         }
 
         let span = match cache.allocate(packed_bytes.len(), &guard) {
@@ -920,7 +1026,7 @@ pub fn get_or_build(
                 build_guard.completed = true;
                 inflights[build_idx] = InflightBuild::empty();
                 cache.cv.broadcast();
-                return Ok(Arc::new(ram_dir));
+                return Ok((Arc::new(ram_dir), None));
             }
         };
 
@@ -940,7 +1046,7 @@ pub fn get_or_build(
             let inflights = unsafe { cache.inflight_builds_mut(&guard) };
             inflights[build_idx] = InflightBuild::empty();
             cache.cv.broadcast();
-            return Ok(Arc::new(ram_dir));
+            return Ok((Arc::new(ram_dir), None));
         };
 
         // Copy packed bytes into arena
@@ -963,6 +1069,7 @@ pub fn get_or_build(
         // Mark slot Ready
         let slots = unsafe { cache.slots_mut(&guard) };
         slots[slot_idx].key = *key;
+        slots[slot_idx].generation = build.attempt;
         slots[slot_idx].span = span;
         slots[slot_idx].set_state(SlotState::Ready);
         slots[slot_idx].active_readers.store(1, Ordering::Release);
@@ -975,6 +1082,9 @@ pub fn get_or_build(
             if i != slot_idx
                 && other_slot.state() == SlotState::Ready
                 && other_slot.key.matches_segment(key)
+                && other_slot.key.start_doc >= key.start_doc
+                && other_slot.key.bound.max_doc <= key.bound.max_doc
+                && other_slot.key.bound.num_deleted_docs <= key.bound.num_deleted_docs
             {
                 if other_slot.active_readers.load(Ordering::Acquire) == 0 {
                     slab_pool.free(other_slot.span.offset, other_slot.span.order);
@@ -996,16 +1106,19 @@ pub fn get_or_build(
         });
         let slice_ptr = unsafe { arena_start.add(span.offset as usize) as *const u8 };
         let slice_len = span.len as usize;
-        let slice = unsafe { std::slice::from_raw_parts(slice_ptr, slice_len) };
+        let slice = unsafe { slice::from_raw_parts(slice_ptr, slice_len) };
         drop(guard);
         let toc = pack::unpack_toc(slice).expect("packed segment must unpack valid TOC");
 
-        return Ok(Arc::new(SharedMemoryDirectory::new(
-            slice_ptr,
-            slice_len,
-            reader_guard,
-            toc,
-        )));
+        return Ok((
+            Arc::new(SharedMemoryDirectory::new(
+                slice_ptr,
+                slice_len,
+                reader_guard,
+                toc,
+            )),
+            Some(build.attempt),
+        ));
     }
 }
 

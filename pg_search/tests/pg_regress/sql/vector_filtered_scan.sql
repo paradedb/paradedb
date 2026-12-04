@@ -86,18 +86,18 @@ CREATE TABLE filtered_scan_oracle AS SELECT * FROM filtered_scan_items;
 -- Twelve of two hundred documents match: the segment locates them.
 SELECT * FROM filtered_scan_path(
     'SELECT id FROM filtered_scan_items '
-    'WHERE category @@@ paradedb.range(''category'', int4range(0, 3, ''[)'')) '
+    'WHERE category @@@ pdb.range(int4range(0, 3, ''[)'')) '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 SELECT * FROM filtered_scan_plan(
     'SELECT id FROM filtered_scan_items '
-    'WHERE category @@@ paradedb.range(''category'', int4range(0, 3, ''[)'')) '
+    'WHERE category @@@ pdb.range(int4range(0, 3, ''[)'')) '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 
 -- The located top-k is the exhaustive top-k.
 SELECT id FROM filtered_scan_items
-WHERE category @@@ paradedb.range('category', int4range(0, 3, '[)'))
+WHERE category @@@ pdb.range(int4range(0, 3, '[)'))
 ORDER BY vec <-> filtered_scan_vector(768, 7), id
 LIMIT 5;
 SELECT id FROM filtered_scan_oracle
@@ -107,7 +107,7 @@ LIMIT 5;
 SELECT
     ARRAY(
         SELECT id FROM filtered_scan_items
-        WHERE category @@@ paradedb.range('category', int4range(0, 3, '[)'))
+        WHERE category @@@ pdb.range(int4range(0, 3, '[)'))
         ORDER BY vec <-> filtered_scan_vector(768, 7), id
         LIMIT 5
     ) = ARRAY(
@@ -122,12 +122,12 @@ SET paradedb.vector_cluster_max_probe = 4;
 -- A dense filter (196 of 200) matches more documents than the probe budget buys: it routes.
 SELECT * FROM filtered_scan_path(
     'SELECT id FROM filtered_scan_items '
-    'WHERE category @@@ paradedb.range(''category'', int4range(0, 49, ''[)'')) '
+    'WHERE category @@@ pdb.range(int4range(0, 49, ''[)'')) '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 SELECT * FROM filtered_scan_plan(
     'SELECT id FROM filtered_scan_items '
-    'WHERE category @@@ paradedb.range(''category'', int4range(0, 49, ''[)'')) '
+    'WHERE category @@@ pdb.range(int4range(0, 49, ''[)'')) '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 
@@ -146,7 +146,7 @@ SET plan_cache_mode = force_generic_plan;
 PREPARE filtered_scan_runtime(integer) AS
 SELECT ARRAY(
     SELECT id FROM filtered_scan_items
-    WHERE category @@@ paradedb.range('category', int4range(0, $1, '[)'))
+    WHERE category @@@ pdb.range(int4range(0, $1, '[)'))
     ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5
 );
 DO $$
@@ -159,7 +159,7 @@ BEGIN
     FOREACH upper_bound IN ARRAY ARRAY[3, 2, 3] LOOP
         EXECUTE format('EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) EXECUTE filtered_scan_runtime(%s)', upper_bound)
             INTO plan;
-        ASSERT jsonb_path_query_first(plan, '$.**."Vector Filtering"') #>> '{}' = 'Deferred until execution';
+        ASSERT jsonb_path_query_first(plan, '$.**."Vector Search"."Filtering"') #>> '{}' = 'Deferred until execution';
         EXECUTE format('EXECUTE filtered_scan_runtime(%s)', upper_bound) INTO actual;
         SELECT ARRAY(
             SELECT id FROM filtered_scan_oracle WHERE category >= 0 AND category < upper_bound
@@ -168,7 +168,7 @@ BEGIN
         ASSERT actual = expected;
         EXECUTE format('EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, FORMAT JSON) EXECUTE filtered_scan_runtime(%s)', upper_bound)
             INTO plan;
-        ASSERT jsonb_path_query_first(plan, '$.**."Vector Filtering"') #>> '{}' = 'Pre (fast fields)';
+        ASSERT jsonb_path_query_first(plan, '$.**."Vector Search"."Filtering"') #>> '{}' = 'Pre (fast fields)';
     END LOOP;
 END
 $$;

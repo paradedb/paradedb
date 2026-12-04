@@ -26,10 +26,11 @@ toml = "1.1.6"
 duckdb = { version = "1.10506.1", features = ["bundled"] }
 distrs = "0.2.3"
 regex = "1.13.1"
+sha2 = "0.11.0"
 
 [dev-dependencies]
 approx = "0.5.1"
-rstest = "0.28.0"
+rstest = "0.29.0"
 
 [lib]
 name = "paradedb"

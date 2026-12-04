@@ -9,7 +9,8 @@ name: Benchmark pg_search (Stressgres)
 # Run Stressgres nightly on main, on labeled PRs, or manually.
 on:
   schedule:
-    - cron: "30 7 * * *" # Daily at 07:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 18 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -124,7 +125,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Fetch Latest Benchmark Code, Suites
         if: ${{ !inputs.use_benchmarks_from_ref && github.event.label.name != 'benchmarks' && github.event.label.name != 'benchmark-stressgres' }}

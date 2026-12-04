@@ -25,6 +25,7 @@ use crate::api::{FieldName, HashMap, OrderByFeature, OrderByInfo, Varno};
 use crate::customscan::CustomScanState;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
+use crate::index::reader::vector_scan_stats::{VectorScanStats, VectorScanSummary};
 use crate::postgres::customscan::basescan::cost::WorkerDecisionReason;
 use crate::postgres::customscan::basescan::exec_methods::ExecMethod;
 use crate::postgres::customscan::basescan::parallel::{ParallelRole, ParallelScanHandle};
@@ -51,7 +52,6 @@ use crate::postgres::customscan::basescan::privdat::VectorFilterPlan;
 use pgrx::heap_tuple::PgHeapTuple;
 use pgrx::{JsonB, PgTupleDesc, pg_sys};
 use tantivy::DocAddress;
-use tantivy::index::SegmentId;
 use tantivy::query::Weight;
 use tantivy::snippet::SnippetGenerator;
 
@@ -93,6 +93,8 @@ pub struct BaseScanState {
     pub runtime_context: Option<NonNull<pg_sys::ExprContext>>,
     pub visibility_checker: Option<VisibilityChecker>,
     pub doc_from_heap_state: Option<HeapFetchState>,
+    /// Preserve the scan's read-only hint when rescans recreate heap fetch states.
+    pub rel_read_only: bool,
     pub search_reader: Option<SearchIndexReader>,
     /// Executor startup before `SearchIndexReader::open`; consumed into the
     /// reader's flat `scan_init_ns` metric on first execution.
@@ -289,7 +291,7 @@ impl BaseScanState {
             .search_reader
             .as_ref()
             .expect("search reader must be initialized to build parallel serialization data")
-            .segment_view();
+            .segment_view_for_parallel_workers();
 
         let with_aggregates = !self.window_aggregates.is_empty();
 
@@ -544,15 +546,49 @@ impl BaseScanState {
         }
     }
 
-    /// Merge per-segment JSON info. Last-write-wins per segment id (re-queries
-    /// replace rather than append).
-    pub fn accumulate_segment_info(&mut self, info: BTreeMap<SegmentId, serde_json::Value>) {
-        self.telemetry.accumulate_segment_info(info);
+    /// Adds another Top-K collection's vector statistics.
+    pub fn extend_vector_stats(&mut self, stats: VectorScanStats) {
+        self.telemetry.extend_vector_stats(stats);
     }
 
     /// EXPLAIN-friendly view: segment short UUID → JSON value.
     pub fn segment_info_for_explain(&self) -> BTreeMap<String, serde_json::Value> {
         self.telemetry.segment_info_for_explain()
+    }
+
+    /// What EXPLAIN shows for a scan ordered by vector distance: the summed probe counters, the
+    /// filter plan unless the query matches everything, and the field's quantization schedule.
+    pub fn vector_scan_summary(&self) -> Option<VectorScanSummary> {
+        let plan = self.vector_filter_plan?;
+        let filtering = self
+            .search_reader
+            .as_ref()
+            .and_then(|reader| reader.vector_filter_strategy)
+            .map(VectorFilterPlan::Planned)
+            .unwrap_or(plan);
+        let layers = self
+            .orderby_info()
+            .as_ref()
+            .and_then(|orders| orders.first())
+            .and_then(|order| match &order.feature {
+                OrderByFeature::VectorDistance { name, .. } => Some(name),
+                _ => None,
+            })
+            .and_then(|field| {
+                self.indexrel()
+                    .options()
+                    .field_config_or_default(field)
+                    .quantization_layers()
+            });
+        Some(VectorScanSummary {
+            probe: self.telemetry.vector_stats().summary(),
+            filtering: if self.base_search_query_input().is_match_all() {
+                Vec::new()
+            } else {
+                vec![(filtering.label(), 1)]
+            },
+            layers,
+        })
     }
 
     /// DSM pointer when this scan is parallel-aware.
@@ -578,16 +614,19 @@ impl BaseScanState {
         self.telemetry.reset();
         self.virtual_tuple_count = 0;
         if self.visibility_checker.is_some() {
-            let mut checker = VisibilityChecker::with_rel_and_snap(self.heaprel(), unsafe {
-                pg_sys::GetActiveSnapshot()
-            });
+            let mut checker = VisibilityChecker::for_scan(
+                self.heaprel(),
+                unsafe { pg_sys::GetActiveSnapshot() },
+                self.rel_read_only,
+            );
             if let Some(reader) = &self.search_reader {
                 checker.set_ffhelper(Arc::new(FFHelper::for_ctid(reader)));
             }
             self.visibility_checker = Some(checker);
         }
         if self.doc_from_heap_state.is_some() {
-            self.doc_from_heap_state = Some(HeapFetchState::new(self.heaprel()));
+            self.doc_from_heap_state =
+                Some(HeapFetchState::for_scan(self.heaprel(), self.rel_read_only));
         }
         self.window_aggregate_results = None;
         self.exec_method_mut().reset(self);
@@ -807,6 +846,10 @@ mod tests {
             );",
         )
         .unwrap();
+        // Keep the rows uncompressed, so the table spans several blocks whatever
+        // `default_toast_compression` is.
+        Spi::run("ALTER TABLE basescan_reset_refresh ALTER COLUMN value SET STORAGE PLAIN;")
+            .unwrap();
         Spi::run(
             "INSERT INTO basescan_reset_refresh (value)
              SELECT repeat('beer ', 1500)
@@ -859,8 +902,12 @@ mod tests {
 
         state.reset();
 
-        let slot =
-            unsafe { pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsBufferHeapTuple) };
+        let slot = unsafe {
+            crate::postgres::utils::make_tuple_table_slot(
+                heaprel.rd_att,
+                &pg_sys::TTSOpsBufferHeapTuple,
+            )
+        };
         let visible = state
             .visibility_checker()
             .exec_if_visible(stale_ctid, slot, |_| true);

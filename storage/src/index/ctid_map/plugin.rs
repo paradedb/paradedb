@@ -63,6 +63,6 @@ impl PluginWriter for CtidMapWriter {
     }
 }
 
-pub(super) fn component() -> SegmentComponent {
+pub fn component() -> SegmentComponent {
     SegmentComponent::Custom(CTID_MAP_EXT.to_string())
 }

@@ -57,6 +57,12 @@ debug = "line-tables-only"
 [profile.dev.package.libduckdb-sys]
 debug = false
 
+# IVF training builds a dense d x d rotation matrix per index build, an O(d^3)
+# loop. Unoptimized it takes seconds at d >= 768 and dominates the vector tests,
+# which run on debug builds.
+[profile.dev.package.superkmeans-rs]
+opt-level = 3
+
 [profile.release]
 # Thin LTO avoids the high memory usage of fat LTO without affecting benchmarks.
 lto = "thin"

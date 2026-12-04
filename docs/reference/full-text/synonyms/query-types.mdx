@@ -4,17 +4,83 @@ description: Use synonyms with match, phrase, fuzzy, and query parser queries
 canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/query-types
 ---
 
-`pdb.expand(query, rule)` adds synonym expansion to a query using the rules from
-[Getting Started with Synonyms](/reference/full-text/synonyms/getting-started).
-It passes the query string and synonym rules to the search operator, which determines how the query is interpreted.
+To add synonyms to a query, use `pdb.expand(<query>, <rule>)`, where
 
-During search, the query string is broken into tokens. Each token, or sequence of tokens matching a multi-word rule,
-is replaced with its set of synonym alternatives. Tokens without a matching rule stay unchanged.
-Equivalence rules include the original tokens among the alternatives; directed rules use only the replacements.
+- `<query>` is the query string
+- `<rule>` is the column containing the synonym rules.
 
-Each set of alternatives forms a synonym group. A token without a matching rule forms a group containing only itself.
-The query type determines how these groups must match, as described below.
-If you require synonym support on additional query types, please [open a GitHub issue](https://github.com/paradedb/paradedb/issues).
+For example, the following query replaces the query `leather couch` with its synonym set.
+
+<CodeGroup>
+```sql SQL
+SELECT description FROM mock_items
+WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
+```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({ description: mockItems.description })
+  .from(mockItems)
+  .where(
+    search.matchAll(
+      mockItems.description,
+      search.expand("leather couch", shopSynonyms.rule),
+    ),
+  );
+```
+
+```python Django
+from paradedb import Expand, MatchAll, ParadeDB
+
+results = MockItem.objects.filter(
+    description=ParadeDB(MatchAll(Expand('leather couch', ShopSynonym, 'rule')))
+).values('description')
+list(results)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+
+rules = search.expand("leather couch", ShopSynonym.rule)
+
+stmt = (
+    select(MockItem.description)
+    .where(search.match_all(MockItem.description, rules))
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_all(ParadeDB.expand("leather couch", ShopSynonym, :rule))
+        .select(:description)
+        .to_a
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAll(
+            item.Description,
+            Pdb.Expand("leather couch", dbContext.ShopSynonyms.Select(s => s.Rule))
+        )
+    )
+    .Select(item => new { item.Description })
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+Under the hood, the query string passed into `pdb.expand` is first split into tokens using the field's tokenizer (in this example, the tokenizer for `description`).
+Each token is then looked up against the synonym index for `<rule>`, and expanded into a synonym set if a match is found.
+
+The following queries support synonym expansion. If you require synonym support on additional query types, please [open a GitHub issue](https://github.com/paradedb/paradedb/issues).
 
 ## Match Conjunction
 

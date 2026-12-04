@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796369716664,
+  "lastUpdate": 1796369741068,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -97020,6 +97020,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15601031875-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "645462bf67c6b6f09e3d9e86a16005284ae964a3",
+          "message": "chore: Standardize benchmark label triggers (#7785)\n\n## What changed\n\nAccept the standardized benchmark label names alongside their existing\nnames. Update the benchmark docs and remove only the label that\ntriggered each run.\n\n| Current label | New label |\n| --- | --- |\n| `benchmark-cohere-pg_search` | `benchmark-cohere-pg-search` |\n| `benchmark-hn-vector` | `benchmark-hn-pg-search` |\n| `benchmark-hn-pg_vectorsearch` | `benchmark-hn-pg-vectorsearch` |\n| `benchmark-msmarco-pg_search` | `benchmark-msmarco-pg-search` |\n| `benchmark-msmarco-pg_vectorsearch` |\n`benchmark-msmarco-pg-vectorsearch` |\n| `benchmark-cohere-router-quality` |\n`benchmark-cohere-pg-search-router-quality` |\n| `benchmark-benchmarker` | `benchmark-benchmarker-all` |\n\nRetire the global aggregate trigger (`benchmarks`, briefly renamed to\n`benchmark-all`). Keep the Benchmarker-only aggregate for its three text\ndatasets.\n\nPR branches with older workflow files should update from main before\nusing the new names.\n\n## Validation\n\n- actionlint passed for all six changed benchmark workflows.\n- git diff --check passed.",
+          "timestamp": "2026-12-04T03:51:27Z",
+          "url": "https://github.com/paradedb/paradedb/commit/645462bf67c6b6f09e3d9e86a16005284ae964a3"
+        },
+        "date": 1796369739828,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (closed_loop) p50 latency",
+            "value": 0.601,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop) p95 latency",
+            "value": 0.669,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop) p99 latency",
+            "value": 73.482,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop_single) p50 latency",
+            "value": 0.562,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop_single) p95 latency",
+            "value": 0.614,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop_single) p99 latency",
+            "value": 73.501,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (open_loop) p50 latency",
+            "value": 0.623,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (open_loop) p95 latency",
+            "value": 0.874,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (open_loop) p99 latency",
+            "value": 2.228,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "15816493541-latency"
       }
     ],
     "benchmarker hackernews (throughput)": [
@@ -98124,6 +98192,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15601031875-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "645462bf67c6b6f09e3d9e86a16005284ae964a3",
+          "message": "chore: Standardize benchmark label triggers (#7785)\n\n## What changed\n\nAccept the standardized benchmark label names alongside their existing\nnames. Update the benchmark docs and remove only the label that\ntriggered each run.\n\n| Current label | New label |\n| --- | --- |\n| `benchmark-cohere-pg_search` | `benchmark-cohere-pg-search` |\n| `benchmark-hn-vector` | `benchmark-hn-pg-search` |\n| `benchmark-hn-pg_vectorsearch` | `benchmark-hn-pg-vectorsearch` |\n| `benchmark-msmarco-pg_search` | `benchmark-msmarco-pg-search` |\n| `benchmark-msmarco-pg_vectorsearch` |\n`benchmark-msmarco-pg-vectorsearch` |\n| `benchmark-cohere-router-quality` |\n`benchmark-cohere-pg-search-router-quality` |\n| `benchmark-benchmarker` | `benchmark-benchmarker-all` |\n\nRetire the global aggregate trigger (`benchmarks`, briefly renamed to\n`benchmark-all`). Keep the Benchmarker-only aggregate for its three text\ndatasets.\n\nPR branches with older workflow files should update from main before\nusing the new names.\n\n## Validation\n\n- actionlint passed for all six changed benchmark workflows.\n- git diff --check passed.",
+          "timestamp": "2026-12-04T03:51:27Z",
+          "url": "https://github.com/paradedb/paradedb/commit/645462bf67c6b6f09e3d9e86a16005284ae964a3"
+        },
+        "date": 1796369741042,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (closed_loop) QPS",
+            "value": 7006.35870458762,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (closed_loop_single) QPS",
+            "value": 7475.235851469244,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (open_loop) QPS",
+            "value": 50.03063148380105,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "15816493541-throughput"
       }
     ],
     "benchmarker msmarco-113m (latency)": [

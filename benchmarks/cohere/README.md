@@ -119,8 +119,8 @@ retaining more members cannot recover members in unopened lists.
    table, and the report links. Buffer diagnostics come from pdbench's separate
    EXPLAIN pass over all 100 vectors.
 
-The workflow runs daily on main and via `benchmarks`, `benchmark-cohere-pg_search`,
-`benchmark-benchmarker-cohere`, or `benchmark-cohere-router-quality`; only the
+The workflow runs daily on main and via `benchmark-all`, `benchmark-cohere-pg-search`,
+or `benchmark-cohere-router-quality`; only the
 daily run and `benchmark-cohere-router-quality` add the router-quality section.
 Manual runs can select a size, pg_search commit, and tool refs, add the
 router-quality section with `router_quality`, and bypass the index snapshot cache with

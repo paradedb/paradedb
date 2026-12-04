@@ -10,11 +10,11 @@ checked before each run.
 
 Apply one of these PR labels, or select its engine in a manual workflow run:
 
-| Engine                  | PR label                             |
-| ----------------------- | ------------------------------------ |
-| `pg_search`             | `benchmark-hn-vector`                |
-| `pg_vectorsearch`       | `benchmark-hn-pg_vectorsearch`       |
-| `vectorchord`           | `benchmark-hn-vectorchord`           |
+| Engine                 | PR label                             |
+| ---------------------- | ------------------------------------ |
+| `pg_search`            | `benchmark-hn-pg-search`             |
+| `pg_vectorsearch`      | `benchmark-hn-pg-vectorsearch`       |
+| `vectorchord`          | `benchmark-hn-vectorchord`           |
 | `vectorchord-prefilter` | `benchmark-hn-vectorchord-prefilter` |
 
 ```sh

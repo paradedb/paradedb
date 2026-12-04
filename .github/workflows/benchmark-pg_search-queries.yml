@@ -61,7 +61,7 @@ jobs:
     name: Remove Benchmark Label
     if: >-
       github.event_name == 'pull_request' &&
-      contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
+      contains(fromJson('["benchmark-all", "benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
     runs-on: ubuntu-latest
     permissions:
       pull-requests: write
@@ -95,7 +95,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (
         github.event_name == 'pull_request' &&
-        contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
+        contains(fromJson('["benchmark-all", "benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
       )
     env:
       pg_version: 18
@@ -163,7 +163,7 @@ jobs:
       - name: Fetch Latest Benchmark Code, Suites
         if: >-
           !inputs.use_benchmarks_from_ref &&
-          !contains(fromJson('["benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
+          !contains(fromJson('["benchmark-all", "benchmarks", "benchmark-stackoverflow"]'), github.event.label.name)
         uses: ./.github/actions/benchmarks-from-main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

@@ -67,7 +67,7 @@ jobs:
     if: >-
       (inputs.engine == '' || inputs.engine == 'pg_search') &&
       (github.event_name != 'pull_request' ||
-      contains(fromJSON('["benchmarks", "benchmark-cohere-pg_search", "benchmark-benchmarker-cohere", "benchmark-cohere-router-quality"]'), github.event.label.name))
+      contains(fromJSON('["benchmark-all", "benchmarks", "benchmark-cohere-pg-search", "benchmark-cohere-pg_search", "benchmark-benchmarker-cohere", "benchmark-cohere-router-quality"]'), github.event.label.name))
     timeout-minutes: 360
     strategy:
       fail-fast: false

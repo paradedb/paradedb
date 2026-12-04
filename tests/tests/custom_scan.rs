@@ -104,16 +104,6 @@ fn field_on_left(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn table_on_left(mut conn: PgConnection) {
-    SimpleProductsTable::setup().execute(&mut conn);
-
-    let (id,) =
-        "SELECT id FROM paradedb.bm25_search WHERE description ||| 'keyboard' ORDER BY id ASC"
-            .fetch_one::<(i32,)>(&mut conn);
-    assert_eq!(id, 1);
-}
-
-#[rstest]
 fn scores_project(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
 

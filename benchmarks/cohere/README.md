@@ -119,9 +119,9 @@ retaining more members cannot recover members in unopened lists.
    table, and the report links. Buffer diagnostics come from pdbench's separate
    EXPLAIN pass over all 100 vectors.
 
-The workflow runs daily on main and via `benchmark-all`, `benchmark-cohere-pg-search`,
-or `benchmark-cohere-router-quality`; only the
-daily run and `benchmark-cohere-router-quality` add the router-quality section.
+The workflow runs daily on main and via `benchmark-cohere-pg-search`,
+or `benchmark-cohere-pg-search-router-quality`; only the
+daily run and `benchmark-cohere-pg-search-router-quality` add the router-quality section.
 Manual runs can select a size, pg_search commit, and tool refs, add the
 router-quality section with `router_quality`, and bypass the index snapshot cache with
 `rebuild_index`. Manual runs also accept
@@ -193,7 +193,7 @@ nightly and router-quality paths retain their own profiles and tool pin.
 
 ## Router quality
 
-On the daily main run, with the `benchmark-cohere-router-quality` label, and on
+On the daily main run, with the `benchmark-cohere-pg-search-router-quality` label, and on
 manual runs with `router_quality`, CI compares the index's stored router with a
 flat ranking of every centroid on the same index after k6. Other labels skip it. `paradedb.vector_router_audit` selects the arm:
 `stored` routes every segment through its stored router, and `flat` scores every

@@ -64,15 +64,15 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
       # We deliberately do not enable EBS and instead rely on the on-machine NVMe drives to avoid the variance
       # using EBS would cause
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-all' || github.event.label.name == 'benchmarks')) || (github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres')
     env:
       pg_version: 18
 
     steps:
-      # The job can be triggered manually by attaching the `benchmark-all` label to a PR. This step
+      # The job can be triggered manually by attaching the `benchmark-stressgres` label to a PR. This step
       # removes the label once the job has started, so it can be applied again if needed.
       - name: Maybe Remove Label
-        if: github.event_name == 'pull_request' && ((github.event.label.name == 'benchmark-all' || github.event.label.name == 'benchmarks') || github.event.label.name == 'benchmark-stressgres')
+        if: github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -125,7 +125,7 @@ jobs:
         uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Fetch Latest Benchmark Code, Suites
-        if: ${{ !inputs.use_benchmarks_from_ref && (github.event.label.name != 'benchmark-all' && github.event.label.name != 'benchmarks') && github.event.label.name != 'benchmark-stressgres' }}
+        if: ${{ !inputs.use_benchmarks_from_ref && github.event.label.name != 'benchmark-stressgres' }}
         uses: ./.github/actions/benchmarks-from-main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

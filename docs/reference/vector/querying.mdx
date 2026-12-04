@@ -312,11 +312,28 @@ LIMIT 5;
 EXECUTE nearest('[1, 2, 3, 4, 5, 6, 7, 8]');
 ```
 
-The query vector must have the column's dimension and cannot be `NULL`. A subquery or a column of another table is not accelerated. To find rows similar to a stored row, read its vector first, then pass it as the parameter. For example, in `psql`:
+The query vector must have the column's dimension and cannot be `NULL`. A subquery or a column of another table is not accelerated. To find rows similar to a stored row, read its vector first, then pass it as the parameter. A function does both in one call:
 
 ```sql
-SELECT embedding AS source FROM mock_items WHERE id = 3 \gset
-EXECUTE nearest(:'source');
+CREATE FUNCTION similar_items(source_id int, k int)
+RETURNS TABLE (id int, description text)
+LANGUAGE plpgsql STABLE
+AS $$
+DECLARE
+  query_vector pdb.vector;
+BEGIN
+  SELECT m.embedding INTO query_vector FROM mock_items m WHERE m.id = source_id;
+
+  RETURN QUERY
+  SELECT m.id, m.description
+  FROM mock_items m
+  WHERE m.id @@@ pdb.all()
+  ORDER BY m.embedding <=> query_vector
+  LIMIT k;
+END;
+$$;
+
+SELECT * FROM similar_items(3, 5);
 ```
 
 ## Returning the Distance

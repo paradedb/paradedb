@@ -1,11 +1,30 @@
 ---
 title: Vector Search Quickstart
 sidebarTitle: Quickstart
-description: Go from a table of embeddings to a verified nearest-neighbor query
+description: Store, index, query, verify, and tune a nearest-neighbor search in ParadeDB
 canonical: https://www.paradedb.com/docs/reference/vector/quickstart
 ---
 
-This guide goes from a table of embeddings to a tuned nearest-neighbor query. It uses a three-dimensional vector so the SQL is readable. Use your embedding model's dimension in practice, for example `pdb.vector(1536)`.
+<Note>
+  We strongly recommend **`0.27.0`** or later for substantial vector search
+  improvements.
+</Note>
+
+This guide runs a nearest-neighbor search from start to finish: store vectors, index them, query, verify that the index is used, and tune recall. It uses the `mock_items` table from [Configure Your Environment](/start/configure-your-environment), which has an eight-dimensional `embedding` column. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
+
+## 1. Store Vectors
+
+Vectors are stored in a `pdb.vector(N)` column, where `N` is the number of dimensions. `mock_items` already has one, declared as `pdb.vector(8)`.
+
+On your own table, declare the column with the dimension of your embedding model. The dimension is required to index the column:
+
+```sql
+CREATE TABLE documents (
+  id bigint PRIMARY KEY,
+  body text,
+  embedding pdb.vector(1536)
+);
+```
 
 <Note>
   `pdb.vector` requires `0.27.2` or later. To use an existing pgvector column
@@ -13,35 +32,96 @@ This guide goes from a table of embeddings to a tuned nearest-neighbor query. It
   Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
 </Note>
 
-## 1. Store Vectors
-
-Declare the column as `pdb.vector(N)`, where `N` is the number of dimensions. The dimension is required to index the column.
-
-```sql
-CREATE TABLE articles (
-  id bigint PRIMARY KEY,
-  title text,
-  category text,
-  published_at date,
-  embedding pdb.vector(3)
-);
-
-INSERT INTO articles VALUES
-  (1, 'Trail running in the rain',  'sports',  '2025-03-01', '[0.9, 0.1, 0.0]'),
-  (2, 'Marathon training plans',    'sports',  '2025-04-12', '[0.8, 0.2, 0.1]'),
-  (3, 'Sourdough for beginners',    'cooking', '2025-01-20', '[0.1, 0.9, 0.2]'),
-  (4, 'Weeknight pasta',            'cooking', '2025-02-02', '[0.0, 0.8, 0.3]'),
-  (5, 'Choosing a road bike',       'sports',  '2025-05-30', '[0.7, 0.0, 0.4]');
-```
-
 ## 2. Create the Index
 
-Add the vector column to a ParadeDB index together with every column you will filter or sort on. The operator class after the column sets the distance metric.
+Add the vector column to a ParadeDB index together with every column you will filter or sort on. The operator class after the column sets the distance metric:
 
-```sql
-CREATE INDEX articles_idx ON articles
-USING paradedb (id, title, category, published_at, embedding pdb.vector_cosine_ops);
+<CodeGroup>
+```sql SQL
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
+
+```ts Drizzle
+import { indexing } from "@paradedb/drizzle-paradedb";
+
+// In the pgTable definition:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      table.category,
+      indexing.vectorField(table.embedding, "cosine"),
+    ),
+];
+```
+
+```python Django
+from django.db import connection
+from paradedb.indexes import ParadeDBIndex
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(
+        MockItem,
+        ParadeDBIndex(
+            fields={
+                "id": {},
+                "description": {},
+                "category": {},
+                "embedding": {"metric": "cosine"},
+            },
+            name="search_idx",
+        ),
+    )
+```
+
+```python SQLAlchemy
+from sqlalchemy import Index
+from paradedb.sqlalchemy import indexing
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.description),
+    indexing.ParadeDBField(MockItem.category),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    postgresql_using="paradedb",
+)
+
+with engine.begin() as conn:
+    idx.create(conn)
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: {
+    id: {},
+    description: {},
+    category: {},
+    embedding: { metric: :cosine }
+  },
+  name: :search_idx
+)
+```
+
+```cs EF Core
+modelBuilder.Entity<MockItem>()
+    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasField(e => e.Description)
+    .HasField(e => e.Category)
+    .HasField(e => e.Embedding, VectorMetric.Cosine);
+```
+
+</CodeGroup>
+
+<Note>
+  If you created `search_idx` in [Create Your First
+  Index](/start/create-your-first-index), skip this step. That index already
+  includes `embedding`, and a table can have only one ParadeDB index.
+</Note>
 
 | Operator class          | Distance      | Query operator |
 | ----------------------- | ------------- | -------------- |
@@ -49,37 +129,221 @@ USING paradedb (id, title, category, published_at, embedding pdb.vector_cosine_o
 | `pdb.vector_cosine_ops` | Cosine        | `<=>`          |
 | `pdb.vector_ip_ops`     | Inner product | `<#>`          |
 
-Pick the metric your embedding model was trained for. A table has one ParadeDB index, and an index has one vector column. For a large table, load the data first, then create the index.
+Pick the metric your embedding model was trained for. For a large table, load the data first, then create the index.
 
 ## 3. Query
 
-A vector search is an `ORDER BY` on the distance with a `LIMIT`. To use the ParadeDB index it also needs a ParadeDB search operator in the `WHERE` clause. With no filter, use `pdb.all()`:
+A vector search is an `ORDER BY` on the distance with a `LIMIT`. To use the ParadeDB index it also needs a ParadeDB search operator in the `WHERE` clause. With no filter, use `pdb.all()`.
+
+In an application, the query vector comes from your embedding model and is passed in as a parameter. This guide uses the embedding stored for one row, `Sleek running shoes`, as the query vector. Read it first:
 
 ```sql
-SELECT id, title
-FROM articles
-WHERE id @@@ pdb.all()
-ORDER BY embedding <=> '[0.85, 0.15, 0.05]'
-LIMIT 3;
+SELECT embedding FROM mock_items WHERE id = 3;
 ```
 
-```csv Expected Response
- id |           title
-----+---------------------------
-  1 | Trail running in the rain
-  2 | Marathon training plans
-  5 | Choosing a road bike
-(3 rows)
+```ini Expected Response
+                                 embedding
+---------------------------------------------------------------------------
+ [-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.185394,-0.194613]
+(1 row)
 ```
+
+`mock_items` stores 8-dimension vectors, so the value is short enough to paste. Order the rows by their distance to it:
+
+<CodeGroup>
+```sql SQL
+SELECT id, description
+FROM mock_items
+WHERE id @@@ pdb.all()
+ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.185394,-0.194613]'
+LIMIT 5;
+```
+
+```ts Drizzle
+import { eq } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
+const [source] = await db
+  .select({ embedding: mockItems.embedding })
+  .from(mockItems)
+  .where(eq(mockItems.id, 3));
+const queryEmbedding = source.embedding;
+
+await db
+  .select({ id: mockItems.id, description: mockItems.description })
+  .from(mockItems)
+  .where(search.all(mockItems.id))
+  .orderBy(search.cosineDistance(mockItems.embedding, queryEmbedding))
+  .limit(5);
+```
+
+```python Django
+from paradedb import All, ParadeDB
+from paradedb.vector import CosineDistance
+
+query_embedding = MockItem.objects.get(id=3).embedding
+
+MockItem.objects.filter(
+    id=ParadeDB(All())
+).order_by(
+    CosineDistance('embedding', query_embedding)
+).values('id', 'description')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search, vector
+
+with Session(engine) as session:
+    query_embedding = session.scalar(
+        select(MockItem.embedding).where(MockItem.id == 3)
+    )
+
+    stmt = (
+        select(MockItem.id, MockItem.description)
+        .where(search.all(MockItem.id))
+        .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
+        .limit(5)
+    )
+
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+query_embedding = MockItem.find(3).embedding
+
+MockItem.nearest(:embedding, query_embedding, metric: :cosine)
+        .select(:id, :description)
+        .limit(5)
+```
+
+```cs EF Core
+var queryEmbedding = await dbContext
+    .MockItems.Where(item => item.Id == 3)
+    .Select(item => item.Embedding!)
+    .SingleAsync();
+
+await dbContext
+    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
+    .Select(item => new { item.Id, item.Description })
+    .Take(5)
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+```ini Expected Response
+ id |       description
+----+--------------------------
+  3 | Sleek running shoes
+ 20 | Interactive board game
+ 15 | Refreshing face wash
+  4 | White jogging shoes
+ 22 | Fast charging power bank
+(5 rows)
+```
+
+The row itself comes first, at distance `0`. `mock_items` holds small sample embeddings, so the other neighbors are not related by meaning.
 
 To search within a subset, filter on indexed columns. The result is the nearest rows among those that match:
 
-```sql
-SELECT id, title
-FROM articles
-WHERE category === 'cooking' AND published_at >= '2025-01-01'
-ORDER BY embedding <=> '[0.85, 0.15, 0.05]'
-LIMIT 3;
+<CodeGroup>
+```sql SQL
+SELECT id, description
+FROM mock_items
+WHERE category === 'footwear'
+ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.185394,-0.194613]'
+LIMIT 5;
+```
+
+```ts Drizzle
+import { eq } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
+const [source] = await db
+  .select({ embedding: mockItems.embedding })
+  .from(mockItems)
+  .where(eq(mockItems.id, 3));
+const queryEmbedding = source.embedding;
+
+await db
+  .select({ id: mockItems.id, description: mockItems.description })
+  .from(mockItems)
+  .where(search.term(mockItems.category, "footwear"))
+  .orderBy(search.cosineDistance(mockItems.embedding, queryEmbedding))
+  .limit(5);
+```
+
+```python Django
+from paradedb import ParadeDB, Term
+from paradedb.vector import CosineDistance
+
+query_embedding = MockItem.objects.get(id=3).embedding
+
+MockItem.objects.filter(
+    category=ParadeDB(Term('footwear'))
+).order_by(
+    CosineDistance('embedding', query_embedding)
+).values('id', 'description')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search, vector
+
+with Session(engine) as session:
+    query_embedding = session.scalar(
+        select(MockItem.embedding).where(MockItem.id == 3)
+    )
+
+    stmt = (
+        select(MockItem.id, MockItem.description)
+        .where(search.term(MockItem.category, "footwear"))
+        .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
+        .limit(5)
+    )
+
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+query_embedding = MockItem.find(3).embedding
+
+MockItem.search(:category)
+        .term("footwear")
+        .nearest(:embedding, query_embedding, metric: :cosine)
+        .select(:id, :description)
+        .limit(5)
+```
+
+```cs EF Core
+var queryEmbedding = await dbContext
+    .MockItems.Where(item => item.Id == 3)
+    .Select(item => item.Embedding!)
+    .SingleAsync();
+
+await dbContext
+    .MockItems.Where(item => EF.Functions.Term(item.Category, "footwear"))
+    .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
+    .Select(item => new { item.Id, item.Description })
+    .Take(5)
+    .ToListAsync();
+```
+
+</CodeGroup>
+
+```ini Expected Response
+ id |     description
+----+----------------------
+  3 | Sleek running shoes
+  4 | White jogging shoes
+  5 | Generic shoes
+ 23 | Comfortable slippers
+ 13 | Sturdy hiking boots
+(5 rows)
 ```
 
 <Warning>
@@ -93,25 +357,25 @@ LIMIT 3;
 
 ```sql
 EXPLAIN (COSTS OFF)
-SELECT id, title
-FROM articles
-WHERE category === 'cooking'
-ORDER BY embedding <=> '[0.85, 0.15, 0.05]'
-LIMIT 3;
+SELECT id, description
+FROM mock_items
+WHERE category === 'footwear'
+ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.185394,-0.194613]'
+LIMIT 5;
 ```
 
 ```csv Expected Response
  Limit
-   ->  Custom Scan (ParadeDB Base Scan) on articles
-         Table: articles
-         Index: articles_idx
+   ->  Custom Scan (ParadeDB Base Scan) on mock_items
+         Table: mock_items
+         Index: search_idx
          Vector Search:
            Filtering: Pre (postings)
          Exec Method: TopKScanExecState
          Scores: false
             TopK Order By: embedding <=> vector asc
-            TopK Limit: 3
-         Tantivy Query: {"with_index":{"query":{"term":{"field":"category","value":"cooking"}}}}
+            TopK Limit: 5
+         Tantivy Query: {"with_index":{"query":{"term":{"field":"category","value":"footwear"}}}}
 ```
 
 A `Sort` node above the scan means the query did not use the vector index. See [Troubleshooting](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index).
@@ -134,7 +398,7 @@ Higher values find more of the true nearest neighbors and take longer. The defau
     icon="database"
     href="/reference/indexing/field-types/vector"
   >
-    Choose a type, a distance metric, and index options.
+    Add `pdb.vector` or pgvector `vector` columns to a ParadeDB index.
   </Card>
   <Card
     title="Querying Vectors"
@@ -149,7 +413,14 @@ Higher values find more of the true nearest neighbors and take longer. The defau
     icon="ruler"
     href="/reference/vector/tuning"
   >
-    Measure recall and trade it against latency.
+    Trade recall against latency and read `EXPLAIN ANALYZE` for a vector query.
+  </Card>
+  <Card
+    title="Vector Indexes"
+    icon="hammer"
+    href="/operate/performance-tuning/vector-indexes"
+  >
+    Build large vector indexes and keep them fast under writes.
   </Card>
   <Card
     title="Troubleshooting"
@@ -157,5 +428,8 @@ Higher values find more of the true nearest neighbors and take longer. The defau
     href="/reference/vector/troubleshooting"
   >
     Diagnose slow queries, low recall, warnings, and errors.
+  </Card>
+  <Card title="Hybrid Search" icon="shuffle" href="/reference/hybrid/overview">
+    Combine vector and full-text rankings.
   </Card>
 </CardGroup>

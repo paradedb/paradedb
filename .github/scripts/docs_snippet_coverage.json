@@ -225,38 +225,9 @@
       "extensions": ["vector"]
     },
     "reference/vector/querying.mdx::fence-020": {
-      "setup": [
-        "reference/vector/querying.mdx::fence-019"
-      ]
+      "extensions": ["pg_search"]
     },
     "reference/vector/quickstart.mdx::fence-001": {
-      "extensions": ["pg_search"]
-    },
-    "reference/vector/quickstart.mdx::fence-002": {
-      "setup": [
-        "reference/vector/quickstart.mdx::fence-001"
-      ],
-      "extensions": ["pg_search"]
-    },
-    "reference/vector/quickstart.mdx::fence-003": {
-      "setup": [
-        "reference/vector/quickstart.mdx::fence-001",
-        "reference/vector/quickstart.mdx::fence-002"
-      ],
-      "extensions": ["pg_search"]
-    },
-    "reference/vector/quickstart.mdx::fence-005": {
-      "setup": [
-        "reference/vector/quickstart.mdx::fence-001",
-        "reference/vector/quickstart.mdx::fence-002"
-      ],
-      "extensions": ["pg_search"]
-    },
-    "reference/vector/quickstart.mdx::fence-006": {
-      "setup": [
-        "reference/vector/quickstart.mdx::fence-001",
-        "reference/vector/quickstart.mdx::fence-002"
-      ],
       "extensions": ["pg_search"]
     }
   }

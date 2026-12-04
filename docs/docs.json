@@ -71,7 +71,6 @@
               {
                 "group": "Vector",
                 "pages": [
-                  "reference/vector/overview",
                   "reference/vector/quickstart",
                   "reference/vector/querying",
                   "reference/vector/tuning",

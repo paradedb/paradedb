@@ -192,7 +192,8 @@
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-008": {
       "setup": [
         "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-001"
-      ]
+      ],
+      "warning": "heap filter on table \"mock_items_geo\""
     },
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-009": {
       "setup": [

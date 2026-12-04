@@ -22,7 +22,7 @@ RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before
 
 ## Benchmarking a PR
 
-Apply the `benchmarks` or `benchmark-stackoverflow` label to run every Stack Overflow query on a PR (see each vector README above for vector PR labels).
+Apply `benchmark-stackoverflow` to run the Stack Overflow query suite or `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
 
 To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset `size` (`100k` or `1m` gives a faster turnaround than `20m`). Turn off `publish_baseline` for PR comparisons.
 

@@ -956,12 +956,10 @@ mod tests {
         const ROWS_PER_PARTITION: usize = VECTOR_MIN_SAMPLES_PER_PARTITION * 2;
         const SOURCE_ROWS: usize = PARTITIONS * ROWS_PER_PARTITION;
         const TOTAL_ROWS: i64 = SOURCE_ROWS as i64 + 2;
-        const CLUSTERING_THRESHOLD: usize = ROWS_PER_PARTITION / 2;
 
         Spi::run(&format!(
             r#"
             CREATE EXTENSION IF NOT EXISTS vector;
-            SET paradedb.vector_clustering_threshold = {CLUSTERING_THRESHOLD};
             CREATE TABLE vector_partition_src (id BIGINT, region INTEGER, emb vector(2));
             INSERT INTO vector_partition_src
             SELECT i, i % 2, ARRAY[CASE WHEN i % 2 = 0 THEN -10 ELSE 10 END, (i % 7) * 0.01]::vector

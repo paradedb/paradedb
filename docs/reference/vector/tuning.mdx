@@ -45,13 +45,13 @@ LIMIT 10;
          ...
 ```
 
-| Line          | Meaning                                                                                                                                                                                      |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Filtering`   | How the filter is applied to the vector search. Absent when the query has no filter. Also shown by plain `EXPLAIN`.                                                                          |
-| `Segments`    | Segments searched: `ivf` segments are clustered, `flat` segments are below `paradedb.vector_clustering_threshold` and are scanned row by row, `empty` segments had nothing that could match. |
-| `Clusters`    | Clusters opened by the probe, out of the `total` clusters in the IVF segments searched.                                                                                                      |
-| `Stop`        | Why each IVF segment's probe stopped: the estimated `recall` was reached, the probe `budget` was spent, or the segment was `exhausted`.                                                      |
-| `Rows Scored` | The quantization schedule (`layers`) and the rows scored at each quantized layer, at full precision, and in flat segments.                                                                   |
+| Line          | Meaning                                                                                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Filtering`   | How the filter is applied to the vector search. Absent when the query has no filter. Also shown by plain `EXPLAIN`.                                                            |
+| `Segments`    | Segments searched: `ivf` segments are clustered, `flat` segments come from inserts or older indexes and are scanned row by row, `empty` segments had nothing that could match. |
+| `Clusters`    | Clusters opened by the probe, out of the `total` clusters in the IVF segments searched.                                                                                        |
+| `Stop`        | Why each IVF segment's probe stopped: the estimated `recall` was reached, the probe `budget` was spent, or the segment was `exhausted`.                                        |
+| `Rows Scored` | The quantization schedule (`layers`) and the rows scored at each quantized layer, at full precision, and in flat segments.                                                     |
 
 `budget` above `0` means the probe budget ended the search in that many segments. `paradedb.vector_cluster_max_probe` raises or lowers that budget, trading latency for recall. `flat` segments are scanned row by row whatever the probe setting, so `paradedb.vector_cluster_max_probe` does not change their cost.
 

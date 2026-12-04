@@ -679,6 +679,8 @@ INSERT INTO vsp_parents VALUES
     (2, 'alpha', '{"score": 20}'),
     (3, 'beta',  '{"score": 20}'),
     (4, 'alpha', '{"score": 30}');
+CREATE INDEX vsp_children_idx ON vsp_children
+    USING paradedb (id, parent_id, vec vector_cosine_ops);
 INSERT INTO vsp_children VALUES
     (10, 1, '[1,   0,   0]'),
     (11, 1, '[0,   1,   0]'),
@@ -688,8 +690,6 @@ INSERT INTO vsp_children VALUES
     (40, 4, '[0.8, 0.2, 0]');
 CREATE INDEX vsp_parents_idx ON vsp_parents
     USING paradedb (id, (category::pdb.literal), (metadata::pdb.literal));
-CREATE INDEX vsp_children_idx ON vsp_children
-    USING paradedb (id, parent_id, vec vector_cosine_ops);
 ANALYZE vsp_parents, vsp_children;
 -- Semi-join (`IN (SELECT ...)`) under HashJoinExec (Regime 2)
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
@@ -1613,7 +1613,7 @@ WARNING:  JoinScan not used: vector distance ORDER BY is only supported on the p
 (2 rows)
 
 RESET paradedb.ForceCustomScan;
--- Edge Case 6: IVF segment (>= 200 rows) where matching child rows (22) exceed initial
+-- Edge Case 6: IVF segment where matching child rows (22) exceed initial
 -- LazySort window under HashJoinExec (exercises InList pushdown on IVF and verifies whether
 -- HashJoinExec stops after the first LazySort window satisfies LIMIT K rather than pulling
 -- additional expanding windows to fill an 8192-row batch).
@@ -1638,8 +1638,8 @@ WHERE c.id @@@ pdb.all()
   )
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
-                                                                                                                                                                                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                        
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=2.00 loops=1)
    Relation Tree: c SEMI p
    Join Cond: c.parent_id = p.id
@@ -1648,10 +1648,10 @@ LIMIT 2;
    Vector Search:
      Table: c
      Filtering: Pre (fast fields)
-     Segments: ivf=0 flat=1 empty=0
-     Clusters: probed=0 total=0
-     Stop: recall=0 budget=0 exhausted=0
-     Rows Scored: full_precision=0 flat=23
+     Segments: ivf=1 flat=0 empty=0
+     Clusters: probed=1 total=1
+     Stop: recall=0 budget=0 exhausted=1
+     Rows Scored: full_precision=23 flat=0
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@0 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@2 as ctid_0], metrics=[output_rows=2, output_bytes=96.0 B, output_batches=1]
      :   HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, parent_id@1)], projection=[id@3, parent_id@1, ctid_0@0], fetch=2, metrics=[output_rows=2, output_bytes=96.0 B, output_batches=1, build_mem_used=28.0 B, array_map_created_count=1, build_input_batches=1, build_input_rows=2, input_batches=1, input_rows=4, avg_fanout=100% (4/4), probe_hit_rate=100% (4/4)]
@@ -1659,7 +1659,7 @@ LIMIT 2;
      :       PgSearchScan: table=p, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}, metrics=[output_rows=2, output_bytes=16.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[c], metrics=[output_rows=4, output_bytes=112.0 B, output_batches=1, ctids_fetched=4, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=4, output_bytes=112.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=4, vector_work_budget=0, vector_work_charged=0, vector_access_located=0, vector_access_routed=0, vector_clusters_probed=0, vector_clusters_total=0, vector_filtering_pre_fast_fields=1, vector_rows_scored_flat=23, vector_rows_scored_full_precision=0, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=0, vector_segments_empty=0, vector_segments_flat=1, vector_segments_ivf=0, vector_stop_budget=0, vector_stop_exhausted=0, vector_stop_recall=0]
+     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=4, output_bytes=112.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=4, vector_work_budget=1.00 K, vector_work_charged=89, vector_access_located=1, vector_access_routed=0, vector_clusters_probed=1, vector_clusters_total=1, vector_filtering_pre_fast_fields=1, vector_rows_scored_flat=0, vector_rows_scored_full_precision=23, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=23, vector_segments_empty=0, vector_segments_flat=0, vector_segments_ivf=1, vector_stop_budget=0, vector_stop_exhausted=1, vector_stop_recall=0]
 (20 rows)
 
 SELECT c.id, c.parent_id
@@ -1690,8 +1690,8 @@ WHERE c.id @@@ pdb.all()
   AND (p.metadata->>'score')::float8 BETWEEN 20 AND 30
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
-                                                                                                                                                                                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                        
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=2.00 loops=1)
    Relation Tree: c INNER p
    Join Cond: p.id = c.parent_id
@@ -1700,10 +1700,10 @@ LIMIT 2;
    Vector Search:
      Table: c
      Filtering: Pre (fast fields)
-     Segments: ivf=0 flat=1 empty=0
-     Clusters: probed=0 total=0
-     Stop: recall=0 budget=0 exhausted=0
-     Rows Scored: full_precision=0 flat=23
+     Segments: ivf=1 flat=0 empty=0
+     Clusters: probed=1 total=1
+     Stop: recall=0 budget=0 exhausted=1
+     Rows Scored: full_precision=23 flat=0
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=2, output_bytes=96.0 B, output_batches=1]
      :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, parent_id@1)], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5], fetch=2, metrics=[output_rows=2, output_bytes=112.0 B, output_batches=1, build_mem_used=44.0 B, array_map_created_count=1, build_input_batches=1, build_input_rows=2, input_batches=1, input_rows=4, avg_fanout=100% (4/4), probe_hit_rate=100% (4/4)]
@@ -1712,7 +1712,7 @@ LIMIT 2;
      :         PgSearchScan: table=p, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}, metrics=[output_rows=2, output_bytes=32.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[c], metrics=[output_rows=4, output_bytes=112.0 B, output_batches=1, ctids_fetched=4, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=4, output_bytes=112.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=4, vector_work_budget=0, vector_work_charged=0, vector_access_located=0, vector_access_routed=0, vector_clusters_probed=0, vector_clusters_total=0, vector_filtering_pre_fast_fields=1, vector_rows_scored_flat=23, vector_rows_scored_full_precision=0, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=0, vector_segments_empty=0, vector_segments_flat=1, vector_segments_ivf=0, vector_stop_budget=0, vector_stop_exhausted=0, vector_stop_recall=0]
+     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=4, output_bytes=112.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=4, vector_work_budget=1.00 K, vector_work_charged=89, vector_access_located=1, vector_access_routed=0, vector_clusters_probed=1, vector_clusters_total=1, vector_filtering_pre_fast_fields=1, vector_rows_scored_flat=0, vector_rows_scored_full_precision=23, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=23, vector_segments_empty=0, vector_segments_flat=0, vector_segments_ivf=1, vector_stop_budget=0, vector_stop_exhausted=1, vector_stop_recall=0]
 (21 rows)
 
 SELECT c.id, c.parent_id
@@ -1749,8 +1749,8 @@ WHERE c.id @@@ pdb.all()
   AND (p.metadata->>'score')::float8 BETWEEN 20 AND 30
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 5;
-                                                                                                                                                                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=5.00 loops=1)
    Relation Tree: c INNER p
    Join Cond: p.id = c.parent_id
@@ -1759,10 +1759,10 @@ LIMIT 5;
    Vector Search:
      Table: c
      Filtering: Pre (fast fields)
-     Segments: ivf=0 flat=1 empty=0
-     Clusters: probed=0 total=0
-     Stop: recall=0 budget=0 exhausted=0
-     Rows Scored: full_precision=0 flat=23
+     Segments: ivf=1 flat=0 empty=0
+     Clusters: probed=1 total=1
+     Stop: recall=0 budget=0 exhausted=1
+     Rows Scored: full_precision=23 flat=0
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=5, output_bytes=240.0 B, output_batches=1]
      :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, parent_id@1)], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5], fetch=5, metrics=[output_rows=5, output_bytes=280.0 B, output_batches=1, build_mem_used=44.0 B, array_map_created_count=1, build_input_batches=1, build_input_rows=2, input_batches=1, input_rows=10, avg_fanout=100% (10/10), probe_hit_rate=100% (10/10)]
@@ -1771,7 +1771,7 @@ LIMIT 5;
      :         PgSearchScan: table=p, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}, metrics=[output_rows=2, output_bytes=32.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[c], metrics=[output_rows=10, output_bytes=280.0 B, output_batches=1, ctids_fetched=10, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=c, segments=1, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=10, output_bytes=280.0 B, output_batches=1, dynamic_filter_pushdown_hash_linear=1, queries=1, rows_pruned=0, rows_scanned=10, vector_work_budget=0, vector_work_charged=0, vector_access_located=0, vector_access_routed=0, vector_clusters_probed=0, vector_clusters_total=0, vector_filtering_pre_fast_fields=1, vector_rows_scored_flat=23, vector_rows_scored_full_precision=0, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=0, vector_segments_empty=0, vector_segments_flat=1, vector_segments_ivf=0, vector_stop_budget=0, vector_stop_exhausted=0, vector_stop_recall=0]
+     :         PgSearchScan: table=c, segments=1, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=10, output_bytes=280.0 B, output_batches=1, dynamic_filter_pushdown_hash_linear=1, queries=1, rows_pruned=0, rows_scanned=10, vector_work_budget=1.00 K, vector_work_charged=89, vector_access_located=1, vector_access_routed=0, vector_clusters_probed=1, vector_clusters_total=1, vector_filtering_pre_fast_fields=1, vector_rows_scored_flat=0, vector_rows_scored_full_precision=23, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=23, vector_segments_empty=0, vector_segments_flat=0, vector_segments_ivf=1, vector_stop_budget=0, vector_stop_exhausted=1, vector_stop_recall=0]
 (21 rows)
 
 SELECT c.id, c.parent_id

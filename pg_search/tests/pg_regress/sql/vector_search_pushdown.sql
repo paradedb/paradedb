@@ -301,6 +301,8 @@ INSERT INTO vsp_parents VALUES
     (3, 'beta',  '{"score": 20}'),
     (4, 'alpha', '{"score": 30}');
 
+CREATE INDEX vsp_children_idx ON vsp_children
+    USING paradedb (id, parent_id, vec vector_cosine_ops);
 INSERT INTO vsp_children VALUES
     (10, 1, '[1,   0,   0]'),
     (11, 1, '[0,   1,   0]'),
@@ -311,9 +313,6 @@ INSERT INTO vsp_children VALUES
 
 CREATE INDEX vsp_parents_idx ON vsp_parents
     USING paradedb (id, (category::pdb.literal), (metadata::pdb.literal));
-
-CREATE INDEX vsp_children_idx ON vsp_children
-    USING paradedb (id, parent_id, vec vector_cosine_ops);
 
 ANALYZE vsp_parents, vsp_children;
 
@@ -793,7 +792,7 @@ LIMIT 2;
 
 RESET paradedb.ForceCustomScan;
 
--- Edge Case 6: IVF segment (>= 200 rows) where matching child rows (22) exceed initial
+-- Edge Case 6: IVF segment where matching child rows (22) exceed initial
 -- LazySort window under HashJoinExec (exercises InList pushdown on IVF and verifies whether
 -- HashJoinExec stops after the first LazySort window satisfies LIMIT K rather than pulling
 -- additional expanding windows to fill an 8192-row batch).

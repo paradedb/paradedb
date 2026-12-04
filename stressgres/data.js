@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796354093155,
+  "lastUpdate": 1796354121749,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -187715,6 +187715,65 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15464880400-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354118440,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 197.33408336908093,
+            "unit": "median tps",
+            "extra": "avg tps: 195.62691288848276, max tps: 200.43687678801453, count: 59063"
+          },
+          {
+            "name": "Delete value - Primary - tps",
+            "value": 549.4818595794742,
+            "unit": "median tps",
+            "extra": "avg tps: 560.5738450660123, max tps: 4435.932574746616, count: 59063"
+          },
+          {
+            "name": "Insert value - Primary - tps",
+            "value": 3013.9592948969585,
+            "unit": "median tps",
+            "extra": "avg tps: 3011.9881025149944, max tps: 3133.416545242148, count: 59063"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - tps",
+            "value": 191.33683335972185,
+            "unit": "median tps",
+            "extra": "avg tps: 189.0637047162961, max tps: 203.84131293374296, count: 59063"
+          },
+          {
+            "name": "Update random values - Primary - tps",
+            "value": 272.7707001543138,
+            "unit": "median tps",
+            "extra": "avg tps: 376.3826256892859, max tps: 2533.6829938154174, count: 118126"
+          },
+          {
+            "name": "Vacuum - Primary - tps",
+            "value": 29.904249136127298,
+            "unit": "median tps",
+            "extra": "avg tps: 29.205966867959564, max tps: 48.708544097233165, count: 59063"
+          }
+        ],
+        "publication_id": "15803033949-tps"
       }
     ],
     "pg_search background-merge.toml Performance - Other Metrics": [
@@ -240218,6 +240277,125 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15464880400-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "8d730d12ffc9aa2303193600c94aaf6556d69745",
+          "message": "fix(benchmarks): restore the cold number and add cold series (#7780)\n\n# Ticket(s) Closed\n\n- Closes #\n\n## What\n\nThis PR makes the benchmark `cold_query_ms` a cold run again, and adds\n`(cold)` series for queries marked `-- @cache_sensitive`.\n\n## Why\n\nSince #5484, the plan log runs the query twice between the cache wipe\nand the first timed run, so `cold_query_ms` matches the warm mean. A\ncold series also lets us graph changes like #7747, which only help when\nthe heap is not cached.\n\n## How\n\n- Clear the caches right before the first timed run, and log the plan\nafter the timed runs.\n- A `-- @cache_sensitive` query also runs as `{query} (cold)`, with the\ncaches cleared before every run. When the file is also\n`@mvcc_sensitive`, its dirty variant gets a cold run too.\n- Mark five stackoverflow queries, including\n`date_histogram_range_filter - aggregate_scan`.\n\n## Tests\n\nI ran the runner from `main` and from this PR on Linux (PG 18, EBS gp3),\nwith one `@cache_sensitive` query over a 10M-row table:\n\n| | `main` | This PR |\n|---|---|---|\n| Warm mean | 20 ms | 20 ms |\n| `cold_query_ms` | 20 ms | 1,399 ms |\n| `(cold)` mean, 5 runs | n/a | 1,362 ms |",
+          "timestamp": "2026-12-04T01:05:18Z",
+          "url": "https://github.com/paradedb/paradedb/commit/8d730d12ffc9aa2303193600c94aaf6556d69745"
+        },
+        "date": 1796354121669,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 9.199808,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.577890512874598, max cpu: 36.51926, count: 59063"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 52.375,
+            "unit": "median mem",
+            "extra": "avg mem: 52.32301313851311, max mem: 52.375, count: 59063"
+          },
+          {
+            "name": "Delete value - Primary - cpu",
+            "value": 4.5933013,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.316721656619047, max cpu: 41.498558, count: 59063"
+          },
+          {
+            "name": "Delete value - Primary - mem",
+            "value": 32.828125,
+            "unit": "median mem",
+            "extra": "avg mem: 32.82476153641027, max mem: 32.828125, count: 59063"
+          },
+          {
+            "name": "Insert value - Primary - cpu",
+            "value": 4.5867176,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.78090342327899, max cpu: 18.43495, count: 59063"
+          },
+          {
+            "name": "Insert value - Primary - mem",
+            "value": 43.1328125,
+            "unit": "median mem",
+            "extra": "avg mem: 43.08826810196316, max mem: 47.2578125, count: 59063"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - block_count",
+            "value": 2520,
+            "unit": "median block_count",
+            "extra": "avg block_count: 2521.124917461016, max block_count: 2551.0, count: 59063"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 0.4535859742884059, max cpu: 4.6399226, count: 59063"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - mem",
+            "value": 30.015625,
+            "unit": "median mem",
+            "extra": "avg mem: 29.987674178419653, max mem: 30.015625, count: 59063"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - segment_count",
+            "value": 27,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 26.669877926959348, max segment_count: 36.0, count: 59063"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - cpu",
+            "value": 9.199808,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.36137603169683, max cpu: 33.667336, count: 59063"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - mem",
+            "value": 63.1484375,
+            "unit": "median mem",
+            "extra": "avg mem: 62.74620730723973, max mem: 63.15234375, count: 59063"
+          },
+          {
+            "name": "Update random values - Primary - cpu",
+            "value": 4.6875,
+            "unit": "median cpu",
+            "extra": "avg cpu: 7.4790202400732815, max cpu: 45.867176, count: 118126"
+          },
+          {
+            "name": "Update random values - Primary - mem",
+            "value": 46.796875,
+            "unit": "median mem",
+            "extra": "avg mem: 49.70184852271092, max mem: 54.73046875, count: 118126"
+          },
+          {
+            "name": "Vacuum - Primary - cpu",
+            "value": 9.151573,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.666094849549488, max cpu: 18.32061, count: 59063"
+          },
+          {
+            "name": "Vacuum - Primary - mem",
+            "value": 41.07421875,
+            "unit": "median mem",
+            "extra": "avg mem: 41.194640151194484, max mem: 45.07421875, count: 59063"
+          }
+        ],
+        "publication_id": "15803033949-other"
       }
     ],
     "pg_search logical-replication.toml Performance - TPS": [

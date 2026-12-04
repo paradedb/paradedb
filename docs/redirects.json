@@ -1,5 +1,13 @@
 [
   {
+    "source": "/reference/full-text/synonyms",
+    "destination": "/reference/full-text/synonyms/getting-started"
+  },
+  {
+    "source": "/reference/tokenizers/synonyms",
+    "destination": "/reference/full-text/synonyms/getting-started"
+  },
+  {
     "source": "/operate/deploy/third-party-extensions",
     "destination": "/operate/deploy/self-hosted/extension"
   },
@@ -213,7 +221,7 @@
   },
   {
     "source": "/documentation/full-text/synonyms",
-    "destination": "/reference/tokenizers/synonyms"
+    "destination": "/reference/full-text/synonyms/getting-started"
   },
   {
     "source": "/documentation/full-text/match",

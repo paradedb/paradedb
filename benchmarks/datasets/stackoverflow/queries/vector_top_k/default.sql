@@ -1,11 +1,11 @@
 -- @query_set vector
 SELECT
     id,
-    title
-FROM stackoverflow_posts
+    post_id
+FROM comments
 WHERE
     id @@@ pdb.all()
 ORDER BY
-    embedding <=> bench_query_vector('git_undo_commit'),
+    embedding <=> bench_query_vector('python_pandas_merge'),
     id
-LIMIT 10;
+LIMIT 400;

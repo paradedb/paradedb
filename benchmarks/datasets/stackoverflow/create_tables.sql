@@ -64,7 +64,9 @@ CREATE TABLE comments (
     -- Embedding of the text.
     embedding vector(1024),
     -- Deterministic full-entropy UUID join key mirroring post_id.
-    post_uuid UUID GENERATED ALWAYS AS (md5('post-' || post_id::text)::uuid) STORED
+    post_uuid UUID GENERATED ALWAYS AS (md5('post-' || post_id::text)::uuid) STORED,
+    -- Deterministic full-entropy UUID key mirroring id.
+    comment_uuid UUID GENERATED ALWAYS AS (md5('comment-' || id::text)::uuid) STORED
 );
 
 CREATE TABLE users (

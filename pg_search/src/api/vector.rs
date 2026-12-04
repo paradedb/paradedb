@@ -118,7 +118,7 @@ fn vector_typmod_out(typmod: i32) -> CString {
     .unwrap()
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(immutable, strict, parallel_safe)]
 unsafe fn vector_recv(mut input: Internal, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
     let input = input
         .get_mut::<pg_sys::StringInfoData>()
@@ -408,14 +408,18 @@ unsafe fn pgvector_extension_event(fcinfo: pg_sys::FunctionCallInfo) {
         pg_sys::NodeTag::T_DropStmt => {
             let statement = &*node.cast::<pg_sys::DropStmt>();
             let target = match statement.removeType {
-                pg_sys::ObjectType::OBJECT_EXTENSION => "vector".to_owned(),
+                pg_sys::ObjectType::OBJECT_EXTENSION => "vector",
                 pg_sys::ObjectType::OBJECT_SCHEMA => {
-                    let Some(schema) = Spi::get_one::<String>(
-                        "SELECT n.nspname::text FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'vector'",
-                    ).expect("could not look up pgvector schema") else {
-                        return;
-                    };
-                    schema
+                    let schemas = PgList::<pg_sys::String>::from_pg(statement.objects)
+                        .iter_ptr()
+                        .map(|name| CStr::from_ptr((*name).sval).to_string_lossy().into_owned())
+                        .collect::<Vec<_>>();
+                    Spi::run_with_args(
+                        "SELECT paradedb._pgvector_compatibility(false, $1)",
+                        &[schemas.into()],
+                    )
+                    .expect("could not detach pgvector compatibility from dropped schemas");
+                    return;
                 }
                 _ => return,
             };
@@ -464,7 +468,7 @@ unsafe fn pgvector_extension_event(fcinfo: pg_sys::FunctionCallInfo) {
 
 extension_sql!(
     r#"
-CREATE FUNCTION paradedb._pgvector_compatibility(attach boolean) RETURNS void
+CREATE FUNCTION paradedb._pgvector_compatibility(attach boolean, detach_schemas text[] DEFAULT NULL) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $compat$
 DECLARE
     vector_schema text;
@@ -485,6 +489,9 @@ BEGIN
     WHERE e.extname = 'vector';
     IF vector_schema IS NULL THEN
         RETURN;
+    END IF;
+    IF vector_schema = ANY(detach_schemas) THEN
+        detach_schemas := NULL;
     END IF;
     vector_type := pg_catalog.format('%I.vector', vector_schema)::regtype;
     IF attach THEN
@@ -536,8 +543,9 @@ BEGIN
         SELECT 'pg_catalog.pg_cast'::regclass AS classid, c.oid AS objid,
             pg_catalog.format('CAST (%s AS %s)', c.castsource::regtype, c.casttarget::regtype) AS identity
         FROM pg_catalog.pg_cast c
-        WHERE (c.castsource = vector_type AND c.casttarget = native_type)
-           OR (c.castsource = native_type AND c.casttarget = vector_type)
+        WHERE detach_schemas IS NULL
+          AND ((c.castsource = vector_type AND c.casttarget = native_type)
+            OR (c.castsource = native_type AND c.casttarget = vector_type))
         UNION ALL
         SELECT 'pg_catalog.pg_opclass'::regclass, c.oid,
             pg_catalog.format('OPERATOR CLASS %I.%I USING %I', n.nspname, c.opcname, a.amname)
@@ -546,6 +554,7 @@ BEGIN
         JOIN pg_catalog.pg_am a ON a.oid = c.opcmethod
         WHERE c.opcintype = vector_type AND a.amname IN ('bm25', 'paradedb')
             AND c.opcname IN ('vector_l2_ops', 'vector_cosine_ops', 'vector_ip_ops')
+            AND (detach_schemas IS NULL OR n.nspname = ANY(detach_schemas))
         UNION
         SELECT 'pg_catalog.pg_opfamily'::regclass, f.oid,
             pg_catalog.format('OPERATOR FAMILY %I.%I USING %I', n.nspname, f.opfname, a.amname)
@@ -555,6 +564,7 @@ BEGIN
         JOIN pg_catalog.pg_opclass c ON c.opcfamily = f.oid
         WHERE c.opcintype = vector_type AND a.amname IN ('bm25', 'paradedb')
             AND c.opcname IN ('vector_l2_ops', 'vector_cosine_ops', 'vector_ip_ops')
+            AND (detach_schemas IS NULL OR n.nspname = ANY(detach_schemas))
     LOOP
         SELECT EXISTS (
             SELECT FROM pg_catalog.pg_depend d
@@ -568,7 +578,7 @@ BEGIN
     END LOOP;
 END;
 $compat$;
-REVOKE ALL ON FUNCTION paradedb._pgvector_compatibility(boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION paradedb._pgvector_compatibility(boolean, text[]) FROM PUBLIC;
 
 CREATE EVENT TRIGGER pdb_pgvector_install
     ON ddl_command_end WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')

@@ -52,7 +52,7 @@ CREATE  FUNCTION "vector_recv"(
 	"_typoid" oid, /* pg_sys :: Oid */
 	"typmod" INT /* i32 */
 ) RETURNS pdb.vector /* PgVector */
-IMMUTABLE PARALLEL SAFE
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'vector_recv_wrapper';
 
@@ -278,7 +278,7 @@ LANGUAGE c SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS 'MODULE_PATHNAME', 'pgvector_extension_event_wrapper';
 REVOKE ALL ON FUNCTION paradedb._pgvector_extension_event() FROM PUBLIC;
 
-CREATE FUNCTION paradedb._pgvector_compatibility(attach boolean) RETURNS void
+CREATE FUNCTION paradedb._pgvector_compatibility(attach boolean, detach_schemas text[] DEFAULT NULL) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $compat$
 DECLARE
     vector_schema text;
@@ -299,6 +299,9 @@ BEGIN
     WHERE e.extname = 'vector';
     IF vector_schema IS NULL THEN
         RETURN;
+    END IF;
+    IF vector_schema = ANY(detach_schemas) THEN
+        detach_schemas := NULL;
     END IF;
     vector_type := pg_catalog.format('%I.vector', vector_schema)::regtype;
     IF attach THEN
@@ -350,8 +353,9 @@ BEGIN
         SELECT 'pg_catalog.pg_cast'::regclass AS classid, c.oid AS objid,
             pg_catalog.format('CAST (%s AS %s)', c.castsource::regtype, c.casttarget::regtype) AS identity
         FROM pg_catalog.pg_cast c
-        WHERE (c.castsource = vector_type AND c.casttarget = native_type)
-           OR (c.castsource = native_type AND c.casttarget = vector_type)
+        WHERE detach_schemas IS NULL
+          AND ((c.castsource = vector_type AND c.casttarget = native_type)
+            OR (c.castsource = native_type AND c.casttarget = vector_type))
         UNION ALL
         SELECT 'pg_catalog.pg_opclass'::regclass, c.oid,
             pg_catalog.format('OPERATOR CLASS %I.%I USING %I', n.nspname, c.opcname, a.amname)
@@ -360,6 +364,7 @@ BEGIN
         JOIN pg_catalog.pg_am a ON a.oid = c.opcmethod
         WHERE c.opcintype = vector_type AND a.amname IN ('bm25', 'paradedb')
             AND c.opcname IN ('vector_l2_ops', 'vector_cosine_ops', 'vector_ip_ops')
+            AND (detach_schemas IS NULL OR n.nspname = ANY(detach_schemas))
         UNION
         SELECT 'pg_catalog.pg_opfamily'::regclass, f.oid,
             pg_catalog.format('OPERATOR FAMILY %I.%I USING %I', n.nspname, f.opfname, a.amname)
@@ -369,6 +374,7 @@ BEGIN
         JOIN pg_catalog.pg_opclass c ON c.opcfamily = f.oid
         WHERE c.opcintype = vector_type AND a.amname IN ('bm25', 'paradedb')
             AND c.opcname IN ('vector_l2_ops', 'vector_cosine_ops', 'vector_ip_ops')
+            AND (detach_schemas IS NULL OR n.nspname = ANY(detach_schemas))
     LOOP
         SELECT EXISTS (
             SELECT FROM pg_catalog.pg_depend d
@@ -382,7 +388,7 @@ BEGIN
     END LOOP;
 END;
 $compat$;
-REVOKE ALL ON FUNCTION paradedb._pgvector_compatibility(boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION paradedb._pgvector_compatibility(boolean, text[]) FROM PUBLIC;
 
 CREATE EVENT TRIGGER pdb_pgvector_install
     ON ddl_command_end WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')

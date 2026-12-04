@@ -10,9 +10,10 @@ name: Benchmark pg_search (Benchmarker)
 
 on:
   schedule:
-    - cron: "30 11 * * *" # Daily at 11:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 22 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
-    types: [labeled] # Opt in with `benchmarks`, `benchmark-benchmarker` (all), or `benchmark-benchmarker-{hackernews,stackexchange,wikipedia}`.
+    types: [labeled] # Opt in with `benchmark-benchmarker-all`, or `benchmark-benchmarker-{hackernews,stackexchange,wikipedia}`.
   workflow_dispatch:
     inputs:
       runner_type:
@@ -67,7 +68,7 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'hackernews' || inputs.dataset == '')) ||
-      (github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews'))
+      (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews'))
     env:
       DATASET: hackernews
       DATASET_S3: s3://paradedb-benchmark/benchmarker/hn_cutdown/
@@ -76,16 +77,12 @@ jobs:
     steps:
       # Remove the label so it can be applied again to start another run.
       - name: Maybe Remove Label
-        if: github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews')
+        if: github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "${PR_NUMBER}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --remove-label benchmarks \
-            --remove-label benchmark-benchmarker \
-            --remove-label benchmark-benchmarker-hackernews || true
+          BENCHMARK_LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$BENCHMARK_LABEL" || true
 
       - name: Determine Ref to Benchmark
         id: determine-ref
@@ -212,7 +209,7 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'stackexchange' || inputs.dataset == 'wikipedia' || inputs.dataset == '')) ||
-      (github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-stackexchange' || github.event.label.name == 'benchmark-benchmarker-wikipedia'))
+      (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-stackexchange' || github.event.label.name == 'benchmark-benchmarker-wikipedia'))
     strategy:
       fail-fast: false
       matrix:
@@ -234,12 +231,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "${PR_NUMBER}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --remove-label benchmarks \
-            --remove-label benchmark-benchmarker \
-            --remove-label "benchmark-benchmarker-${DATASET}" || true
+          BENCHMARK_LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$BENCHMARK_LABEL" || true
 
       - name: Determine Ref to Benchmark
         id: determine-ref
@@ -408,7 +401,7 @@ jobs:
       actions: read
       checks: read
     steps:
-      - name: Notify Slack on Failure (Push only)
+      - name: Notify Slack on Failure
         uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions

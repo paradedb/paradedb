@@ -1,0 +1,8 @@
+---
+header: features
+title: Vector search in EXPLAIN
+---
+
+`EXPLAIN` of a vector search shows a `Vector Search` group: the filter strategy, and under `ANALYZE` the segments searched (IVF, flat or empty), clusters probed, why each segment's probe stopped and the rows scored per quantization layer. `EXPLAIN (ANALYZE, VERBOSE)` adds rows visited, the access path, probe work and per-stage times. The `Vector Filtering` property is `Filtering` inside the `Vector Search` group.
+
+`EXPLAIN ANALYZE` of a Join Scan that orders by vector distance shows the same `Vector Search` group as a Base Scan, once per table searched by vector distance, summed over every task that scanned it, with a `Table` line naming it. Each scan leaf in the DataFusion plan reports the same counters as `vector_*` metrics.

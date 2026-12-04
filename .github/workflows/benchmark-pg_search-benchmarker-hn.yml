@@ -7,7 +7,8 @@ name: Benchmark pg_search (Benchmarker HN vector)
 
 on:
   schedule:
-    - cron: "30 15 * * *" # Daily at 15:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 2 * * Wed,Fri" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -55,12 +56,12 @@ jobs:
     name: HN vector 28m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
     if: >-
       github.event_name != 'pull_request' ||
-      contains(fromJSON('["benchmark-hn-vector", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
+      contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
     timeout-minutes: ${{ matrix.engine != 'pg_search' && 1440 || 720 }}
     strategy:
       matrix:
         engine: >-
-          ${{ fromJSON((inputs.engine == 'pg_vectorsearch' || github.event.label.name == 'benchmark-hn-pg_vectorsearch') && '["pg_vectorsearch"]' || (startsWith(inputs.engine, 'vectorchord') || startsWith(github.event.label.name, 'benchmark-hn-vectorchord')) && '["vectorchord"]' || '["pg_search"]') }}
+          ${{ fromJSON((inputs.engine == 'pg_vectorsearch' || (github.event.label.name == 'benchmark-hn-pg-vectorsearch' || github.event.label.name == 'benchmark-hn-pg_vectorsearch')) && '["pg_vectorsearch"]' || (startsWith(inputs.engine, 'vectorchord') || startsWith(github.event.label.name, 'benchmark-hn-vectorchord')) && '["vectorchord"]' || '["pg_search"]') }}
         prefilter: >-
           ${{ fromJSON((inputs.engine == 'vectorchord-prefilter' || github.event.label.name == 'benchmark-hn-vectorchord-prefilter') && '["on"]' || '["off"]') }}
     runs-on:
@@ -471,3 +472,21 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
+
+  notify-slack-on-failure:
+    name: Notify Slack on Failure
+    needs: [hn, publish-results]
+    if: always() && contains(needs.*.result, 'failure') && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Notify Slack on Failure
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions
+          job_results: ${{ toJSON(needs) }}
+          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
+          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
+          title: "${{ github.workflow }} Failed"

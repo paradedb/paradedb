@@ -34,6 +34,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::scan::vector_metrics::CollectVectorMetrics;
+
 use datafusion::catalog::Session;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{
@@ -632,8 +634,17 @@ pub fn apply_paradedb_session_config(config: &mut SessionConfig) {
 /// Creates a DataFusion [`SessionContext`] with visibility filtering, late materialization,
 /// `PgSearchQueryPlanner`, topk dynamic filtering, range partitioning, and post-optimization filter pushdown.
 pub fn create_datafusion_session_context() -> SessionContext {
+    create_serial_execution_context(false)
+}
+
+/// The serial session [`create_datafusion_session_context`] builds, asking scan leaves for vector
+/// search metrics when `collect_vector_metrics`, as EXPLAIN ANALYZE does.
+pub fn create_serial_execution_context(collect_vector_metrics: bool) -> SessionContext {
     let mut config = SessionConfig::new().with_target_partitions(1);
     apply_paradedb_session_config(&mut config);
+    if collect_vector_metrics {
+        config = config.with_extension(Arc::new(CollectVectorMetrics));
+    }
 
     let builder = build_base_session(config);
     SessionContext::new_with_state(builder.build())

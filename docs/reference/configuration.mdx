@@ -90,7 +90,7 @@ These settings affect vector queries over `pgvector`'s `vector` type. See [Index
 | `paradedb.vector_cluster_max_probe`     | `100`           | user    | Global probe budget normalized by filter selectivity (`1`–`1000000`); also controls the router request.      |
 | `paradedb.vector_clustering_threshold`  | `500`           | user    | Segment document-count threshold at which merged vector storage switches from flat to IVF.                   |
 | `paradedb.vector_fixed_probe_cost_rows` | Tantivy default | user    | Fixed per-probe cost used by the IVF probe-budget model; mainly for testing and calibration.                 |
-| `paradedb.vector_stats`                 | `off`           | user    | Shows per-segment vector scan statistics in `EXPLAIN (ANALYZE, VERBOSE)`; for diagnostics.                   |
+| `paradedb.vector_stats`                 | `off`           | user    | Adds per-segment vector scan statistics as JSON to `EXPLAIN (ANALYZE, VERBOSE)`; for diagnostics.            |
 
 ## Parallel Execution
 
@@ -130,7 +130,7 @@ These settings affect pushed-down `IN`, `ANY`, and term-set queries.
 
 ## Index Maintenance
 
-These settings affect segment layout and background merging.
+These settings affect segment layout, background merging and index builds.
 
 | Setting                                     | Default | Context    | Description                                                                                                                    |
 | ------------------------------------------- | ------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------ |
@@ -140,6 +140,7 @@ These settings affect segment layout and background merging.
 | `paradedb.mutable_sweep_interval`           | `1s`    | sighup     | Interval between periodic mutable-segment sweeps. Set to `0` to disable; write-triggered merging is unchanged.                 |
 | `paradedb.enable_mutable_segment_cache`     | `on`    | user       | Reuses indexed mutable segments across queries and parallel workers through a shared-memory cache.                             |
 | `paradedb.mutable_segment_cache_size`       | `64MB`  | postmaster | Size of the shared cache's data arena across all databases. Must be a power of two between `1MB` and `1GB`. Requires restart.  |
+| `paradedb.index_build_summary_min_duration` | `1min`  | user       | A `CREATE INDEX` or `REINDEX` that takes at least this long ends with a summary NOTICE. `0` prints it always, `-1` never.      |
 
 The mutable segment cache holds up to 256 segments, each using at least 256kB of
 arena space. Metadata uses additional shared memory. When an entry cannot fit,

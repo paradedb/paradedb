@@ -15,3 +15,51 @@ SET paradedb.vector_cluster_max_probe = 100;
   adjusted for filter selectivity. Accepts integers between `1` and `1000000`. A
   higher number increases recall at the cost of higher latency.
 </ParamField>
+
+## Reading EXPLAIN ANALYZE
+
+`EXPLAIN ANALYZE` on a vector search adds a `Vector Search` group to the ParadeDB scan. It sums the search over every segment the query read:
+
+```sql
+EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
+SELECT id FROM items
+WHERE category @@@ pdb.range(int4range(0, 100, '[)'))
+ORDER BY vec <-> '[0.75, -0.86, ...]'
+LIMIT 10;
+```
+
+```csv
+ Limit (actual rows=10.00 loops=1)
+   ->  Custom Scan (ParadeDB Base Scan) on items (actual rows=10.00 loops=1)
+         Table: items
+         Index: items_idx
+         Vector Search:
+           Filtering: Pre (fast fields)
+           Segments: ivf=1 flat=5 empty=0
+           Clusters: probed=23 total=23
+           Stop: recall=0 budget=0 exhausted=1
+           Rows Scored: layers=[1,1] quantized_layer_0=600 quantized_layer_1=565 full_precision=499 flat=100
+         Segments:
+           Included: 6
+           Pruned: 25
+         ...
+```
+
+| Line          | Meaning                                                                                                                                                                                      |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Filtering`   | How the filter is applied to the vector search. Absent when the query has no filter. Also shown by plain `EXPLAIN`.                                                                          |
+| `Segments`    | Segments searched: `ivf` segments are clustered, `flat` segments are below `paradedb.vector_clustering_threshold` and are scanned row by row, `empty` segments had nothing that could match. |
+| `Clusters`    | Clusters opened by the probe, out of the `total` clusters in the IVF segments searched.                                                                                                      |
+| `Stop`        | Why each IVF segment's probe stopped: the estimated `recall` was reached, the probe `budget` was spent, or the segment was `exhausted`.                                                      |
+| `Rows Scored` | The quantization schedule (`layers`) and the rows scored at each quantized layer, at full precision, and in flat segments.                                                                   |
+
+`budget` above `0` means the probe budget ended the search in that many segments. `paradedb.vector_cluster_max_probe` raises or lowers that budget, trading latency for recall. `flat` segments are scanned row by row whatever the probe setting, so `paradedb.vector_cluster_max_probe` does not change their cost.
+
+`EXPLAIN (ANALYZE, VERBOSE)` adds:
+
+| Line           | Meaning                                                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Rows Visited` | Rows the probe looked at, and how many of them the filter or a delete removed.                                                                    |
+| `Access`       | IVF segments whose clusters came from the router (`routed`) or from the filter's own matches (`located`).                                         |
+| `Work`         | Probe work charged, and the budget it ran against, in units of an average cluster's search cost.                                                  |
+| `Time`         | Milliseconds spent evaluating the filter, routing, scanning each quantized layer, fetching and scoring rows at full precision, and in flat scans. |

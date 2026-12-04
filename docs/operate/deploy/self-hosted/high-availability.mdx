@@ -8,6 +8,11 @@ High availability (HA) minimizes downtime when a Postgres instance fails by auto
 
 High availability for ParadeDB indexes requires [ParadeDB Enterprise](/operate/deploy/enterprise), which is included with [ParadeDB Cloud](/operate/deploy/cloud). To self-host it, [contact sales](mailto:sales@paradedb.com).
 
+## What Happens to Search When the Primary Goes Down
+
+- **ParadeDB Enterprise and ParadeDB Cloud:** ParadeDB indexes replicate physically over WAL to standby nodes and stay queryable on read replicas and after automatic primary failover. Search stays online when the primary fails.
+- **ParadeDB Community (self-hosted):** Community runs single-node without usable ParadeDB indexes on physical standbys. If a primary fails over to a Community standby, ParadeDB indexes must be rebuilt before serving queries. To decouple search availability from the primary on Community, run ParadeDB as an independent [logical replica](/operate/deploy/logical-replication/getting-started).
+
 ## How High Availability Works
 
 In a highly available Postgres cluster, ParadeDB indexes replicate to standby instances alongside your data and remain available after failover. One instance serves as the **primary**, while the others serve as **standbys**. The primary sends write-ahead logs (WALs) to the standbys, which replay them to stay in sync.

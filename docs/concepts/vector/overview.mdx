@@ -13,23 +13,51 @@ Vector search finds rows whose embeddings are closest to a query vector. It is
 useful when relevance depends on semantic similarity rather than exact token
 matches.
 
-Today, many Postgres applications use the
+Many Postgres applications use the
 [pgvector](https://github.com/pgvector/pgvector) extension for similarity
-search. pgvector works well for many use cases, but separate vector indexes can
+search. pgvector works well for many use cases, but a separate vector index can
 struggle when a query also needs selective filters, text predicates, or frequent
 updates.
 
-The ParadeDB index supports vectors inside the same index that
-stores text and columnar data. This lets ParadeDB evaluate vector similarity,
-full-text predicates, filters, and ranking from one index-backed query path.
+The ParadeDB index stores vectors inside the same index that stores text and
+columnar data. This lets ParadeDB evaluate vector similarity, full-text
+predicates, filters, and ranking from one index-backed query path. ParadeDB
+vectors use ParadeDB-built index structures. They are independent from
+pgvector's HNSW and IVFFlat indexes, which [do not scale](https://www.paradedb.com/blog/filter-aware-vector-search).
 
-ParadeDB vectors use ParadeDB-built index structures designed for fast
-nearest-neighbor retrieval at scale. They are independent from pgvector's HNSW
-and IVFFlat indexes, which [do not scale](https://www.paradedb.com/blog/filter-aware-vector-search).
+## Clusters
 
-Because vectors live in the same index as text and filters, vector search can be
-combined with [text search](/concepts/full-text/overview) into a single ranking.
-See [How Hybrid Search Works](/concepts/hybrid/overview).
+ParadeDB groups nearby vectors into clusters. A query does not compare itself
+against every vector. It ranks the clusters by how close they are to the query
+and reads the nearest ones.
 
-For indexing, query syntax, and tuning options, see the [Vector / Semantic Search
+Reading more clusters finds more of the true nearest neighbors and takes longer.
+One setting, [`paradedb.vector_cluster_max_probe`](/reference/vector/tuning),
+controls how much a query reads.
+
+## Approximate and Exact Results
+
+A search that reads only some clusters can miss a neighbor that sits in a
+cluster it did not read. The share of true nearest neighbors a search returns is
+its recall. [Measuring Recall](/reference/vector/tuning#measuring-recall) shows
+how to check it on your own data.
+
+Small tables and recent writes are searched exactly, with no tuning needed.
+Vectors are clustered once enough of them have accumulated. Until then, a query
+compares against each one.
+
+## Filters
+
+Because filter columns are in the same index as the vectors, a filter is applied
+while the search runs, not to a finished list of neighbors. A filtered query
+returns the nearest rows among those that match, even when the filter matches a
+small part of the table.
+
+For the same reason, vector search can be combined with [text
+search](/concepts/full-text/overview) into a single ranking. See [How Hybrid
+Search Works](/concepts/hybrid/overview).
+
+To try it, start with the [Vector Search
+Quickstart](/reference/vector/quickstart). For indexing, query syntax, and
+tuning options, see the [Vector / Semantic Search
 reference](/reference/vector/overview).

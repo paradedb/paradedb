@@ -115,3 +115,14 @@ SELECT * FROM paradedb.version_info();
 ```
 
 If the two versions do not match, restart Postgres and try again.
+
+## Vector Indexes After an Upgrade
+
+The storage format of vectors inside a ParadeDB index can change between releases. An index written in a format the installed release does not read is not converted in place. Queries that order by vector distance fail until the index is rebuilt:
+
+```csv
+ERROR:  index "search_idx" has an unsupported vector storage format: ...
+HINT:  Rebuild index "search_idx" with REINDEX.
+```
+
+Run `REINDEX` on each index named by the error. See [When to Rebuild](/operate/performance-tuning/vector-indexes#when-to-rebuild).

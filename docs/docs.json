@@ -69,11 +69,13 @@
                 ]
               },
               {
-                "group": "Vector / Semantic Search",
+                "group": "Vector",
                 "pages": [
                   "reference/vector/overview",
+                  "reference/vector/quickstart",
                   "reference/vector/querying",
-                  "reference/vector/tuning"
+                  "reference/vector/tuning",
+                  "reference/vector/troubleshooting"
                 ]
               },
               {
@@ -302,6 +304,7 @@
                 "pages": [
                   "operate/performance-tuning/overview",
                   "operate/performance-tuning/create-index",
+                  "operate/performance-tuning/vector-indexes",
                   "operate/performance-tuning/reads",
                   "operate/performance-tuning/writes"
                 ]

@@ -1,5 +1,6 @@
 ---
 title: Vector / Semantic Search
+sidebarTitle: Overview
 description: Reference pages for indexing, querying, and tuning vector and semantic search
 canonical: https://www.paradedb.com/docs/reference/vector/overview
 ---
@@ -13,6 +14,9 @@ Use these pages when you need the exact SQL shape for vector search in
 ParadeDB. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
 
 <CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/reference/vector/quickstart">
+    Store, index, and query vectors, then verify and tune the result.
+  </Card>
   <Card
     title="Indexing Vectors"
     icon="database"
@@ -25,14 +29,29 @@ ParadeDB. For the mental model, see [How Vector Search Works](/concepts/vector/o
     icon="chart-scatter"
     href="/reference/vector/querying"
   >
-    Run nearest-neighbor queries with filters and deterministic ordering.
+    Run nearest-neighbor queries with filters, joins, and deterministic
+    ordering.
   </Card>
   <Card
     title="Tuning Recall and Latency"
     icon="ruler"
     href="/reference/vector/tuning"
   >
-    Adjust vector search parameters for larger datasets.
+    Trade recall against latency and read `EXPLAIN ANALYZE` for a vector query.
+  </Card>
+  <Card
+    title="Vector Indexes"
+    icon="hammer"
+    href="/operate/performance-tuning/vector-indexes"
+  >
+    Build large vector indexes and keep them fast under writes.
+  </Card>
+  <Card
+    title="Troubleshooting"
+    icon="wrench"
+    href="/reference/vector/troubleshooting"
+  >
+    Diagnose slow queries, low recall, warnings, and errors.
   </Card>
   <Card title="Hybrid Search" icon="shuffle" href="/reference/hybrid/overview">
     Combine vector and full-text rankings.

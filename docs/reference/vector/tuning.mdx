@@ -21,14 +21,6 @@ SET paradedb.vector_cluster_max_probe = 100;
   recall and latency.
 </ParamField>
 
-The budget applies to the whole query. It is shared across the segments of the index, not spent once per segment.
-
-A filter lowers the budget, and lowers it more the fewer rows it matches, down to 10% of the setting. Measure recall with your filters in place.
-
-Like any Postgres setting, it can be set for a session, a transaction, a role, or a database, for example with `SET LOCAL` or `ALTER ROLE ... SET`.
-
-A second setting lets a query stop before its budget is spent:
-
 <ParamField body="paradedb.vector_adaptive_probing" default={true}>
   Lets a query stop before its budget is spent once further clusters have
   stopped contributing results. Turn it off to make every query spend its full

@@ -26,6 +26,13 @@ CREATE TABLE documents (
 );
 ```
 
+A vector is written as a bracketed list of numbers, such as `'[0.1, 0.2, 0.3]'`. Pass it from your application as a parameter:
+
+```sql
+INSERT INTO documents (id, body, embedding)
+VALUES ($1, $2, $3);
+```
+
 <Note>
   `pdb.vector` requires `0.27.2` or later. To use an existing pgvector column
   instead, see [Compatibility with pgvector

@@ -141,7 +141,8 @@
         ["reference/tokenizers/available-tokenizers/ngrams.mdx::fence-007", "fe994273fb63f7d1b98f228cf0a60c083b9ac554bba5c6a21b0107c0cc8f6294"],
         ["reference/tokenizers/search-tokenizer.mdx::fence-008", "a1398fa6d1f407b9330b4ec27e49993eb5fa15c968eafa1a255874981f5b18c9"],
         ["reference/tokenizers/search-tokenizer.mdx::fence-009", "e8d01258b33128ac1f6884621f5c076f1ba6987826394b55940f4832db8f1230"],
-        ["reference/vector/querying.mdx::fence-025", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"]
+        ["reference/vector/querying.mdx::fence-025", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"],
+        ["reference/vector/quickstart.mdx::fence-002", "df6eade63e1edc4c90126450c320cb909dca1b8a1f1ef50acae141966215013f"]
       ]
     },
     {

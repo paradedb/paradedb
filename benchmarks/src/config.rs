@@ -82,6 +82,10 @@ pub struct IndexConfig {
     /// Whether `prewarm.sql` runs for this index variant.
     #[serde(default = "default_prewarm")]
     pub prewarm: bool,
+    /// Whether `benchmark --recall` checks the queries of this index variant. Only a variant
+    /// whose queries can return an approximate result needs the check.
+    #[serde(default)]
+    pub recall: bool,
     /// The `statement_timeout` of each query of this index variant. A query that reaches it is
     /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
     #[serde(default)]
@@ -101,6 +105,7 @@ impl Default for IndexConfig {
         Self {
             query_sets: default_query_sets(),
             prewarm: default_prewarm(),
+            recall: false,
             statement_timeout_ms: None,
         }
     }
@@ -270,6 +275,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec!["vector".to_owned()],
                 prewarm: true,
+                recall: false,
                 statement_timeout_ms: Some(60000),
             }
         );
@@ -278,6 +284,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
                 prewarm: true,
+                recall: false,
                 statement_timeout_ms: None,
             }
         );

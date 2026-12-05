@@ -59,7 +59,7 @@ use datafusion::physical_plan::{ChildrenPropertiesMode, ExecutionPlan, ReplaceCh
 
 use crate::gucs;
 use crate::index::fast_fields_helper::FieldCardinality;
-use crate::scan::deferred_lookup::PhysicalDeferredField;
+use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField};
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
 use crate::scan::segmented_topk_exec::SegmentedTopKExec;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
@@ -238,7 +238,11 @@ pub fn deferred_sort_keys<'o, 'd>(
         let Some(idx) = resolve_physical_index(col, input_schema) else {
             continue;
         };
-        let Some(field) = decode.deferred_fields().iter().find(|d| d.col_idx == idx) else {
+        let Some(field) = decode
+            .deferred_fields()
+            .iter()
+            .find(|d| d.target == DecodeTarget::Column && d.col_idx == idx)
+        else {
             continue;
         };
         if field.cardinality == FieldCardinality::List {

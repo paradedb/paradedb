@@ -8,8 +8,8 @@
 -- leader. This test forces the overflow on both paths and checks the
 -- backend returns a clean error and keeps serving on the same connection.
 --
--- The overflow margin is deliberately huge (a ~200k-row TopN sort, then a
--- 200k-group hash aggregate, both against a 64kB-derived pool), so the trip
+-- The overflow margin is deliberately huge (a ~50k-row TopN sort, then a
+-- 50k-group hash aggregate, both against a 64kB-derived pool), so the trip
 -- is platform-independent. The error is caught so the exact byte count
 -- stays out of the expected output.
 -- =====================================================================
@@ -56,13 +56,13 @@ INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
 SELECT (g % 200) + 1,
        'Page text for page ' || g,
        (g * 17) % 4096
-FROM generate_series(1, 100000) AS g;
+FROM generate_series(1, 25000) AS g;
 
 INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
 SELECT (g % 200) + 1,
        'Page text for page ' || g,
        (g * 17) % 4096
-FROM generate_series(100001, 200000) AS g;
+FROM generate_series(25001, 50000) AS g;
 
 RESET paradedb.global_mutable_segment_rows;
 
@@ -81,7 +81,7 @@ BEGIN
     FROM mpp_wm_files f JOIN mpp_wm_pages p ON f.id = p.file_id
     WHERE f.content ||| 'Section'
     ORDER BY p.size_bytes, p.id
-    LIMIT 200000;
+    LIMIT 50000;
     INSERT INTO mpp_wm_outcome VALUES ('join: unexpected success under 64kB work_mem');
 EXCEPTION WHEN OTHERS THEN
     INSERT INTO mpp_wm_outcome VALUES ('join: work_mem overflow returned a clean error');

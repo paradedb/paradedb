@@ -113,6 +113,22 @@ impl EphemeralPostgres {
         Self::pg_bin_path().join("pg_basebackup")
     }
 
+    fn major_version() -> u32 {
+        dotenv().ok();
+        let pg_config_path = std::env::var("PG_CONFIG").expect(
+            "PG_CONFIG variable must be set to enable creating ephemeral Postgres instances",
+        );
+        // For example "PostgreSQL 18.1 (Ubuntu 18.1-1)" or "PostgreSQL 19beta1".
+        let version = run_fun!($pg_config_path --version).expect("could not run pg_config");
+        version
+            .trim_start_matches("PostgreSQL ")
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or_else(|_| panic!("unexpected pg_config --version output: {version}"))
+    }
+
     fn initdb_path() -> PathBuf {
         Self::pg_bin_path().join("initdb")
     }
@@ -201,6 +217,11 @@ impl EphemeralPostgres {
 #[rstest]
 #[async_std::test]
 async fn test_logical_replication() -> Result<()> {
+    // Logical replication for versions < 17 is not implemented
+    if EphemeralPostgres::major_version() < 17 {
+        return Ok(());
+    }
+
     let config = "
         wal_level = logical
         max_replication_slots = 4
@@ -213,18 +234,6 @@ async fn test_logical_replication() -> Result<()> {
 
     let mut source_conn = source_postgres.connection().await?;
     let mut target_conn = target_postgres.connection().await?;
-
-    let major_version: (i32,) = "
-        SELECT split_part(setting, '.', 1)::int AS major_version
-        FROM pg_catalog.pg_settings
-        WHERE name = 'server_version';
-        "
-    .fetch_one(&mut source_conn);
-
-    // Logical replication for versions < 17 is not implemented
-    if major_version.0 < 17 {
-        return Ok(());
-    }
 
     // Create pg_search extension on both source and target databases
     "CREATE EXTENSION IF NOT EXISTS vector".execute(&mut source_conn);
@@ -308,10 +317,11 @@ async fn test_logical_replication() -> Result<()> {
             .fetch(&mut source_conn);
 
     // Wait for the replication to complete
-    std::thread::sleep(std::time::Duration::from_secs(1));
     let target_results: Vec<(String,)> =
         "SELECT description FROM mock_items WHERE id @@@ pdb.parse('description:\"running shoes\"')"
-            .fetch(&mut target_conn);
+            .fetch_retry(&mut target_conn, RETRIES, RETRY_DELAY, |result| {
+                result.len() == 1
+            });
 
     assert_eq!(source_results.len(), 1);
     assert_eq!(target_results.len(), 1);
@@ -325,14 +335,12 @@ async fn test_logical_replication() -> Result<()> {
         "SELECT rating FROM mock_items WHERE description = 'Red sports shoes'"
             .fetch(&mut source_conn);
 
-    std::thread::sleep(std::time::Duration::from_secs(5)); // give a little time for the data to replicate
-
     let target_results: Vec<(i32,)> =
         "SELECT rating FROM mock_items WHERE description = 'Red sports shoes'".fetch_retry(
             &mut target_conn,
             RETRIES,
             RETRY_DELAY,
-            |result| !result.is_empty(),
+            |result| result == [(5,)],
         );
 
     assert_eq!(source_results.len(), 1);
@@ -373,7 +381,6 @@ async fn test_logical_replication() -> Result<()> {
             .fetch(&mut source_conn);
     assert_eq!(source_results.len(), 3);
 
-    std::thread::sleep(std::time::Duration::from_secs(1)); // give a little time for the data to replicate
     let target_results: Vec<(String,)> =
         "SELECT description FROM mock_items WHERE description ||| 'replicated1' OR description ||| 'replicated2' OR description ||| 'replicated3'"
             .fetch_retry(&mut target_conn, RETRIES, RETRY_DELAY, |result| result.len() == 3);
@@ -450,7 +457,7 @@ async fn test_ephemeral_postgres_with_pg_basebackup() -> Result<()> {
 
     // Run pg_basebackup
     let pg_basebackup = EphemeralPostgres::pg_basebackup_path();
-    run_cmd!($pg_basebackup --pgdata $target_tempdir_path --host localhost --port $source_port --username $source_username)
+    run_cmd!($pg_basebackup --pgdata $target_tempdir_path --host localhost --port $source_port --username $source_username --checkpoint=fast)
     .expect("Failed to run pg_basebackup");
 
     let target_postgres =
@@ -534,7 +541,7 @@ async fn test_physical_streaming_replication() -> Result<()> {
     run_cmd!(
         $pg_basebackup
         -D $standby_tempdir
-        -Fp -Xs -P -R
+        -Fp -Xs -P -R --checkpoint=fast
         -h localhost
         -U replicator
         --port $primary_port
@@ -553,9 +560,6 @@ async fn test_physical_streaming_replication() -> Result<()> {
     let standby_postgres =
         EphemeralPostgres::new_from_initialized(standby_tempdir, Some(standby_config), None);
     let mut standby_conn = standby_postgres.connection().await?;
-
-    // Wait a moment for the standby to catch up
-    std::thread::sleep(std::time::Duration::from_secs(2));
 
     // Verify that the initial data replicated
     let standby_data: Vec<(String,)> = "SELECT info FROM test_data".fetch_retry(
@@ -620,11 +624,16 @@ async fn test_physical_streaming_replication() -> Result<()> {
     // Promote standby using pg_ctl promote
     let tempdir_path = standby_postgres.tempdir_path.clone();
     let pg_ctl_path = standby_postgres.pg_ctl_path.clone();
-    run_cmd!($pg_ctl_path -D $tempdir_path promote &> /dev/null)
+    run_cmd!($pg_ctl_path -D $tempdir_path promote -w &> /dev/null)
         .expect("Failed to promote standby");
 
-    thread::sleep(Duration::from_secs(2));
     let mut standby_conn = standby_postgres.connection().await?;
+    "SELECT pg_is_in_recovery()".fetch_retry::<(bool,)>(
+        &mut standby_conn,
+        RETRIES,
+        RETRY_DELAY,
+        |result| result.first().is_some_and(|(in_recovery,)| !in_recovery),
+    );
     "INSERT INTO test_data (info) VALUES ('promoted_standby');".execute(&mut standby_conn);
 
     // Ensure we can read back the inserted row from the now promoted standby

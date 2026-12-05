@@ -18,9 +18,12 @@ CREATE TABLE amounts (
     amt_scaled numeric(30,10) NOT NULL,
     discarded_at timestamp
 );
-INSERT INTO amounts (direction, amt_18, amt_78, amt_any, amt_scaled)
-SELECT 'debit', -g, -g, -g, -g / 1000000.0
-FROM generate_series(1, 50000) g;
+-- The queries below only read these three ranges of g. Each id stays equal to its g.
+INSERT INTO amounts (id, direction, amt_18, amt_78, amt_any, amt_scaled)
+SELECT g, 'debit', -g, -g, -g, -g / 1000000.0
+FROM generate_series(1, 50000) g
+WHERE g <= 100 OR g BETWEEN 20000 AND 21000 OR g >= 49000;
+ALTER SEQUENCE amounts_id_seq RESTART WITH 50001;
 INSERT INTO amounts (direction, amt_18, amt_78, amt_any, amt_scaled)
 VALUES
     ('credit', 5, 5, 5, 0.5),

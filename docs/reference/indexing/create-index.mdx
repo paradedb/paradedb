@@ -126,7 +126,7 @@ await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
 
 Notice that the ParadeDB index is designed to bring text, vector embeddings,
 and other fields together. Any columns used for [text search](/reference/full-text/overview),
-[vector search](/reference/vector/overview), [filtering](/reference/filtering-and-sorting/filtering/overview),
+[vector search](/reference/vector/quickstart), [filtering](/reference/filtering-and-sorting/filtering/overview),
 [sorting](/reference/filtering-and-sorting/top-k), or [aggregates](/reference/aggregates/overview),
 along with [join keys](/reference/joins/overview), should be included in the same
 ParadeDB index.

@@ -1,8 +1,12 @@
 ---
 title: Querying Vectors
+sidebarTitle: Querying
 description: Run nearest-neighbor vector search inside the ParadeDB index
 canonical: https://www.paradedb.com/docs/reference/vector/querying
 ---
+
+import { VectorFilterPlacement } from "/snippets/vector-filter-placement.jsx";
+import { VectorQueryShape } from "/snippets/vector-query-shape.jsx";
 
 <Note>
   We strongly recommend **`0.27.0`** or later for substantial vector search
@@ -11,7 +15,7 @@ canonical: https://www.paradedb.com/docs/reference/vector/querying
 
 Vector search returns the rows whose embeddings are closest to a query vector. In ParadeDB, this is an `ORDER BY <distance> ... LIMIT k` query over a vector column in the ParadeDB index.
 
-When one of ParadeDB's [search operators](/reference/filtering-and-sorting/filtering/indexed) is present at the same level as the `ORDER BY ... LIMIT`, ParadeDB can accelerate the vector search query.
+When one of ParadeDB's [search operators](/reference/filtering-and-sorting/filtering/indexed) is present at the same level as the `ORDER BY ... LIMIT`, ParadeDB can accelerate the vector search query. [Requirements](#requirements) lists every condition.
 
 ## Unfiltered Nearest Neighbors
 
@@ -99,13 +103,17 @@ await dbContext
 
 The `<=>` operator computes cosine distance, so this returns the five rows whose embeddings are nearest the query vector `[1, 2, 3, 4, 5, 6, 7, 8]`.
 
-This operator must match the distance metric used by the index. Otherwise, ParadeDB cannot use the index to order results and falls back to a slower brute force sort.
+### Distance Operators
 
-| Operator | Distance      | Index setting       |
-| -------- | ------------- | ------------------- |
-| `<->`    | L2            | `vector_l2_ops`     |
-| `<=>`    | Cosine        | `vector_cosine_ops` |
-| `<#>`    | Inner product | `vector_ip_ops`     |
+The operator must match the distance metric the index was created with. Otherwise, ParadeDB cannot use the index to order results and falls back to a slower brute force sort.
+
+| Operator | Returns                                           | Operator class for `pdb.vector` | Operator class for pgvector `vector` |
+| -------- | ------------------------------------------------- | ------------------------------- | ------------------------------------ |
+| `<->`    | Euclidean (L2) distance                           | `pdb.vector_l2_ops` (default)   | `vector_l2_ops` (default)            |
+| `<=>`    | Cosine distance, which is `1 - cosine similarity` | `pdb.vector_cosine_ops`         | `vector_cosine_ops`                  |
+| `<#>`    | Negative inner product                            | `pdb.vector_ip_ops`             | `vector_ip_ops`                      |
+
+All three return smaller values for closer vectors, so nearest neighbors always come first in ascending order.
 
 ## Filtered Nearest Neighbors
 
@@ -193,11 +201,21 @@ await dbContext
 
 <Note>
   Every column you filter on (e.g. `category` above) must also be part of the
-  ParadeDB index. Filters on unindexed columns cannot be evaluated by the
-  ParadeDB index, forcing Postgres to recheck them afterward and eliminating the
-  benefit of combining vector search with
+  ParadeDB index. A filter on a column outside the index has to be checked
+  against the table row by row, which removes much of the benefit of combining
+  vector search with
   [filtering](/reference/filtering-and-sorting/filtering/overview).
 </Note>
+
+The filter is applied during the search, so the result is the nearest rows among those that match. Put the filter in the same query block as the `ORDER BY ... LIMIT`. A filter in an outer query runs after the nearest rows are chosen and can leave fewer rows than the `LIMIT`.
+
+The figure compares the two on a toy table. To return the same rows, a filter applied after the search has to fetch more neighbors than the `LIMIT`, and more the fewer rows match.
+
+<div data-vector-figure="filter">
+  <VectorFilterPlacement />
+</div>
+
+Recall can differ with a filter in place. [Measure it](/reference/vector/tuning#measuring-recall) with the filters your application uses.
 
 ## Deterministic Results
 
@@ -284,7 +302,140 @@ await dbContext
 
 </CodeGroup>
 
-The tiebreaker is applied only within a group of equal distances, so it never changes which rows are nearest. Multiple tiebreakers and `DESC` are both supported, and every tiebreaker column must be in the ParadeDB index to keep the Top K optimization.
+The tiebreaker is applied only within a group of equal distances, so it never changes which rows are nearest. Up to four tiebreakers are supported, each ascending or descending. Every tiebreaker must be a [sortable column](/reference/filtering-and-sorting/top-k) of the ParadeDB index.
+
+`OFFSET` is supported. Page with a tiebreaker so rows at the same distance do not move between pages.
+
+## The Query Vector
+
+Pass the query vector as a literal or a bind parameter:
+
+```sql
+PREPARE nearest (pdb.vector) AS
+SELECT id, description
+FROM mock_items
+WHERE id @@@ pdb.all()
+ORDER BY embedding <=> $1
+LIMIT 5;
+
+EXECUTE nearest('[1, 2, 3, 4, 5, 6, 7, 8]');
+```
+
+The query vector must have the column's dimension and cannot be `NULL`. A subquery or a column of another table is not accelerated. To find rows similar to a stored row, read its vector first, then pass it as the parameter. A function does both in one call:
+
+```sql
+CREATE FUNCTION similar_items(source_id int, k int)
+RETURNS TABLE (id int, description text)
+LANGUAGE plpgsql STABLE
+AS $$
+DECLARE
+  query_vector pdb.vector;
+BEGIN
+  SELECT m.embedding INTO query_vector FROM mock_items m WHERE m.id = source_id;
+
+  RETURN QUERY
+  SELECT m.id, m.description
+  FROM mock_items m
+  WHERE m.id @@@ pdb.all()
+  ORDER BY m.embedding <=> query_vector
+  LIMIT k;
+END;
+$$;
+
+SELECT * FROM similar_items(3, 5);
+```
+
+## Returning the Distance
+
+Add the distance expression to the `SELECT` list. Keep the bare expression in `ORDER BY`:
+
+```sql
+SELECT id, description,
+       embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]' AS distance
+FROM mock_items
+WHERE id @@@ pdb.all()
+ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+LIMIT 5;
+```
+
+For a cosine index, similarity is `1 - distance`.
+
+A distance condition in `WHERE` is not pushed into the index. To keep only close matches, take the nearest rows first, then filter them in an outer query:
+
+```sql
+SELECT id, description, distance
+FROM (
+  SELECT id, description,
+         embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]' AS distance
+  FROM mock_items
+  WHERE id @@@ pdb.all()
+  ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+  LIMIT 20
+) AS nearest
+WHERE distance < 0.3
+ORDER BY distance;
+```
+
+## Joins
+
+A join can be ordered by vector distance when it meets the [requirements for join pushdown](/reference/joins/overview#requirements-for-join-pushdown). The typical shape filters one table by another and returns the nearest rows of the first:
+
+```sql
+SELECT m.id, o.order_id
+FROM mock_items m
+JOIN orders o ON o.product_id = m.id
+WHERE o.customer_name ||| 'John'
+ORDER BY m.embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', m.id
+LIMIT 5;
+```
+
+Tiebreakers must come from the same table as the vector column. When a join cannot be pushed down, ParadeDB raises a warning beginning with `JoinScan not used:` that states the reason.
+
+## Exact Search
+
+To get exact nearest neighbors, leave out the ParadeDB search operator. Postgres then compares the query against every row that passes the filter:
+
+```sql
+SELECT id, description
+FROM mock_items
+WHERE category = 'footwear'
+ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+LIMIT 5;
+```
+
+## Requirements
+
+A query uses the vector index when all of these hold. Otherwise it returns correct results, but Postgres sorts the rows itself.
+
+- The `WHERE` clause has a ParadeDB search operator, such as `@@@`, `===`, or `&&&`.
+- The query has a `LIMIT`.
+- The distance is the first `ORDER BY` key, ascending, on the indexed column itself.
+- The distance operator [matches the index](#distance-operators).
+- The [query vector](#the-query-vector) is a literal or a parameter.
+
+<Warning>
+  A query with no search operator or no `LIMIT` raises no warning. Check new
+  queries with [`EXPLAIN`](#verifying-pushdown).
+</Warning>
+
+Click a part of the query below to break it and see what `EXPLAIN` shows.
+
+<div data-vector-figure="shape">
+  <VectorQueryShape />
+</div>
+
+### Unsupported Query Shapes
+
+These shapes are not supported together with a ParadeDB search operator:
+
+| Query shape                                                                   | What happens                                          |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Descending distance, as in `ORDER BY embedding <=> '...' DESC`                | The query returns the nearest rows, not the farthest. |
+| Distance after another sort key, as in `ORDER BY rating, embedding <=> '...'` | The query fails with an error.                        |
+| `pdb.score()` in the `SELECT` list                                            | The value is not a text relevance score.              |
+| `pdb.score()` as a tiebreaker                                                 | The query fails with an error.                        |
+
+To rank by both text relevance and vector distance, see [Hybrid Search](/reference/hybrid/overview).
 
 ## Verifying Pushdown
 
@@ -319,4 +470,4 @@ LIMIT 5;
 
 Notice that the `category === 'footwear'` filter was pushed down into the same index scan that performs the vector search. Without pushdown, the filter would run as a separate step after the nearest neighbors were fetched.
 
-If you do not see a `TopKScanExecState`, the query fell back to a less efficient sort. This usually means the distance operator does not match how the vector column was indexed, the query is missing a `LIMIT`, or an `ORDER BY` or filter column is not indexed.
+If you do not see a `TopKScanExecState`, the query fell back to a less efficient sort. Check it against the [requirements](#requirements), and see [Troubleshooting](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index) for each cause and its fix.

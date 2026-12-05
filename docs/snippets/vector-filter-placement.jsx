@@ -1,0 +1,723 @@
+export const VectorFilterPlacement = () => {
+  const host = useRef(null);
+  useEffect(() => {
+    var figure = host.current;
+    if (!figure) return undefined;
+    /* everything the effect attaches is released through `stops` when the page unmounts the figure */
+    var stops = [],
+      gate = new AbortController();
+    stops.push(function () {
+      gate.abort();
+    });
+    function pick(name) {
+      return figure.querySelector('[data-part="' + name + '"]');
+    }
+    function on(target, type, handler) {
+      target.addEventListener(type, handler, { signal: gate.signal });
+    }
+    function watch(observer, target, options) {
+      observer.observe(target, options);
+      stops.push(function () {
+        observer.disconnect();
+      });
+    }
+
+    var reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    /* canvas colors come from the figure's CSS variables, read again when the site theme changes */
+    var ink = {};
+    function readInk() {
+      var style = getComputedStyle(figure);
+      ["fg", "muted", "accent", "hit", "stage"].forEach(function (name) {
+        ink[name] = style.getPropertyValue("--vf-" + name).trim();
+      });
+    }
+    readInk();
+    /* one frame loop: it runs while the figure is on screen and its clock is moving, and `wake` restarts it */
+    var scene = null,
+      running = 0,
+      last = 0;
+    function frame(now) {
+      running = 0;
+      if (!scene) return;
+      var step = last ? Math.min(0.05, (now - last) / 1000) : 0;
+      last = now;
+      if (scene.started && !reduced) scene.clock += step;
+      scene.draw();
+      if (scene.visible && scene.moving())
+        running = requestAnimationFrame(frame);
+      else last = 0;
+    }
+    function wake() {
+      if (!running) running = requestAnimationFrame(frame);
+    }
+    stops.push(function () {
+      cancelAnimationFrame(running);
+      scene = null;
+    });
+
+    function mulberry(seed) {
+      return function () {
+        seed |= 0;
+        seed = (seed + 0x6d2b79f5) | 0;
+        var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+    function clamp01(t) {
+      return t < 0 ? 0 : t > 1 ? 1 : t;
+    }
+    function easeOut(t) {
+      return 1 - Math.pow(1 - clamp01(t), 3);
+    }
+    /* Grows from 0 to 1, passing 1 on the way. */
+    function overshoot(t) {
+      t = clamp01(t) - 1;
+      return 1 + 3.4 * t * t * t + 2.4 * t * t;
+    }
+    /* A size multiplier that starts `amount` above 1 and settles over `settle` seconds. */
+    function pop(since, amount, settle) {
+      return since > 0 ? 1 + amount * Math.exp(-since / settle) : 1;
+    }
+    /* Keeps the side of a convex polygon where nx*x + ny*y <= d. */
+    function clip(polygon, nx, ny, d) {
+      var out = [];
+      for (var i = 0; i < polygon.length; i++) {
+        var a = polygon[i],
+          b = polygon[(i + 1) % polygon.length],
+          da = nx * a[0] + ny * a[1] - d,
+          db = nx * b[0] + ny * b[1] - d;
+        if (da <= 0) out.push(a);
+        if (da <= 0 !== db <= 0) {
+          var t = da / (da - db);
+          out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+        }
+      }
+      return out;
+    }
+    function nearestOf(centers, u, v) {
+      var home = 0,
+        best = Infinity;
+      for (var j = 0; j < centers.length; j++) {
+        var d =
+          (u - centers[j][0]) * (u - centers[j][0]) +
+          (v - centers[j][1]) * (v - centers[j][1]);
+        if (d < best) {
+          best = d;
+          home = j;
+        }
+      }
+      return home;
+    }
+
+    /* A toy table in a unit square: rows drawn around cluster centres, each row assigned to its nearest centre, and each
+   cluster's cell (the part of the square nearer its centre than any other). Centres keep `gap` apart so cells are of
+   similar size, and move to the middle of their rows before the cells are cut. */
+    var CENTRE_PASSES = 3;
+    function table(seed, rowCount, clusterCount, spread, gap) {
+      var random = mulberry(seed),
+        centers = [],
+        rows = [],
+        tries = 0,
+        i,
+        j;
+      while (centers.length < clusterCount) {
+        var candidate = [0.1 + random() * 0.8, 0.1 + random() * 0.8],
+          clear = true;
+        for (j = 0; j < centers.length; j++)
+          if (
+            Math.hypot(
+              candidate[0] - centers[j][0],
+              candidate[1] - centers[j][1],
+            ) < gap
+          )
+            clear = false;
+        if (clear || ++tries > 300) {
+          centers.push(candidate);
+          tries = 0;
+        }
+      }
+      for (i = 0; i < rowCount; i++) {
+        var origin = centers[Math.floor(random() * clusterCount)],
+          angle = random() * 6.283,
+          far = Math.sqrt(-2 * Math.log(random() + 1e-9)) * spread;
+        rows.push({
+          u: Math.min(
+            0.975,
+            Math.max(0.025, origin[0] + Math.cos(angle) * far),
+          ),
+          v: Math.min(
+            0.975,
+            Math.max(0.025, origin[1] + Math.sin(angle) * far),
+          ),
+          share: random(),
+          cluster: 0,
+          d: 0,
+        });
+      }
+      for (var pass = 0; pass <= CENTRE_PASSES; pass++) {
+        rows.forEach(function (row) {
+          row.cluster = nearestOf(centers, row.u, row.v);
+        });
+        if (pass === CENTRE_PASSES) break;
+        centers = centers.map(function (center, index) {
+          var sumU = 0,
+            sumV = 0,
+            members = 0;
+          rows.forEach(function (row) {
+            if (row.cluster === index) {
+              sumU += row.u;
+              sumV += row.v;
+              members++;
+            }
+          });
+          return members ? [sumU / members, sumV / members] : center;
+        });
+      }
+      var cells = centers.map(function (center, index) {
+        var cell = [
+          [0, 0],
+          [1, 0],
+          [1, 1],
+          [0, 1],
+        ];
+        centers.forEach(function (other, otherIndex) {
+          if (otherIndex === index) return;
+          var nx = other[0] - center[0],
+            ny = other[1] - center[1],
+            length = Math.hypot(nx, ny);
+          nx /= length;
+          ny /= length;
+          cell = clip(
+            cell,
+            nx,
+            ny,
+            (nx * (center[0] + other[0])) / 2 +
+              (ny * (center[1] + other[1])) / 2,
+          );
+        });
+        return cell;
+      });
+      return { rows: rows, centers: centers, cells: cells };
+    }
+
+    /* A canvas that keeps its backing store at the device's pixel ratio and reports its size and the square field in it. */
+    function surface(canvas) {
+      var self = { g: canvas.getContext("2d"), W: 0, H: 0, box: null, unit: 3 };
+      function fit() {
+        var bounds = canvas.getBoundingClientRect(),
+          ratio = Math.min(2, window.devicePixelRatio || 1);
+        if (!bounds.width || !bounds.height) return;
+        self.W = bounds.width;
+        self.H = bounds.height;
+        canvas.width = Math.round(self.W * ratio);
+        canvas.height = Math.round(self.H * ratio);
+        self.g.setTransform(ratio, 0, 0, ratio, 0, 0);
+        var pad = Math.max(12, Math.min(self.W, self.H) * 0.04),
+          side = Math.min(self.W, self.H) - 2 * pad;
+        self.box = { x: (self.W - side) / 2, y: (self.H - side) / 2, s: side };
+        self.unit = Math.max(2.2, Math.min(4.6, side / 118));
+        wake();
+      }
+      watch(new ResizeObserver(fit), canvas);
+      fit();
+      return self;
+    }
+    function square(g, x, y, side) {
+      g.fillRect(x - side / 2, y - side / 2, side, side);
+    }
+    function ring(g, x, y, side) {
+      g.strokeRect(x - side / 2, y - side / 2, side, side);
+    }
+    /* The query's position in the unit square for a pointer event, kept QUERY_MARGIN from the field's edge. */
+    var QUERY_MARGIN = 0.06;
+    function pointerAt(view, canvas, event) {
+      var bounds = canvas.getBoundingClientRect();
+      var u = (event.clientX - bounds.left - view.box.x) / view.box.s,
+        v = (event.clientY - bounds.top - view.box.y) / view.box.s;
+      return [
+        Math.min(1 - QUERY_MARGIN, Math.max(QUERY_MARGIN, u)),
+        Math.min(1 - QUERY_MARGIN, Math.max(QUERY_MARGIN, v)),
+      ];
+    }
+    /* Calls `move` with the pointer's position while it is pressed on the canvas, and `release` when it lifts. */
+    function draggable(view, canvas, move, release) {
+      var held = false;
+      on(canvas, "pointerdown", function (event) {
+        held = true;
+        canvas.setPointerCapture(event.pointerId);
+        move(pointerAt(view, canvas, event));
+      });
+      on(canvas, "pointermove", function (event) {
+        if (held) move(pointerAt(view, canvas, event));
+      });
+      ["pointerup", "pointercancel"].forEach(function (name) {
+        on(canvas, name, function () {
+          if (held) {
+            held = false;
+            release();
+          }
+        });
+      });
+    }
+    function drawQuery(g, x, y, unit, since) {
+      var landed = unit * 3.8 * overshoot(since / 0.35),
+        thrown = since / 0.7;
+      g.globalAlpha = 1;
+      g.fillStyle = ink.stage;
+      square(g, x, y, landed + 2);
+      g.strokeStyle = ink.fg;
+      g.lineWidth = 2;
+      ring(g, x, y, landed);
+      g.fillStyle = ink.fg;
+      square(g, x, y, unit * 1.5);
+      if (thrown < 1) {
+        g.globalAlpha = 1 - thrown;
+        g.lineWidth = 1;
+        ring(g, x, y, unit * (4 + 22 * easeOut(thrown)));
+      }
+    }
+    function drawHit(g, qx, qy, x, y, unit, since) {
+      var grown = easeOut(since / 0.2),
+        side = unit * 2.6 * overshoot(since / 0.3);
+      g.globalAlpha = 1;
+      g.strokeStyle = ink.hit;
+      g.lineWidth = 1.5;
+      g.beginPath();
+      g.moveTo(qx, qy);
+      g.lineTo(qx + (x - qx) * grown, qy + (y - qy) * grown);
+      g.stroke();
+      g.fillStyle = ink.stage;
+      square(g, x, y, side + 3);
+      g.fillStyle = ink.hit;
+      square(g, x, y, side);
+    }
+
+    /* Rows a query returns. */
+    var RESULTS = 10;
+
+    var FILTER_ROWS = 800,
+      FILTER_CLUSTERS = 12,
+      FILTER_SPREAD = 0.085,
+      FILTER_GAP = 0.18;
+    /* The share of rows the filter keeps when the figure opens. */
+    var FILTER_OPENS = 0.05;
+    /* The ring starts at RING_AT and takes RING_SPAN to pass the ten nearest rows; the search that filters as it goes keeps
+   the same speed until it has ten matching rows, for at most RING_MOST. The finished list is filtered DROP_GAP later,
+   and OVER_GAP after that a dashed circle grows, at the ring's speed, to the fetch size that yields ten matching rows. */
+    var RING_AT = 0.35,
+      RING_SPAN = 0.5,
+      RING_MOST = 1.7,
+      DROP_GAP = 0.3,
+      OVER_GAP = 0.6,
+      OVER_LEAST = 0.3;
+
+    var filter = (function () {
+      var data = table(
+          258,
+          FILTER_ROWS,
+          FILTER_CLUSTERS,
+          FILTER_SPREAD,
+          FILTER_GAP,
+        ),
+        random = mulberry(977);
+      var sides = [
+        {
+          mode: "after",
+          canvas: pick("filter-after"),
+          hud: pick("filter-after-hud"),
+          shown: "",
+        },
+        {
+          mode: "during",
+          canvas: pick("filter-during"),
+          hud: pick("filter-during-hud"),
+          shown: "",
+        },
+      ];
+      var chips = pick("filter-share").children;
+      var self = { clock: -1, visible: false, started: false };
+      var share = FILTER_OPENS,
+        q = [0.52, 0.5],
+        list = [],
+        kept = [],
+        matched = [],
+        reachList = 1,
+        reachMatched = 1,
+        spanMatched = RING_SPAN,
+        dropAt = 0,
+        overAt = 0,
+        spanOver = OVER_LEAST,
+        end = 0;
+
+      function matches(row) {
+        return row.share < share;
+      }
+      function solve() {
+        data.rows.forEach(function (row) {
+          row.d = Math.hypot(row.u - q[0], row.v - q[1]);
+        });
+        var byDistance = data.rows.slice().sort(function (a, b) {
+          return a.d - b.d;
+        });
+        list = byDistance.slice(0, RESULTS);
+        kept = list.filter(matches);
+        matched = byDistance.filter(matches).slice(0, RESULTS);
+        reachList = list[list.length - 1].d;
+        reachMatched = matched.length
+          ? matched[matched.length - 1].d
+          : reachList;
+        spanMatched = Math.min(
+          RING_MOST,
+          (RING_SPAN * reachMatched) / reachList,
+        );
+        dropAt = RING_AT + RING_SPAN + DROP_GAP;
+        overAt = dropAt + OVER_GAP;
+        spanOver = Math.max(OVER_LEAST, spanMatched - RING_SPAN);
+        end = Math.max(overAt + spanOver + 0.5, RING_AT + spanMatched + 0.5);
+        Array.prototype.forEach.call(chips, function (chip) {
+          chip.setAttribute(
+            "aria-pressed",
+            String(Number(chip.dataset.share) === share),
+          );
+        });
+      }
+      function replay(from) {
+        self.clock = reduced ? end : from;
+        wake();
+      }
+      function times(ratio) {
+        return ratio < 10 ? ratio.toFixed(1) : String(Math.round(ratio));
+      }
+
+      Array.prototype.forEach.call(chips, function (chip) {
+        on(chip, "click", function () {
+          share = Number(chip.dataset.share);
+          solve();
+          replay(RING_AT - 0.05);
+        });
+      });
+      on(pick("filter-replay"), "click", function () {
+        replay(0);
+      });
+      on(pick("filter-new"), "click", function () {
+        q = [0.2 + random() * 0.6, 0.2 + random() * 0.6];
+        solve();
+        replay(0);
+      });
+      sides.forEach(function (side) {
+        side.view = surface(side.canvas);
+        draggable(
+          side.view,
+          side.canvas,
+          function (point) {
+            q = point;
+            solve();
+            self.clock = end;
+            wake();
+          },
+          function () {
+            replay(RING_AT - 0.05);
+          },
+        );
+      });
+      solve();
+
+      function drawSide(side) {
+        var view = side.view;
+        if (!view.box) return;
+        var g = view.g,
+          box = view.box,
+          unit = view.unit,
+          time = self.clock,
+          during = side.mode === "during";
+        function X(u) {
+          return box.x + u * box.s;
+        }
+        function Y(v) {
+          return box.y + v * box.s;
+        }
+        var qx = X(q[0]),
+          qy = Y(q[1]),
+          reach = during ? reachMatched : reachList,
+          span = during ? spanMatched : RING_SPAN;
+        var scan = (time - RING_AT) / span,
+          radius = reach * clamp01(scan);
+        g.clearRect(0, 0, view.W, view.H);
+        g.save();
+        g.beginPath();
+        g.rect(box.x, box.y, box.s, box.s);
+        g.clip();
+        if (scan > 0 && scan < 1) {
+          g.globalAlpha = 0.8 * (1 - scan * scan * scan);
+          g.strokeStyle = ink.fg;
+          g.lineWidth = 1.5;
+          g.beginPath();
+          g.arc(qx, qy, radius * box.s, 0, 6.2832);
+          g.stroke();
+        }
+        /* the fetch size a finished list needs: a dashed circle out to the tenth matching row */
+        var overfetch = !during && time > overAt,
+          grown = overfetch ? easeOut((time - overAt) / spanOver) : 0;
+        var overRadius = reachList + (reachMatched - reachList) * grown;
+        if (overfetch && reachMatched > reachList) {
+          g.globalAlpha = 0.6;
+          g.strokeStyle = ink.fg;
+          g.lineWidth = 1.2;
+          g.setLineDash([4, 4]);
+          g.beginPath();
+          g.arc(qx, qy, overRadius * box.s, 0, 6.2832);
+          g.stroke();
+          g.setLineDash([]);
+        }
+        var hits = [],
+          late = [],
+          checked = 0,
+          candidates = 0,
+          fetched = 0;
+        data.rows.forEach(function (row) {
+          var match = matches(row),
+            inside = scan > 0 && row.d <= radius,
+            reachedAt = RING_AT + (row.d / reach) * span;
+          var alpha = match ? 0.9 : 0.34,
+            size = unit * (match ? 1.15 : 1);
+          g.fillStyle = match ? ink.accent : ink.muted;
+          if (inside) checked++;
+          if (during) {
+            if (inside && matched.indexOf(row) >= 0) {
+              hits.push({ row: row, since: time - reachedAt });
+              return;
+            }
+            if (inside && !match) alpha = 0.16;
+          } else if (inside && list.indexOf(row) >= 0) {
+            candidates++;
+            var dropped = time > dropAt;
+            if (dropped && match) {
+              hits.push({ row: row, since: time - dropAt });
+              return;
+            }
+            if (dropped) {
+              /* a neighbor the filter removes: an empty outline where it was */
+              g.globalAlpha = 0.7;
+              g.strokeStyle = ink.muted;
+              g.lineWidth = 1;
+              ring(g, X(row.u), Y(row.v), unit * 2.4);
+              alpha = 0.3;
+            } else {
+              g.globalAlpha = 1;
+              g.fillStyle = ink.stage;
+              square(
+                g,
+                X(row.u),
+                Y(row.v),
+                unit * 2.4 * pop(time - reachedAt, 0.8, 0.14) + 3,
+              );
+              g.fillStyle = ink.fg;
+              alpha = 1;
+              size = unit * 2.4 * pop(time - reachedAt, 0.8, 0.14);
+            }
+          } else if (overfetch && row.d <= overRadius) {
+            if (match) {
+              late.push(row);
+              return;
+            }
+            alpha = 0.16;
+          }
+          if (overfetch && row.d <= overRadius) fetched++;
+          g.globalAlpha = alpha;
+          square(g, X(row.u), Y(row.v), size);
+        });
+        g.restore();
+        /* matching rows a list of ten never reached: outlined, as they are returned only at the larger fetch size */
+        late.forEach(function (row) {
+          g.globalAlpha = 1;
+          g.fillStyle = ink.stage;
+          square(g, X(row.u), Y(row.v), unit * 2.6);
+          g.strokeStyle = ink.hit;
+          g.lineWidth = 1.6;
+          ring(g, X(row.u), Y(row.v), unit * 2.6);
+        });
+        hits.forEach(function (hit) {
+          drawHit(g, qx, qy, X(hit.row.u), Y(hit.row.v), unit, hit.since);
+        });
+        if (time >= 0) drawQuery(g, qx, qy, unit, time);
+        g.globalAlpha = 1;
+
+        var html;
+        if (during)
+          html =
+            "<b>" +
+            checked +
+            '</b> rows reached · <b class="vf-hit">' +
+            hits.length +
+            "</b> of " +
+            RESULTS +
+            " returned";
+        else
+          html =
+            "<b>" +
+            candidates +
+            "</b> nearest found · " +
+            (time > dropAt
+              ? "<b>" +
+                kept.length +
+                '</b> match · <b class="vf-hit">' +
+                hits.length +
+                "</b> of " +
+                RESULTS +
+                " returned"
+              : "filter not applied yet");
+        if (overfetch) {
+          fetched += late.length + hits.length;
+          html +=
+            "<br>" +
+            (fetched > RESULTS
+              ? "for " +
+                (hits.length + late.length) +
+                " of " +
+                RESULTS +
+                ": fetch <b>" +
+                fetched +
+                '</b> · <b class="vf-hit">' +
+                times(fetched / RESULTS) +
+                "×</b> the limit"
+              : "no overfetch needed for this query");
+        }
+        if (html !== side.shown) {
+          side.shown = html;
+          side.hud.innerHTML = html;
+        }
+      }
+      self.start = function () {
+        replay(0);
+      };
+      self.moving = function () {
+        return !reduced && self.clock < end + 0.2;
+      };
+      self.draw = function () {
+        sides.forEach(drawSide);
+      };
+      return self;
+    })();
+
+    scene = filter;
+    /* the figure plays the first time PLAY_VISIBLE of it is on screen */
+    var PLAY_VISIBLE = 0.4;
+    watch(
+      new IntersectionObserver(
+        function (entries) {
+          var seen = entries[0];
+          if (!scene) return;
+          scene.visible = seen.isIntersecting;
+          if (seen.intersectionRatio >= PLAY_VISIBLE && !scene.started) {
+            scene.started = true;
+            scene.start();
+          }
+          wake();
+        },
+        { threshold: [0, PLAY_VISIBLE] },
+      ),
+      figure,
+    );
+    watch(
+      new MutationObserver(function () {
+        readInk();
+        wake();
+      }),
+      document.documentElement,
+      { attributes: true, attributeFilter: ["class"] },
+    );
+
+    return function () {
+      stops.forEach(function (stop) {
+        stop();
+      });
+    };
+  }, []);
+  return (
+    <figure
+      ref={host}
+      className="vector-figure not-prose"
+      aria-label="A filter applied after the search compared with one applied during it"
+    >
+      <div className="vf-toolbar">
+        <span className="vf-label">Filter keeps</span>
+        <div
+          className="vf-chips"
+          data-part="filter-share"
+          role="group"
+          aria-label="Share of rows the filter keeps"
+        >
+          <button type="button" data-share="0.5">
+            50%
+          </button>
+          <button type="button" data-share="0.2">
+            20%
+          </button>
+          <button type="button" data-share="0.05">
+            5%
+          </button>
+        </div>
+        <span className="vf-spacer" />
+        <button className="vf-btn" data-part="filter-replay" type="button">
+          Replay
+        </button>
+        <button className="vf-btn" data-part="filter-new" type="button">
+          New query
+        </button>
+      </div>
+      <div className="vf-pair">
+        <div className="vf-side">
+          <p className="vf-side-title">Filter after the search</p>
+          <div className="vf-stage">
+            <canvas
+              data-part="filter-after"
+              role="img"
+              aria-label="The ten nearest rows are found first. The ones that do not match the filter are then dropped, leaving fewer than ten. A dashed circle then grows to the number of neighbors that has to be fetched for ten matching rows."
+            />
+          </div>
+          <p className="vf-hud" data-part="filter-after-hud" />
+        </div>
+        <div className="vf-side">
+          <p className="vf-side-title">Filter during the search</p>
+          <div className="vf-stage">
+            <canvas
+              data-part="filter-during"
+              role="img"
+              aria-label="Rows that do not match the filter are skipped as the search spreads, until ten matching rows are found."
+            />
+          </div>
+          <p className="vf-hud" data-part="filter-during-hud" />
+        </div>
+      </div>
+      <div className="vf-foot-legend">
+        <ul className="vf-legend">
+          <li>
+            <i className="vf-q" />
+            Query
+          </li>
+          <li>
+            <i className="vf-match" />
+            Matches the filter
+          </li>
+          <li>
+            <i className="vf-other" />
+            Does not match
+          </li>
+          <li>
+            <i className="vf-hitmark" />
+            Returned
+          </li>
+          <li>
+            <i className="vf-miss" />
+            Returned only with a larger fetch
+          </li>
+        </ul>
+      </div>
+      <figcaption className="vf-caption">
+        An illustration on a toy table in two dimensions. Counts are of the
+        picture, not measurements.
+      </figcaption>
+    </figure>
+  );
+};

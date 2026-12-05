@@ -293,7 +293,11 @@
   },
   {
     "source": "/documentation/vector/overview",
-    "destination": "/reference/vector/overview"
+    "destination": "/reference/vector/quickstart"
+  },
+  {
+    "source": "/reference/vector/overview",
+    "destination": "/reference/vector/quickstart"
   },
   {
     "source": "/documentation/vector/querying",

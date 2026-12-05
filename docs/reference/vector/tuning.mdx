@@ -1,30 +1,109 @@
 ---
 title: Tuning Recall and Latency
+sidebarTitle: Tuning
 description: Trade recall against latency for vector search
 canonical: https://www.paradedb.com/docs/reference/vector/tuning
 ---
 
-Vector search is approximate: it probes a subset of the index's vector clusters rather than scanning every vector. Probing more clusters improves recall (i.e. how often the true nearest neighbors are returned) at the cost of higher latency. One session-level setting controls this tradeoff:
+import { VectorProbeBudget } from "/snippets/vector-probe-budget.jsx";
+import { VectorRecallCurve } from "/snippets/vector-recall-curve.jsx";
+
+Vector search over a large index is approximate. ParadeDB reads the [clusters](/concepts/vector/overview#clusters) nearest the query instead of comparing against every vector. Reading more clusters finds more of the true nearest neighbors and takes longer. **Recall** is the share of the true nearest neighbors that a query returns.
+
+## The Probe Budget
+
+One setting controls how much of the index a query may read:
 
 ```sql
 SET paradedb.vector_cluster_max_probe = 100;
 ```
 
 <ParamField body="paradedb.vector_cluster_max_probe" default={100}>
-  Controls the global probe budget in units of an average cluster's search cost,
-  adjusted for filter selectivity. Accepts integers between `1` and `1000000`. A
-  higher number increases recall at the cost of higher latency.
+  How much of the index one query may read, in units of one average-sized
+  cluster. Accepts integers from `1` to `1000000`. A higher value increases
+  recall and latency.
 </ParamField>
+
+<ParamField body="paradedb.vector_adaptive_probing" default={true}>
+  Lets a query stop before its budget is spent once further clusters have
+  stopped contributing results. Turn it off to make every query spend its full
+  budget, for example when comparing two settings.
+</ParamField>
+
+The figure shows the trade-off on a toy table. Move the budget to see which clusters a query reads and which of its nearest rows it misses.
+
+<div data-vector-figure="probe">
+  <VectorProbeBudget />
+</div>
+
+## Measuring Recall
+
+ParadeDB does not estimate recall for a query. Measure it by comparing the index's answer with the exact answer for a sample of real queries.
+
+The exact answer comes from the same query without a ParadeDB search operator:
+
+```sql
+-- Exact: no search operator, Postgres sorts every row.
+SELECT id FROM mock_items
+ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+LIMIT 10;
+
+-- Indexed: the search operator sends the query to the ParadeDB index.
+SELECT id FROM mock_items
+WHERE id @@@ pdb.all()
+ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+LIMIT 10;
+```
+
+Recall is the number of ids the two results share, divided by the `LIMIT`. This function averages it over 20 queries at several settings:
+
+```sql
+CREATE FUNCTION pg_temp.recall_at_10(max_probe int) RETURNS float8
+LANGUAGE plpgsql AS $$
+DECLARE
+  query record;
+  exact int[];
+  indexed int[];
+  hits int := 0;
+  total int := 0;
+BEGIN
+  PERFORM set_config('paradedb.vector_cluster_max_probe', max_probe::text, true);
+  FOR query IN SELECT embedding FROM mock_items ORDER BY id LIMIT 20 LOOP
+    EXECUTE 'SELECT array_agg(id) FROM (
+               SELECT id FROM mock_items
+               ORDER BY embedding <=> $1 LIMIT 10) t'
+      INTO exact USING query.embedding;
+    EXECUTE 'SELECT array_agg(id) FROM (
+               SELECT id FROM mock_items WHERE id @@@ pdb.all()
+               ORDER BY embedding <=> $1 LIMIT 10) t'
+      INTO indexed USING query.embedding;
+    hits := hits + cardinality(ARRAY(SELECT unnest(exact) INTERSECT SELECT unnest(indexed)));
+    total := total + cardinality(exact);
+  END LOOP;
+  RETURN hits::float8 / total;
+END $$;
+
+SELECT max_probe, pg_temp.recall_at_10(max_probe) AS recall
+FROM unnest(ARRAY[25, 50, 100, 200, 400]) AS max_probe;
+```
+
+On your own table, use query vectors your application sends, and add your usual filter and `LIMIT` to both statements. Raise `paradedb.vector_cluster_max_probe` until recall meets your target, then check latency at that value.
+
+For reference, this is the curve for a table of 1M Cohere Wikipedia embeddings with 1024 dimensions. A budget of 26 reaches 90% recall, 53 reaches 95%, and 170 reaches 99%, while latency keeps rising with the budget.
+
+<div data-vector-figure="curve">
+  <VectorRecallCurve />
+</div>
 
 ## Reading EXPLAIN ANALYZE
 
-`EXPLAIN ANALYZE` on a vector search adds a `Vector Search` group to the ParadeDB scan. It sums the search over every segment the query read:
+`EXPLAIN ANALYZE` on a vector search adds a `Vector Search` group that shows what the query did:
 
 ```sql
 EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
 SELECT id FROM items
-WHERE category @@@ pdb.range(int4range(0, 100, '[)'))
-ORDER BY vec <-> '[0.75, -0.86, ...]'
+WHERE category @@@ pdb.range(int4range(0, 50, '[)'))
+ORDER BY embedding <-> '[0.9, -0.59, ...]'
 LIMIT 10;
 ```
 
@@ -35,31 +114,47 @@ LIMIT 10;
          Index: items_idx
          Vector Search:
            Filtering: Pre (fast fields)
-           Segments: ivf=1 flat=5 empty=0
-           Clusters: probed=23 total=23
-           Stop: recall=0 budget=0 exhausted=1
-           Rows Scored: layers=[1,1] quantized_layer_0=600 quantized_layer_1=565 full_precision=499 flat=100
+           Segments: ivf=4 flat=1 empty=0
+           Clusters: probed=108 total=238
+           Stop: recall=0 budget=3 exhausted=0
+           Rows Scored: layers=[1,1] quantized_layer_0=15542 quantized_layer_1=234 full_precision=130 flat=0
          Segments:
-           Included: 6
-           Pruned: 25
+           Included: 5
+           Pruned: 0
          ...
 ```
 
-| Line          | Meaning                                                                                                                                                                                      |
-| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Filtering`   | How the filter is applied to the vector search. Absent when the query has no filter. Also shown by plain `EXPLAIN`.                                                                          |
-| `Segments`    | Segments searched: `ivf` segments are clustered, `flat` segments are below `paradedb.vector_clustering_threshold` and are scanned row by row, `empty` segments had nothing that could match. |
-| `Clusters`    | Clusters opened by the probe, out of the `total` clusters in the IVF segments searched.                                                                                                      |
-| `Stop`        | Why each IVF segment's probe stopped: the estimated `recall` was reached, the probe `budget` was spent, or the segment was `exhausted`.                                                      |
-| `Rows Scored` | The quantization schedule (`layers`) and the rows scored at each quantized layer, at full precision, and in flat segments.                                                                   |
+| Line          | Meaning                                                                                                                                                                |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Filtering`   | When the filter was evaluated relative to the search. Informational.                                                                                                   |
+| `Segments`    | Segments searched. `ivf` segments are clustered. `flat` segments are compared row by row.                                                                              |
+| `Clusters`    | Clusters read, out of the `total` in the clustered segments.                                                                                                           |
+| `Stop`        | Why reading stopped: `budget` counts segments where the probe budget ran out, `recall` where adaptive probing stopped early, `exhausted` where every cluster was read. |
+| `Rows Scored` | Vectors compared at each stage. `flat` counts vectors compared in flat segments.                                                                                       |
 
-`budget` above `0` means the probe budget ended the search in that many segments. `paradedb.vector_cluster_max_probe` raises or lowers that budget, trading latency for recall. `flat` segments are scanned row by row whatever the probe setting, so `paradedb.vector_cluster_max_probe` does not change their cost.
+Three readings matter for tuning:
 
-`EXPLAIN (ANALYZE, VERBOSE)` adds:
+| What you see                       | What it means                                                                                                                                                                                          |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `budget` above `0`                 | The probe budget ended the search while clusters remained. Raising `paradedb.vector_cluster_max_probe` lets it continue.                                                                               |
+| `recall` above `0` with `budget=0` | Adaptive probing ended the search before the budget was spent. Raising `paradedb.vector_cluster_max_probe` does not change such a query. To read further, turn off `paradedb.vector_adaptive_probing`. |
+| A large `flat` count               | Much of the work went to vectors that are not clustered. The probe setting does not change that cost. See [Vector Indexes](/operate/performance-tuning/vector-indexes#writes-and-merges).              |
 
-| Line           | Meaning                                                                                                                                           |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Rows Visited` | Rows the probe looked at, and how many of them the filter or a delete removed.                                                                    |
-| `Access`       | IVF segments whose clusters came from the router (`routed`) or from the filter's own matches (`located`).                                         |
-| `Work`         | Probe work charged, and the budget it ran against, in units of an average cluster's search cost.                                                  |
-| `Time`         | Milliseconds spent evaluating the filter, routing, scanning each quantized layer, fetching and scoring rows at full precision, and in flat scans. |
+`Stop: recall=` is a count of early stops, not a measured recall.
+
+## Inspecting an Index
+
+`paradedb.vector_info` shows how an index's vectors are stored:
+
+```sql
+SELECT vector_format,
+       count(*) AS segments,
+       sum(vector_num_vectors) AS vectors,
+       sum(vector_num_centroids) AS clusters
+FROM paradedb.vector_info('search_idx', 'embedding')
+GROUP BY vector_format;
+```
+
+`ivf` rows are clustered segments and `flat` rows are not. With adaptive probing off, a query reads every cluster once `paradedb.vector_cluster_max_probe` reaches the cluster total.
+
+The [configuration reference](/reference/configuration#vector-search) lists every vector setting.

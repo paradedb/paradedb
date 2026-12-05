@@ -231,7 +231,7 @@ export const VectorProbeBudget = () => {
     }
     /* The query's position in the unit square for a pointer event, kept QUERY_MARGIN from the field's edge. */
     var QUERY_MARGIN = 0.06;
-    function pointIn(view, canvas, event) {
+    function pointerAt(view, canvas, event) {
       var bounds = canvas.getBoundingClientRect();
       var u = (event.clientX - bounds.left - view.box.x) / view.box.s,
         v = (event.clientY - bounds.top - view.box.y) / view.box.s;
@@ -246,10 +246,10 @@ export const VectorProbeBudget = () => {
       on(canvas, "pointerdown", function (event) {
         held = true;
         canvas.setPointerCapture(event.pointerId);
-        move(pointIn(view, canvas, event));
+        move(pointerAt(view, canvas, event));
       });
       on(canvas, "pointermove", function (event) {
-        if (held) move(pointIn(view, canvas, event));
+        if (held) move(pointerAt(view, canvas, event));
       });
       ["pointerup", "pointercancel"].forEach(function (name) {
         on(canvas, name, function () {

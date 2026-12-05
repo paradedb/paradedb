@@ -302,15 +302,21 @@ export const VectorFilterPlacement = () => {
       FILTER_GAP = 0.18;
     /* The share of rows the filter keeps when the figure opens. */
     var FILTER_OPENS = 0.05;
+    /* The side of a dropped row's mark, in units of the row size. */
+    var DROP_SIDE = 2.2;
     /* The ring starts at RING_AT and takes RING_SPAN to pass the ten nearest rows; the search that filters as it goes keeps
-   the same speed until it has ten matching rows, for at most RING_MOST. The finished list is filtered DROP_GAP later,
-   and OVER_GAP after that a dashed circle grows, at the ring's speed, to the fetch size that yields ten matching rows. */
+   the same speed until it has ten matching rows, for at most RING_MOST. The finished list is filtered DROP_GAP later.
+   OVER_GAP after that the inner LIMIT rises: the fetch circle grows at the ring's speed, for between OVER_LEAST and
+   OVER_MOST, until ten of the fetched rows match. */
     var RING_AT = 0.35,
       RING_SPAN = 0.5,
       RING_MOST = 1.7,
       DROP_GAP = 0.3,
-      OVER_GAP = 0.6,
-      OVER_LEAST = 0.3;
+      OVER_GAP = 1,
+      OVER_LEAST = 0.6,
+      OVER_MOST = 2.4;
+    /* The gap, in pixels, between the fetch circle and its label. */
+    var LABEL_GAP = 14;
 
     var filter = (function () {
       var data = table(
@@ -335,19 +341,25 @@ export const VectorFilterPlacement = () => {
           shown: "",
         },
       ];
-      var chips = pick("filter-share").children;
+      var chips = pick("filter-share").children,
+        fetchInput = pick("filter-fetch"),
+        fetchOut = pick("filter-fetch-out"),
+        duringBar = pick("filter-during-bar");
       var self = { clock: -1, visible: false, started: false };
       var share = FILTER_OPENS,
         q = [0.52, 0.5],
-        list = [],
-        kept = [],
+        order = [],
         matched = [],
         reachList = 1,
         reachMatched = 1,
+        need = 0,
+        most = 2 * RESULTS,
+        manual = 0,
+        fetchShown = "",
         spanMatched = RING_SPAN,
         dropAt = 0,
         overAt = 0,
-        spanOver = OVER_LEAST,
+        spanOver = 0,
         end = 0;
 
       function matches(row) {
@@ -357,24 +369,42 @@ export const VectorFilterPlacement = () => {
         data.rows.forEach(function (row) {
           row.d = Math.hypot(row.u - q[0], row.v - q[1]);
         });
-        var byDistance = data.rows.slice().sort(function (a, b) {
+        order = data.rows.slice().sort(function (a, b) {
           return a.d - b.d;
         });
-        list = byDistance.slice(0, RESULTS);
-        kept = list.filter(matches);
-        matched = byDistance.filter(matches).slice(0, RESULTS);
-        reachList = list[list.length - 1].d;
+        order.forEach(function (row, index) {
+          row.rank = index;
+        });
+        matched = order.filter(matches).slice(0, RESULTS);
+        reachList = order[RESULTS - 1].d;
         reachMatched = matched.length
           ? matched[matched.length - 1].d
           : reachList;
+        /* the LIMIT an inner query needs for ten of its rows to match, or 0 when the table has fewer than ten */
+        need = matched.length === RESULTS ? matched[RESULTS - 1].rank + 1 : 0;
+        /* the LIMIT at the right end of the slider */
+        most = need > RESULTS ? need : 2 * RESULTS;
+        manual = 0;
         spanMatched = Math.min(
           RING_MOST,
           (RING_SPAN * reachMatched) / reachList,
         );
         dropAt = RING_AT + RING_SPAN + DROP_GAP;
         overAt = dropAt + OVER_GAP;
-        spanOver = Math.max(OVER_LEAST, spanMatched - RING_SPAN);
+        spanOver =
+          need > RESULTS
+            ? Math.min(
+                OVER_MOST,
+                Math.max(
+                  OVER_LEAST,
+                  (RING_SPAN * (reachMatched - reachList)) / reachList,
+                ),
+              )
+            : 0;
         end = Math.max(overAt + spanOver + 0.5, RING_AT + spanMatched + 0.5);
+        fetchInput.max = most;
+        fetchInput.disabled = need <= RESULTS;
+        duringBar.style.width = (100 * RESULTS) / most + "%";
         Array.prototype.forEach.call(chips, function (chip) {
           chip.setAttribute(
             "aria-pressed",
@@ -384,11 +414,16 @@ export const VectorFilterPlacement = () => {
       }
       function replay(from) {
         self.started = true;
+        manual = 0;
         self.clock = reduced ? end : from;
         wake();
       }
       function times(ratio) {
         return ratio < 10 ? ratio.toFixed(1) : String(Math.round(ratio));
+      }
+      /* How far the fetch circle has grown from the ten nearest rows to the tenth matching row, from 0 to 1. */
+      function grownAt(time) {
+        return spanOver ? clamp01((time - overAt) / spanOver) : 0;
       }
 
       Array.prototype.forEach.call(chips, function (chip) {
@@ -406,6 +441,14 @@ export const VectorFilterPlacement = () => {
         solve();
         replay(0);
       });
+      /* dragging the slider sets the inner LIMIT by hand, and the figure shows the finished query for it */
+      on(fetchInput, "input", function () {
+        manual = Math.max(RESULTS, Math.min(most, Number(fetchInput.value)));
+        fetchInput.value = manual;
+        self.started = true;
+        self.clock = end;
+        wake();
+      });
       sides.forEach(function (side) {
         side.view = surface(side.canvas);
         draggable(
@@ -422,6 +465,7 @@ export const VectorFilterPlacement = () => {
           },
         );
       });
+      pick("filter-during-out").textContent = "LIMIT " + RESULTS;
       solve();
 
       function drawSide(side) {
@@ -444,6 +488,18 @@ export const VectorFilterPlacement = () => {
           span = during ? spanMatched : RING_SPAN;
         var scan = (time - RING_AT) / span,
           radius = reach * clamp01(scan);
+        /* the inner query's LIMIT and the circle that holds that many rows */
+        var filtered = !during && time > dropAt,
+          grown = grownAt(time),
+          fetchRadius = reachList + (reachMatched - reachList) * grown,
+          fetched = RESULTS;
+        if (manual) {
+          fetched = manual;
+          fetchRadius = order[manual - 1].d;
+        } else if (grown >= 1) fetched = need;
+        else
+          while (fetched < need && grown > 0 && order[fetched].d <= fetchRadius)
+            fetched++;
         g.clearRect(0, 0, view.W, view.H);
         g.save();
         g.beginPath();
@@ -457,25 +513,20 @@ export const VectorFilterPlacement = () => {
           g.arc(qx, qy, radius * box.s, 0, 6.2832);
           g.stroke();
         }
-        /* the fetch size a finished list needs: a dashed circle out to the tenth matching row */
-        var overfetch = !during && time > overAt,
-          grown = overfetch ? easeOut((time - overAt) / spanOver) : 0;
-        var overRadius = reachList + (reachMatched - reachList) * grown;
-        if (overfetch && reachMatched > reachList) {
-          g.globalAlpha = 0.6;
+        var shown = filtered ? clamp01((time - dropAt) / 0.2) : 0;
+        if (filtered) {
+          g.globalAlpha = 0.6 * shown;
           g.strokeStyle = ink.fg;
           g.lineWidth = 1.2;
           g.setLineDash([4, 4]);
           g.beginPath();
-          g.arc(qx, qy, overRadius * box.s, 0, 6.2832);
+          g.arc(qx, qy, fetchRadius * box.s, 0, 6.2832);
           g.stroke();
           g.setLineDash([]);
         }
         var hits = [],
-          late = [],
-          checked = 0,
-          candidates = 0,
-          fetched = 0;
+          dropped = [],
+          candidates = 0;
         data.rows.forEach(function (row) {
           var match = matches(row),
             inside = scan > 0 && row.d <= radius,
@@ -483,107 +534,157 @@ export const VectorFilterPlacement = () => {
           var alpha = match ? 0.9 : 0.34,
             size = unit * (match ? 1.15 : 1);
           g.fillStyle = match ? ink.accent : ink.muted;
-          if (inside) checked++;
           if (during) {
             if (inside && matched.indexOf(row) >= 0) {
               hits.push({ row: row, since: time - reachedAt });
               return;
             }
             if (inside && !match) alpha = 0.16;
-          } else if (inside && list.indexOf(row) >= 0) {
+          } else if (filtered && row.rank < fetched) {
+            /* a fetched row: returned when it matches, dropped when it does not */
+            var passedAt =
+              manual || row.rank < RESULTS
+                ? dropAt
+                : overAt +
+                  (spanOver * (row.d - reachList)) / (reachMatched - reachList);
+            if (match) hits.push({ row: row, since: time - passedAt });
+            else dropped.push(row);
+            return;
+          } else if (inside && row.rank < RESULTS) {
             candidates++;
-            var dropped = time > dropAt;
-            if (dropped && match) {
-              hits.push({ row: row, since: time - dropAt });
-              return;
-            }
-            if (dropped) {
-              /* a neighbor the filter removes: an empty outline where it was */
-              g.globalAlpha = 0.7;
-              g.strokeStyle = ink.muted;
-              g.lineWidth = 1;
-              ring(g, X(row.u), Y(row.v), unit * 2.4);
-              alpha = 0.3;
-            } else {
-              g.globalAlpha = 1;
-              g.fillStyle = ink.stage;
-              square(
-                g,
-                X(row.u),
-                Y(row.v),
-                unit * 2.4 * pop(time - reachedAt, 0.8, 0.14) + 3,
-              );
-              g.fillStyle = ink.fg;
-              alpha = 1;
-              size = unit * 2.4 * pop(time - reachedAt, 0.8, 0.14);
-            }
-          } else if (overfetch && row.d <= overRadius) {
-            if (match) {
-              late.push(row);
-              return;
-            }
-            alpha = 0.16;
+            g.globalAlpha = 1;
+            g.fillStyle = ink.stage;
+            square(
+              g,
+              X(row.u),
+              Y(row.v),
+              unit * 2.4 * pop(time - reachedAt, 0.8, 0.14) + 3,
+            );
+            g.fillStyle = ink.fg;
+            alpha = 1;
+            size = unit * 2.4 * pop(time - reachedAt, 0.8, 0.14);
           }
-          if (overfetch && row.d <= overRadius) fetched++;
           g.globalAlpha = alpha;
           square(g, X(row.u), Y(row.v), size);
         });
         g.restore();
-        /* matching rows a list of ten never reached: outlined, as they are returned only at the larger fetch size */
-        late.forEach(function (row) {
+        /* a fetched row the filter removes: a struck-out outline where it was */
+        dropped.forEach(function (row) {
+          var x = X(row.u),
+            y = Y(row.v),
+            half = unit * DROP_SIDE * 0.5;
           g.globalAlpha = 1;
           g.fillStyle = ink.stage;
-          square(g, X(row.u), Y(row.v), unit * 2.6);
-          g.strokeStyle = ink.hit;
-          g.lineWidth = 1.6;
-          ring(g, X(row.u), Y(row.v), unit * 2.6);
+          square(g, x, y, unit * DROP_SIDE + 2);
+          g.strokeStyle = ink.muted;
+          g.lineWidth = 1.2;
+          ring(g, x, y, unit * DROP_SIDE);
+          g.beginPath();
+          g.moveTo(x - half, y + half);
+          g.lineTo(x + half, y - half);
+          g.stroke();
         });
         hits.forEach(function (hit) {
           drawHit(g, qx, qy, X(hit.row.u), Y(hit.row.v), unit, hit.since);
         });
+        /* the inner LIMIT, named on its circle: above it, or below when there is no room above */
+        if (filtered) {
+          var label = "LIMIT " + fetched,
+            edge = fetchRadius * box.s;
+          g.font = "500 11px ui-monospace, SFMono-Regular, Menlo, monospace";
+          g.textAlign = "center";
+          g.textBaseline = "middle";
+          var wide = g.measureText(label).width + 10,
+            lx = Math.min(
+              box.x + box.s - wide / 2 - 4,
+              Math.max(box.x + wide / 2 + 4, qx),
+            ),
+            ly = qy - edge - LABEL_GAP;
+          if (ly < box.y + LABEL_GAP) ly = qy + edge + LABEL_GAP;
+          if (ly > box.y + box.s - LABEL_GAP) ly = box.y + LABEL_GAP;
+          g.globalAlpha = shown;
+          g.fillStyle = ink.stage;
+          g.fillRect(lx - wide / 2, ly - 9, wide, 18);
+          g.fillStyle = ink.fg;
+          g.fillText(label, lx, ly);
+        }
         if (time >= 0) drawQuery(g, qx, qy, unit, time);
         g.globalAlpha = 1;
 
-        var html;
-        if (during)
-          html =
-            "<b>" +
-            checked +
-            '</b> rows reached · <b class="vf-hit">' +
-            hits.length +
-            "</b> of " +
-            RESULTS +
-            " returned";
-        else
-          html =
-            "<b>" +
-            candidates +
-            "</b> nearest found · " +
-            (time > dropAt
-              ? "<b>" +
-                kept.length +
-                '</b> match · <b class="vf-hit">' +
-                hits.length +
-                "</b> of " +
-                RESULTS +
-                " returned"
-              : "filter not applied yet");
-        if (overfetch) {
-          fetched += late.length + hits.length;
-          html +=
-            "<br>" +
-            (fetched > RESULTS
-              ? "for " +
-                (hits.length + late.length) +
-                " of " +
-                RESULTS +
-                ": fetch <b>" +
-                fetched +
-                '</b> · <b class="vf-hit">' +
-                times(fetched / RESULTS) +
-                "×</b> the limit"
-              : "no overfetch needed for this query");
+        /* the slider follows the inner LIMIT unless it is being dragged */
+        if (!during) {
+          var fetchText =
+            "LIMIT " +
+            fetched +
+            (fetched > RESULTS ? " · " + times(fetched / RESULTS) + "×" : "");
+          if (fetchText !== fetchShown) {
+            fetchShown = fetchText;
+            fetchOut.textContent = fetchText;
+            if (!manual) fetchInput.value = fetched;
+          }
         }
+
+        /* the outcome under the field: one slot per row the query asked for, the count, and a line saying why */
+        var slots = "",
+          count = hits.length,
+          word = "returned",
+          note,
+          i;
+        if (!during && !filtered) {
+          count = candidates;
+          word = "fetched";
+        }
+        for (i = 0; i < RESULTS; i++)
+          slots +=
+            '<i class="' +
+            (i >= count
+              ? ""
+              : word === "fetched"
+                ? "vf-slot-held"
+                : "vf-slot-hit") +
+            '"></i>';
+        if (during)
+          note =
+            "Rows that do not match are skipped during the search, so the LIMIT stays " +
+            RESULTS +
+            ".";
+        else if (!filtered)
+          note = "The inner query fetches the " + RESULTS + " nearest rows.";
+        else {
+          note =
+            dropped.length === 0
+              ? "All <b>" + fetched + "</b> rows fetched match the filter."
+              : dropped.length === fetched
+                ? "None of the <b>" +
+                  fetched +
+                  "</b> rows fetched match the filter."
+                : "<b>" +
+                  dropped.length +
+                  "</b> of the <b>" +
+                  fetched +
+                  "</b> rows fetched do not match and are dropped.";
+          if (count < RESULTS)
+            note += " A larger LIMIT is needed to return " + RESULTS + ".";
+          else if (fetched > RESULTS)
+            note +=
+              " The LIMIT that returns " +
+              RESULTS +
+              " changes with the query and the filter.";
+        }
+        var html =
+          '<p class="vf-result-count"><b' +
+          (word === "returned" && count === RESULTS ? ' class="vf-hit"' : "") +
+          ">" +
+          count +
+          "</b> of " +
+          RESULTS +
+          " " +
+          word +
+          '</p><div class="vf-slots">' +
+          slots +
+          '</div><p class="vf-result-note">' +
+          note +
+          "</p>";
         if (html !== side.shown) {
           side.shown = html;
           side.hud.innerHTML = html;
@@ -675,18 +776,39 @@ export const VectorFilterPlacement = () => {
       </div>
       <div className="vf-pair">
         <div className="vf-side">
-          <p className="vf-side-title">Filter after the search</p>
+          <p className="vf-side-title">
+            Filter after the search
+            <span>WHERE in an outer query</span>
+          </p>
           <div className="vf-stage">
             <canvas
               data-part="filter-after"
               role="img"
-              aria-label="The ten nearest rows are found first. The ones that do not match the filter are then dropped, leaving fewer than ten. A dashed circle then grows to the number of neighbors that has to be fetched for ten matching rows."
+              aria-label="The inner query fetches the ten nearest rows. The ones that do not match the filter are then struck out, so fewer than ten are returned. The LIMIT of the inner query then rises, and a dashed circle grows around the fetched rows, until ten of them match. Every fetched row that does not match is struck out."
             />
           </div>
-          <p className="vf-hud" data-part="filter-after-hud" />
+          <div className="vf-fetch">
+            <div className="vf-ctl-head">
+              <span>Inner query</span>
+              <output data-part="filter-fetch-out" />
+            </div>
+            <input
+              type="range"
+              data-part="filter-fetch"
+              aria-label="LIMIT of the inner query"
+              min="0"
+              max="20"
+              step="1"
+              defaultValue="10"
+            />
+          </div>
+          <div className="vf-result" data-part="filter-after-hud" />
         </div>
         <div className="vf-side">
-          <p className="vf-side-title">Filter during the search</p>
+          <p className="vf-side-title">
+            Filter during the search
+            <span>WHERE beside ORDER BY ... LIMIT</span>
+          </p>
           <div className="vf-stage">
             <canvas
               data-part="filter-during"
@@ -694,7 +816,16 @@ export const VectorFilterPlacement = () => {
               aria-label="Rows that do not match the filter are skipped as the search spreads, until ten matching rows are found."
             />
           </div>
-          <p className="vf-hud" data-part="filter-during-hud" />
+          <div className="vf-fetch">
+            <div className="vf-ctl-head">
+              <span>Query</span>
+              <output data-part="filter-during-out" />
+            </div>
+            <div className="vf-meter">
+              <i data-part="filter-during-bar" />
+            </div>
+          </div>
+          <div className="vf-result" data-part="filter-during-hud" />
         </div>
       </div>
       <div className="vf-foot-legend">
@@ -716,8 +847,8 @@ export const VectorFilterPlacement = () => {
             Returned
           </li>
           <li>
-            <i className="vf-miss" />
-            Returned only with a larger fetch
+            <i className="vf-dropped" />
+            Fetched, then dropped by the filter
           </li>
         </ul>
       </div>

@@ -383,6 +383,7 @@ export const VectorFilterPlacement = () => {
         });
       }
       function replay(from) {
+        self.started = true;
         self.clock = reduced ? end : from;
         wake();
       }
@@ -601,21 +602,27 @@ export const VectorFilterPlacement = () => {
     })();
 
     scene = filter;
-    /* the figure plays the first time PLAY_VISIBLE of it is on screen */
-    var PLAY_VISIBLE = 0.4;
+    /* The figure plays the first time PLAY_VISIBLE of it is on screen. One taller than the window plays once it covers
+       PLAY_SCREEN of the window. The observer reports at PLAY_CHECKS even steps on the way to PLAY_VISIBLE. */
+    var PLAY_VISIBLE = 0.4,
+      PLAY_SCREEN = 0.6,
+      PLAY_CHECKS = 8;
+    var playSteps = [];
+    for (var check = 0; check <= PLAY_CHECKS; check++)
+      playSteps.push((PLAY_VISIBLE * check) / PLAY_CHECKS);
     watch(
       new IntersectionObserver(
         function (entries) {
           var seen = entries[0];
           if (!scene) return;
           scene.visible = seen.isIntersecting;
-          if (seen.intersectionRatio >= PLAY_VISIBLE && !scene.started) {
-            scene.started = true;
-            scene.start();
-          }
+          var enough =
+            seen.intersectionRatio >= PLAY_VISIBLE ||
+            seen.intersectionRect.height >= window.innerHeight * PLAY_SCREEN;
+          if (enough && !scene.started) scene.start();
           wake();
         },
-        { threshold: [0, PLAY_VISIBLE] },
+        { threshold: playSteps },
       ),
       figure,
     );

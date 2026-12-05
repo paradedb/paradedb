@@ -79,9 +79,11 @@ use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     PdbMetricCall, make_plan_position_col, pdb_key_expr, pdb_metric_call, pdb_missing_scalar,
 };
 use crate::postgres::customscan::aggregatescan::pdb_agg::{
-    PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, assemble_pdb_agg_rows,
+    PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, PdbMetricSpec, PdbStat,
+    assemble_pdb_agg_rows,
 };
 use crate::postgres::customscan::joinscan::build::RelNode;
+use crate::scan::deferred_encode::{deferred_data_type, is_deferred_field};
 
 pub const PDB_AGG_NAME: &str = "pdb_agg";
 pub const PDB_PRECOMBINE_AGG_NAME: &str = "pdb_precombine_agg";
@@ -271,6 +273,52 @@ fn pdb_udaf_call(
     Ok(udaf.call(args))
 }
 
+fn is_null_only_metric(metric: &PdbMetricSpec) -> bool {
+    matches!(
+        metric,
+        PdbMetricSpec::Stat {
+            stat: PdbStat::Count,
+            missing: None,
+            ..
+        }
+    )
+}
+
+/// Returns the argument positions in a `pdb_agg` / `pdb_precombine_agg` call that only
+/// inspect Arrow NULLity (`PdbStat::Count` with `missing: None`). Those arguments run
+/// identically on State 1 deferred `UInt64` term ordinals without decoding strings.
+pub fn pdb_agg_null_only_arg_indices(aggr: &AggregateFunctionExpr) -> Vec<usize> {
+    let name = aggr.fun().name();
+    if name != PDB_AGG_NAME && name != PDB_PRECOMBINE_AGG_NAME {
+        return Vec::new();
+    }
+    let exprs = aggr.expressions();
+    let Some(request_lit) = exprs
+        .first()
+        .and_then(|e| e.downcast_ref::<PhysicalLiteral>())
+    else {
+        return Vec::new();
+    };
+    let Ok(request) = request_from_literal(request_lit.value()) else {
+        return Vec::new();
+    };
+    let Ok(plan) = request_plan(&request) else {
+        return Vec::new();
+    };
+    let mut next_arg = LITERAL_ARGS + plan.keys.len();
+    let mut indices = Vec::new();
+    for metric in &plan.metrics {
+        let arg_start = next_arg;
+        next_arg += pdb_metric_call(metric, |_| lit(ScalarValue::Null))
+            .args
+            .len();
+        if is_null_only_metric(metric) {
+            indices.push(arg_start);
+        }
+    }
+    indices
+}
+
 /// One metric of the request's plan as the aggregate it runs as.
 struct Metric {
     expr: Arc<AggregateFunctionExpr>,
@@ -397,7 +445,7 @@ impl std::fmt::Debug for PdbAggAccumulator {
 impl PdbAggAccumulator {
     fn try_new(args: &AccumulatorArgs) -> Result<Self> {
         let request = request_from_args(args)?;
-        let acc = Self::from_request(request)?;
+        let acc = Self::from_request_with_arg_fields(request, Some(args.expr_fields))?;
         let expected_args = acc
             .metrics
             .last()
@@ -409,6 +457,13 @@ impl PdbAggAccumulator {
     }
 
     fn from_request(request: PdbAggRequest) -> Result<Self> {
+        Self::from_request_with_arg_fields(request, None)
+    }
+
+    fn from_request_with_arg_fields(
+        request: PdbAggRequest,
+        arg_fields: Option<&[FieldRef]>,
+    ) -> Result<Self> {
         let plan = request_plan(&request)?;
 
         let keys_end = LITERAL_ARGS + plan.keys.len();
@@ -436,9 +491,18 @@ impl PdbAggAccumulator {
         let mut next_arg = keys_end;
         let mut metrics = Vec::with_capacity(plan.metrics.len());
         for (j, metric) in plan.metrics.iter().enumerate() {
-            let call = pdb_metric_call(metric, |_| lit(ScalarValue::Null));
+            let mut call = pdb_metric_call(metric, |_| lit(ScalarValue::Null));
             let metric_args = next_arg..next_arg + call.args.len();
             next_arg = metric_args.end;
+            // `value_count` without `missing` only checks Arrow NULLity, so accept a
+            // State 1 deferred UInt64 term-ordinal column directly.
+            if is_null_only_metric(metric)
+                && arg_fields
+                    .and_then(|fields| fields.get(metric_args.start))
+                    .is_some_and(|field| is_deferred_field(field.as_ref()))
+            {
+                call.arg0_type = Some(deferred_data_type());
+            }
             let (metric_schema, exprs) = metric_physical_args(&call)?;
             let expr = AggregateExprBuilder::new(call.udaf, exprs)
                 .schema(metric_schema)

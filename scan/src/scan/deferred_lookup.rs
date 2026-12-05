@@ -45,6 +45,29 @@ use datafusion::physical_expr::{
 };
 use datafusion::physical_plan::ExecutionPlan;
 
+/// Where inside an input batch column a deferred `UInt64` array sits.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Hash,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+pub enum DecodeTarget {
+    /// A top-level column in the `RecordBatch`.
+    #[default]
+    Column,
+    /// Field `usize` of the inner `StructArray` of a `List<Struct<...>>` column
+    /// (used to decode deferred payload / ordering slots inside `topk_as_agg` state).
+    ListStructField(usize),
+}
+
 /// Tracks a deferred column inside DataFusion's physical execution plan.
 ///
 /// Unlike the logical `DeferredField` which uses the base column's string name, this struct
@@ -60,6 +83,9 @@ use datafusion::physical_plan::ExecutionPlan;
 pub struct PhysicalDeferredField {
     /// The positional index of the column in the physical Arrow schema
     pub col_idx: usize,
+    /// Where inside `col_idx` the deferred `UInt64` array lives.
+    #[serde(default)]
+    pub target: DecodeTarget,
     /// A human-readable name used purely for `EXPLAIN` formatting
     pub display_name: String,
     pub is_bytes: bool,
@@ -206,8 +232,12 @@ pub fn rebuild_missing_ffhelpers(
     }
 
     for (indexrelid, fields) in per_index {
+        // Multiple decode targets (e.g. a topk_as_agg payload slot and ordering slot for the
+        // same column) can reference the same fast-field index; lay out each ff_index once.
+        let mut seen_ff: HashSet<usize> = HashSet::default();
         let entries: Vec<(usize, &DeferredLookupRebuild)> = fields
             .iter()
+            .filter(|f| seen_ff.insert(f.canonical.ff_index))
             .map(|f| (f.canonical.ff_index, f.rebuild.as_ref().unwrap()))
             .collect();
         // A helper already open for the index is widened over its own reader rather than
@@ -305,6 +335,7 @@ mod tests {
         let schema = index_rel.schema().unwrap();
         let field = |ff_index: usize, name: &str, cardinality| PhysicalDeferredField {
             col_idx: ff_index,
+            target: DecodeTarget::Column,
             display_name: name.into(),
             is_bytes: false,
             cardinality,

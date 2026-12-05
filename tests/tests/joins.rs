@@ -351,8 +351,10 @@ fn joinscan_self_join_duplicate_name_sort_matches_fallback(
         "{explain}"
     );
     assert!(explain.contains("VisibilityFilterExec"), "{explain}");
-    assert!(explain.contains("TantivyDecodeExec"), "{explain}");
-    assert!(explain.contains("SegmentedTopKExec"), "{explain}");
+    // Cross-scan self-join sorts decline SegmentedTopKExec (to avoid O(segments^2) buckets)
+    // and fall back to eager decoding on the fanned-out scans plus SortExec.
+    assert!(explain.contains("SortExec: TopK(fetch=3)"), "{explain}");
+    assert!(!explain.contains("SegmentedTopKExec"), "{explain}");
     // Regression guard: both sort keys must appear at distinct physical indices.
     // A single-key collapse would silently return wrong ordering.
     assert!(

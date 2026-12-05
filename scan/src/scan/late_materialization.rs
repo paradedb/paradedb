@@ -21,7 +21,10 @@ use std::sync::Arc;
 
 use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, FieldCardinality};
 use crate::postgres::customscan::datafusion::carry_value::CARRY_VALUE_NAME;
-use crate::scan::deferred_lookup::{PhysicalDeferredField, decoded_data_type};
+use crate::postgres::customscan::datafusion::topk_agg::{
+    TOPK_AS_AGG_NAME, topk_k_is_bounded, topk_payload_len,
+};
+use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField, decoded_data_type};
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::table_provider::pg_search_provider_from_scan;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
@@ -445,28 +448,99 @@ pub fn has_reduction_before_stop(
     has_reduction
 }
 
-/// True if the first ancestor that anchors `df` is an aggregate grouping on it as a plain
-/// column. The partial aggregate then groups the ordinals and reduces the rows before the
-/// decode, which is a reduction of its own (see `DeferredAggregateRule`). A list has no
-/// ordinals to group on, so an aggregate on it reduces nothing before the decode.
-fn grouped_at_anchor(
+fn expr_references_df(plan: &LogicalPlan, expr: &Expr, df: &DeferredField) -> bool {
+    let mut cols = HashSet::new();
+    expr.add_column_refs(&mut cols);
+    cols.iter()
+        .any(|c| trace_column(plan, c).is_some_and(|base| base.is(df)))
+}
+
+fn is_plain_df_col(plan: &LogicalPlan, expr: &Expr, df: &DeferredField) -> bool {
+    match unalias(expr) {
+        Expr::Column(c) => trace_column(plan, c).is_some_and(|base| base.is(df)),
+        _ => false,
+    }
+}
+
+/// True if the first ancestor that anchors `df` is an aggregate that `DeferredAggregateRule`
+/// can lift `df` past (plain group key, non-distinct `COUNT(col)`, or bounded non-distinct
+/// `topk_as_agg` payload/sort column). That reduces or eliminates the decode on its own even
+/// without a filter or join below it.
+fn reduced_at_anchor(
     ancestors: &[&LogicalPlan],
     is_stop: impl Fn(&LogicalPlan) -> bool,
     df: &DeferredField,
 ) -> bool {
-    if df.cardinality == FieldCardinality::List {
+    let Some(LogicalPlan::Aggregate(agg)) = ancestors.iter().rev().find(|a| is_stop(a)) else {
         return false;
+    };
+    let input = agg.input.as_ref();
+    let mut eligible_use = false;
+    let mut needs_scalar = false;
+
+    for expr in group_keys(agg) {
+        if is_plain_df_col(input, expr, df) {
+            eligible_use = true;
+            needs_scalar = true;
+        } else if expr_references_df(input, expr, df) {
+            return false;
+        }
     }
-    let Some(anchor) = ancestors.iter().rev().find(|a| is_stop(a)) else {
-        return false;
-    };
-    let LogicalPlan::Aggregate(agg) = anchor else {
-        return false;
-    };
-    group_keys(agg).into_iter().any(|expr| match unalias(expr) {
-        Expr::Column(c) => trace_column(agg.input.as_ref(), c).is_some_and(|base| base.is(df)),
-        _ => false,
-    })
+
+    for expr in &agg.aggr_expr {
+        if !expr_references_df(input, expr, df) {
+            continue;
+        }
+        let Expr::AggregateFunction(func) = unalias(expr) else {
+            return false;
+        };
+        if func.params.distinct
+            || func
+                .params
+                .filter
+                .as_ref()
+                .is_some_and(|f| expr_references_df(input, f, df))
+        {
+            return false;
+        }
+        match func.func.name() {
+            "count"
+                if func.params.order_by.is_empty()
+                    && func.params.args.len() == 1
+                    && is_plain_df_col(input, &func.params.args[0], df) =>
+            {
+                eligible_use = true;
+                needs_scalar = true;
+            }
+            TOPK_AS_AGG_NAME => {
+                let args = &func.params.args;
+                let Some(n) = topk_payload_len(args.len()) else {
+                    return false;
+                };
+                if !matches!(&args[n], Expr::Literal(k, _) if topk_k_is_bounded(k)) {
+                    return false;
+                }
+                for arg in &args[..n] {
+                    if is_plain_df_col(input, arg, df) {
+                        eligible_use = true;
+                    } else if expr_references_df(input, arg, df) {
+                        return false;
+                    }
+                }
+                for sort in &func.params.order_by {
+                    if is_plain_df_col(input, &sort.expr, df) {
+                        eligible_use = true;
+                        needs_scalar = true;
+                    } else if expr_references_df(input, &sort.expr, df) {
+                        return false;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+
+    eligible_use && !(needs_scalar && df.cardinality == FieldCardinality::List)
 }
 
 /// The group keys in output order. A grouping set is one expression that stands for
@@ -506,9 +580,9 @@ fn unalias(expr: &Expr) -> &Expr {
 }
 
 /// Recursively traverses `plan` tracking the ancestor chain down to each `TableScan`.
-/// For each deferred field of a `TableScan`, checks if there is any intermediate reduction
-/// node (`Filter`, `Join`, `Limit`, etc.) on the path between the scan and the first ancestor
-/// that anchors the field (or the root).
+/// For each deferred field of a `TableScan`, checks if there is either an intermediate
+/// reduction node (`Filter`, `Join`, `Limit`, etc.) before its anchor, or an anchoring
+/// aggregate that `DeferredAggregateRule` can lift the field past (`reduced_at_anchor`).
 fn collect_beneficial_deferred_fields_inner<'a>(
     node: &'a LogicalPlan,
     ancestors: &mut Vec<&'a LogicalPlan>,
@@ -528,7 +602,7 @@ fn collect_beneficial_deferred_fields_inner<'a>(
                 let anchors =
                     |ancestor: &LogicalPlan| should_anchor(ancestor, std::slice::from_ref(&df));
                 if has_reduction_before_stop(ancestors, anchors)
-                    || grouped_at_anchor(ancestors, anchors, &df)
+                    || reduced_at_anchor(ancestors, anchors, &df)
                 {
                     beneficial.insert(df.canonical);
                 }
@@ -545,7 +619,8 @@ fn collect_beneficial_deferred_fields_inner<'a>(
 }
 
 /// Collects the set of `CanonicalColumn`s for deferred fields that actually benefit from
-/// late materialization (i.e. have at least one reduction/filter/join between the scan and the consumer).
+/// late materialization (an intervening reduction node, or an anchoring aggregate that
+/// `DeferredAggregateRule` can lift the column past).
 fn collect_beneficial_deferred_fields(plan: &LogicalPlan) -> HashSet<CanonicalColumn> {
     let mut beneficial = HashSet::new();
     let mut ancestors = Vec::new();
@@ -897,6 +972,7 @@ impl ExtensionPlanner for LateMaterializePlanner {
 
                 physical_deferred_fields.push(PhysicalDeferredField {
                     col_idx,
+                    target: DecodeTarget::Column,
                     display_name: deferred.name.clone(),
                     is_bytes: deferred.is_bytes,
                     cardinality: deferred.cardinality,

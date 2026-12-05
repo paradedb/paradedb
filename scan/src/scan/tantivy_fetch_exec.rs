@@ -376,6 +376,7 @@ mod tests {
     use super::*;
     use crate::index::fast_fields_helper::CanonicalColumn;
     use crate::scan::deferred_encode::deferred_field;
+    use crate::scan::deferred_lookup::DecodeTarget;
     use arrow_schema::Schema;
     use datafusion::physical_plan::empty::EmptyExec;
     use pgrx::prelude::*;
@@ -391,6 +392,7 @@ mod tests {
             )]))));
         let field = |cardinality| PhysicalDeferredField {
             col_idx: 0,
+            target: DecodeTarget::Column,
             display_name: "tags".into(),
             is_bytes: false,
             cardinality,

@@ -28,6 +28,10 @@ use proptest::prelude::*;
 /// null-skipping aggregation on both sides).
 const INT_ARG_COLUMNS: &[&str] = &["age", "quantity"];
 
+/// Argument columns eligible for `COUNT(col) OVER ()`, including dictionary-backed
+/// text columns (`color` is nullable) so deferred `COUNT` lifting is exercised.
+const COUNT_ARG_COLUMNS: &[&str] = &["age", "quantity", "name", "color"];
+
 /// NUMERIC-typed argument columns, spanning Numeric64 storages and scales,
 /// plus the unbounded `big_numeric`: non-COUNT window aggregates over an
 /// unbounded NUMERIC decline at planning (there is no declared scale to
@@ -168,6 +172,12 @@ fn arb_window_target(tables: Vec<String>) -> BoxedStrategy<WindowTarget> {
                             Some(format!("{table}.{column}")),
                             true,
                             column == UNBOUNDED_NUMERIC_COLUMN,
+                        )
+                    } else if kind == WindowAggKind::Count {
+                        (
+                            Some(format!("{table}.{}", column_sel.get(COUNT_ARG_COLUMNS))),
+                            false,
+                            false,
                         )
                     } else {
                         (

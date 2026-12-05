@@ -3793,8 +3793,8 @@ ORDER BY brand
 LIMIT $1 OFFSET $2;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 EXECUTE combine_agg_limit(2, 0);
-                                                                                                                                     QUERY PLAN                                                                                                                                     
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                             QUERY PLAN                                                                                                                              
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: brand, (count(*)), (pdb.window_agg('count(*) OVER ()'::text)), (pdb.window_agg('pdb.combine_agg(pdb.agg(''{"terms":{"field":"brand","order":{"_key":"asc"}}}'')) OVER ()'::text))
    Backend: DataFusion
@@ -3807,7 +3807,7 @@ EXECUTE combine_agg_limit(2, 0);
      :     AggregateExec: mode=Single, gby=[], aggr=[topk_as_agg(products_0.brand, agg_0, $1 + $2, []) ORDER BY [products_0.brand ASC NULLS LAST] as __topk, count(1) as win_0, pdb_combine_agg({"terms":{"field":"brand","order":{"_key":"asc"}}}) as win_1]
      :       AggregateExec: mode=Single, gby=[brand@0 as brand], aggr=[count(1) as agg_0, pdb_precombine_agg({"terms":{"field":"brand","order":{"_key":"asc"}}}) as precombine_1]
      :         CooperativeExec
-     :           PgSearchScan: table=products, segments=1, eager=[brand], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=products, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (13 rows)
 
 EXECUTE combine_agg_limit(2, 0);

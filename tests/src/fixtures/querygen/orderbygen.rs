@@ -21,6 +21,7 @@ use proptest::prelude::*;
 enum JoinScanOrderKind {
     Columns,
     ColumnarText,
+    PrefixThenColumnarText,
     IndexedExpression,
     QuantityIsNull,
     QuantityIsNotNull,
@@ -35,6 +36,9 @@ fn order_parts(kind: JoinScanOrderKind, tables: &[String]) -> Vec<String> {
         // A plain columnar text key is the only one an outer join's null-extended side keeps
         // deferred on every Postgres version, so it is what reaches the segmented Top-K there.
         JoinScanOrderKind::ColumnarText => vec![format!("{first_table}.name")],
+        JoinScanOrderKind::PrefixThenColumnarText => {
+            vec![format!("{first_table}.age"), format!("{first_table}.color")]
+        }
         JoinScanOrderKind::IndexedExpression => {
             vec![format!("upper({first_table}.category)")]
         }
@@ -81,6 +85,7 @@ pub fn arb_joinscan_order_parts(
         prop_oneof![
             Just(JoinScanOrderKind::Columns),
             Just(JoinScanOrderKind::ColumnarText),
+            Just(JoinScanOrderKind::PrefixThenColumnarText),
             Just(JoinScanOrderKind::IndexedExpression),
             Just(JoinScanOrderKind::QuantityIsNull),
             Just(JoinScanOrderKind::QuantityIsNotNull),

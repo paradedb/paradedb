@@ -324,8 +324,8 @@ FROM aog_products p LEFT JOIN aog_notes n ON n.product_id = p.id
 WHERE p.description @@@ 'widget'
 GROUP BY p.category
 ORDER BY p.category;
-                                                                                                                QUERY PLAN                                                                                                                 
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                               QUERY PLAN                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Output: p.category, (count(*)), (count(n.note))
    Sort Key: p.category
@@ -339,13 +339,12 @@ ORDER BY p.category;
            : AggregateExec: mode=Final, gby=[category@0 as category], aggr=[count(1) as agg_0, count(n_1.note) as agg_1]
            :   TantivyDecodeExec: decode=[category]
            :     AggregateExec: mode=Partial, gby=[category@0 as category], aggr=[count(1) as agg_0, count(n_1.note) as agg_1]
-           :       TantivyDecodeExec: decode=[note]
-           :         HashJoinExec: mode=CollectLeft, join_type=Right, on=[(product_id@1, id@1)], projection=[category@2, note@0]
-           :           CooperativeExec
-           :             PgSearchScan: table=n, segments=1, fetch=[note], visibility=eager, query="all"
-           :           CooperativeExec
-           :             PgSearchScan: table=p, segments=3, fetch=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"widget","lenient":null,"conjunction_mode":null}}}}
-(19 rows)
+           :       HashJoinExec: mode=CollectLeft, join_type=Right, on=[(product_id@1, id@1)], projection=[category@2, note@0]
+           :         CooperativeExec
+           :           PgSearchScan: table=n, segments=1, fetch=[note], visibility=eager, query="all"
+           :         CooperativeExec
+           :           PgSearchScan: table=p, segments=3, fetch=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"widget","lenient":null,"conjunction_mode":null}}}}
+(18 rows)
 
 SELECT p.category, COUNT(*), COUNT(n.note)
 FROM aog_products p LEFT JOIN aog_notes n ON n.product_id = p.id

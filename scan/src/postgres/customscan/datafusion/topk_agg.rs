@@ -39,6 +39,19 @@
 //! distinct key (Postgres requires it in the select list), so state order is
 //! ORDER BY order in both modes and the worst row is always last. Without an
 //! ORDER BY or DISTINCT the state is simply the first K rows to arrive.
+//!
+//! When any sort key (an ORDER BY key or, in DISTINCT mode, a non-ctid payload
+//! column) carries State 1 deferred term ordinals, [`TopKAgg::accumulator`]
+//! constructs `SegmentedFusedTopK` instead. Within a single Tantivy segment,
+//! State 1 `UInt64` ordinals preserve exact lexicographic string order and
+//! equality, so rows are bucketed per `Option<SegmentOrdinal>` (with `None` for
+//! rows where every deferred sort key is NULL) and each bucket keeps at most K
+//! rows. When non-deferred sort keys precede the first deferred sort key, a
+//! cross-segment `prefix_cutoff` prunes dominated incoming rows and dominated
+//! buckets in `state()`, leaving `TantivyDecodeExec` to decode only the
+//! surviving rows before the `Final` aggregate merges them with plain
+//! `FusedTopK`. Payload-only deferred columns do not need bucketing and keep
+//! using `FusedTopK` directly.
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::UInt64Type;
@@ -51,7 +64,7 @@ use arrow_select::coalesce::BatchCoalescer;
 use arrow_select::concat::concat_batches;
 use arrow_select::filter::filter_record_batch;
 use arrow_select::interleave::interleave_record_batch;
-use arrow_select::take::take;
+use arrow_select::take::{take, take_record_batch};
 use datafusion::arrow::compute::SortColumn;
 use datafusion::common::internal_err;
 use datafusion::common::tree_node::{Transformed, TreeNode};
@@ -67,9 +80,12 @@ use datafusion::logical_expr::{
 use datafusion::prelude::{Expr, lit};
 use datafusion::scalar::ScalarValue;
 use std::sync::{Arc, LazyLock};
+use tantivy::SegmentOrdinal;
 
+use crate::api::HashMap;
 use crate::postgres::customscan::datafusion::fill_nulls_u64;
 use crate::postgres::customscan::limit_offset::LimitOffset;
+use crate::scan::deferred_encode::{DeferredColumn, DeferredValue, is_deferred_field};
 
 use super::literal_arg;
 
@@ -209,6 +225,43 @@ impl AggregateUDFImpl for TopKAgg {
             (sort, Vec::new())
         };
 
+        // Check whether any sort key (ORDER BY expression or DISTINCT non-ctid
+        // payload column) is a deferred UInt64 term-ordinal column. DataFusion's
+        // `ordering_fields` strips field metadata, so inspect ORDER BY
+        // expressions against `acc_args.schema` directly.
+        let mut first_deferred_sort: Option<usize> = None;
+        let mut deferred_sort_cols: Vec<usize> = Vec::new();
+        for (sort_idx, &(col_pos, _)) in sort.iter().enumerate() {
+            let is_deferred = if col_pos >= n {
+                let order_idx = col_pos - n;
+                let field = acc_args.order_bys[order_idx]
+                    .expr
+                    .return_field(acc_args.schema)?;
+                is_deferred_field(field.as_ref())
+            } else {
+                is_deferred_field(acc_args.expr_fields[col_pos].as_ref())
+            };
+            if is_deferred {
+                first_deferred_sort.get_or_insert(sort_idx);
+                if !deferred_sort_cols.contains(&col_pos) {
+                    deferred_sort_cols.push(col_pos);
+                }
+            }
+        }
+
+        if let Some(prefix_len) = first_deferred_sort {
+            return Ok(Box::new(SegmentedFusedTopK::new(
+                schema,
+                sort,
+                ctid_positions,
+                k,
+                acc_args.is_distinct,
+                n,
+                deferred_sort_cols,
+                prefix_len,
+            )));
+        }
+
         Ok(Box::new(FusedTopK::new(
             schema,
             sort,
@@ -221,6 +274,44 @@ impl AggregateUDFImpl for TopKAgg {
 }
 
 const NUM_TRAILING_ARG_LITERALS: usize = 2;
+
+/// Number of payload arguments in a `topk_as_agg` call with `num_args` total arguments.
+pub(crate) fn topk_payload_len(num_args: usize) -> Option<usize> {
+    num_args.checked_sub(NUM_TRAILING_ARG_LITERALS)
+}
+
+/// Whether the `k` literal argument of a `topk_as_agg` call represents a bounded Top-K
+/// (either a finite `UInt64` below `usize::MAX`, or an unbound `$n` parameter placeholder).
+pub(crate) fn topk_k_is_bounded(scalar: &ScalarValue) -> bool {
+    match scalar {
+        ScalarValue::UInt64(Some(k)) => *k < (usize::MAX as u64),
+        ScalarValue::Utf8(Some(_)) => true,
+        _ => false,
+    }
+}
+
+/// Extracts validated `ctid_positions` from the trailing `List<UInt64>` literal argument.
+pub(crate) fn topk_ctid_positions_from_scalar(
+    scalar: &ScalarValue,
+    payload_len: usize,
+) -> Option<Vec<usize>> {
+    let ScalarValue::List(list) = scalar else {
+        return None;
+    };
+    if list.is_empty() || list.is_null(0) {
+        return None;
+    }
+    let values = list.value(0);
+    let values = values.as_primitive_opt::<UInt64Type>()?;
+    if values.null_count() > 0 {
+        return None;
+    }
+    let positions: Vec<usize> = values.values().iter().map(|&v| v as usize).collect();
+    if positions.iter().any(|&p| p >= payload_len) {
+        return None;
+    }
+    Some(positions)
+}
 
 /// Every argument but the `trailing` literals.
 fn payload_fields(arg_fields: &[FieldRef]) -> Result<&[FieldRef]> {
@@ -413,37 +504,15 @@ impl FusedTopK {
     /// worst row, which may still win on ctid; otherwise it is merely
     /// conservative, and the sort decides.
     fn could_enter(&self, key_batch: &RecordBatch) -> Result<BooleanArray> {
-        use datafusion::arrow::compute::kernels::cmp::not_distinct;
-        use datafusion::arrow::compute::{and, or};
-
         let Some(worst) = self.worst_key() else {
             return Ok(BooleanArray::from(vec![true; key_batch.num_rows()]));
         };
-
-        let mut survivors = BooleanArray::from(vec![false; key_batch.num_rows()]);
-        // rows still tied with the worst row on every column seen so far
-        let mut ties = BooleanArray::from(vec![true; key_batch.num_rows()]);
-
-        for (((_, opts), wcol), key_col) in
-            self.sort.iter().zip(worst.iter()).zip(key_batch.columns())
-        {
-            // find all that sort before for this column
-            let opts = (*opts).unwrap_or(SortOptions::default());
-            let before = sorts_before(key_col, wcol, &opts)?;
-            // a row that was tied so far and sorts before on this column is decided:
-            // OR it into the survivors
-            survivors = or(&survivors, &and(&ties, &before)?)?;
-            // ties now becomes all points where the comparison is equal (not_distinct = same value or both null)
-            ties = and(&ties, &not_distinct(key_col, &Scalar::new(wcol))?)?;
-            if ties.true_count() == 0 {
-                // nothing left to decide
-                break;
-            }
-        }
-        // Any remaining ties could enter, so OR them into the survivors
-        survivors = or(&survivors, &ties)?;
-
-        Ok(survivors)
+        could_enter_cutoff(
+            &self.sort,
+            &worst,
+            key_batch.columns(),
+            key_batch.num_rows(),
+        )
     }
 
     /// The normalized `sort` columns over state ++ `batch`, in that order, so that an index
@@ -666,6 +735,42 @@ impl FusedTopK {
     }
 }
 
+/// Which rows of `key_columns` sort at or before the single-row `cutoff` on `sort`.
+/// Ties on every compared column pass, so callers never drop rows that could win on
+/// later tiebreakers or on ctid in distinct mode.
+fn could_enter_cutoff(
+    sort: &[(usize, Option<SortOptions>)],
+    cutoff: &[ArrayRef],
+    key_columns: &[ArrayRef],
+    num_rows: usize,
+) -> Result<BooleanArray> {
+    use datafusion::arrow::compute::kernels::cmp::not_distinct;
+    use datafusion::arrow::compute::{and, or};
+
+    let mut survivors = BooleanArray::from(vec![false; num_rows]);
+    // rows still tied with the cutoff row on every column seen so far
+    let mut ties = BooleanArray::from(vec![true; num_rows]);
+
+    for (((_, opts), wcol), key_col) in sort.iter().zip(cutoff.iter()).zip(key_columns.iter()) {
+        // find all that sort before for this column
+        let opts = (*opts).unwrap_or_default();
+        let before = sorts_before(key_col, wcol, &opts)?;
+        // a row that was tied so far and sorts before on this column is decided:
+        // OR it into the survivors
+        survivors = or(&survivors, &and(&ties, &before)?)?;
+        // ties now becomes all points where the comparison is equal (not_distinct = same value or both null)
+        ties = and(&ties, &not_distinct(key_col, &Scalar::new(wcol))?)?;
+        if ties.true_count() == 0 {
+            // nothing left to decide
+            break;
+        }
+    }
+    // Any remaining ties could enter, so OR them into the survivors
+    survivors = or(&survivors, &ties)?;
+
+    Ok(survivors)
+}
+
 /// The rows of `col` that sort strictly before the single value in `refcol`
 /// under `opts`, as a null-free boolean array.
 fn sorts_before(col: &ArrayRef, refcol: &ArrayRef, opts: &SortOptions) -> Result<BooleanArray> {
@@ -784,6 +889,381 @@ impl Accumulator for FusedTopK {
             + record_batches_usage
             + self.sort.capacity() * size_of::<(usize, Option<SortOptions>)>()
             + self.ctid_positions.capacity() * size_of::<usize>()
+    }
+}
+
+/// Per-segment Top-K accumulator used when one or more `sort` keys are State 1
+/// deferred `UInt64` term ordinals.
+///
+/// Within one Tantivy segment, State 1 term ordinals preserve exact lexicographic
+/// string order and equality under raw `u64` comparisons. Incoming rows are routed
+/// into one `FusedTopK` per `Option<SegmentOrdinal>` (`None` when all deferred sort
+/// columns are NULL on a row), and `state()` emits their union so `TantivyDecodeExec`
+/// decodes only the surviving rows before `AggregateExec(Final)` merges across segments.
+///
+/// When non-deferred sort keys precede the first deferred sort key (`prefix_len > 0`),
+/// a cross-segment `prefix_cutoff` prunes dominated incoming rows before bucketing and
+/// prunes dominated buckets in `state()`.
+struct SegmentedFusedTopK {
+    schema: SchemaRef,
+    sort: Vec<(usize, Option<SortOptions>)>,
+    ctid_positions: Vec<usize>,
+    k: usize,
+    distinct: bool,
+    num_payload_fields: usize,
+    deferred_sort_cols: Vec<usize>,
+    prefix_len: usize,
+    buckets: HashMap<Option<SegmentOrdinal>, FusedTopK>,
+    prefix_cutoff: Option<Vec<ArrayRef>>,
+}
+
+impl std::fmt::Debug for SegmentedFusedTopK {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SegmentedFusedTopK")
+            .field("k", &self.k)
+            .field("sort", &self.sort)
+            .field("distinct", &self.distinct)
+            .field("prefix_len", &self.prefix_len)
+            .field("buckets", &self.buckets.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SegmentedFusedTopK {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        schema: SchemaRef,
+        sort: Vec<(usize, Option<SortOptions>)>,
+        ctid_positions: Vec<usize>,
+        k: usize,
+        distinct: bool,
+        num_payload_fields: usize,
+        deferred_sort_cols: Vec<usize>,
+        prefix_len: usize,
+    ) -> Self {
+        Self {
+            schema,
+            sort,
+            ctid_positions,
+            k,
+            distinct,
+            num_payload_fields,
+            deferred_sort_cols,
+            prefix_len,
+            buckets: HashMap::default(),
+            prefix_cutoff: None,
+        }
+    }
+
+    fn bucket_mut(&mut self, seg: Option<SegmentOrdinal>) -> Result<&mut FusedTopK> {
+        use std::collections::hash_map::Entry;
+        match self.buckets.entry(seg) {
+            Entry::Occupied(entry) => Ok(entry.into_mut()),
+            Entry::Vacant(entry) => {
+                let bucket = FusedTopK::new(
+                    Arc::clone(&self.schema),
+                    self.sort.clone(),
+                    self.ctid_positions.clone(),
+                    self.k,
+                    self.distinct,
+                    self.num_payload_fields,
+                )?;
+                Ok(entry.insert(bucket))
+            }
+        }
+    }
+
+    fn absorb(&mut self, mut batch: RecordBatch) -> Result<()> {
+        if self.k == 0 || batch.num_rows() == 0 {
+            return Ok(());
+        }
+
+        if let Some(ref cutoff) = self.prefix_cutoff {
+            let batch_cols = batch.columns();
+            let prefix_cols: Vec<ArrayRef> = self.sort[..self.prefix_len]
+                .iter()
+                .map(|(i, _)| normalize_float_zero(&batch_cols[*i]))
+                .collect();
+            let pred = could_enter_cutoff(
+                &self.sort[..self.prefix_len],
+                cutoff,
+                &prefix_cols,
+                batch.num_rows(),
+            )?;
+            let keep = pred.true_count();
+            if keep == 0 {
+                return Ok(());
+            }
+            if keep < batch.num_rows() {
+                batch = filter_record_batch(&batch, &pred)?;
+            }
+        }
+
+        let deferred_cols: Vec<DeferredColumn<'_>> = self
+            .deferred_sort_cols
+            .iter()
+            .map(|&col_idx| DeferredColumn::try_new(batch.column(col_idx).as_ref()))
+            .collect::<std::result::Result<_, _>>()?;
+
+        let num_rows = batch.num_rows();
+        let first_seg = extract_row_segment(&deferred_cols, 0)?;
+        let mut groups: Option<HashMap<Option<SegmentOrdinal>, Vec<u32>>> = None;
+
+        for row in 1..num_rows {
+            let seg = extract_row_segment(&deferred_cols, row)?;
+            if let Some(ref mut map) = groups {
+                map.entry(seg).or_default().push(row as u32);
+            } else if seg != first_seg {
+                let mut map: HashMap<Option<SegmentOrdinal>, Vec<u32>> = HashMap::default();
+                map.insert(first_seg, (0..row as u32).collect());
+                map.entry(seg).or_default().push(row as u32);
+                groups = Some(map);
+            }
+        }
+
+        let mut updated = false;
+        match groups {
+            None => {
+                let bucket = self.bucket_mut(first_seg)?;
+                if bucket.absorb(&batch)? {
+                    bucket.compact_entries()?;
+                    updated = true;
+                }
+            }
+            Some(map) => {
+                for (seg, indices) in map {
+                    let idx_array = UInt32Array::from(indices);
+                    let sub_batch = take_record_batch(&batch, &idx_array)?;
+                    let bucket = self.bucket_mut(seg)?;
+                    if bucket.absorb(&sub_batch)? {
+                        bucket.compact_entries()?;
+                        updated = true;
+                    }
+                }
+            }
+        }
+
+        if updated && self.prefix_len > 0 {
+            self.recompute_prefix_cutoff()?;
+        }
+        Ok(())
+    }
+
+    fn recompute_prefix_cutoff(&mut self) -> Result<()> {
+        use datafusion::arrow::compute::{concat, lexsort_to_indices};
+
+        if self.prefix_len == 0 || self.k == 0 {
+            self.prefix_cutoff = None;
+            return Ok(());
+        }
+
+        if self.distinct {
+            // In DISTINCT mode, only full buckets (which each hold `k` rows guaranteed
+            // distinct within their segment) yield a sound global upper bound without
+            // assuming cross-segment distinctness. Pick the best worst-prefix among them.
+            let mut per_col: Vec<Vec<ArrayRef>> = vec![Vec::new(); self.prefix_len];
+            let mut full_buckets = 0usize;
+            for bucket in self.buckets.values() {
+                if bucket.normalized_keys.num_rows() < self.k {
+                    continue;
+                }
+                full_buckets += 1;
+                let last = bucket.normalized_keys.num_rows() - 1;
+                for (j, col_slices) in per_col.iter_mut().enumerate() {
+                    col_slices.push(bucket.normalized_keys.column(j).slice(last, 1));
+                }
+            }
+            if full_buckets == 0 {
+                self.prefix_cutoff = None;
+                return Ok(());
+            }
+            let sort_columns: Vec<SortColumn> = per_col
+                .iter()
+                .enumerate()
+                .map(|(j, slices)| {
+                    let refs: Vec<&dyn Array> = slices.iter().map(|a| a.as_ref()).collect();
+                    Ok(SortColumn {
+                        values: concat(&refs)?,
+                        options: self.sort[j].1,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let order = lexsort_to_indices(&sort_columns, Some(1))?;
+            let best_idx = order.value(0) as usize;
+            let cutoff = sort_columns
+                .iter()
+                .map(|sc| ScalarValue::try_from_array(&sc.values, best_idx)?.to_array())
+                .collect::<Result<Vec<_>>>()?;
+            self.prefix_cutoff = Some(cutoff);
+        } else {
+            // In non-DISTINCT mode, buckets partition disjoint rows, so once total rows
+            // across all buckets >= k the k-th best prefix overall is a sound global bound.
+            let total_rows: usize = self
+                .buckets
+                .values()
+                .map(|b| b.normalized_keys.num_rows())
+                .sum();
+            if total_rows < self.k {
+                self.prefix_cutoff = None;
+                return Ok(());
+            }
+            let mut per_col: Vec<Vec<&dyn Array>> = vec![Vec::new(); self.prefix_len];
+            for bucket in self.buckets.values() {
+                if bucket.normalized_keys.num_rows() == 0 {
+                    continue;
+                }
+                for (j, col_refs) in per_col.iter_mut().enumerate() {
+                    col_refs.push(bucket.normalized_keys.column(j).as_ref());
+                }
+            }
+            let sort_columns: Vec<SortColumn> = per_col
+                .iter()
+                .enumerate()
+                .map(|(j, refs)| {
+                    Ok(SortColumn {
+                        values: concat(refs)?,
+                        options: self.sort[j].1,
+                    })
+                })
+                .collect::<Result<_>>()?;
+            let order = lexsort_to_indices(&sort_columns, Some(self.k))?;
+            let kth_idx = order.value(self.k - 1) as usize;
+            let cutoff = sort_columns
+                .iter()
+                .map(|sc| ScalarValue::try_from_array(&sc.values, kth_idx)?.to_array())
+                .collect::<Result<Vec<_>>>()?;
+            self.prefix_cutoff = Some(cutoff);
+        }
+        Ok(())
+    }
+}
+
+fn extract_row_segment(
+    deferred_cols: &[DeferredColumn<'_>],
+    row: usize,
+) -> Result<Option<SegmentOrdinal>> {
+    let mut row_seg: Option<SegmentOrdinal> = None;
+    for col in deferred_cols {
+        match col.value(row) {
+            DeferredValue::TermOrdinal { segment_ord, .. } => {
+                if let Some(prev) = row_seg
+                    && prev != segment_ord
+                {
+                    return internal_err!(
+                        "SegmentedFusedTopK: deferred sort columns disagree on segment ({prev} vs {segment_ord})"
+                    );
+                }
+                row_seg = Some(segment_ord);
+            }
+            DeferredValue::Null => {}
+            DeferredValue::DocAddress(_) => {
+                return internal_err!(
+                    "SegmentedFusedTopK: deferred sort column row {row} still carries a doc address; a TantivyFetchExec must resolve it first"
+                );
+            }
+        }
+    }
+    Ok(row_seg)
+}
+
+impl Accumulator for SegmentedFusedTopK {
+    fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
+        let num_rows = values.first().map_or(0, |a| a.len());
+        if self.k == 0 || num_rows == 0 {
+            return Ok(());
+        }
+        let n = self.num_payload_fields;
+        let columns = values[..n]
+            .iter()
+            .chain(values[n + NUM_TRAILING_ARG_LITERALS..].iter())
+            .cloned()
+            .collect();
+        let options = RecordBatchOptions::new().with_row_count(Some(num_rows));
+        let batch = RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &options)?;
+        self.absorb(batch)
+    }
+
+    fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
+        if self.k == 0 {
+            return Ok(());
+        }
+        for rows in states[0].as_list::<i32>().iter().flatten() {
+            if !rows.is_empty() {
+                let columns = rows.as_struct().columns();
+                let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
+                let batch = RecordBatch::try_new_with_options(
+                    Arc::clone(&self.schema),
+                    columns.to_vec(),
+                    &options,
+                )?;
+                self.absorb(batch)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn evaluate(&mut self) -> Result<ScalarValue> {
+        internal_err!(
+            "SegmentedFusedTopK cannot evaluate undecoded deferred sort columns directly; a TantivyDecodeExec and Final aggregate must sit above it"
+        )
+    }
+
+    fn state(&mut self) -> Result<Vec<ScalarValue>> {
+        let cutoff = self.prefix_cutoff.take();
+        let mut drained: Vec<(Option<SegmentOrdinal>, FusedTopK)> = self.buckets.drain().collect();
+        drained.sort_by_key(|(seg, _)| *seg);
+        let mut batches: Vec<RecordBatch> = Vec::with_capacity(drained.len());
+        for (_, mut bucket) in drained {
+            let (entries, normalized_keys) = bucket.drain();
+            if entries.num_rows() == 0 {
+                continue;
+            }
+            let filtered = if let Some(ref cutoff) = cutoff {
+                let pred = could_enter_cutoff(
+                    &self.sort[..self.prefix_len],
+                    cutoff,
+                    &normalized_keys.columns()[..self.prefix_len],
+                    normalized_keys.num_rows(),
+                )?;
+                let keep = pred.true_count();
+                if keep == 0 {
+                    continue;
+                } else if keep == entries.num_rows() {
+                    entries
+                } else {
+                    filter_record_batch(&entries, &pred)?
+                }
+            } else {
+                entries
+            };
+            if filtered.num_rows() > 0 {
+                batches.push(filtered);
+            }
+        }
+        let combined = if batches.is_empty() {
+            RecordBatch::new_empty(Arc::clone(&self.schema))
+        } else if batches.len() == 1 {
+            batches.pop().unwrap()
+        } else {
+            concat_batches(&self.schema, &batches)?
+        };
+        Ok(vec![
+            SingleRowListArrayBuilder::new(Arc::new(StructArray::from(combined)))
+                .build_list_scalar(),
+        ])
+    }
+
+    fn size(&self) -> usize {
+        let buckets_size: usize = self.buckets.values().map(FusedTopK::size).sum();
+        let cutoff_size: usize = self.prefix_cutoff.as_ref().map_or(0, |cols| {
+            cols.iter().map(|c| c.get_array_memory_size()).sum()
+        });
+        size_of_val(self)
+            + buckets_size
+            + cutoff_size
+            + self.sort.capacity() * size_of::<(usize, Option<SortOptions>)>()
+            + self.ctid_positions.capacity() * size_of::<usize>()
+            + self.deferred_sort_cols.capacity() * size_of::<usize>()
     }
 }
 

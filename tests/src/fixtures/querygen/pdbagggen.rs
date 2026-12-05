@@ -616,6 +616,7 @@ fn arb_pdb_agg(
     let key_fields = qualify(&["color", "age", "quantity"]);
     let array_fields = qualify(&["tags"]);
     let int_fields = qualify(&["age", "quantity"]);
+    let text_fields = qualify(&["name", "color"]);
     let metric_fields = if shape.numeric_metrics {
         qualify(&["age", "quantity", "price"])
     } else {
@@ -635,6 +636,10 @@ fn arb_pdb_agg(
         3 => (
             proptest::sample::select(kinds.to_vec()),
             proptest::sample::select(metric_fields),
+        ),
+        1 => (
+            Just(MetricKind::ValueCount),
+            proptest::sample::select(text_fields),
         ),
         1 => (Just(MetricKind::Avg), proptest::sample::select(int_fields.clone())),
     ];

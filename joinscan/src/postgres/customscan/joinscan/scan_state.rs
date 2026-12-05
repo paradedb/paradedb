@@ -464,8 +464,12 @@ impl CustomScanState for JoinScanState {
 pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
     let (state, plan) = df.into_parts();
     let plan = state.optimize(&plan)?;
+    let logical_null_only_hook: crate::scan::late_materialization::LogicalNullOnlyArgHook =
+        Arc::new(crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_logical_null_only_arg_indices);
     let late_materialization: Vec<Arc<dyn OptimizerRule + Send + Sync>> = vec![Arc::new(
-        crate::scan::late_materialization::LateMaterializationRule,
+        crate::scan::late_materialization::LateMaterializationRule::new(Some(
+            logical_null_only_hook,
+        )),
     )];
     let planted =
         Optimizer::with_rules(late_materialization).optimize(plan.clone(), &state, |_, _| {})?;
@@ -534,14 +538,21 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
         physical_rules.insert(pos + 1, rank_join_rule);
         builder = builder.with_physical_optimizer_rules(physical_rules);
 
+        let null_only_hook: crate::scan::deferred_aggregate_rule::NullOnlyArgHook = Arc::new(
+            crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices,
+        );
         // Placement reads the final join sides and modes, so it follows the co-partitioning
         // flip; the resolver rule follows it because placement rebuilds the fetch nodes.
         builder
             .with_physical_optimizer_rule(Arc::new(
-                crate::scan::deferred_placement_rule::DeferredPlacementRule,
+                crate::scan::deferred_placement_rule::DeferredPlacementRule::new(Some(Arc::clone(
+                    &null_only_hook,
+                ))),
             ))
             .with_physical_optimizer_rule(Arc::new(
-                crate::scan::deferred_aggregate_rule::DeferredAggregateRule,
+                crate::scan::deferred_aggregate_rule::DeferredAggregateRule::new(Some(
+                    null_only_hook,
+                )),
             ))
             .with_physical_optimizer_rule(Arc::new(VisibilityCtidResolverRule))
             .with_physical_optimizer_rule(Arc::new(
@@ -2253,6 +2264,13 @@ fn build_source_df<'a>(
                         }
                     }
                     OrderByFeature::Var { rti, attno, .. } => {
+                        // TODO: PostgreSQL includes every SELECT DISTINCT column in
+                        // `distinct_pathkeys` (which populates `join_clause.order_by`), so
+                        // inserting `OrderByFeature::Var` here forces plain DISTINCT columns
+                        // to be decoded eagerly in the scan. Relaxing this (when
+                        // `topk_as_agg` or `DeferredAggregateRule` is used) would let
+                        // `SegmentedFusedTopK` / `DeferredAggregateRule` keep DISTINCT
+                        // columns deferred through the join.
                         // Only insert columns belonging to THIS source
                         if source.contains_rti(*rti)
                             && let Some(col_name) = source.column_name(*attno)

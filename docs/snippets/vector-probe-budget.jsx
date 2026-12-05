@@ -260,8 +260,12 @@ export const VectorProbeBudget = () => {
         });
       });
     }
+    /* Marker sides, in units of the row size. They stay small enough that ten results beside the query do not overlap. */
+    var QUERY_SIDE = 3.2,
+      HIT_SIDE = 1.9,
+      MISS_SIDE = 2.2;
     function drawQuery(g, x, y, unit, since) {
-      var landed = unit * 3.8 * overshoot(since / 0.35),
+      var landed = unit * QUERY_SIDE * overshoot(since / 0.35),
         thrown = since / 0.7;
       g.globalAlpha = 1;
       g.fillStyle = ink.stage;
@@ -270,7 +274,7 @@ export const VectorProbeBudget = () => {
       g.lineWidth = 2;
       ring(g, x, y, landed);
       g.fillStyle = ink.fg;
-      square(g, x, y, unit * 1.5);
+      square(g, x, y, unit * 1.2);
       if (thrown < 1) {
         g.globalAlpha = 1 - thrown;
         g.lineWidth = 1;
@@ -279,33 +283,35 @@ export const VectorProbeBudget = () => {
     }
     function drawHit(g, qx, qy, x, y, unit, since) {
       var grown = easeOut(since / 0.2),
-        side = unit * 2.6 * overshoot(since / 0.3);
+        side = unit * HIT_SIDE * overshoot(since / 0.3);
       g.globalAlpha = 1;
       g.strokeStyle = ink.hit;
-      g.lineWidth = 1.5;
+      g.lineWidth = 1.2;
       g.beginPath();
       g.moveTo(qx, qy);
       g.lineTo(qx + (x - qx) * grown, qy + (y - qy) * grown);
       g.stroke();
       g.fillStyle = ink.stage;
-      square(g, x, y, side + 3);
+      square(g, x, y, side + 2);
       g.fillStyle = ink.hit;
       square(g, x, y, side);
     }
 
     /* The picture: rows, clusters, a cluster's spread as a share of the field, and results returned. Chosen by eye. */
-    var PROBE_ROWS = 700,
-      PROBE_CLUSTERS = 80,
-      PROBE_SPREAD = 0.045,
-      PROBE_GAP = 0.074,
+    var PROBE_ROWS = 400,
+      PROBE_CLUSTERS = 36,
+      PROBE_SPREAD = 0.065,
+      PROBE_GAP = 0.115,
       RESULTS = 10;
     /* The largest budget on the slider, and the budget the figure opens at. */
-    var PROBE_MOST = 6,
-      PROBE_OPENS = 2;
-    /* A query placed for the reader finds between EDGE_LEAST and EDGE_MOST of its ten nearest rows at the opening budget,
-   so some are missed. A query the reader places is taken as given. */
-    var EDGE_LEAST = 5,
-      EDGE_MOST = 8,
+    var PROBE_MOST = 5,
+      PROBE_OPENS = 3;
+    /* A query placed for the reader sits EDGE_INSET or more from the field's edge. It finds EDGE_FOUND of its ten nearest
+   rows at the opening budget, so the picture has a miss to show, at most EDGE_FIRST of them with one cluster, and all
+   of them at the largest budget. A query the reader places is taken as given. */
+    var EDGE_INSET = 0.3,
+      EDGE_FOUND = 9,
+      EDGE_FIRST = 6,
       EDGE_TRIES = 300;
     /* Recall at a budget is the share of the ten nearest rows found, averaged over CURVE_QUERIES queries spread over the
    field. */
@@ -455,9 +461,16 @@ export const VectorProbeBudget = () => {
       }
       function placeQuery() {
         for (var attempt = 0; attempt < EDGE_TRIES; attempt++) {
-          q = [0.15 + random() * 0.7, 0.15 + random() * 0.7];
+          q = [
+            EDGE_INSET + random() * (1 - 2 * EDGE_INSET),
+            EDGE_INSET + random() * (1 - 2 * EDGE_INSET),
+          ];
           solve();
-          if (foundAt[budget] >= EDGE_LEAST && foundAt[budget] <= EDGE_MOST)
+          if (
+            foundAt[budget] === EDGE_FOUND &&
+            foundAt[1] <= EDGE_FIRST &&
+            foundAt[PROBE_MOST] === RESULTS
+          )
             return;
         }
       }
@@ -621,7 +634,7 @@ export const VectorProbeBudget = () => {
         data.rows.forEach(function (row, index) {
           if (picked[index] !== undefined || isMissed[index] !== undefined)
             return;
-          var alpha = 0.3,
+          var alpha = 0.4,
             side = unit;
           if (routing) {
             if (
@@ -635,7 +648,7 @@ export const VectorProbeBudget = () => {
                 side *= pop(time - reachedAt, 1.4, 0.16);
                 comparedNow++;
               }
-            } else alpha = 0.3 - 0.14 * easeOut((time - ROUTE) / 0.4);
+            } else alpha = 0.4 - 0.16 * easeOut((time - ROUTE) / 0.4);
           }
           g.globalAlpha = alpha;
           square(g, X(row.u), Y(row.v), side);
@@ -644,12 +657,12 @@ export const VectorProbeBudget = () => {
         /* true neighbors the query did not reach, then the rows it returns */
         Object.keys(isMissed).forEach(function (key) {
           var row = data.rows[key],
-            side = unit * 2.8 * overshoot(isMissed[key] / 0.3);
+            side = unit * MISS_SIDE * overshoot(isMissed[key] / 0.3);
           g.globalAlpha = 1;
           g.fillStyle = ink.stage;
           square(g, X(row.u), Y(row.v), side);
           g.strokeStyle = ink.hit;
-          g.lineWidth = 1.6;
+          g.lineWidth = 1.4;
           ring(g, X(row.u), Y(row.v), side);
         });
         var pickedCount = 0,
@@ -758,9 +771,9 @@ export const VectorProbeBudget = () => {
               data-part="probe-budget"
               aria-label="Probe budget"
               min="1"
-              max="6"
+              max="5"
               step="1"
-              defaultValue="2"
+              defaultValue="3"
             />
           </div>
           <div className="vf-ctl">

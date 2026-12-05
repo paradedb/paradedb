@@ -777,7 +777,7 @@ export const VectorFilterPlacement = () => {
       <div className="vf-pair">
         <div className="vf-side">
           <p className="vf-side-title">
-            Filter after the search
+            Filter after the search (post-filtering)
             <span>WHERE in an outer query</span>
           </p>
           <div className="vf-stage">
@@ -806,7 +806,7 @@ export const VectorFilterPlacement = () => {
         </div>
         <div className="vf-side">
           <p className="vf-side-title">
-            Filter during the search
+            Filter during the search (pre-filtering)
             <span>WHERE beside ORDER BY ... LIMIT</span>
           </p>
           <div className="vf-stage">

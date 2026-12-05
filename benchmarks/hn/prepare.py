@@ -13,7 +13,7 @@ import duckdb
 
 SOURCE = "https://paradedb-benchmark.s3.us-east-1.amazonaws.com/datasets/hackernews/vector/v1"
 MANIFEST_SHA256 = "1394cce89acddb820d564ace048179184e6f053f6f0b8192dca82a375851e2b6"
-GROUND_TRUTH_SHA256 = "f3372b78ab359abc121666b053c30e1ce0328efabcd461c6f9ae91bafdafc0dd"
+GROUND_TRUTH_SHA256 = "b2a7095d207403956278d94b7d82f4051b2c08738cf4aea39ba69b39058c6852"
 ASSETS = Path(__file__).resolve().parents[1] / "assets/hn"
 WORKLOADS = {
     "range_10pct": "knn_top10_time_1",

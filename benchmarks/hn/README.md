@@ -71,6 +71,10 @@ Diagnostics include fixtures, plans, raw reports, k6 dashboards, and database lo
   (stanza `bench`, backup `20261018-214625F`).
 - Queries and ground truth: `s3://paradedb-benchmark/datasets/hackernews/vector/v1/`.
 
+`prepare.py` compares the SHA-256 of each file in `benchmarks/assets/hn/queries/`
+with the published ground-truth query, so those files must stay byte-identical
+to the published ones. Changing a query means publishing matching ground truth.
+
 To check fixtures locally, use Python 3.11+ with `duckdb==2.0.0`:
 
 ```sh

@@ -273,7 +273,7 @@ WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25'
 ORDER BY 2.0 * paradedb.score(u.id) + 3.0 * paradedb.score(p.id) DESC
 LIMIT 5;
 
--- 6b: Multiplicative score expression -> plans RankJoinExec
+-- 6b: Non-constant multiplicative score expression -> declines to HashJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u

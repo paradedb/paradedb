@@ -311,6 +311,16 @@ pub unsafe fn try_build_pushdown_qual(
                 return None;
             }
 
+            // A range on a columnar text field compares its normalized values.
+            // A non-columnar keyword field compares the original terms.
+            if pgsearch_operator.is_range()
+                && search_field.is_text()
+                && search_field.is_fast()
+                && !search_field.is_raw_sortable()
+            {
+                return None;
+            }
+
             // Tantivy doesn't support JSON range if JSON is not fast.
             if search_field.is_json() && !search_field.is_fast() && pgsearch_operator.is_range() {
                 return None;

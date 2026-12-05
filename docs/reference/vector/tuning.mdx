@@ -5,6 +5,9 @@ description: Trade recall against latency for vector search
 canonical: https://www.paradedb.com/docs/reference/vector/tuning
 ---
 
+import { VectorProbeBudget } from "/snippets/vector-probe-budget.jsx";
+import { VectorRecallCurve } from "/snippets/vector-recall-curve.jsx";
+
 Vector search over a large index is approximate. ParadeDB reads the [clusters](/concepts/vector/overview#clusters) nearest the query instead of comparing against every vector. Reading more clusters finds more of the true nearest neighbors and takes longer. **Recall** is the share of the true nearest neighbors that a query returns.
 
 ## The Probe Budget
@@ -26,6 +29,12 @@ SET paradedb.vector_cluster_max_probe = 100;
   stopped contributing results. Turn it off to make every query spend its full
   budget, for example when comparing two settings.
 </ParamField>
+
+The figure shows the trade-off on a toy table. Move the budget to see which clusters a query reads and which of its nearest rows it misses.
+
+<div data-vector-figure="probe">
+  <VectorProbeBudget />
+</div>
 
 ## Measuring Recall
 
@@ -79,6 +88,12 @@ FROM unnest(ARRAY[25, 50, 100, 200, 400]) AS max_probe;
 ```
 
 On your own table, use query vectors your application sends, and add your usual filter and `LIMIT` to both statements. Raise `paradedb.vector_cluster_max_probe` until recall meets your target, then check latency at that value.
+
+For reference, this is the curve for a table of 1M Cohere Wikipedia embeddings with 1024 dimensions. A budget of 26 reaches 90% recall, 53 reaches 95%, and 170 reaches 99%, while latency keeps rising with the budget.
+
+<div data-vector-figure="curve">
+  <VectorRecallCurve />
+</div>
 
 ## Reading EXPLAIN ANALYZE
 

@@ -5,6 +5,9 @@ description: Run nearest-neighbor vector search inside the ParadeDB index
 canonical: https://www.paradedb.com/docs/reference/vector/querying
 ---
 
+import { VectorFilterPlacement } from "/snippets/vector-filter-placement.jsx";
+import { VectorQueryShape } from "/snippets/vector-query-shape.jsx";
+
 <Note>
   We strongly recommend **`0.27.0`** or later for substantial vector search
   improvements.
@@ -205,6 +208,12 @@ await dbContext
 </Note>
 
 The filter is applied during the search, so the result is the nearest rows among those that match. Put the filter in the same query block as the `ORDER BY ... LIMIT`. A filter in an outer query runs after the nearest rows are chosen and can leave fewer rows than the `LIMIT`.
+
+The figure compares the two on a toy table. To return the same rows, a filter applied after the search has to fetch more neighbors than the `LIMIT`, and more the fewer rows match.
+
+<div data-vector-figure="filter">
+  <VectorFilterPlacement />
+</div>
 
 Recall can differ with a filter in place. [Measure it](/reference/vector/tuning#measuring-recall) with the filters your application uses.
 
@@ -408,6 +417,12 @@ A query uses the vector index when all of these hold. Otherwise it returns corre
   A query with no search operator or no `LIMIT` raises no warning. Check new
   queries with [`EXPLAIN`](#verifying-pushdown).
 </Warning>
+
+Click a part of the query below to break it and see what `EXPLAIN` shows.
+
+<div data-vector-figure="shape">
+  <VectorQueryShape />
+</div>
 
 ### Unsupported Query Shapes
 

@@ -4,6 +4,8 @@ description: Understand how ParadeDB natively supports vector search
 canonical: https://www.paradedb.com/docs/concepts/vector/overview
 ---
 
+import { VectorQuerySteps } from "/snippets/vector-query-steps.jsx";
+
 <Note>
   We strongly recommend **`0.27.0`** or later for substantial vector search
   improvements.
@@ -24,6 +26,13 @@ columnar data. This lets ParadeDB evaluate vector similarity, full-text
 predicates, filters, and ranking from one index-backed query path. ParadeDB
 vectors use ParadeDB-built index structures. They are independent from
 pgvector's HNSW and IVFFlat indexes, which [do not scale](https://www.paradedb.com/blog/filter-aware-vector-search).
+
+The figure walks through one query on a toy table: how the vectors are
+clustered, what the query reads, and how a filter is applied.
+
+<div data-vector-figure="steps">
+  <VectorQuerySteps />
+</div>
 
 ## Clusters
 

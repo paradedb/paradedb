@@ -59,7 +59,7 @@ pub struct BackrestRepoArgs {
     pub repo_bucket: String,
 
     /// Path prefix inside the S3 bucket for heap snapshots.
-    #[arg(long, default_value = "/snapshots")]
+    #[arg(long, default_value = "/snapshots/pg19")]
     pub repo_path_prefix: String,
 
     /// S3 region.
@@ -114,7 +114,7 @@ pub struct RestoreSnapshotArgs {
     pub force_rebuild: bool,
 
     /// PostgreSQL major version (used in index cache keys).
-    #[arg(long, default_value = "18")]
+    #[arg(long, default_value = "19")]
     pub pg_major: String,
 
     /// CPU architecture label (normalized to arm64 / amd64 by default).
@@ -1194,6 +1194,12 @@ mod tests {
                 "10m",
                 "/snapshots",
                 "/snapshots/cohere/v1/10m/pg_backrest",
+            ),
+            (
+                "cohere",
+                "10m",
+                "/snapshots/pg19",
+                "/snapshots/pg19/cohere/v1/10m/pg_backrest",
             ),
         ] {
             let args = RestoreSnapshotArgs::try_parse_from([

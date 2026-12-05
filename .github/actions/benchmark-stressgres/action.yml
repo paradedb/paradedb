@@ -40,7 +40,7 @@ runs:
         stressgres headless \
           "${SOURCE_DIRECTORY}/stressgres/suites/${TEST_FILE}" \
           --log-file "stressgres-${JOB_NAME}-${COMMIT_SHA}.log" \
-          --pgversion pg18 \
+          --pgversion pg19 \
           --runtime "${DURATION}"
 
     - name: Generate CSV

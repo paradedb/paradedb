@@ -8,7 +8,7 @@ inputs:
   base_image:
     description: "Base ParadeDB image"
     required: false
-    default: "paradedb/paradedb:latest-pg18"
+    default: "paradedb/paradedb:latest-pg19"
   image_tag:
     description: "Tag for the built image"
     required: false
@@ -16,7 +16,7 @@ inputs:
   cache_scope:
     description: "Scope for GHA cache"
     required: false
-    default: "benchmarker-source-pg18-arm64"
+    default: "paradedb-source-arm64"
   dst:
     description: "Build the instrumented dst profile (currently Antithesis, requires linux/amd64)"
     required: false

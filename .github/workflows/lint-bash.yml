@@ -11,6 +11,7 @@ on:
     paths:
       - ".github/workflows/lint-bash.yml"
       - "**/*.sh"
+      - ".github/scripts/test_configure_benchmark_compose.py"
   workflow_dispatch:
 
 concurrency:
@@ -31,3 +32,6 @@ jobs:
 
       - name: Lint Bash
         uses: paradedb/actions/lint-bash@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+
+      - name: Test Benchmark Compose Configuration
+        run: python3 -m unittest discover -s .github/scripts -p test_configure_benchmark_compose.py

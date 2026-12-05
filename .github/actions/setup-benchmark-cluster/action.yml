@@ -13,7 +13,7 @@ inputs:
   pg_version:
     description: "PostgreSQL major version."
     required: false
-    default: "18"
+    default: "19"
 
 runs:
   using: composite

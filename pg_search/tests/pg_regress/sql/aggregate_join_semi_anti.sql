@@ -42,7 +42,7 @@ CREATE TABLE asa_cccf (
 CREATE TABLE asa_contact_list (
     id      serial PRIMARY KEY,
     list_id text NOT NULL,
-    ldf_id  bigint NOT NULL
+    ldf_id  bigint
 );
 
 INSERT INTO asa_cccf
@@ -109,8 +109,9 @@ ORDER BY doc_count DESC, job_title;
 -- Test 3: single-column NOT IN that Postgres does NOT pull up to ANTI -
 --         pushes down via the null-aware Anti lift in `wrap_with_semi_anti`
 --         (single-column equi-key is the supported case for null_aware=true).
---         The inner column `ldf_id` here is NOT NULL, so null-aware mode is
---         exercised but doesn't fire its zero-rows fast path - the result
+--         The nullable inner column prevents PG19's NOT IN pull-up. With no
+--         NULLs in the fixture, null-aware mode doesn't fire its zero-rows
+--         fast path - the result
 --         is the same as plain LeftAnti would produce. Test 6 below exercises
 --         the actual NULL-bomb behavior. This case must use Aggregate Scan
 --         and return rows that match `enable_aggregate_custom_scan = off`.
@@ -169,8 +170,8 @@ CREATE TABLE asa_pair_outer (
 );
 CREATE TABLE asa_pair_inner (
     pid serial PRIMARY KEY,
-    x   int NOT NULL,
-    y   int NOT NULL
+    x   int,
+    y   int
 );
 CREATE TABLE asa_pair_include (
     id bigint NOT NULL

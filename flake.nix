@@ -62,6 +62,7 @@
             16
             17
             18
+            19
           ];
 
           # A helper function for building Postgres-version-specific
@@ -80,7 +81,7 @@
           }) supportedPgVersions
         ))
         // {
-          default = mkForPg 18;
+          default = mkForPg 19;
         }
       );
 
@@ -103,10 +104,10 @@
               self.formatter.${system}
 
               # Adds PostgreSQL related tools to the environment (pg_ctl, psql, etc)
-              postgresql
+              postgresql_19
 
               # Makefile tools
-              postgresql.pg_config
+              postgresql_19.pg_config
               perl
               cargo-pgrx
             ];
@@ -147,6 +148,13 @@
 
       # A Nixpkgs overlay that adds a Fenix-based Rust toolchain
       overlays.default = final: prev: {
+        # Locked nixpkgs still uses beta4. Stable metadata comes from:
+        # https://github.com/NixOS/nixpkgs/blob/7a917a68acb83d30b262d746eb2b202731135c77/pkgs/servers/sql/postgresql/19.nix
+        postgresql_19 = prev.postgresql_19.override {
+          version = "19.0";
+          rev = "refs/tags/REL_19_0";
+          hash = "sha256-nto9w6pCC15nFiVtH7ZeZS00RxNNy85ZzjZVhqgq3Gc=";
+        };
         pgrxRustPlatform = final.makeRustPlatform {
           cargo = final.rustToolchain;
           rustc = final.rustToolchain;
@@ -169,7 +177,14 @@
             };
           in
           fenix.combine (
-            map (component: rust.${component}) ([ "rustc" "cargo" "rust-src" ] ++ toolchain.components)
+            map (component: rust.${component}) (
+              [
+                "rustc"
+                "cargo"
+                "rust-src"
+              ]
+              ++ toolchain.components
+            )
           );
       };
     };

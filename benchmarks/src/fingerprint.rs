@@ -58,7 +58,7 @@ pub struct IndexFingerprintArgs {
     pub index: String,
 
     /// PostgreSQL major version (e.g. "18").
-    #[arg(long, default_value = "18")]
+    #[arg(long, default_value = "19")]
     pub pg_major: String,
 
     /// CPU architecture label (normalized to arm64 / amd64 by default).

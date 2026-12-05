@@ -156,6 +156,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18
           ref: ${{ env.BENCHMARK_REF }}
           dataset: cohere
           size: ${{ matrix.size }}
@@ -603,6 +604,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18
           ref: ${{ env.BENCHMARK_REF }}
           dataset: cohere
           size: ${{ env.COHERE_SIZE }}

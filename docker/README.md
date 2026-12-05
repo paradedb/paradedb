@@ -9,9 +9,13 @@ There are two flavors of files generated:
 - `paradedb`: The default ParadeDB Docker image, published to `paradedb/paradedb`. Includes Barman Cloud which is used in our CNPG deployments.
 - `official`: The image for Docker Official Images which will be published to `paradedb` once approved by Docker. Includes only `pg_search` and its required `pgvector` dependency, initialized in `template1`, `paradedb`, and `POSTGRES_DB`.
 
+The release workflow assigns unqualified tags (`latest` and the release version) to PostgreSQL 19. Use a PostgreSQL-specific tag such as `latest-pg18` to stay on an older major. An existing PostgreSQL 18 data directory requires a PostgreSQL major-version upgrade before it can be used with a PostgreSQL 19 image.
+
 ## Source Image
 
 `Dockerfile.source` compiles a selected source revision inside Docker and overlays it onto a released ParadeDB image for workload testing. Set `DST=true` to build the instrumented `dst` profile with split debug symbols in `/symbols`. DST runs currently use Antithesis, which injects `libvoidstar` at runtime. The build verifies coverage instrumentation and unresolved Rust symbols before shipping the image.
+
+The default base is `paradedb/paradedb:latest-pg19`. Set `BASE_IMAGE` to select another released image; the build uses that image's PostgreSQL major for development packages and installation paths.
 
 ## Extension Image
 

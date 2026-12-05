@@ -159,6 +159,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18
           ref: ${{ env.BENCHMARK_REF }}
           dataset: hackernews/vector
           size: ${{ env.HN_SIZE }}/39152428323-1

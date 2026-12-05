@@ -4,7 +4,7 @@
 
 Benchmark CI runs in three stages:
 
-1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled dataset files from S3 into a Postgres 18 cluster and publishes reusable heap snapshots to `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/` (or `zst` archives for Stack Exchange and Wikipedia).
+1. **Heap snapshots**: Stack Overflow, Stack Exchange and Wikipedia use PG19 snapshots under `snapshots/pg19/`. The vector comparisons use their existing PG18 snapshots under `snapshots/`.
 2. **Benchmark runs** (nightly on `main`, PR labels, or manual `workflow_dispatch`):
    - Query suite: `.github/workflows/benchmark-pg_search-queries.yml` (Stack Overflow `100k`, `1m`, `20m`).
    - Vector suites (pdbench for recall calibration, k6 for latency and throughput):
@@ -17,6 +17,8 @@ Benchmark CI runs in three stages:
 3. **Result publication** (`.github/workflows/publish-benchmark-results.yml`): serializes writes to `gh-pages`, updates rolling `main` baselines, and posts PR comparison comments.
 
 SQL assets for vector suites live under `assets/<dataset>/`, with engine-specific queries in `assets/<dataset>/<engine>/`. Shared CI actions build pdbench, start the cluster, install comparison extensions, report index builds, and run k6 with profiling. Dataset workflows own fixture checks, recall profiles, and result context.
+
+Cohere, Hacker News and MS MARCO run all three engines on PG18 so their results use the same PostgreSQL major. VectorChord currently supports up to [PG18](https://github.com/supervc-stack/VectorChord/issues/464).
 
 RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before the PR benchmark trigger label, or select `runner_type=on-demand` in **Run workflow** (CLI: `-f runner_type=on-demand`). Scheduled runs remain on Spot.
 
@@ -54,10 +56,10 @@ The `benchmarks` binary also runs single-query latency benchmarks locally agains
 
 ### Loading a Small Dataset and Iterating
 
-The pgBackRest snapshots in S3 are Linux/arm64 Postgres 18 cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
+The Stack Overflow pgBackRest snapshots in S3 are Linux/arm64 Postgres 19 cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
 
 ```bash
-POSTGRES_URL="postgresql://localhost:28818/postgres"
+POSTGRES_URL="postgresql://localhost:28819/postgres"
 
 # Load a small sample once
 cargo run --release -- load-heap \

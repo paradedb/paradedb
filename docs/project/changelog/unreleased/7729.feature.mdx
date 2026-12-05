@@ -1,0 +1,10 @@
+---
+header: features
+title: PostgreSQL 19 by default
+---
+
+Cargo builds and the full SQL regression suite now default to PostgreSQL 19. Explicit PostgreSQL 15–18 builds remain supported.
+
+ParadeDB-only benchmark, Cloud, Antithesis, Stressgres and documentation helper defaults also use PostgreSQL 19. Vector comparisons use PG18 for all engines.
+
+Docker releases now assign the unqualified `latest` and version tags to PostgreSQL 19. Existing PostgreSQL 18 data directories require a major-version upgrade; use a PostgreSQL-specific image tag to retain the existing major.

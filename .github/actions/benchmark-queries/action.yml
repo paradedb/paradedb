@@ -41,7 +41,7 @@ inputs:
   pg_version:
     description: "PostgreSQL major version."
     required: false
-    default: "18"
+    default: "19"
   rebuild_index:
     description: "Force rebuilding the index from the heap snapshot instead of restoring a cached index."
     required: false
@@ -72,6 +72,8 @@ runs:
         set -euo pipefail
         REPO_ROOT="$(realpath "$SOURCE_DIR")"
         PGDATA="/home/runner/.pgrx/data-${PG_VERSION}"
+        snapshot_prefix="/snapshots/pg${PG_VERSION}"
+        if [ "$PG_VERSION" = 18 ]; then snapshot_prefix=/snapshots; fi
         POSTGRES_URL="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
         cache_dir="${RUNNER_TEMP}/index-cache-${DATASET}-${INDEX}-${SIZE}"
         state_file="${cache_dir}/cache-state.json"
@@ -81,6 +83,7 @@ runs:
         restore_args=(
           --dataset "$DATASET" --size "$SIZE" --index "$INDEX"
           --pgdata "$PGDATA" --pg-major "$PG_VERSION" --repo-root "$REPO_ROOT"
+          --repo-path-prefix "$snapshot_prefix"
           --runner-class "c8gd.metal-24xl"
           --build-setting "maintenance_work_mem=12GB"
           --build-setting "max_parallel_maintenance_workers=8"
@@ -107,7 +110,8 @@ runs:
             builder_commit=""
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
             (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- restore-snapshot \
-              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA")
+              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA" \
+              --pg-major "$PG_VERSION" --repo-path-prefix "$snapshot_prefix")
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx start "pg${PG_VERSION}")
           fi
         fi

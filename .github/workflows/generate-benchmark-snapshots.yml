@@ -2,12 +2,8 @@
 #
 # Generate Benchmark Heap Snapshots
 #
-# Stack Overflow, Cohere, and MS MARCO: native pgrx clusters backed up with pgBackRest to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Sampled source
-# data must exist at datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in that bucket.
-# Stack Exchange and Wikipedia: benchmarker Docker heaps archived to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/zst/heap.tar.zst.
-# Each path uses the same platform and format as its benchmark's restore path.
+# Vector benchmarks share PG18 snapshots. PG19 snapshots for Stack Overflow,
+# Stack Exchange and Wikipedia live under snapshots/pg19/.
 
 name: Generate Benchmark Snapshots
 
@@ -47,7 +43,7 @@ on:
       base_paradedb_image:
         description: "Released image for benchmarker heap loading."
         required: false
-        default: "paradedb/paradedb:latest-pg18"
+        default: "paradedb/paradedb:latest-pg19"
 
 permissions:
   contents: read
@@ -119,10 +115,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: 18
+      pg_version: ${{ matrix.dataset == 'stackoverflow' && '19' || '18' }}
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      BACKREST_REPO_PATH_PREFIX: /snapshots
+      BACKREST_REPO_PATH_PREFIX: ${{ matrix.dataset == 'stackoverflow' && '/snapshots/pg19' || '/snapshots' }}
       BACKREST_REPO_REGION: us-east-1
       BACKREST_REPO_ENDPOINT: s3.us-east-1.amazonaws.com
       BACKREST_REPO_S3_KEY_TYPE: shared
@@ -253,10 +249,10 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     env:
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      SNAPSHOT_KEY: snapshots/${{ matrix.dataset }}/v1/${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}/zst/heap.tar.zst
+      SNAPSHOT_KEY: snapshots/pg19/${{ matrix.dataset }}/v1/${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}/zst/heap.tar.zst
       DATASET: ${{ matrix.dataset }}
       DATASET_SOURCE: ${{ inputs.dataset_source || format('s3://paradedb-benchmark/benchmarker/{0}/', matrix.dataset) }}
-      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
 
     steps:
       - name: Initialize Environment
@@ -305,6 +301,14 @@ jobs:
           source_dataset="datasets/_snapshot_source"
           test -f "${source_dataset}/data/data.csv"
           test -f "${source_dataset}/docker-compose.yml"
+
+          test "$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)" = 19
+          compose="$RUNNER_TEMP/snapshot-compose.json"
+          (
+            cd "${source_dataset}"
+            bash "$GITHUB_WORKSPACE/.github/scripts/configure_benchmark_compose.sh" 19 "$compose"
+          )
+          export COMPOSE_FILE="$compose"
 
           (
             cd "${source_dataset}"

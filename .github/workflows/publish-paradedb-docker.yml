@@ -5,8 +5,8 @@
 # been published to GitHub Releases. The selected branch or tag provides the Dockerfiles
 # and workflow code. The images use the release packages instead of building pg_search from source.
 # Stable releases default to all supported PostgreSQL versions, while versions containing
-# a dash only build PostgreSQL 18. This workflow also publishes the mountable extension image
-# for PostgreSQL 18, except for beta (-rc.) releases.
+# a dash only build PostgreSQL 18 and 19. This workflow also publishes the mountable extension image
+# for PostgreSQL 18 and 19, except for beta (-rc.) releases.
 #
 # Once the runnable Docker images are published, notify ORM wrapper repositories via
 # repository_dispatch so they can run compatibility checks against the new version.
@@ -26,9 +26,9 @@ on:
         required: true
         default: ""
       pg_version:
-        description: "The PostgreSQL major version(s) to build ParadeDB for, as a JSON array (e.g. [18] or [15, 16, 17, 18]). Versions containing a dash always use [18]. Extension images always use PostgreSQL 18."
+        description: "The PostgreSQL major version(s) to build ParadeDB for, as a JSON array (e.g. [19] or [15, 16, 17, 18, 19]). Versions containing a dash always use [18, 19]. Extension images use selected majors 18 and newer."
         required: false
-        default: "[15, 16, 17, 18]"
+        default: "[15, 16, 17, 18, 19]"
       images:
         description: "Which images to publish. Choose runnable database images, mountable extension images, or both. Beta (-rc.) releases skip extension images."
         required: false
@@ -55,22 +55,24 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      extension_matrix: ${{ steps.set-matrix.outputs.extension_matrix }}
     steps:
       - name: Define the PostgreSQL Version Matrix
         id: set-matrix
         env:
           RELEASE_REF: ${{ github.event.inputs.version || github.ref_name }}
-          PG_VERSIONS: ${{ github.event.inputs.pg_version || '[15, 16, 17, 18]' }}
+          PG_VERSIONS: ${{ github.event.inputs.pg_version || '[15, 16, 17, 18, 19]' }}
         run: |
           REF_NAME="${RELEASE_REF}"
           echo "Evaluating ref: $REF_NAME"
           if [[ "$REF_NAME" == *"-"* ]]; then
-            echo "Pre-release version (contains a dash, e.g. a beta -rc. tag); publishing PostgreSQL 18 only."
-            echo "matrix=[18]" >> $GITHUB_OUTPUT
+            echo "Pre-release version (contains a dash, e.g. a beta -rc. tag); publishing PostgreSQL 18 and 19."
+            PG_VERSIONS='[18,19]'
           else
             echo "Regular promotion tag detected; using provided PostgreSQL version(s)."
-            echo "matrix=${PG_VERSIONS}" >> $GITHUB_OUTPUT
           fi
+          echo "matrix=${PG_VERSIONS}" >> "$GITHUB_OUTPUT"
+          echo "extension_matrix=$(jq -c 'map(select(. >= 18))' <<< "$PG_VERSIONS")" >> "$GITHUB_OUTPUT"
 
   generate-dockerfiles:
     name: Generate Dockerfiles
@@ -152,7 +154,7 @@ jobs:
           fi
 
       # Only generate the PG majors we're publishing this run. For beta (`-rc.`) releases the matrix
-      # is [18].
+      # is [18,19].
       - name: Generate Dockerfiles
         env:
           JOB_SET_MATRIX_MATRIX: ${{ needs.set-matrix.outputs.matrix }}
@@ -167,7 +169,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rc-dockerfiles
-          path: docker/Dockerfile.*-18
+          path: |
+            docker/Dockerfile.*-18
+            docker/Dockerfile.*-19
           if-no-files-found: error
           retention-days: 1
 
@@ -240,7 +244,7 @@ jobs:
       matrix:
         pg_version: ${{ fromJson(needs.set-matrix.outputs.matrix) }}
     env:
-      default_pg_version: 18
+      default_pg_version: 19
 
     steps:
       - name: Checkout Git Repository
@@ -355,20 +359,21 @@ jobs:
             }' > provenance.json
           cosign attest --yes --type slsaprovenance --predicate provenance.json "$IMAGE_REF"
 
-  # Beta (`-rc.`) releases publish only the runnable PG 18 image, not the mountable extension image.
+  # Beta (`-rc.`) releases publish only the runnable PG 18 and 19 images, not the mountable extension image.
   publish-extension-image:
     name: Publish ParadeDB Extension Image for PostgreSQL ${{ matrix.pg_version }}
     runs-on: ubuntu-latest
     needs:
+      - set-matrix
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
+    if: ${{ needs.set-matrix.outputs.extension_matrix != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
     strategy:
       matrix:
         # Mounted extension images require PostgreSQL 18+ because
         # extension_control_path was introduced in PG 18. Older PG majors cannot
         # see a mounted /share/extension directory.
-        pg_version: [18]
+        pg_version: ${{ fromJson(needs.set-matrix.outputs.extension_matrix) }}
     env:
       image_name: paradedb/${{ github.event.repository.name }}-extension
       image_os: trixie

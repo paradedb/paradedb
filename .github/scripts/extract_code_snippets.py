@@ -245,6 +245,16 @@ def write_standalone_snippets(outputs, outside, coverage):
             + "\n"
             + outside[key]["body"]
         )
+        if entry.get("extensions"):
+            body = (
+                "BEGIN;\n"
+                + "".join(
+                    f"CREATE EXTENSION IF NOT EXISTS {extension};\n"
+                    for extension in entry["extensions"]
+                )
+                + body
+                + "\nROLLBACK;\n"
+            )
         # Standalone SQL runs with isolated fixtures, not whatever the previous example left behind.
         prefix = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
         if "CREATE INDEX" not in body:

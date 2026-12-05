@@ -2717,6 +2717,7 @@ impl JoinScan {
                 "JoinScan not used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found",
             )));
         }
+        plan.prune_redundant_transitive_equi_keys();
 
         let has_distinct = !(*parse).distinctClause.is_null();
         let join_keys = plan.join_keys();

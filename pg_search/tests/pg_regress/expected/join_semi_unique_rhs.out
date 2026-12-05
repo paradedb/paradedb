@@ -109,20 +109,20 @@ LIMIT 10;
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: p SEMI (c INNER d)
-   Join Cond: p.company_id = c.id, p.company_id = d.company_id, d.company_id = c.id
+   Join Cond: p.company_id = c.id, d.company_id = c.id
    Limit: 10
    Order By: p.company_id desc, p.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, company_id@1 as col_2, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[company_id@1 DESC, id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[p]
-     :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(company_id@1, id@0), (company_id@1, company_id@1)]
+     :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(company_id@1, id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         VisibilityFilterExec: tables=[c, d], pruned=[c, d]
-     :           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, company_id@0)]
+     :           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, company_id@0)], projection=[id@0, ctid_1@1, ctid_2@3]
      :             CooperativeExec
-     :               PgSearchScan: table=c, segments=1, query="all"
+     :               PgSearchScan: table=c, segments=1, dynamic_filters=1, query="all"
      :             CooperativeExec
      :               PgSearchScan: table=d, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (18 rows)

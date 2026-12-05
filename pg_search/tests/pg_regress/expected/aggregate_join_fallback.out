@@ -533,8 +533,8 @@ LIMIT 3;
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=3), expr=[agg_0@1 DESC], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[category@0 as category], aggr=[count(1) as agg_0]
-           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0), (product_id@2, product_id@0)], projection=[category@0]
-           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)]
+           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)], projection=[category@0]
+           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)], projection=[category@0, id@1]
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec

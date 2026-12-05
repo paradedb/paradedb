@@ -858,6 +858,7 @@ unsafe fn collect_join_sources_join_rel(
         if !plan.rewrite_pruned_join_keys(root) {
             return None;
         }
+        plan.prune_redundant_transitive_equi_keys();
 
         return Some(CollectedJoinRel {
             join_keys: plan.join_keys(),
@@ -1381,22 +1382,17 @@ unsafe fn extract_equi_keys_from_subplan(
             let is_equality_op = lookup_operator(opno) == Some("=");
 
             if is_equality_op {
-                let mut var_node = std::ptr::null_mut::<pg_sys::Var>();
-
                 let stripped_arg0 = strip_wrappers(arg0);
                 let stripped_arg1 = strip_wrappers(arg1);
+                let var_and_param = if let Some(param) = nodecast!(Param, stripped_arg1) {
+                    nodecast!(Var, stripped_arg0).map(|v| (v, param))
+                } else if let Some(param) = nodecast!(Param, stripped_arg0) {
+                    nodecast!(Var, stripped_arg1).map(|v| (v, param))
+                } else {
+                    None
+                };
 
-                if (*stripped_arg0).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg1).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg0 as *mut pg_sys::Var;
-                } else if (*stripped_arg1).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg0).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg1 as *mut pg_sys::Var;
-                }
-
-                if !var_node.is_null() {
+                if let Some((var_node, param_node)) = var_and_param {
                     let varno = (*var_node).varno as pg_sys::Index;
                     let attno = (*var_node).varattno;
 
@@ -1416,13 +1412,15 @@ unsafe fn extract_equi_keys_from_subplan(
                     {
                         let type_oid = (*var_node).vartype;
                         let (typlen, typbyval) = get_type_info(type_oid);
+                        let same_type_oid =
+                            (type_oid == (*param_node).paramtype).then_some(type_oid);
 
                         equi_keys.push(JoinKeyPair {
                             outer_rti,
                             outer_attno,
                             inner_rti,
                             inner_attno,
-                            type_oid,
+                            same_type_oid,
                             typlen,
                             typbyval,
                         });

@@ -327,6 +327,7 @@ pub unsafe fn extract_join_tree_from_parse(
     }
 
     plan.prune_redundant_const_equi_keys(root);
+    plan.prune_redundant_transitive_equi_keys();
 
     // Fix plan_positions (they default to 0 from JoinSourceCandidate)
     for (position, source) in plan.sources_mut().into_iter().enumerate() {

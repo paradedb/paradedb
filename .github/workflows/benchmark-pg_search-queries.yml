@@ -28,6 +28,12 @@ on:
         type: choice
         options: [all, 100k, 1m, 20m]
         default: all
+      index:
+        description: "Stack Overflow index layout to benchmark. A vector layout runs the vector queries only."
+        type: choice
+        options:
+          [bm25, vector_by_join_key, vector_by_embedding, vector_unpartitioned]
+        default: bm25
       query_filter:
         description: "Optional regex matching the query names to benchmark."
         type: string
@@ -78,7 +84,7 @@ jobs:
       contents: read
       pull-requests: read
       id-token: write
-    name: Run Benchmark Jobs
+    name: Run Benchmark Jobs (${{ matrix.index }})
     timeout-minutes: 360
     runs-on:
       # To configure the runners: https://runs-on.com/configuration/job-labels/#how-it-works (runs in us-east-1)
@@ -97,6 +103,10 @@ jobs:
         github.event_name == 'pull_request' &&
         github.event.label.name == 'benchmark-stackoverflow'
       )
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON(github.event_name == 'schedule' && '["bm25", "vector_by_join_key", "vector_by_embedding", "vector_unpartitioned"]' || format('["{0}"]', inputs.index || 'bm25')) }}
     env:
       pg_version: 18
       # Only main writes the baseline. Every other run still fetches it and diffs against it,
@@ -244,7 +254,7 @@ jobs:
         with:
           source_directory: source
           dataset: stackoverflow
-          index: bm25
+          index: ${{ matrix.index }}
           size: 100k
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}
@@ -260,7 +270,7 @@ jobs:
         with:
           source_directory: source
           dataset: stackoverflow
-          index: bm25
+          index: ${{ matrix.index }}
           size: 1m
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}
@@ -270,13 +280,17 @@ jobs:
           rebuild_index: ${{ env.REBUILD_INDEX }}
           backfill: ${{ inputs.commit != '' }}
 
+      # The 20m heap has no embeddings yet (`s3_base_path_by_size` in the dataset config), so the
+      # scheduled run benchmarks the vector layouts at 100k and 1m only.
       - name: Benchmark "stackoverflow" Dataset (20M)
-        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m'
+        if: >-
+          (github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m') &&
+          (github.event_name != 'schedule' || matrix.index == 'bm25')
         uses: ./.github/actions/benchmark-queries
         with:
           source_directory: source
           dataset: stackoverflow
-          index: bm25
+          index: ${{ matrix.index }}
           size: 20m
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}

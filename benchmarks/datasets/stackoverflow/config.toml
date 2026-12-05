@@ -1,5 +1,12 @@
 sampling_seed = 723                                                # sum of the characters in "ParadeDB" as ascii
-s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v1"
+load_format = "parquet"
+parquet_load_workers = 16
+s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v2"
+
+# The 20m embeddings are not in v2 yet, so 20m loads v1 and restores the v1 heap snapshot. Its
+# heap has no `embedding` column, and the vector layouts do not run at 20m.
+[s3_base_path_by_size]
+20m = "s3://paradedb-benchmark/datasets/stackoverflow/v1"
 
 [root_table]
 name = "stackoverflow_posts"
@@ -22,3 +29,21 @@ name = "users"
 parent = "stackoverflow_posts"
 parent_join_col = "owner_user_id"
 join_col = "id"
+
+# A vector layout runs the `vector` query set only. It skips `pg_prewarm`, because the
+# vector indexes at 20m are larger than memory. A plan that reads most of the vectors in
+# distance order takes minutes, and the job runs each query more than ten times.
+[indexes.vector_by_join_key]
+query_sets = ["vector"]
+prewarm = false
+statement_timeout_ms = 60000
+
+[indexes.vector_by_embedding]
+query_sets = ["vector"]
+prewarm = false
+statement_timeout_ms = 60000
+
+[indexes.vector_unpartitioned]
+query_sets = ["vector"]
+prewarm = false
+statement_timeout_ms = 60000

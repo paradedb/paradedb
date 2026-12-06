@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- `<value> <op> ANY(<array column>)` now returns the same rows as Postgres when it is pushed down to the index. `ALL` and `<> ANY` are now evaluated by Postgres instead of returning wrong rows.

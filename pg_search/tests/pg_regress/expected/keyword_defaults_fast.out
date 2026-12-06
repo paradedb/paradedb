@@ -4,21 +4,17 @@ CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
-CREATE TABLE keyword_defaults (id integer, raw_text text, normalized_text text, keyword_json jsonb);
--- Only the legacy text_fields option selects the raw tokenizer by name.
-SET paradedb.planner_warnings = 'off';
+CREATE TABLE keyword_defaults (id integer, normalized_text text, keyword_json jsonb);
 CREATE INDEX keyword_defaults_idx ON keyword_defaults USING paradedb (
-    id, raw_text, (normalized_text::pdb.literal_normalized), (keyword_json::pdb.literal)
-) WITH (text_fields = '{"raw_text": {"tokenizer": {"type": "raw"}}}');
-RESET paradedb.planner_warnings;
+    id, (normalized_text::pdb.literal_normalized), (keyword_json::pdb.literal)
+);
 SELECT * FROM paradedb.schema('keyword_defaults_idx')
-WHERE name IN ('raw_text', 'normalized_text', 'keyword_json')
+WHERE name IN ('normalized_text', 'keyword_json')
 ORDER BY name;
       name       | field_type | stored | indexed | fast | fieldnorms | expand_dots |        tokenizer         | record | normalizer 
 -----------------+------------+--------+---------+------+------------+-------------+--------------------------+--------+------------
  keyword_json    | JsonObject | f      | t       | t    | f          | t           | keyword[lowercase=false] | basic  | raw
  normalized_text | Str        | f      | t       | t    | f          |             | literal_normalized       | basic  | raw
- raw_text        | Str        | f      | t       | t    | f          |             | raw                      | basic  | raw
-(3 rows)
+(2 rows)
 
 DROP TABLE keyword_defaults;

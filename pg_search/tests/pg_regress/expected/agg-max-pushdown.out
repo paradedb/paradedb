@@ -16,7 +16,7 @@ INSERT INTO date_agg_test (d, ts, tstz, t, ttz) VALUES
     ('2023-06-15'::date, '2023-06-15 14:45:30'::timestamp, '2023-06-15 14:45:30+00'::timestamptz, '14:45:30'::time, '14:45:30+00'::timetz),
     ('1990-12-25'::date, '1990-12-25 08:00:00'::timestamp, '1990-12-25 08:00:00+00'::timestamptz, '08:00:00'::time, '08:00:00+00'::timetz),
     (NULL, NULL, NULL, NULL, NULL);
--- Create bm25 index
+-- Create ParadeDB index
 CREATE INDEX ON date_agg_test USING paradedb (id, d, ts, tstz, t, ttz);
 -- Enable aggregate custom scan
 SET paradedb.enable_aggregate_custom_scan TO on;

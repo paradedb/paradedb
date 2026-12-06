@@ -564,7 +564,7 @@ impl BM25IndexOptions {
             .collect()
     }
 
-    /// Returns the OID of the heap relation indexed by this BM25 index, when backed by a live
+    /// Returns the OID of the heap relation indexed by this ParadeDB index, when backed by a live
     /// PostgreSQL index relation.
     pub(crate) fn heap_relid(&self) -> Option<pg_sys::Oid> {
         if self.indexrel.is_null() {

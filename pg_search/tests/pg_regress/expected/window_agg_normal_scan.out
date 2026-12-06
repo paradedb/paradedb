@@ -48,7 +48,7 @@ SELECT
     CASE WHEN i % 20 = 0 THEN NOW() ELSE NULL END
 FROM generate_series(1, 10000) AS i;
 ANALYZE nonprofits_test;
--- Create BM25 index with partial index predicate
+-- Create ParadeDB index with partial index predicate
 CREATE INDEX nonprofits_test_idx ON nonprofits_test
 USING paradedb (
     id,

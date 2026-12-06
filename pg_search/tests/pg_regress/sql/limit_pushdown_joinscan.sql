@@ -90,8 +90,8 @@ INSERT INTO lj_excluded_contacts
 SELECT i, 1, 'person_' || i || '@example.com'
 FROM generate_series(1, 10) i;
 
--- BM25 indexes — only on tables that JoinScan should absorb.
--- lj_excluded_emails and lj_job_openings intentionally have NO BM25 index
+-- ParadeDB indexes — only on tables that JoinScan should absorb.
+-- lj_excluded_emails and lj_job_openings intentionally have NO ParadeDB index
 -- so JoinScan cannot absorb them and must bail out for Tests 8, 9, 12.
 CREATE INDEX lj_companies_bm25 ON lj_companies
 USING paradedb (id, name);
@@ -99,14 +99,14 @@ USING paradedb (id, name);
 CREATE INDEX lj_people_bm25 ON lj_people
 USING paradedb (id, company_id, name, dept_id, email, seniority_slug);
 
--- No BM25 index on lj_excluded_contacts — must remain non-BM25 for Test 13.
+-- No ParadeDB index on lj_excluded_contacts — must remain non-BM25 for Test 13.
 
 ANALYZE;
 
 -- ============================================================
 -- Test 8: Anti-join + LIMIT (Issue #4718 reproducer)
 -- ============================================================
--- NOT EXISTS creates a SubPlan. lj_excluded_emails has no BM25 index,
+-- NOT EXISTS creates a SubPlan. lj_excluded_emails has no ParadeDB index,
 -- so JoinScan cannot absorb it and must bail out.
 -- Expected: 26 rows. JoinScan absent from EXPLAIN.
 
@@ -135,10 +135,10 @@ LIMIT 26;
 -- ============================================================
 -- Test 9: Semi-join + non-BM25 outer predicate + LIMIT
 -- ============================================================
--- JoinScan activates for the c JOIN p pair (both have BM25 indexes,
+-- JoinScan activates for the c JOIN p pair (both have ParadeDB indexes,
 -- join key company_id is fast, ORDER BY c.id is fast).  But the
 -- IN (SELECT company_id FROM lj_job_openings) SubPlan is on c's
--- baserestrictinfo and lj_job_openings has no BM25 index, so JoinScan
+-- baserestrictinfo and lj_job_openings has no ParadeDB index, so JoinScan
 -- cannot absorb it.  Our safety check detects the un-absorbed SubPlan
 -- and bails out.
 
@@ -171,7 +171,7 @@ SELECT count(*) FROM (
 -- ============================================================
 -- Test 11: All-absorbed + LIMIT regression
 -- ============================================================
--- Simple join with no SubPlans. Both tables have BM25 indexes,
+-- Simple join with no SubPlans. Both tables have ParadeDB indexes,
 -- join key (company_id) is a fast field, ORDER BY c.id is a fast
 -- field. JoinScan SHOULD activate and use TopK(fetch=N).
 

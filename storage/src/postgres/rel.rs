@@ -100,14 +100,14 @@ impl AmCache {
 
 #[derive(Debug, Clone)]
 pub enum SchemaError {
-    RelationNotBM25Index,
+    RelationNotParadeDbIndex,
     Other(TantivyError),
 }
 
 impl Display for SchemaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RelationNotBM25Index => write!(f, "relation is not a ParadeDB index"),
+            Self::RelationNotParadeDbIndex => write!(f, "relation is not a ParadeDB index"),
             Self::Other(e) => write!(f, "{e}"),
         }
     }
@@ -549,7 +549,7 @@ impl PgSearchRelation {
     pub fn unique_fields(&self) -> HashSet<String> {
         let heap = self.heap_relation().expect("relation must be an index");
         let unique_attnos = heap.unique_column_attnos();
-        let schema = self.schema().expect("relation must be a bm25 index");
+        let schema = self.schema().expect("relation must be a ParadeDB index");
         let options = self.options();
         options
             .attributes()
@@ -593,7 +593,7 @@ impl PgSearchRelation {
     /// or a failed `REINDEX`). When more than one valid ParadeDB index exists on the relation
     /// (only possible via `CREATE INDEX CONCURRENTLY`, which bypasses the single-ParadeDB-index
     /// check), the highest-OID one is chosen so that the index added most recently wins.
-    pub fn bm25_index(&self) -> Option<PgSearchRelation> {
+    pub fn paradedb_index(&self) -> Option<PgSearchRelation> {
         self.indices(pg_sys::AccessShareLock as _)
             .filter(|index| unsafe {
                 pg_sys::get_index_isvalid(index.oid())
@@ -697,7 +697,7 @@ impl PgSearchRelation {
         let mut guard = arc.schema.lock();
         let schema = guard.get_or_insert_with(|| {
             if !unsafe { (*self.rd_rel).relam.is_paradedb_am() } {
-                return Err(SchemaError::RelationNotBM25Index);
+                return Err(SchemaError::RelationNotParadeDbIndex);
             }
 
             SearchIndexSchema::open(self).map_err(SchemaError::Other)

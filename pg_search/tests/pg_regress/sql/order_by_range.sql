@@ -1,4 +1,4 @@
--- Tests `ORDER BY <range column>` pushdown into the BM25 index (issue #2688).
+-- Tests `ORDER BY <range column>` pushdown into the ParadeDB index (issue #2688).
 --
 -- Range columns are indexed as a tantivy JSON object with `lower`/`upper`/`empty` and the four
 -- bound flags as fast field sub-columns. `SortByRange` reads those and assembles a composite

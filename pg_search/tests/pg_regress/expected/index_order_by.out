@@ -1,4 +1,4 @@
--- Tests for ORDER BY queries over BM25 indexes built with a sort_by option:
+-- Tests for ORDER BY queries over ParadeDB indexes built with a sort_by option:
 -- pathkey matching, data types, edge cases, parallel execution, execution methods.
 -- ORDER BY is enforced by an explicit sort; the columnar sorted-scan path has been removed.
 --

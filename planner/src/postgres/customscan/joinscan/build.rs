@@ -18,10 +18,10 @@
 
 use crate::postgres::customscan::range_table::{get_plain_relation_relid, get_rte};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use pgrx::pg_sys;
 
-/// Look up a base relation's OID, alias, and optional BM25 index by RTI.
+/// Look up a base relation's OID, alias, and optional ParadeDB index by RTI.
 ///
 /// Shared between JoinScan's `collect_join_sources_base_rel` and AggregateScan's
 /// `collect_join_agg_sources`. Returns `None` if the RTI doesn't point to a
@@ -47,7 +47,7 @@ pub unsafe fn lookup_base_rel_info(
         None
     };
 
-    let bm25_index = rel_get_bm25_index(relid).map(|(_, idx)| idx);
+    let paradedb_index = rel_get_paradedb_index(relid).map(|(_, idx)| idx);
 
-    Some((relid, alias, bm25_index))
+    Some((relid, alias, paradedb_index))
 }

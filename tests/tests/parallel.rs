@@ -215,7 +215,7 @@ async fn test_parallel_hash_join_race_condition(database: Db) -> Result<()> {
         full_text TEXT
     );
 
-    -- Create BM25 indexes BEFORE inserting data
+    -- Create ParadeDB indexes BEFORE inserting data
     CREATE INDEX idx_parade_core ON core
     USING paradedb (dwf_doid, author);
 
@@ -248,7 +248,7 @@ async fn test_parallel_hash_join_race_condition(database: Db) -> Result<()> {
         .execute(&mut conn);
     }
 
-    // Create regular index on date (not in BM25 index)
+    // Create regular index on date (not in ParadeDB index)
     "CREATE INDEX idx_date_time_combined_date ON core (DATE(date_time_combined))"
         .execute(&mut conn);
 

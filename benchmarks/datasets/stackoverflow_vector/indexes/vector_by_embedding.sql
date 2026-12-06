@@ -11,7 +11,9 @@ USING paradedb (
     post_uuid,
     embedding vector_cosine_ops
 ) WITH (
-    partition_by = 'embedding'
+    partition_by = 'embedding',
+    target_segment_count = 8,
+    vector_router_quantization = true
 );
 
 CREATE INDEX comments_idx ON comments
@@ -22,5 +24,7 @@ USING paradedb (
     comment_uuid,
     embedding vector_cosine_ops
 ) WITH (
-    partition_by = 'embedding'
+    partition_by = 'embedding',
+    target_segment_count = 8,
+    vector_router_quantization = true
 );

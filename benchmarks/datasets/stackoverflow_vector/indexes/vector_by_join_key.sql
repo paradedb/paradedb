@@ -12,7 +12,8 @@ USING paradedb (
 ) WITH (
     -- Join key: comments.post_id = id.
     partition_by = 'id',
-    target_segment_count = 32
+    target_segment_count = 32,
+    vector_router_quantization = true
 );
 
 CREATE INDEX comments_idx ON comments
@@ -24,5 +25,6 @@ USING paradedb (
     embedding vector_cosine_ops
 ) WITH (
     partition_by = 'post_id',
-    target_segment_count = 32
+    target_segment_count = 32,
+    vector_router_quantization = true
 );

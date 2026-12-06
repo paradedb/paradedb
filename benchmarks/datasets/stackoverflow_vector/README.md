@@ -14,12 +14,16 @@ ParadeDB allows one index per table, so each layout is a separate `--index` over
 
 A layout indexes only the columns that the queries read. `vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The three layouts run the same queries, so a difference between them comes from the layout.
 
+The layouts use the index options of the HN and Cohere vector suites: eight segments and `vector_router_quantization = true`. `vector_by_join_key` has 32 segments, the count that [the docs](../../../docs/operate/performance-tuning/reads.mdx) recommend for a partitioned join with eight workers.
+
 ## Queries
 
 - `vector_join_comments_posts_hybrid_rrf`: the hybrid search query of a RAG application, with posts as documents and comments as chunks.
 - `vector_top_k`: the vector scan of that query alone, with no join and no filter.
 
 Each query has a `README.md` that says why it is in the suite. A new query needs the same: a workload that it models, and a code path that the other queries do not measure.
+
+The queries set the vector search settings of the HN suite, so the two suites search the same way.
 
 The planner picks `RankJoinExec` or a `HashJoinExec` from its own estimates. The benchmark log has the `EXPLAIN ANALYZE` output of each query.
 

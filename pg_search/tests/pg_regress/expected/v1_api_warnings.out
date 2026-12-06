@@ -11,8 +11,8 @@ CREATE INDEX v1_api_idx ON v1_api_items USING bm25 (id, body)
 WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default"}}}');
 WARNING:  USING bm25 uses the deprecated ParadeDB V1 API
 HINT:  Use USING paradedb.
-WARNING:  key_field uses the deprecated ParadeDB V1 API
-HINT:  Remove key_field and put the indexed key column first in the CREATE INDEX column list.
+WARNING:  key_field is deprecated and no longer has any effect.
+HINT:  Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.
 WARNING:  text_fields uses the deprecated ParadeDB V1 API
 HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Custom stopword lists and arbitrary record modes have no direct V2 equivalent. To request V2 support, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 SELECT id, pdb.score(id) = paradedb.score(id) AS same_score,

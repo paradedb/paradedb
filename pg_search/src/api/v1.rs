@@ -154,9 +154,13 @@ fn report(mode: PlannerWarnings, feature: &str, hint: MigrationHint) {
             "{message} To request V2 support, open a GitHub issue with your SQL and index definition at {SUPPORT_ISSUE_URL}"
         ),
     };
+    let message = match feature {
+        "key_field" => "key_field is deprecated and no longer has any effect.".to_owned(),
+        _ => format!("{feature} uses the deprecated ParadeDB V1 API"),
+    };
     ErrorReport::new(
         PgSqlErrorCode::ERRCODE_WARNING_DEPRECATED_FEATURE,
-        format!("{feature} uses the deprecated ParadeDB V1 API"),
+        message,
         pgrx::function_name!(),
     )
     .set_hint(hint)
@@ -325,7 +329,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
             Some(match CStr::from_ptr((*option).defname).to_bytes() {
                 b"key_field" => (
                     "key_field",
-                    Replacement("Remove key_field and put the indexed key column first in the CREATE INDEX column list."),
+                    Replacement("Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required."),
                 ),
                 b"text_fields" => (
                     "text_fields",

@@ -16,7 +16,7 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
   echo "Error: PG_SEARCH_VERSION is required"
   echo "Usage: $0 <pg_search_version> [pg_majors]"
   echo "Example: $0 0.25.3              # generate all supported PG majors"
-  echo "Example: $0 0.25.3-rc.1 \"18\"  # generate only PG 18 (e.g. beta releases)"
+  echo "Example: $0 0.25.3-rc.1 \"18\"  # generate only PG 18"
   exit 1
 fi
 
@@ -24,8 +24,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 all_versions=(15 16 17 18)
 PG_SEARCH_VERSION="${1}"
 
-# Optionally restrict which PG majors to generate (space-separated), e.g. "18" for beta releases that
-# only ship a PG 18 Docker image. Defaults to all supported majors.
+# Optionally select PostgreSQL majors as a space-separated list. Defaults to all supported majors.
 if [[ -n "${2:-}" ]]; then
   read -r -a versions <<<"${2}"
 else

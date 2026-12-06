@@ -427,8 +427,23 @@ SELECT COUNT(*)
 FROM json_array_agg 
 WHERE (data -> 'metadata' -> 'priority') === 'high';
 
+-- Test 14: A quoted term matches a JSON number on a directly indexed column.
+CREATE TABLE json_response_agg (id integer PRIMARY KEY, payload jsonb);
+INSERT INTO json_response_agg VALUES
+    (1, '{"api-response": {"status_code": 200}}'),
+    (2, '{"api-response": {"status_code": 404}}');
+CREATE INDEX idx_json_response_agg ON json_response_agg USING paradedb (id, payload);
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
+SELECT COUNT(*) FROM json_response_agg
+WHERE (payload -> 'api-response' -> 'status_code') @@@ pdb.term('200');
+
+SELECT COUNT(*) FROM json_response_agg
+WHERE (payload -> 'api-response' -> 'status_code') @@@ pdb.term('200');
+
 -- Clean up
 DROP TABLE json_agg_test;
 DROP TABLE json_deep_agg;
 DROP TABLE json_mixed_agg;
 DROP TABLE json_array_agg;
+DROP TABLE json_response_agg;

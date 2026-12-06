@@ -386,8 +386,7 @@ pub struct QueryRunResults {
     pub cold: f64,
     pub samples: Vec<f64>,
     pub num_results: usize,
-    /// The last run reached the `statement_timeout` of the index variant, and its sample is the
-    /// timeout.
+    /// The last run reached the `statement_timeout` of the dataset, and its sample is the timeout.
     pub timed_out: bool,
 }
 

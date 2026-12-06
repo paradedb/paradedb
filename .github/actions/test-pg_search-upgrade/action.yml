@@ -98,22 +98,30 @@ runs:
       working-directory: pg_search/
       shell: bash
       env:
+        PRIOR_REQUIRES_PGVECTOR: ${{ inputs.prior_requires_pgvector }}
         INPUTS_PG_VERSION: ${{ inputs.pg_version }}
       run: |
         set -euo pipefail
-        psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" postgres -c 'CREATE EXTENSION pg_search CASCADE;'
+        if [[ "$PRIOR_REQUIRES_PGVECTOR" == 'true' ]]; then
+          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" postgres -c 'CREATE EXTENSION vector;'
+        fi
+        psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" postgres -c 'CREATE EXTENSION pg_search;'
 
     - name: Create Upgrade Test Databases
       working-directory: pg_search/
       shell: bash
       env:
+        PRIOR_REQUIRES_PGVECTOR: ${{ inputs.prior_requires_pgvector }}
         INPUTS_PG_VERSION: ${{ inputs.pg_version }}
       run: |
         set -euo pipefail
         for case_dir in "$UPGRADE_SQL_DIR"/*; do
           db="$(basename "$case_dir")"
           createdb -h localhost -p "288${INPUTS_PG_VERSION}" "$db"
-          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION pg_search CASCADE;'
+          if [[ "$PRIOR_REQUIRES_PGVECTOR" == 'true' ]]; then
+            psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION vector;'
+          fi
+          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION pg_search;'
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/setup.sql"
         done
 

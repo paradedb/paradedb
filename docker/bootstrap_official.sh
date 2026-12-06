@@ -4,7 +4,7 @@ export PGUSER="$POSTGRES_USER"
 
 initialize() {
   psql -v ON_ERROR_STOP=1 -d "$1" <<'EOSQL'
-CREATE EXTENSION IF NOT EXISTS pg_search;
+CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
 EOSQL
 }
 

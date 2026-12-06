@@ -218,6 +218,8 @@ jobs:
         with:
           pg_version: ${{ matrix.pg_version }}
           pg_impl: pgrx
+          # The docs also exercise indexing existing pgvector columns.
+          install_pgvector: "true"
           pgrx_cache_hit: ${{ steps.cache-pgrx-pg.outputs.cache-hit == 'true' }}
 
       - name: Compile & install pg_search extension (pgrx)

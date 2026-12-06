@@ -159,6 +159,7 @@ jobs:
         with:
           pg_version: ${{ matrix.pg_version }}
           pg_impl: pgrx
+          install_pgvector: "true"
           pgrx_cache_hit: ${{ steps.cache-pgrx-pg.outputs.cache-hit == 'true' }}
 
       # Needed for Citus compatibility tests
@@ -261,6 +262,40 @@ jobs:
           cat ~/.pgrx/${{ matrix.pg_version }}.log 2>/dev/null || echo "(log file not present)"
 
       # ---------- Tests ----------
+      - name: Verify native vector search without pgvector
+        if: matrix.pg_impl == 'system'
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -h localhost -p 288${{ matrix.pg_version }} postgres <<'SQL'
+          BEGIN;
+          DO $$
+          BEGIN
+            IF EXISTS (SELECT FROM pg_available_extensions WHERE name = 'vector') THEN
+              RAISE EXCEPTION 'pgvector must be absent for this test';
+            END IF;
+          END;
+          $$;
+          CREATE EXTENSION pg_search;
+          CREATE TABLE native_vector_smoke (id integer PRIMARY KEY, embedding pdb.vector(3));
+          INSERT INTO native_vector_smoke VALUES (1, '[0,1,0]'), (2, '[1,0,0]');
+          CREATE INDEX ON native_vector_smoke USING paradedb (id, embedding pdb.vector_cosine_ops);
+          DO $$
+          BEGIN
+            IF (SELECT id FROM native_vector_smoke
+                WHERE id @@@ pdb.all() ORDER BY embedding <=> '[1,0,0]' LIMIT 1)
+                IS DISTINCT FROM 2 THEN
+              RAISE EXCEPTION 'native vector search returned the wrong result';
+            END IF;
+          END;
+          $$;
+          ROLLBACK;
+          SQL
+
+      - name: Install pgvector for compatibility fixtures
+        if: matrix.pg_impl == 'system'
+        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          packages: postgresql-${{ matrix.pg_version }}-pgvector
+
       - name: Run pg_search Integration Tests (system)
         if: matrix.pg_impl == 'system'
         run: |

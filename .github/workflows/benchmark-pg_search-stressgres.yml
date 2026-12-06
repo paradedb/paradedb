@@ -192,6 +192,13 @@ jobs:
           STEP_PR_LABEL_RESULT: ${{ steps.pr_label.outputs.result }}
         run: echo "${STEP_PR_LABEL_RESULT}"
 
+      - name: Detect legacy pgvector requirement
+        id: benchmark_dependencies
+        run: |
+          if grep -Eq "^requires[[:space:]]*=.*\bvector\b" source/pg_search/pg_search.control; then
+            echo "pgvector=postgresql-${{ env.pg_version }}-pgvector" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set Up pg_search Build Environment
         uses: ./.github/actions/setup-pg-search-build-environment
         with:
@@ -202,6 +209,7 @@ jobs:
           cache_on_failure: "true"
           extra_packages: >-
             lsof fontconfig pkg-config libfontconfig1-dev libopenblas-dev lld gdb
+            ${{ steps.benchmark_dependencies.outputs.pgvector }}
 
       - name: Enable Crash Dumps
         run: ./.github/scripts/setup_crashdumps.sh
@@ -241,8 +249,7 @@ jobs:
       - name: Install pg_search
         working-directory: source/pg_search/
         run: |
-          psql postgresql://localhost:288${{ env.pg_version }}/postgres -c "CREATE EXTENSION IF NOT EXISTS vector;"
-          psql postgresql://localhost:288${{ env.pg_version }}/postgres -c "CREATE EXTENSION IF NOT EXISTS pg_search;"
+          psql -v ON_ERROR_STOP=1 postgresql://localhost:288${{ env.pg_version }}/postgres -c "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;"
           psql postgresql://localhost:288${{ env.pg_version }}/postgres -c "ALTER SYSTEM SET paradedb.global_target_segment_count = 48;";
 
       - name: Restart Postgres

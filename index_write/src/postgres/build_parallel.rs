@@ -1781,25 +1781,27 @@ mod tests {
 
     const PARALLEL_BUILD_ROWS: i64 = 35_000;
 
-    fn setup_parallel_build_large_table() {
+    /// Tests that create the same table wait for each other's transaction, so each test
+    /// uses a different table name.
+    fn setup_parallel_build_large_table(table: &str) {
         Spi::run(&format!(
             r#"
-            DROP TABLE IF EXISTS parallel_build_large;
-            CREATE TABLE parallel_build_large (
+            DROP TABLE IF EXISTS {table};
+            CREATE TABLE {table} (
                 id SERIAL PRIMARY KEY,
                 name TEXT
             );
-            INSERT INTO parallel_build_large (name)
+            INSERT INTO {table} (name)
             SELECT 'lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.'
             FROM generate_series(1, {PARALLEL_BUILD_ROWS});
             "#,
         ))
-        .expect("failed to setup parallel_build_large table");
+        .expect("failed to setup the parallel build table");
     }
 
-    fn cleanup_parallel_build_large_table() {
-        Spi::run("DROP TABLE IF EXISTS parallel_build_large;")
-            .expect("failed to cleanup parallel_build_large table");
+    fn cleanup_parallel_build_large_table(table: &str) {
+        Spi::run(&format!("DROP TABLE IF EXISTS {table};"))
+            .expect("failed to cleanup the parallel build table");
     }
 
     #[pg_test]
@@ -1838,7 +1840,7 @@ mod tests {
 
     #[pg_test]
     fn test_parallel_build_recovers_after_temp_file_limit() {
-        setup_parallel_build_large_table();
+        setup_parallel_build_large_table("parallel_temp_limit");
         Spi::run(
             r#"
             SET LOCAL max_parallel_workers = 8;
@@ -1852,7 +1854,7 @@ mod tests {
             BEGIN
                 FOR attempt IN 1..100 LOOP
                     BEGIN
-                        CREATE INDEX parallel_temp_limit_idx ON parallel_build_large
+                        CREATE INDEX parallel_temp_limit_idx ON parallel_temp_limit
                             USING paradedb (id, name) WITH (target_segment_count = 4);
                         RAISE EXCEPTION 'build unexpectedly succeeded';
                     EXCEPTION WHEN configuration_limit_exceeded THEN
@@ -1901,13 +1903,13 @@ mod tests {
         Spi::run(
             r#"
             SET LOCAL temp_file_limit = '-1';
-            CREATE INDEX parallel_temp_limit_idx ON parallel_build_large
+            CREATE INDEX parallel_temp_limit_idx ON parallel_temp_limit
                 USING paradedb (id, name) WITH (target_segment_count = 4);
         "#,
         )
         .unwrap();
         assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM parallel_build_large WHERE name ||| 'lorem'")
+            Spi::get_one::<i64>("SELECT count(*) FROM parallel_temp_limit WHERE name ||| 'lorem'")
                 .unwrap(),
             Some(PARALLEL_BUILD_ROWS)
         );
@@ -1917,17 +1919,17 @@ mod tests {
     fn test_build_worker_count_balances_segment_targets() {
         use crate::postgres::rel::PgSearchRelation;
 
-        setup_parallel_build_large_table();
-        Spi::run("ALTER TABLE parallel_build_large ADD COLUMN emb pdb.vector(3);").unwrap();
+        setup_parallel_build_large_table("build_worker_count");
+        Spi::run("ALTER TABLE build_worker_count ADD COLUMN emb pdb.vector(3);").unwrap();
         for indexed_fields in ["id, name", "id, name, emb pdb.vector_cosine_ops"] {
             Spi::run("SET max_parallel_maintenance_workers = 0;").unwrap();
-            Spi::run(&format!("CREATE INDEX parallel_build_large_idx ON parallel_build_large USING paradedb ({indexed_fields}) WITH (target_segment_count = 8);")).unwrap();
+            Spi::run(&format!("CREATE INDEX build_worker_count_idx ON build_worker_count USING paradedb ({indexed_fields}) WITH (target_segment_count = 8);")).unwrap();
             let heap_oid =
-                Spi::get_one::<pg_sys::Oid>("SELECT 'parallel_build_large'::regclass::oid")
+                Spi::get_one::<pg_sys::Oid>("SELECT 'build_worker_count'::regclass::oid")
                     .unwrap()
                     .unwrap();
             let index_oid =
-                Spi::get_one::<pg_sys::Oid>("SELECT 'parallel_build_large_idx'::regclass::oid")
+                Spi::get_one::<pg_sys::Oid>("SELECT 'build_worker_count_idx'::regclass::oid")
                     .unwrap()
                     .unwrap();
             let heaprel = PgSearchRelation::open(heap_oid);
@@ -1948,7 +1950,7 @@ mod tests {
                 (12, 8, 6, 5),
             ] {
                 Spi::run(&format!(
-                    "ALTER INDEX parallel_build_large_idx SET (target_segment_count = {target});
+                    "ALTER INDEX build_worker_count_idx SET (target_segment_count = {target});
                      SET max_parallel_maintenance_workers = {available};"
                 ))
                 .unwrap();
@@ -1963,7 +1965,7 @@ mod tests {
                 }
             }
             drop(heaprel);
-            Spi::run("DROP INDEX parallel_build_large_idx;").unwrap();
+            Spi::run("DROP INDEX build_worker_count_idx;").unwrap();
         }
     }
 
@@ -1971,7 +1973,7 @@ mod tests {
     #[pg_test]
     #[should_panic(expected = "maintenance_work_mem")]
     fn test_parallel_build_large_insufficient_memory() {
-        setup_parallel_build_large_table();
+        setup_parallel_build_large_table("parallel_build_low_memory");
 
         Spi::run("SET max_parallel_workers = 8;").unwrap();
         Spi::run("SET maintenance_work_mem = '1MB';").unwrap();
@@ -1979,7 +1981,7 @@ mod tests {
 
         // This should panic with a "maintenance_work_mem is not high enough" error
         Spi::run(
-            "CREATE INDEX parallel_build_large_idx ON parallel_build_large USING paradedb (id, name) WITH (target_segment_count = 16);",
+            "CREATE INDEX parallel_build_low_memory_idx ON parallel_build_low_memory USING paradedb (id, name) WITH (target_segment_count = 16);",
         ).unwrap();
     }
 
@@ -1990,7 +1992,7 @@ mod tests {
         const MIN_LARGE_SEGMENTS: i64 = LARGE_SEGMENT_TARGET * 3 / 4;
         const MAX_LARGE_SEGMENTS: i64 = LARGE_SEGMENT_TARGET + 1;
 
-        setup_parallel_build_large_table();
+        setup_parallel_build_large_table("parallel_build_large");
         Spi::run("SET max_parallel_workers = 8;").unwrap();
 
         proptest!(ProptestConfig::with_cases(CONFIGURATION_CASES), |(
@@ -2044,7 +2046,7 @@ mod tests {
             );
         });
 
-        cleanup_parallel_build_large_table();
+        cleanup_parallel_build_large_table("parallel_build_large");
     }
 
     #[pg_test]

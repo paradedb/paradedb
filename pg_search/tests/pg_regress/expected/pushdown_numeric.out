@@ -134,3 +134,143 @@ ORDER BY id LIMIT 10;
 (10 rows)
 
 DROP TABLE numeric_pushdown;
+-- ============================================================================
+-- PART 2: Numeric predicates on JSON fields
+-- ============================================================================
+CREATE TABLE json_numeric_pushdown (id integer PRIMARY KEY, data jsonb);
+INSERT INTO json_numeric_pushdown VALUES
+    (1, '{"n": 100}'),
+    (2, '{"n": 100.0}'),
+    (3, '{"n": -42}'),
+    (4, '{"n": 42.5}'),
+    (5, '{"n": 9007199254740992}'),
+    (6, '{"n": 9007199254740993}'),
+    (7, '{"n": 9007199254740994}'),
+    (8, '{"n": 18446744073709551614}'),
+    (9, '{"n": 18446744073709551615}');
+CREATE INDEX json_numeric_pushdown_idx ON json_numeric_pushdown USING paradedb (id, data);
+-- Equality and membership include both JSON representations of 100.
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 100;
+                                                            QUERY PLAN                                                             
+-----------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Base Scan) on json_numeric_pushdown
+   Table: json_numeric_pushdown
+   Index: json_numeric_pushdown_idx
+   Exec Method: ColumnarExecState
+   Columnar: id
+   Scores: false
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"data.n","value":"100"}}]}}
+(7 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 100
+ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric IN (-42, 42.5, 100, 18446744073709551615)
+ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  9
+(5 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric NOT IN (-42, 42.5, 100, 18446744073709551615)
+ORDER BY id;
+ id 
+----
+  5
+  6
+  7
+  8
+(4 rows)
+
+-- Distinguish adjacent integers above the exact float8 range and at the uint64 limit.
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 9007199254740993
+ORDER BY id;
+ id 
+----
+  6
+(1 row)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric > 18446744073709551614
+ORDER BY id;
+ id 
+----
+  9
+(1 row)
+
+-- With a mixed numeric JSON fast field, these adjacent integers round to the same float8.
+-- Keep the legacy fast-field option for the numeric range: a tokenizer cast changes its result.
+DROP INDEX json_numeric_pushdown_idx;
+SET client_min_messages = error;
+CREATE INDEX json_numeric_columnar_idx ON json_numeric_pushdown
+USING paradedb (id, data) WITH (json_fields = '{"data": {"fast": true}}');
+RESET client_min_messages;
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994;
+                                                                                                                                     QUERY PLAN                                                                                                                                      
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Base Scan) on json_numeric_pushdown
+   Table: json_numeric_pushdown
+   Index: json_numeric_columnar_idx
+   Exec Method: ColumnarExecState
+   Columnar: id
+   Scores: false
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"data.n","lower_bound":{"included":"9007199254740993"},"upper_bound":null}},{"range":{"field":"data.n","lower_bound":null,"upper_bound":{"excluded":"9007199254740994"}}}]}}
+(7 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994
+ORDER BY id;
+ id 
+----
+  5
+  6
+(2 rows)
+
+DROP INDEX json_numeric_columnar_idx;
+CREATE INDEX json_numeric_v2_columnar_idx ON json_numeric_pushdown
+USING paradedb (id, (data::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::float8 >= 9007199254740993 AND (data->>'n')::float8 < 9007199254740994;
+                                                                                                                                     QUERY PLAN                                                                                                                                      
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Base Scan) on json_numeric_pushdown
+   Table: json_numeric_pushdown
+   Index: json_numeric_v2_columnar_idx
+   Exec Method: ColumnarExecState
+   Columnar: id
+   Scores: false
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"data.n","lower_bound":{"included":9007199254740992.0},"upper_bound":null}},{"range":{"field":"data.n","lower_bound":null,"upper_bound":{"excluded":9007199254740994.0}}}]}}
+(7 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::float8 >= 9007199254740993 AND (data->>'n')::float8 < 9007199254740994
+ORDER BY id;
+ id 
+----
+  5
+  6
+(2 rows)
+
+DROP TABLE json_numeric_pushdown;

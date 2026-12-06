@@ -32,3 +32,5 @@ The planner picks `RankJoinExec` or a `HashJoinExec` from its own estimates. The
 The selectivity of a filter does not say how hard a filtered vector query is. The over-fetch factor does, see [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md).
 
 The query vectors come from `query_fixtures.sql`. See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings and the query vectors.
+
+A vector search is approximate, so a latency is only comparable at the same recall. The queries are `-- @recall_tuned`: each one reports its recall, and runs again at the probe budgets that reach a recall of 0.90, 0.95 and 0.99. The ground truth is the same query with every list probed. At `1m`, that run returned the exact top 400 of `vector_top_k`.

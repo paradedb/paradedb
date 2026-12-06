@@ -21,7 +21,7 @@ use paradedb::{Window, confidence_interval_half_width, mean, percentile};
 use regex::Regex;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -412,6 +412,10 @@ pub struct QueryRunResults {
     pub num_results: usize,
     /// The last run reached the `statement_timeout` of the dataset, and its sample is the timeout.
     pub timed_out: bool,
+    /// The share of the ground-truth rows that a `-- @recall_tuned` query returned.
+    pub recall: Option<f64>,
+    /// The `paradedb.vector_cluster_max_probe` that a recall-tuned run set.
+    pub max_probe: Option<u32>,
 }
 
 enum IndexCreationResult {
@@ -474,6 +478,7 @@ struct BenchmarkQuery {
     query: String,
     is_mvcc_sensitive: bool,
     is_cache_sensitive: bool,
+    is_recall_tuned: bool,
 }
 
 /// When the runner clears the OS page cache and the Postgres buffer cache for a query.
@@ -510,8 +515,16 @@ impl JSONBenchmarkResult {
         } else {
             ""
         };
+        let recall = res
+            .results
+            .recall
+            .map_or_else(String::new, |recall| format!("recall={recall:.3}; "));
+        let max_probe = res
+            .results
+            .max_probe
+            .map_or_else(String::new, |probe| format!("max_probe={probe}; "));
         let extra = format!(
-            "cold_query_ms={:.3}; n={}; {percentiles}; {timed_out}query={}",
+            "cold_query_ms={:.3}; n={}; {percentiles}; {timed_out}{recall}{max_probe}query={}",
             res.results.cold,
             res.results.samples.len(),
             res.query
@@ -943,21 +956,29 @@ async fn execute_benchmark_query(
 }
 
 /// Runs a query with warm samples. Runs a cache-sensitive query again as `{query_type} (cold)`.
+/// A `-- @recall_tuned` query reports its recall, and runs again as `{query_type} @ R90` and so on,
+/// at the smallest probe budget that reaches each of `RECALL_TARGETS`.
 async fn execute_benchmark_query_variants(
     conn: &mut PgConnection,
     args: &BenchmarkArgs,
     query_type: &str,
     query: &str,
     is_cache_sensitive: bool,
+    is_recall_tuned: bool,
     statement_timeout_ms: Option<u64>,
-    results: &mut Vec<QueryResult>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<QueryResult>> {
+    let mut results = Vec::new();
     let clearing = if args.clear_caches {
         CacheClearing::FirstRun
     } else {
         CacheClearing::Off
     };
-    if let Some(res) = execute_benchmark_query(
+    let truth = if is_recall_tuned {
+        ground_truth(&args.url, query_type, query, statement_timeout_ms).await
+    } else {
+        None
+    };
+    if let Some(mut res) = execute_benchmark_query(
         conn,
         args,
         query_type,
@@ -967,6 +988,14 @@ async fn execute_benchmark_query_variants(
     )
     .await?
     {
+        if let Some(truth) = &truth
+            && !res.results.timed_out
+        {
+            match query_rows(&args.url, query, statement_timeout_ms).await {
+                Ok(rows) => res.results.recall = recall(&rows, truth),
+                Err(err) => eprintln!("WARNING: No recall for `{query_type}`: {err:#}"),
+            }
+        }
         results.push(res);
     }
     if is_cache_sensitive && args.clear_caches {
@@ -984,7 +1013,233 @@ async fn execute_benchmark_query_variants(
             results.push(res);
         }
     }
-    Ok(())
+    let Some(truth) = &truth else {
+        return Ok(results);
+    };
+    let mut tuner = ProbeTuner {
+        url: &args.url,
+        query,
+        truth,
+        statement_timeout_ms,
+        recalls: BTreeMap::new(),
+    };
+    for target in RECALL_TARGETS {
+        let (probe, recall) = match tuner.tune(target).await {
+            Ok(Some(tuned)) => tuned,
+            Ok(None) => {
+                eprintln!(
+                    "WARNING: `{query_type}` does not reach a recall of {target} within {PROBE_MAX} probes"
+                );
+                break;
+            }
+            Err(err) => {
+                eprintln!("WARNING: Recall tuning of `{query_type}` failed: {err:#}");
+                break;
+            }
+        };
+        let tuned_query_type = format!("{query_type} @ R{:.0}", target * 100.0);
+        let tuned_query = with_settings(query, &[&probe_setting(probe)]);
+        if let Some(mut res) = execute_benchmark_query(
+            conn,
+            args,
+            &tuned_query_type,
+            &tuned_query,
+            clearing,
+            statement_timeout_ms,
+        )
+        .await?
+        {
+            println!("Recall: {recall:.3} | Max probe: {probe}\n");
+            res.results.recall = Some(recall);
+            res.results.max_probe = Some(probe);
+            results.push(res);
+        }
+    }
+    Ok(results)
+}
+
+/// The recall targets of a `-- @recall_tuned` query, as in the HN suite.
+const RECALL_TARGETS: [f64; 3] = [0.90, 0.95, 0.99];
+
+/// The probe budget search of the HN suite: from the default budget up to 100,000, with at most
+/// 20 runs for each recall target.
+const PROBE_START: u32 = 100;
+const PROBE_MAX: u32 = 100_000;
+const MAX_TUNING_RUNS: usize = 20;
+
+/// With these settings a vector search opens every list and reranks with full-precision
+/// distances, so it returns the exact rows, also for a query that needs a ParadeDB scan.
+/// `1000000` is the largest value of the probe setting.
+const EXHAUSTIVE_SETTINGS: [&str; 4] = [
+    "SET paradedb.vector_cluster_max_probe TO 1000000",
+    "SET paradedb.vector_adaptive_probing TO off",
+    "SET paradedb.vector_router_aps TO off",
+    "SET paradedb.vector_router_min_beam_fraction TO 1",
+];
+
+fn probe_setting(probe: u32) -> String {
+    format!("SET paradedb.vector_cluster_max_probe TO {probe}")
+}
+
+async fn ground_truth(
+    url: &str,
+    query_type: &str,
+    query: &str,
+    statement_timeout_ms: Option<u64>,
+) -> Option<Vec<Option<String>>> {
+    match query_rows(
+        url,
+        &with_settings(query, &EXHAUSTIVE_SETTINGS),
+        statement_timeout_ms,
+    )
+    .await
+    {
+        Ok(rows) if !rows.is_empty() => Some(rows),
+        Ok(_) => {
+            eprintln!("WARNING: No recall for `{query_type}`: the exhaustive run returned no rows");
+            None
+        }
+        Err(err) => {
+            eprintln!("WARNING: No recall for `{query_type}`: {err:#}");
+            None
+        }
+    }
+}
+
+/// The search for the smallest `paradedb.vector_cluster_max_probe` that reaches a recall target.
+struct ProbeTuner<'a> {
+    url: &'a str,
+    query: &'a str,
+    truth: &'a [Option<String>],
+    statement_timeout_ms: Option<u64>,
+    /// The recall of each probe budget that ran. The targets of a query share it.
+    recalls: BTreeMap<u32, f64>,
+}
+
+impl ProbeTuner<'_> {
+    /// The smallest probe budget that reaches `target`, with its recall, or `None` when
+    /// `PROBE_MAX` does not reach it.
+    async fn tune(&mut self, target: f64) -> anyhow::Result<Option<(u32, f64)>> {
+        for _ in 0..MAX_TUNING_RUNS {
+            match next_probe(target, &self.recalls) {
+                ProbeStep::Run(probe) => {
+                    let query = with_settings(self.query, &[&probe_setting(probe)]);
+                    let rows = query_rows(self.url, &query, self.statement_timeout_ms).await?;
+                    let recall =
+                        recall(&rows, self.truth).with_context(|| "The ground truth is empty")?;
+                    self.recalls.insert(probe, recall);
+                }
+                ProbeStep::Found(probe) => return Ok(Some((probe, self.recalls[&probe]))),
+                ProbeStep::Unreachable => return Ok(None),
+            }
+        }
+        // Out of runs in the binary search: the smallest budget that reached the target so far.
+        Ok(self
+            .recalls
+            .iter()
+            .find(|(_, recall)| **recall >= target)
+            .map(|(probe, recall)| (*probe, *recall)))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum ProbeStep {
+    Run(u32),
+    Found(u32),
+    Unreachable,
+}
+
+/// The next step of the probe budget search for `target`: doubling from `PROBE_START` until a
+/// budget reaches the target, then a binary search below that budget.
+fn next_probe(target: f64, recalls: &BTreeMap<u32, f64>) -> ProbeStep {
+    let reached = recalls
+        .iter()
+        .find(|(_, recall)| **recall >= target)
+        .map(|(probe, _)| *probe);
+    // Every budget below the smallest one that reaches the target misses it.
+    let missed = recalls
+        .range(..reached.unwrap_or(u32::MAX))
+        .next_back()
+        .map(|(probe, _)| *probe);
+    match (reached, missed) {
+        (Some(hi), missed) => {
+            let lo = missed.map_or(1, |probe| probe + 1);
+            if lo >= hi {
+                ProbeStep::Found(hi)
+            } else {
+                ProbeStep::Run(lo + (hi - lo) / 2)
+            }
+        }
+        (None, None) => ProbeStep::Run(PROBE_START),
+        (None, Some(probe)) if probe >= PROBE_MAX => ProbeStep::Unreachable,
+        (None, Some(probe)) => {
+            ProbeStep::Run(probe.saturating_mul(2).clamp(PROBE_START, PROBE_MAX))
+        }
+    }
+}
+
+/// The settings go after the `SET` statements of the query, so they override them.
+fn with_settings(query: &str, settings: &[&str]) -> String {
+    let mut statements: Vec<&str> = query
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .collect();
+    let measured = statements.pop().unwrap_or_default();
+    statements.extend_from_slice(settings);
+    statements.push(measured);
+    statements.join("; ")
+}
+
+/// The first column of the rows of `query`, as text. It is the row identity in a recall check.
+async fn query_rows(
+    url: &str,
+    query: &str,
+    statement_timeout_ms: Option<u64>,
+) -> anyhow::Result<Vec<Option<String>>> {
+    let mut conn = PgConnection::connect(url)
+        .await
+        .with_context(|| "Failed to connect to database")?;
+    if let Some(timeout_ms) = statement_timeout_ms {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "SET statement_timeout TO {timeout_ms};"
+        )))
+        .execute(&mut conn)
+        .await
+        .with_context(|| "Failed to set statement_timeout")?;
+    }
+    let statements: Vec<&str> = query
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .collect();
+    let (measured, settings) = statements
+        .split_last()
+        .with_context(|| "The query has no statement")?;
+    for setting in settings {
+        sqlx::raw_sql(AssertSqlSafe(format!("{setting};")))
+            .execute(&mut conn)
+            .await
+            .with_context(|| format!("Failed to apply query setting: {setting}"))?;
+    }
+    sqlx::raw_sql(AssertSqlSafe(*measured))
+        .fetch_all(&mut conn)
+        .await
+        .with_context(|| format!("Failed to execute query: {measured}"))?
+        .iter()
+        // `raw_sql` returns every value as text, so the declared type of the column is not checked.
+        .map(|row| row.try_get_unchecked::<Option<String>, _>(0))
+        .collect::<Result<_, _>>()
+        .with_context(|| "Failed to read the first column")
+}
+
+fn recall(returned: &[Option<String>], truth: &[Option<String>]) -> Option<f64> {
+    if truth.is_empty() {
+        return None;
+    }
+    let returned: HashSet<_> = returned.iter().collect();
+    let found = truth.iter().filter(|row| returned.contains(row)).count();
+    Some(found as f64 / truth.len() as f64)
 }
 
 async fn vacuum(conn: &mut PgConnection, statement: &'static str) -> anyhow::Result<()> {
@@ -1139,16 +1394,18 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     let mut results = Vec::new();
     for query_item in &parsed_queries {
         let query = substitute_vars(&query_item.query, &query_params)?;
-        execute_benchmark_query_variants(
-            &mut utility_conn,
-            args,
-            &query_item.query_type,
-            &query,
-            query_item.is_cache_sensitive,
-            config.statement_timeout_ms,
-            &mut results,
-        )
-        .await?;
+        results.extend(
+            execute_benchmark_query_variants(
+                &mut utility_conn,
+                args,
+                &query_item.query_type,
+                &query,
+                query_item.is_cache_sensitive,
+                query_item.is_recall_tuned,
+                config.statement_timeout_ms,
+            )
+            .await?,
+        );
     }
 
     let sensitive_queries: Vec<_> = parsed_queries
@@ -1166,16 +1423,18 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
             let query = substitute_vars(&query_item.query, &query_params)?;
             let dirty_query_type =
                 format!("{} ({}% visible)", query_item.query_type, visible_pct_str);
-            execute_benchmark_query_variants(
-                &mut utility_conn,
-                args,
-                &dirty_query_type,
-                &query,
-                query_item.is_cache_sensitive,
-                config.statement_timeout_ms,
-                &mut results,
-            )
-            .await?;
+            results.extend(
+                execute_benchmark_query_variants(
+                    &mut utility_conn,
+                    args,
+                    &dirty_query_type,
+                    &query,
+                    query_item.is_cache_sensitive,
+                    false,
+                    config.statement_timeout_ms,
+                )
+                .await?,
+            );
         }
     }
 
@@ -1986,6 +2245,7 @@ fn load_benchmark_query(sql_path: &Path, query_type: String) -> anyhow::Result<B
         query,
         is_mvcc_sensitive: has_annotation(&content, "mvcc_sensitive"),
         is_cache_sensitive: has_annotation(&content, "cache_sensitive"),
+        is_recall_tuned: has_annotation(&content, "recall_tuned"),
     })
 }
 
@@ -2418,6 +2678,8 @@ mod tests {
                 samples: vec![10.0, 12.0, 14.0],
                 num_results: 1,
                 timed_out: false,
+                recall: None,
+                max_probe: None,
             },
         });
 
@@ -2427,6 +2689,7 @@ mod tests {
         assert_eq!(out[0].value, 12.0);
         assert!(out[0].extra.contains("p50=12.000"), "{}", out[0].extra);
         assert!(!out[0].extra.contains("timed_out"), "{}", out[0].extra);
+        assert!(!out[0].extra.contains("recall"), "{}", out[0].extra);
     }
 
     /// A query that goes from fast to the timeout must still move its series, so a ratio alert
@@ -2441,6 +2704,8 @@ mod tests {
                 samples: vec![60000.0],
                 num_results: 0,
                 timed_out: true,
+                recall: None,
+                max_probe: None,
             },
         });
 
@@ -2451,6 +2716,86 @@ mod tests {
             "{}",
             out[0].extra
         );
+    }
+
+    /// A faster query that lost rows must be visible next to its latency.
+    #[test]
+    fn recall_tuned_result_publishes_its_recall_and_probe_budget() {
+        let out = JSONBenchmarkResult::from_query_result(QueryResult {
+            query_type: "vector_top_k @ R90".to_owned(),
+            query: "SELECT id FROM t ORDER BY v <=> '[1]' LIMIT 4".to_owned(),
+            results: QueryRunResults {
+                cold: 2.0,
+                samples: vec![1.0],
+                num_results: 4,
+                timed_out: false,
+                recall: recall(&rows(&["7", "3", "9", "1"]), &rows(&["3", "7", "2", "4"])),
+                max_probe: Some(250),
+            },
+        });
+
+        assert!(
+            out[0].extra.contains("; recall=0.500; max_probe=250; "),
+            "{}",
+            out[0].extra
+        );
+    }
+
+    #[test]
+    fn recall_needs_truth_rows() {
+        assert_eq!(recall(&rows(&["1"]), &[]), None);
+        assert_eq!(recall(&[], &rows(&["1", "2"])), Some(0.0));
+    }
+
+    /// Runs the probe budget search against `recall_at`, and returns the found budget and the
+    /// number of runs.
+    fn search(target: f64, recall_at: impl Fn(u32) -> f64) -> (ProbeStep, usize) {
+        let mut recalls = BTreeMap::new();
+        for runs in 0..=MAX_TUNING_RUNS {
+            match next_probe(target, &recalls) {
+                ProbeStep::Run(probe) => {
+                    assert!(!recalls.contains_key(&probe), "probe {probe} ran twice");
+                    recalls.insert(probe, recall_at(probe));
+                }
+                step => return (step, runs),
+            }
+        }
+        panic!("no result within {MAX_TUNING_RUNS} runs");
+    }
+
+    #[test]
+    fn probe_search_finds_the_smallest_budget_that_reaches_the_target() {
+        let (step, runs) = search(0.5, |probe| f64::from(probe.min(1000)) / 1000.0);
+        assert_eq!(step, ProbeStep::Found(500));
+        assert!(runs <= MAX_TUNING_RUNS, "{runs} runs");
+    }
+
+    #[test]
+    fn probe_search_goes_below_the_start_budget() {
+        assert_eq!(
+            search(0.9, |probe| if probe >= 7 { 1.0 } else { 0.0 }).0,
+            ProbeStep::Found(7)
+        );
+    }
+
+    #[test]
+    fn probe_search_stops_at_the_largest_budget() {
+        assert_eq!(search(0.99, |_| 0.5).0, ProbeStep::Unreachable);
+    }
+
+    #[test]
+    fn settings_go_right_before_the_measured_statement() {
+        assert_eq!(
+            with_settings("SET a TO 1; SELECT 1", &["SET b TO 2"]),
+            "SET a TO 1; SET b TO 2; SELECT 1"
+        );
+    }
+
+    fn rows(values: &[&str]) -> Vec<Option<String>> {
+        values
+            .iter()
+            .map(|value| Some((*value).to_owned()))
+            .collect()
     }
 
     #[test]

@@ -117,4 +117,6 @@ Queries can be defined either as a nested directory (e.g. `queries/{query}/` con
 
 With `statement_timeout_ms` in `config.toml`, a query that reaches the timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
 
+A query file with a `-- @recall_tuned` line is a vector search whose recall depends on `paradedb.vector_cluster_max_probe`. Its result has its recall, the share of the rows of the same query with every list probed that it returns, compared on the first column. The query also runs as `{query} @ R90`, `@ R95` and `@ R99`, at the smallest probe budget that reaches that recall. As in the HN suite, the budget search starts at 100, stops at 100,000, and runs the query at most 20 times for each target. A target that the search does not reach has no result.
+
 To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

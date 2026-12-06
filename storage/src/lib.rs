@@ -29,12 +29,11 @@ pub mod api {
         use pgrx::prelude::*;
 
         pub fn vector_metadata_fixture() -> PgSearchRelation {
-            Spi::run("CREATE EXTENSION IF NOT EXISTS vector;
-                SET paradedb.vector_clustering_threshold = 64;
-                CREATE TABLE metadata_vectors(id int PRIMARY KEY, vec vector(1024));
+            Spi::run("SET paradedb.vector_clustering_threshold = 64;
+                CREATE TABLE metadata_vectors(id int PRIMARY KEY, vec pdb.vector(1024));
                 INSERT INTO metadata_vectors SELECT g, ARRAY(SELECT ((g+i)%17+1)::real
-                    FROM generate_series(1,1024) i)::vector FROM generate_series(1,2048) g;
-                CREATE INDEX metadata_vectors_idx ON metadata_vectors USING paradedb(id, vec vector_l2_ops)
+                    FROM generate_series(1,1024) i)::pdb.vector FROM generate_series(1,2048) g;
+                CREATE INDEX metadata_vectors_idx ON metadata_vectors USING paradedb(id, vec pdb.vector_l2_ops)
                     WITH (quantization='[1,4]', target_segment_count=1);").unwrap();
             PgSearchRelation::open(
                 Spi::get_one::<pg_sys::Oid>("SELECT 'metadata_vectors_idx'::regclass::oid")
@@ -62,7 +61,7 @@ pub mod api {
         pub fn vector_query() -> String {
             let query = vec!["1"; 1024].join(",");
             format!(
-                "SELECT id FROM metadata_vectors WHERE id @@@ pdb.all() ORDER BY vec <-> '[{query}]'::vector LIMIT 5"
+                "SELECT id FROM metadata_vectors WHERE id @@@ pdb.all() ORDER BY vec <-> '[{query}]'::pdb.vector LIMIT 5"
             )
         }
 

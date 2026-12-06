@@ -385,7 +385,10 @@ def main():
                         "-v",
                         "ON_ERROR_STOP=1",
                         "-c",
-                        "CREATE EXTENSION vector; CREATE EXTENSION pg_search;",
+                        (
+                            "CREATE EXTENSION pg_search; "
+                            f"ALTER DATABASE {database} SET search_path = public, pdb;"
+                        ),
                     ],
                     cwd,
                     env,

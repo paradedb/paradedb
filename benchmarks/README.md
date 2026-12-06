@@ -19,6 +19,9 @@ runs also honor the label. Scheduled runs remain on Spot.
 
 This is a basic, single-query latency, benchmarking suite for ParadeDB. It executes all of the queries belonging to a dataset, capturing both hot and cold measurements of their performance. After setup, queries are executed until a 3-run window shows <0.1% variance/mean (or 10 runs pass). Then `--runs` samples are taken for the hot measurements. The cold measurement is always recorded from the first query run.
 
+For SQL vector distance functions and unindexed `ORDER BY ... LIMIT 10` scans,
+see the [vector distance benchmarks](vector-distance/README.md).
+
 ## Prerequisites
 
 The benchmarking scripts require a Postgres database with [`pg_search`](/pg_search) installed. If you are building `pg_search` with

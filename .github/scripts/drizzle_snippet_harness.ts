@@ -11,7 +11,6 @@ import {
   text as pgText,
   timestamp as pgTimestamp,
   varchar as pgVarchar,
-  vector as pgVector,
 } from "drizzle-orm/pg-core";
 
 const connectionString =
@@ -27,6 +26,12 @@ const int4range = pgCustomType({
   },
 });
 
+const nativeVector8 = pgCustomType({
+  dataType() {
+    return "pdb.vector(8)";
+  },
+});
+
 const mockItems = definePgTable(
   "mock_items",
   {
@@ -38,7 +43,7 @@ const mockItems = definePgTable(
     createdAt: pgTimestamp("created_at"),
     metadata: pgJsonb("metadata"),
     weightRange: int4range("weight_range"),
-    embedding: pgVector("embedding", { dimensions: 8 }),
+    embedding: nativeVector8("embedding"),
   },
   (table) =>
     docsIndexes

@@ -302,8 +302,13 @@ jobs:
           set -euo pipefail
           for database in mydatabase template1 paradedb; do
             extensions="$(docker exec paradedb psql -At -v ON_ERROR_STOP=1 -U myuser -d "$database" -c "SELECT extname FROM pg_extension WHERE extname IN ('pg_search', 'vector') ORDER BY extname;")"
-            [ "$extensions" = $'pg_search\nvector' ] || {
-              printf 'Expected pg_search and vector in %s, got:\n%s\n' "$database" "$extensions"
+            requires_vector="$(docker exec paradedb psql -At -v ON_ERROR_STOP=1 -U myuser -d "$database" -c "SELECT COALESCE('vector' = ANY(requires), false) FROM pg_available_extension_versions WHERE name = 'pg_search' AND installed;")"
+            expected=pg_search
+            if [ "$requires_vector" = t ]; then
+              expected=$'pg_search\nvector'
+            fi
+            [ "$extensions" = "$expected" ] || {
+              printf 'Expected extensions in %s:\n%s\nFound:\n%s\n' "$database" "$expected" "$extensions"
               exit 1
             }
           done

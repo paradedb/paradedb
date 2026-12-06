@@ -8,7 +8,7 @@ USING paradedb (
     post_type_id,
     score,
     post_uuid,
-    embedding vector_cosine_ops
+    embedding pdb.vector_cosine_ops
 ) WITH (
     -- Join key: comments.post_id = id.
     partition_by = 'id',
@@ -22,7 +22,7 @@ USING paradedb (
     post_id,
     post_uuid,
     comment_uuid,
-    embedding vector_cosine_ops
+    embedding pdb.vector_cosine_ops
 ) WITH (
     partition_by = 'post_id',
     target_segment_count = 32,

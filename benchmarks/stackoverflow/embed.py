@@ -38,9 +38,9 @@ RATE_LIMIT = threading.RLock()
 # The benchmark harness splits a SQL file on ";" at a line end, so each line of the body ends
 # in "--".
 FIXTURE_FUNCTION = """\
-CREATE FUNCTION bench_query_vector(query_name text) RETURNS vector
+CREATE FUNCTION bench_query_vector(query_name text) RETURNS pdb.vector
 LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE AS
-$$ DECLARE result vector; --
+$$ DECLARE result pdb.vector; --
 BEGIN --
   SELECT embedding INTO STRICT result FROM bench_query_vectors WHERE name = query_name; --
   RETURN result; --
@@ -287,7 +287,7 @@ def write_query_fixture(args):
         "DROP TABLE IF EXISTS bench_query_vectors;\n"
         "CREATE TABLE bench_query_vectors (\n"
         "    name text PRIMARY KEY,\n"
-        f"    embedding vector({args.dimensions}) NOT NULL\n"
+        f"    embedding pdb.vector({args.dimensions}) NOT NULL\n"
         ");\n"
         f"INSERT INTO bench_query_vectors VALUES\n{rows};\n"
         f"{FIXTURE_FUNCTION}",

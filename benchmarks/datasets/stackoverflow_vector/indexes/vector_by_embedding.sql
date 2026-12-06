@@ -9,7 +9,7 @@ USING paradedb (
     post_type_id,
     score,
     post_uuid,
-    embedding vector_cosine_ops
+    embedding pdb.vector_cosine_ops
 ) WITH (
     partition_by = 'embedding',
     target_segment_count = 8,
@@ -22,7 +22,7 @@ USING paradedb (
     post_id,
     post_uuid,
     comment_uuid,
-    embedding vector_cosine_ops
+    embedding pdb.vector_cosine_ops
 ) WITH (
     partition_by = 'embedding',
     target_segment_count = 8,

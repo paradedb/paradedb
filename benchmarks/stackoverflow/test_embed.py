@@ -236,7 +236,7 @@ class EmbedTest(unittest.TestCase):
             struct.pack(f"<{DIMENSIONS}f", *json.loads(literal)),
             struct.pack(f"<{DIMENSIONS}f", *vector),
         )
-        self.assertIn(f"embedding vector({DIMENSIONS}) NOT NULL", fixture)
+        self.assertIn(f"embedding pdb.vector({DIMENSIONS}) NOT NULL", fixture)
 
 
 if __name__ == "__main__":

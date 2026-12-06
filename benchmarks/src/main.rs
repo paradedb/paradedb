@@ -231,6 +231,55 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+/// The SQLSTATE of `DROP EXTENSION` when a table column uses a type of the extension.
+const DEPENDENT_OBJECTS_STILL_EXIST: &str = "2BP01";
+
+fn is_dependent_objects_error(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db_err)
+        if db_err.code().as_deref() == Some(DEPENDENT_OBJECTS_STILL_EXIST))
+}
+
+async fn update_extension(conn: &mut PgConnection) -> anyhow::Result<()> {
+    let installed: Option<String> =
+        sqlx::query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'pg_search'")
+            .fetch_optional(&mut *conn)
+            .await
+            .with_context(|| "Failed to query installed pg_search version")?;
+    let Some(installed) = installed else {
+        bail!("pg_search extension is not installed in the restored snapshot");
+    };
+
+    let default_version: Option<String> = sqlx::query_scalar(
+        "SELECT default_version FROM pg_available_extensions WHERE name = 'pg_search'",
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .with_context(|| "Failed to query available pg_search version")?;
+    let Some(default_version) = default_version else {
+        bail!("pg_search extension is not available in this PostgreSQL installation");
+    };
+
+    println!(
+        "Restored pg_search catalog version: {installed}; installed build version: {default_version}"
+    );
+    if installed != default_version {
+        if !default_version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+        {
+            bail!("Unexpected pg_search default_version '{default_version}'");
+        }
+        println!("Running ALTER EXTENSION pg_search UPDATE TO '{default_version}'...");
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER EXTENSION pg_search UPDATE TO '{default_version}'"
+        )))
+        .execute(&mut *conn)
+        .await
+        .with_context(|| format!("Failed to update pg_search to '{default_version}'"))?;
+    }
+    Ok(())
+}
+
 async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()> {
     let mut conn = PgConnection::connect(&args.url)
         .await
@@ -243,54 +292,29 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
                 .begin()
                 .await
                 .with_context(|| "Failed to begin extension refresh transaction")?;
-            sqlx::raw_sql("DROP EXTENSION IF EXISTS pg_search; CREATE EXTENSION pg_search;")
+            match sqlx::raw_sql("DROP EXTENSION IF EXISTS pg_search; CREATE EXTENSION pg_search;")
                 .execute(&mut *tx)
                 .await
-                .with_context(|| "Failed to recreate pg_search extension")?;
-            tx.commit()
-                .await
-                .with_context(|| "Failed to commit extension refresh transaction")?;
-        }
-        RefreshMode::Index => {
-            let installed: Option<String> = sqlx::query_scalar(
-                "SELECT extversion FROM pg_extension WHERE extname = 'pg_search'",
-            )
-            .fetch_optional(&mut conn)
-            .await
-            .with_context(|| "Failed to query installed pg_search version")?;
-            let Some(installed) = installed else {
-                bail!("pg_search extension is not installed in the restored index snapshot");
-            };
-
-            let default_version: Option<String> = sqlx::query_scalar(
-                "SELECT default_version FROM pg_available_extensions WHERE name = 'pg_search'",
-            )
-            .fetch_optional(&mut conn)
-            .await
-            .with_context(|| "Failed to query available pg_search version")?;
-            let Some(default_version) = default_version else {
-                bail!("pg_search extension is not available in this PostgreSQL installation");
-            };
-
-            println!(
-                "Restored pg_search catalog version: {installed}; installed build version: {default_version}"
-            );
-            if installed != default_version {
-                if !default_version
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
-                {
-                    bail!("Unexpected pg_search default_version '{default_version}'");
+            {
+                Ok(_) => tx
+                    .commit()
+                    .await
+                    .with_context(|| "Failed to commit extension refresh transaction")?,
+                // `DROP EXTENSION` fails on a heap with a `pdb.vector` column. Then the heap gets
+                // the in-place update of a restored index snapshot.
+                Err(err) if is_dependent_objects_error(&err) => {
+                    tx.rollback()
+                        .await
+                        .with_context(|| "Failed to roll back extension refresh transaction")?;
+                    println!("The heap depends on pg_search, so it is updated in place.");
+                    update_extension(&mut conn).await?;
                 }
-                println!("Running ALTER EXTENSION pg_search UPDATE TO '{default_version}'...");
-                sqlx::query(AssertSqlSafe(format!(
-                    "ALTER EXTENSION pg_search UPDATE TO '{default_version}'"
-                )))
-                .execute(&mut conn)
-                .await
-                .with_context(|| format!("Failed to update pg_search to '{default_version}'"))?;
+                Err(err) => {
+                    return Err(err).with_context(|| "Failed to recreate pg_search extension");
+                }
             }
         }
+        RefreshMode::Index => update_extension(&mut conn).await?,
     }
 
     let (version, build_mode): (String, String) =

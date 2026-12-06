@@ -1,6 +1,6 @@
 # Stack Overflow embeddings
 
-In the `stackoverflow_vector` dataset, `stackoverflow_posts` and `comments` have an `embedding vector(1024)` column. `embed.py` computes it for a sampled dataset, and it writes the query vectors that its queries order by. The default model is `text-embedding-3-small` at 1,024 dimensions, the model of the Hacker News benchmark with fewer dimensions.
+In the `stackoverflow_vector` dataset, `stackoverflow_posts` and `comments` have an `embedding pdb.vector(1024)` column. `embed.py` computes it for a sampled dataset, and it writes the query vectors that its queries order by. The default model is `text-embedding-3-small` at 1,024 dimensions, the model of the Hacker News benchmark with fewer dimensions.
 
 The script needs Python 3.11+ with `duckdb` and `pyarrow`. It calls any OpenAI-compatible `/embeddings` API. Set `OPENAI_API_KEY`, and `--base-url` for another server. The options go before `corpus` or `queries`.
 

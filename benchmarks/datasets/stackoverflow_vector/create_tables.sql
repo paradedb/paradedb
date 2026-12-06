@@ -1,7 +1,7 @@
 -- Create the two tables of the Stack Overflow vector dataset. Their rows are the rows of the
 -- `stackoverflow` dataset, with an embedding.
 
-CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 
 DROP TABLE IF EXISTS stackoverflow_posts CASCADE;
 DROP TABLE IF EXISTS comments CASCADE;
@@ -28,7 +28,7 @@ CREATE TABLE stackoverflow_posts (
     tags VARCHAR,
     view_count INTEGER,
     -- Embedding of the title and the body. See benchmarks/stackoverflow/README.md.
-    embedding vector(1024),
+    embedding pdb.vector(1024),
     -- Deterministic full-entropy UUID join key mirroring id.
     post_uuid UUID GENERATED ALWAYS AS (md5('post-' || id::text)::uuid) STORED
 );
@@ -42,7 +42,7 @@ CREATE TABLE comments (
     user_display_name VARCHAR,
     score INTEGER,
     -- Embedding of the text.
-    embedding vector(1024),
+    embedding pdb.vector(1024),
     -- Deterministic full-entropy UUID join key mirroring post_id.
     post_uuid UUID GENERATED ALWAYS AS (md5('post-' || post_id::text)::uuid) STORED,
     -- Deterministic full-entropy UUID key mirroring id.

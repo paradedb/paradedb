@@ -8,7 +8,7 @@ USING paradedb (
     post_type_id,
     score,
     post_uuid,
-    embedding vector_cosine_ops
+    embedding pdb.vector_cosine_ops
 ) WITH (
     -- An empty value turns off the default partition key of a vector index.
     partition_by = '',
@@ -22,7 +22,7 @@ USING paradedb (
     post_id,
     post_uuid,
     comment_uuid,
-    embedding vector_cosine_ops
+    embedding pdb.vector_cosine_ops
 ) WITH (
     partition_by = '',
     target_segment_count = 8,

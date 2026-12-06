@@ -1,0 +1,134 @@
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+SET paradedb.planner_warnings = off;
+-- `<value> <op> ANY/ALL(<array column>)` must return the same rows whether
+-- or not it is pushed down to the index. Only `= ANY` has a per-element term
+-- query with the same meaning, the other operators have to be commuted
+-- (`5 < ANY(ia)` means some element is greater than 5), and `ALL` and
+-- `<> ANY` are left for Postgres to evaluate.
+DROP TABLE IF EXISTS issue_7737;
+CREATE TABLE issue_7737 (id int PRIMARY KEY, ia int[], ra real[]);
+INSERT INTO issue_7737 VALUES
+    (1, '{1}', '{1}'),
+    (2, '{5}', '{5}'),
+    (3, '{1,9}', '{1,9}'),
+    (4, '{5,9}', '{5,9}'),
+    (5, '{}', '{}'),
+    (6, NULL, NULL),
+    (7, '{NULL,9}', '{NULL,9}'),
+    (8, '{NULL,1}', '{NULL,1}');
+CREATE INDEX issue_7737_idx ON issue_7737 USING paradedb (id, ia, ra);
+-- Each query is run with the custom scan and compared with plain Postgres.
+CREATE OR REPLACE FUNCTION issue_7737_check(predicate text) RETURNS TABLE (pushdown int[], postgres int[], same bool)
+LANGUAGE plpgsql AS $$
+BEGIN
+    EXECUTE format('SELECT array_agg(id ORDER BY id) FROM issue_7737 WHERE id @@@ pdb.all() AND %s', predicate) INTO pushdown;
+    EXECUTE format('SELECT array_agg(id ORDER BY id) FROM issue_7737 WHERE %s', predicate) INTO postgres;
+    same := pushdown IS NOT DISTINCT FROM postgres;
+    RETURN NEXT;
+END;
+$$;
+SELECT p AS predicate, c.*
+FROM unnest(ARRAY[
+    '5 = ANY(ia)',
+    '5 <> ANY(ia)',
+    '5 < ANY(ia)',
+    '5 <= ANY(ia)',
+    '5 > ANY(ia)',
+    '5 >= ANY(ia)',
+    '5 = ALL(ia)',
+    '5 <> ALL(ia)',
+    '5 < ALL(ia)',
+    '5 <= ALL(ia)',
+    '5 > ALL(ia)',
+    '5 >= ALL(ia)',
+    '5 < ANY(ra)',
+    '5 >= ANY(ra)',
+    '5 = ALL(ra)',
+    '5 <> ANY(ra)',
+    '5::int8 < ANY(ia)',
+    '5::int2 >= ANY(ia)'
+]) WITH ORDINALITY AS t(p, n), LATERAL issue_7737_check(p) c
+ORDER BY n;
+     predicate      |  pushdown   |  postgres   | same 
+--------------------+-------------+-------------+------
+ 5 = ANY(ia)        | {2,4}       | {2,4}       | t
+ 5 <> ANY(ia)       | {1,3,4,7,8} | {1,3,4,7,8} | t
+ 5 < ANY(ia)        | {3,4,7}     | {3,4,7}     | t
+ 5 <= ANY(ia)       | {2,3,4,7}   | {2,3,4,7}   | t
+ 5 > ANY(ia)        | {1,3,8}     | {1,3,8}     | t
+ 5 >= ANY(ia)       | {1,2,3,4,8} | {1,2,3,4,8} | t
+ 5 = ALL(ia)        | {2,5}       | {2,5}       | t
+ 5 <> ALL(ia)       | {1,3,5}     | {1,3,5}     | t
+ 5 < ALL(ia)        | {5}         | {5}         | t
+ 5 <= ALL(ia)       | {2,4,5}     | {2,4,5}     | t
+ 5 > ALL(ia)        | {1,5}       | {1,5}       | t
+ 5 >= ALL(ia)       | {1,2,5}     | {1,2,5}     | t
+ 5 < ANY(ra)        | {3,4,7}     | {3,4,7}     | t
+ 5 >= ANY(ra)       | {1,2,3,4,8} | {1,2,3,4,8} | t
+ 5 = ALL(ra)        | {2,5}       | {2,5}       | t
+ 5 <> ANY(ra)       | {1,3,4,7,8} | {1,3,4,7,8} | t
+ 5::int8 < ANY(ia)  | {3,4,7}     | {3,4,7}     | t
+ 5::int2 >= ANY(ia) | {1,2,3,4,8} | {1,2,3,4,8} | t
+(18 rows)
+
+-- The first query from the issue: the range must point the right way.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
+SELECT id FROM issue_7737 WHERE id @@@ pdb.all() AND 5 < ANY(ia) ORDER BY id;
+                                                                               QUERY PLAN                                                                               
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: issue_7737.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.issue_7737
+         Output: id
+         Table: issue_7737
+         Index: issue_7737_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ia","lower_bound":{"excluded":5},"upper_bound":null}}]}}
+(12 rows)
+
+SELECT id FROM issue_7737 WHERE id @@@ pdb.all() AND 5 < ANY(ia) ORDER BY id;
+ id 
+----
+  3
+  4
+  7
+(3 rows)
+
+-- `ALL` is left to PostgreSQL.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
+SELECT id FROM issue_7737 WHERE id @@@ pdb.all() AND 5 = ALL(ia) ORDER BY id;
+                                                                                                 QUERY PLAN                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: issue_7737.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.issue_7737
+         Output: id
+         Table: issue_7737
+         Index: issue_7737_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Full Index Scan: true
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(5 = ALL (ia))"}]}}]}}
+(13 rows)
+
+SELECT id FROM issue_7737 WHERE id @@@ pdb.all() AND 5 = ALL(ia) ORDER BY id;
+ id 
+----
+  2
+  5
+(2 rows)
+
+DROP FUNCTION issue_7737_check(text);
+DROP TABLE issue_7737;

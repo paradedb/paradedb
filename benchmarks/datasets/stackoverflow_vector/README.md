@@ -12,6 +12,8 @@ ParadeDB allows one index per table, so each layout is a separate `--index` over
 | `vector_by_embedding`  | partitioned by `embedding`           |
 | `vector_unpartitioned` | no partition key                     |
 
+Each layout has its own index cache entry and its own runner. So a cache hit skips the index build, and the three layouts run at the same time.
+
 A layout indexes only the columns that the queries read. `vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The three layouts run the same queries, so a difference between them comes from the layout.
 
 The layouts use the index options of the HN and Cohere vector suites: eight segments and `vector_router_quantization = true`. `vector_by_join_key` has 32 segments, the count that [the docs](../../../docs/operate/performance-tuning/reads.mdx) recommend for a partitioned join with eight workers.

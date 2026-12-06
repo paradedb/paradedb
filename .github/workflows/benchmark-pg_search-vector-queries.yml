@@ -280,12 +280,8 @@ jobs:
           rebuild_index: ${{ env.REBUILD_INDEX }}
           backfill: ${{ inputs.commit != '' }}
 
-      # The scheduled run skips 20m. The build time of the 20m vector indexes is not known, and one
-      # job timeout covers all three sizes. A manual run with `size: 20m` runs them.
       - name: Benchmark "stackoverflow_vector" Dataset (20M)
-        if: >-
-          (github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m') &&
-          github.event_name != 'schedule'
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m'
         uses: ./.github/actions/benchmark-queries
         with:
           source_directory: source

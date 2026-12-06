@@ -17,7 +17,6 @@
 
 use approx::assert_relative_eq;
 use num_traits::ToPrimitive;
-use pgvector::Vector;
 use rstest::*;
 use sqlx::PgConnection;
 use sqlx::types::BigDecimal;
@@ -173,8 +172,8 @@ fn quickstart(mut conn: PgConnection) {
         ((m.id + 3) % 10 + 1)::integer || ',0,0,0,0,0]')::vector;
     "#
     .execute(&mut conn);
-    let rows: Vec<(String, i32, String, Vector)> = r#"
-    SELECT description, rating, category, embedding
+    let rows: Vec<(String, i32, String, Vec<f32>)> = r#"
+    SELECT description, rating, category, embedding::real[]
     FROM mock_items LIMIT 3;
     "#
     .fetch(&mut conn);
@@ -182,28 +181,19 @@ fn quickstart(mut conn: PgConnection) {
     assert_eq!(rows[0].0, "Ergonomic metal keyboard");
     assert_eq!(rows[1].0, "Plastic Keyboard");
     assert_eq!(rows[2].0, "Sleek running shoes");
-    assert_eq!(
-        rows[0].3,
-        Vector::from(vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        rows[1].3,
-        Vector::from(vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        rows[2].3,
-        Vector::from(vec![5.0, 6.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
+    assert_eq!(rows[0].3, vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(rows[1].3, vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(rows[2].3, vec![5.0, 6.0, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
     r#"
     CREATE INDEX on mock_items
-    USING hnsw (embedding vector_cosine_ops);
+    USING hnsw ((embedding::vector(8)) vector_cosine_ops);
     "#
     .execute(&mut conn);
-    let rows: Vec<(String, String, i32, Vector)> = r#"
-    SELECT description, category, rating, embedding
+    let rows: Vec<(String, String, i32, Vec<f32>)> = r#"
+    SELECT description, category, rating, embedding::real[]
     FROM mock_items
-    ORDER BY embedding <=> '[1,2,3,0,0,0,0,0]', description
+    ORDER BY embedding::vector(8) <=> '[1,2,3,0,0,0,0,0]', description
     LIMIT 3;
     "#
     .fetch(&mut conn);
@@ -211,18 +201,9 @@ fn quickstart(mut conn: PgConnection) {
     assert_eq!(rows[0].0, "Artistic ceramic vase");
     assert_eq!(rows[1].0, "Designer wall paintings");
     assert_eq!(rows[2].0, "Handcrafted wooden frame");
-    assert_eq!(
-        rows[0].3,
-        Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        rows[1].3,
-        Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
-    assert_eq!(
-        rows[2].3,
-        Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    );
+    assert_eq!(rows[0].3, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(rows[1].3, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(rows[2].3, vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 }
 
 #[rstest]
@@ -1955,7 +1936,7 @@ fn hybrid_search(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    let rows: Vec<(i32, BigDecimal, String, Vector)> = r#"
+    let rows: Vec<(i32, BigDecimal, String, Vec<f32>)> = r#"
     WITH bm25_ranked AS (
         SELECT id, RANK() OVER (ORDER BY score DESC) AS rank
         FROM (
@@ -1977,7 +1958,7 @@ fn hybrid_search(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + semantic_search.rank), 0.0) +
         COALESCE(1.0 / (60 + bm25_ranked.rank), 0.0) AS score,
         mock_items.description,
-        mock_items.embedding
+        mock_items.embedding::real[]
     FROM semantic_search
     FULL OUTER JOIN bm25_ranked ON semantic_search.id = bm25_ranked.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_ranked.id)
@@ -1992,31 +1973,31 @@ fn hybrid_search(mut conn: PgConnection) {
             1,
             BigDecimal::from_str("0.03062178588125292193").unwrap(),
             String::from("Ergonomic metal keyboard"),
-            Vector::from(vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![3.0, 4.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             2,
             BigDecimal::from_str("0.02990695613646433318").unwrap(),
             String::from("Plastic Keyboard"),
-            Vector::from(vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![4.0, 5.0, 6.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             19,
             BigDecimal::from_str("0.01639344262295081967").unwrap(),
             String::from("Artistic ceramic vase"),
-            Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             29,
             BigDecimal::from_str("0.01639344262295081967").unwrap(),
             String::from("Designer wall paintings"),
-            Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
         (
             39,
             BigDecimal::from_str("0.01639344262295081967").unwrap(),
             String::from("Handcrafted wooden frame"),
-            Vector::from(vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            vec![1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         ),
     ];
 

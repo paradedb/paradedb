@@ -20,6 +20,7 @@ use rstest::*;
 use sqlx::PgConnection;
 use sqlx::postgres::types::PgRange;
 use sqlx::types::time::{Date, OffsetDateTime, PrimitiveDateTime};
+use std::collections::HashSet;
 use std::fmt::{Debug, Display};
 use std::ops::Bound;
 use strum::EnumIter;
@@ -460,6 +461,9 @@ fn execute_range_test<T>(
     // Insert null range value
     format!("INSERT INTO {table} ({field}) VALUES (NULL)").execute(conn);
 
+    // An unbounded side ignores its value, so many combinations give the same range.
+    let mut queried = HashSet::new();
+
     // Run all combinations of range queries
     for lower_bound_type in BoundType::iter() {
         for upper_bound_type in BoundType::iter() {
@@ -470,7 +474,7 @@ fn execute_range_test<T>(
                         end: upper_bound_type.to_bound(upper_bound.clone()),
                     };
 
-                    if lower_bound >= upper_bound {
+                    if lower_bound >= upper_bound || !queried.insert(range.to_string()) {
                         continue;
                     }
 

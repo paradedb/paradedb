@@ -248,8 +248,13 @@ jobs:
 
       - name: Install pg_search
         working-directory: source/pg_search/
+        env:
+          LEGACY_PGVECTOR_PACKAGE: ${{ steps.benchmark_dependencies.outputs.pgvector }}
         run: |
-          psql -v ON_ERROR_STOP=1 postgresql://localhost:288${{ env.pg_version }}/postgres -c "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;"
+          if [[ -n "$LEGACY_PGVECTOR_PACKAGE" ]]; then
+            psql -v ON_ERROR_STOP=1 postgresql://localhost:288${{ env.pg_version }}/postgres -c 'CREATE EXTENSION IF NOT EXISTS vector;'
+          fi
+          psql -v ON_ERROR_STOP=1 postgresql://localhost:288${{ env.pg_version }}/postgres -c "CREATE EXTENSION IF NOT EXISTS pg_search;"
           psql postgresql://localhost:288${{ env.pg_version }}/postgres -c "ALTER SYSTEM SET paradedb.global_target_segment_count = 48;";
 
       - name: Restart Postgres

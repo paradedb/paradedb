@@ -444,8 +444,8 @@ SET client_min_messages = error;
 CREATE TABLE index_only_bitmap (id bigint NOT NULL, body text, padding text);
 ALTER TABLE index_only_bitmap ALTER COLUMN padding SET STORAGE PLAIN;
 INSERT INTO index_only_bitmap
-SELECT i, CASE WHEN i % 2 = 0 THEN 'needle' ELSE 'other' END, repeat('x', 512)
-FROM generate_series(1, 30000) i;
+SELECT i, CASE WHEN i % 2 = 0 THEN 'needle' ELSE 'other' END, repeat('x', 2000)
+FROM generate_series(1, 7500) i;
 CREATE INDEX index_only_bitmap_idx ON index_only_bitmap USING paradedb (id, body);
 VACUUM (ANALYZE) index_only_bitmap;
 
@@ -462,9 +462,9 @@ BEGIN
     INTO plan;
     IF (plan #>> '{0,Plan,Plans,0,Node Type}') IS DISTINCT FROM 'Bitmap Heap Scan'
         OR COALESCE((plan #>> '{0,Plan,Plans,0,Lossy Heap Blocks}')::int, 0) = 0
-        OR (plan #>> '{0,Plan,Plans,0,Actual Rows}')::numeric IS DISTINCT FROM 15000
+        OR (plan #>> '{0,Plan,Plans,0,Actual Rows}')::numeric IS DISTINCT FROM 3750
     THEN
-        RAISE EXCEPTION 'expected a lossy bitmap scan returning 15000 matches: %', plan;
+        RAISE EXCEPTION 'expected a lossy bitmap scan returning 3750 matches: %', plan;
     END IF;
 END;
 $$;

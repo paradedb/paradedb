@@ -23,7 +23,7 @@ use anyhow::{Context, anyhow};
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType;
-use decimal_bytes::{Decimal, Decimal64NoScale, DecimalError, decode_parts_into};
+use decimal_bytes::{Decimal64NoScale, decode_to_string_with_scale};
 use pgrx::pg_sys;
 use pgrx::{IntoDatum, PgBuiltInOids, PgOid, datum};
 
@@ -472,21 +472,11 @@ pub fn decimal_bytes_to_anynumeric(
     bytes: &[u8],
     scale: Option<i16>,
 ) -> anyhow::Result<pgrx::AnyNumeric> {
-    let decimal_str = decimal_bytes_to_string(bytes, scale)
+    let decimal_str = decode_to_string_with_scale(bytes, i32::from(scale.unwrap_or(0)))
         .map_err(|e| anyhow!("Failed to decode bytes as Decimal: {e:?}"))?;
     decimal_str
         .parse()
         .map_err(|e| anyhow!("Failed to parse Decimal string as AnyNumeric: {e}"))
-}
-
-fn decimal_bytes_to_string(bytes: &[u8], scale: Option<i16>) -> Result<String, DecimalError> {
-    // from_bytes formats a validation string; validating the digits avoids that allocation.
-    decode_parts_into(bytes, &mut Vec::new())?;
-    let decimal = Decimal::from_bytes_unchecked(bytes.to_vec());
-    Ok(match scale {
-        Some(scale) => decimal.to_string_with_scale(scale as i32),
-        None => decimal.to_string(),
-    })
 }
 
 /// Helper function to extract lists.
@@ -635,6 +625,8 @@ pub fn udf_pg_type_to_arrow(type_oid: pg_sys::Oid) -> Option<DataType> {
 #[pgrx::pg_schema]
 mod tests {
     use super::*;
+    #[cfg(test)]
+    use decimal_bytes::{Decimal, DecimalError};
 
     use crate::postgres::datetime::{
         MAX_PG_MICROS, MAX_SAFE_TANTIVY_UNIX_MICROS, MIN_PG_MICROS, MIN_SAFE_TANTIVY_UNIX_MICROS,
@@ -1373,7 +1365,7 @@ mod tests {
     }
 
     #[cfg(test)]
-    fn old_numeric_decimal_string(
+    fn decimal_string_via_constructor(
         bytes: &[u8],
         scale: Option<i16>,
     ) -> Result<String, DecimalError> {
@@ -1406,8 +1398,8 @@ mod tests {
             for bytes in [decimal.as_bytes().to_vec(), decimal.to_legacy_bytes()] {
                 for scale in [None, Some(-18), Some(0), Some(2), Some(9), Some(1000)] {
                     assert_eq!(
-                        decimal_bytes_to_string(&bytes, scale),
-                        old_numeric_decimal_string(&bytes, scale),
+                        decode_to_string_with_scale(&bytes, i32::from(scale.unwrap_or(0))),
+                        decimal_string_via_constructor(&bytes, scale),
                         "value={value}, scale={scale:?}"
                     );
                 }
@@ -1416,8 +1408,8 @@ mod tests {
         for byte in 0..=u8::MAX {
             for bytes in [vec![], vec![byte], vec![byte, 0], vec![byte, 0xff]] {
                 assert_eq!(
-                    decimal_bytes_to_string(&bytes, Some(2)),
-                    old_numeric_decimal_string(&bytes, Some(2))
+                    decode_to_string_with_scale(&bytes, 2),
+                    decimal_string_via_constructor(&bytes, Some(2))
                 );
             }
         }
@@ -1446,8 +1438,8 @@ mod tests {
             let decimal: Decimal = format!("{sign}{digits}e{exponent}").parse().unwrap();
             let bytes = if legacy { decimal.to_legacy_bytes() } else { decimal.into_bytes() };
             prop_assert_eq!(
-                decimal_bytes_to_string(&bytes, scale),
-                old_numeric_decimal_string(&bytes, scale)
+                decode_to_string_with_scale(&bytes, i32::from(scale.unwrap_or(0))),
+                decimal_string_via_constructor(&bytes, scale)
             );
         });
     }
@@ -1464,8 +1456,8 @@ mod tests {
             scale in prop::option::of(-1000i16..=1000),
         )| {
             prop_assert_eq!(
-                decimal_bytes_to_string(&bytes, scale),
-                old_numeric_decimal_string(&bytes, scale)
+                decode_to_string_with_scale(&bytes, i32::from(scale.unwrap_or(0))),
+                decimal_string_via_constructor(&bytes, scale)
             );
         });
     }

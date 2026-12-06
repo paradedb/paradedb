@@ -28,10 +28,13 @@ CREATE TABLE nhfs_big (
     end_date DATE,
     deleted_at TIMESTAMP,
     is_current BOOLEAN,
-    is_verified BOOLEAN
+    is_verified BOOLEAN,
+    -- CREATE INDEX builds a single segment when the heap is under 15 MB.
+    -- The padding makes the heap larger than that.
+    padding TEXT
 );
 
-INSERT INTO nhfs_big (title, description, company_name, profile_id, group_id, end_date, deleted_at, is_current, is_verified)
+INSERT INTO nhfs_big (title, description, company_name, profile_id, group_id, end_date, deleted_at, is_current, is_verified, padding)
 SELECT
   CASE WHEN gs % 10 = 0 THEN 'Software Developer' ELSE 'Other Role' END,
   CASE WHEN gs % 10 = 0 THEN 'Building web apps' ELSE 'Misc desc' END,
@@ -50,8 +53,9 @@ SELECT
   CASE WHEN gs % 300 = 0 THEN NULL ELSE DATE '2025-12-31' END,
   NULL,
   (gs % 2 = 0),
-  CASE WHEN gs % 7 = 0 THEN NULL ELSE (gs % 2 = 0) END
-FROM generate_series(1, 300000) gs;
+  CASE WHEN gs % 7 = 0 THEN NULL ELSE (gs % 2 = 0) END,
+  repeat('x', 700)
+FROM generate_series(1, 30000) gs;
 
 -- Suppress PG18's "only N parallel workers were available for index build" warning
 SET client_min_messages = error;

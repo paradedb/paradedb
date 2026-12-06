@@ -2861,10 +2861,17 @@ mod tests {
             r#"
             CREATE TABLE partitioned_passes (id SERIAL8, tenant_id BIGINT, emb pdb.vector(512));
             ALTER TABLE partitioned_passes ALTER COLUMN emb SET STORAGE PLAIN;
+            -- There are only 17 different vectors. The cast runs one time for each vector, not for each row.
+            WITH vectors AS MATERIALIZED (
+                SELECT r,
+                       ARRAY(SELECT ((r + j) % 17 + 1)::real FROM generate_series(1, 512) j)::pdb.vector AS emb
+                FROM generate_series(0, 16) r
+            )
             INSERT INTO partitioned_passes (tenant_id, emb)
-            SELECT i % 4,
-                   ARRAY(SELECT ((i + j) % 17 + 1)::real FROM generate_series(1, 512) j)::pdb.vector
-            FROM generate_series(1, {nrows}) i;
+            SELECT i % 4, vectors.emb
+            FROM generate_series(1, {nrows}) i
+            JOIN vectors ON vectors.r = i % 17
+            ORDER BY i;
             SET max_parallel_workers = 2;
             SET parallel_leader_participation = false;
             "#

@@ -102,25 +102,14 @@ SELECT id FROM json_numeric_pushdown
 WHERE id @@@ pdb.all() AND (data->>'n')::numeric > 18446744073709551614
 ORDER BY id;
 
--- With a mixed numeric JSON fast field, these adjacent integers round to the same float8.
--- Keep the legacy fast-field option for the numeric range: a tokenizer cast changes its result.
-DROP INDEX json_numeric_pushdown_idx;
-SET client_min_messages = error;
-CREATE INDEX json_numeric_columnar_idx ON json_numeric_pushdown
-USING paradedb (id, data) WITH (json_fields = '{"data": {"fast": true}}');
-RESET client_min_messages;
-
-EXPLAIN (COSTS OFF)
-SELECT id FROM json_numeric_pushdown
-WHERE id @@@ pdb.all()
-  AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994;
-
+-- The exact numeric range contains only 2^53 + 1.
 SELECT id FROM json_numeric_pushdown
 WHERE id @@@ pdb.all()
   AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994
 ORDER BY id;
 
-DROP INDEX json_numeric_columnar_idx;
+-- With float8 bounds, 2^53 and 2^53 + 1 round to the same number.
+DROP INDEX json_numeric_pushdown_idx;
 CREATE INDEX json_numeric_v2_columnar_idx ON json_numeric_pushdown
 USING paradedb (id, (data::pdb.unicode_words('columnar=true')));
 

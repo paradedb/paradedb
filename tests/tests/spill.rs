@@ -167,6 +167,16 @@ impl SpillShape {
     }
 }
 
+const UPDATE_INTO_MUTABLE_SEGMENT: &str = r#"
+    SET paradedb.global_mutable_segment_rows = 1000;
+    UPDATE spill_events
+    SET qty = COALESCE(qty, 0) + 5,
+        price = price + 1.25,
+        content = 'Updated Section ' || id
+    WHERE id % 97 = 0 AND id % 31 <> 0;
+    RESET paradedb.global_mutable_segment_rows;
+"#;
+
 fn setup_spill_tables(conn: &mut PgConnection) {
     let mut inserts = String::new();
     for seg in 0..3 {
@@ -256,14 +266,8 @@ fn setup_spill_tables(conn: &mut PgConnection) {
 
     -- Exercise MVCC visibility filtering across both deleted immutable-segment rows
     -- and updated rows residing in a mutable segment.
-    SET paradedb.global_mutable_segment_rows = 1000;
     DELETE FROM spill_events WHERE id % 31 = 0;
-    UPDATE spill_events
-    SET qty = COALESCE(qty, 0) + 5,
-        price = price + 1.25,
-        content = 'Updated Section ' || id
-    WHERE id % 97 = 0 AND id % 31 <> 0;
-    RESET paradedb.global_mutable_segment_rows;
+    {UPDATE_INTO_MUTABLE_SEGMENT}
 
     ANALYZE spill_categories;
     ANALYZE spill_events;
@@ -418,7 +422,9 @@ fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode:
         "expected non-zero spill_count for {mode:?} {shape:?}, got:\n{plan_text}"
     );
 
-    // 3. Verify exact result parity against native PostgreSQL execution.
+    // 3. Verify exact result parity against native PostgreSQL execution. The periodic sweep
+    // freezes an idle mutable segment, so the updated rows go into a new one first.
+    UPDATE_INTO_MUTABLE_SEGMENT.execute(conn);
     let candidate_rows = fetch_sorted_rows(conn, bm25_query);
     assert!(
         candidate_rows.len() > 25_000,

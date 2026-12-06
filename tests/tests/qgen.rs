@@ -810,11 +810,12 @@ async fn generated_paging_large(database: Db) {
     );
 
     let table_name = "users";
-    // The bug needs the row count, not the columns. The index sorts by `age`.
+    // The bug needs the row count, not the columns. The index sorts by `age`, and `quantity`
+    // is the only nullable partition key.
     let setup_sql = generated_queries_setup(
         &pool,
         &[(table_name, 100000)],
-        &columns_named(vec!["id", "uuid", "name", "age"]),
+        &columns_named(vec!["id", "uuid", "name", "age", "quantity"]),
     );
 
     proptest!(qgen_proptest_config(), |(

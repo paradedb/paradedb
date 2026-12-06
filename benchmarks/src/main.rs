@@ -38,7 +38,7 @@ mod fingerprint;
 mod sample;
 mod utils;
 
-use config::{DEFAULT_QUERY_SET, LoadFormat, load_dataset_config};
+use config::{LoadFormat, load_dataset_config};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -71,8 +71,6 @@ enum Commands {
     LoadHeap(LoadHeapArgs),
     /// Capture a loaded heap as a pgBackRest snapshot.
     SnapshotHeap(backrest::SnapshotHeapArgs),
-    /// Print the S3 key prefix that `snapshot-heap` writes for a dataset and size.
-    HeapSnapshotPath(backrest::SnapshotHeapArgs),
     /// Restore a cached indexed snapshot when `--index` is given (falling back to the heap
     /// snapshot on a miss), or restore the heap snapshot directly when `--index` is omitted.
     RestoreSnapshot(Box<backrest::RestoreSnapshotArgs>),
@@ -226,7 +224,6 @@ async fn main() -> anyhow::Result<()> {
             args.parquet_load_workers,
         ),
         Commands::SnapshotHeap(args) => backrest::run_snapshot_heap(args),
-        Commands::HeapSnapshotPath(args) => backrest::run_heap_snapshot_path(args),
         Commands::RestoreSnapshot(args) => backrest::run_restore_snapshot(*args),
         Commands::IndexFingerprint(args) => fingerprint::run_index_fingerprint(args),
         Commands::SnapshotIndex(args) => backrest::run_snapshot_index(args),
@@ -454,7 +451,6 @@ struct BenchmarkQuery {
     query: String,
     is_mvcc_sensitive: bool,
     is_cache_sensitive: bool,
-    query_set: String,
 }
 
 /// When the runner clears the OS page cache and the Postgres buffer cache for a query.
@@ -772,20 +768,17 @@ async fn run_sql_file(
     Ok(())
 }
 
-/// Run `query_fixtures/{query_set}.sql` for each query set, when the file exists.
+/// Run `query_fixtures.sql` of the dataset, when the file exists.
 ///
-/// A fixture holds what the queries of a set read, such as query vectors. It runs with and
-/// without `--skip-index`, so an edit to it never needs an index rebuild.
+/// A fixture holds what the queries read, such as query vectors. It runs with and without
+/// `--skip-index`, so an edit to it never needs an index rebuild.
 async fn process_query_fixtures(
     conn: &mut PgConnection,
     args: &BenchmarkArgs,
-    query_sets: &[String],
 ) -> anyhow::Result<()> {
-    for query_set in query_sets {
-        let fixture = format!("datasets/{}/query_fixtures/{query_set}.sql", args.dataset);
-        if Path::new(&fixture).exists() {
-            run_sql_file(conn, args, Path::new(&fixture)).await?;
-        }
+    let fixture = format!("datasets/{}/query_fixtures.sql", args.dataset);
+    if Path::new(&fixture).exists() {
+        run_sql_file(conn, args, Path::new(&fixture)).await?;
     }
     Ok(())
 }
@@ -1078,9 +1071,8 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     }
 
     let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
-    let index_config = config.index(&args.index);
 
-    if args.prewarm && index_config.prewarm {
+    if args.prewarm {
         prewarm_indexes(&mut utility_conn, &args.dataset).await?;
     }
 
@@ -1102,15 +1094,7 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     // (e.g. per-query probes/ef_search scaled by dataset_size) from config.toml [params], the same
     // templating used for index DDL.
     let mut parsed_queries = load_benchmark_queries(Path::new(&queries_dir))?;
-    parsed_queries.retain(|q| index_config.query_sets.contains(&q.query_set));
-    if parsed_queries.is_empty() {
-        bail!(
-            "No query in `{queries_dir}` is in the query sets {:?} of index `{}`",
-            index_config.query_sets,
-            args.index
-        );
-    }
-    process_query_fixtures(&mut utility_conn, args, &index_config.query_sets).await?;
+    process_query_fixtures(&mut utility_conn, args).await?;
     if let Some(filter) = &args.query_filter {
         parsed_queries.retain(|q| filter.is_match(&q.query_type));
         if parsed_queries.is_empty() {
@@ -1138,7 +1122,7 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
             &query_item.query_type,
             &query,
             query_item.is_cache_sensitive,
-            index_config.statement_timeout_ms,
+            config.statement_timeout_ms,
             &mut results,
         )
         .await?;
@@ -1165,7 +1149,7 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
                 &dirty_query_type,
                 &query,
                 query_item.is_cache_sensitive,
-                index_config.statement_timeout_ms,
+                config.statement_timeout_ms,
                 &mut results,
             )
             .await?;
@@ -1963,15 +1947,6 @@ fn has_annotation(content: &str, annotation: &str) -> bool {
         .any(|marker| marker.starts_with(annotation))
 }
 
-/// The query set that a query file joins with a `-- @query_set <name>` line.
-fn file_query_set(content: &str) -> String {
-    content
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("-- @query_set "))
-        .map_or(DEFAULT_QUERY_SET, str::trim)
-        .to_owned()
-}
-
 fn load_benchmark_query(sql_path: &Path, query_type: String) -> anyhow::Result<BenchmarkQuery> {
     let content = std::fs::read_to_string(sql_path)
         .unwrap_or_else(|e| panic!("Failed to read file `{sql_path:?}`: {e}"));
@@ -1988,7 +1963,6 @@ fn load_benchmark_query(sql_path: &Path, query_type: String) -> anyhow::Result<B
         query,
         is_mvcc_sensitive: has_annotation(&content, "mvcc_sensitive"),
         is_cache_sensitive: has_annotation(&content, "cache_sensitive"),
-        query_set: file_query_set(&content),
     })
 }
 
@@ -2561,15 +2535,6 @@ SELECT * FROM table;
             "-- Just a normal query\nSELECT 1;",
             "mvcc_sensitive"
         ));
-    }
-
-    #[test]
-    fn query_set_comes_from_the_annotation_or_the_default() {
-        assert_eq!(
-            file_query_set("-- A vector query.\n  -- @query_set vector \nSELECT 1;"),
-            "vector"
-        );
-        assert_eq!(file_query_set("-- @mvcc_sensitive\nSELECT 1;"), "default");
     }
 
     /// A `SELECT *` load fails on a table with a `GENERATED` column, so the statement names the

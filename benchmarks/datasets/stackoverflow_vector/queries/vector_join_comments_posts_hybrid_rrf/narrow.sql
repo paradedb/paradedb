@@ -1,46 +1,43 @@
--- @query_set vector
 SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; WITH lexical AS (
     SELECT
-        p.post_uuid AS id,
-        RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank
+        p.id,
+        RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank
     FROM stackoverflow_posts p
     WHERE
         (
             p.title ||| 'How do I merge two pandas DataFrames on a common column?'
             OR p.body ||| 'How do I merge two pandas DataFrames on a common column?'
         )
-        AND p.post_type_id = 2
-        AND p.score <= 0
+        AND p.score >= 10
     ORDER BY
         pdb.score(p.id) DESC,
-        p.post_uuid
+        p.id
     LIMIT 100
 ),
 semantic AS (
     SELECT
-        post_uuid AS id,
-        RANK() OVER (ORDER BY min(distance), post_uuid) AS rank
+        post_id AS id,
+        RANK() OVER (ORDER BY min(distance), post_id) AS rank
     FROM (
         SELECT
-            c.post_uuid,
+            c.post_id,
             c.embedding <=> bench_query_vector('python_pandas_merge') AS distance
         FROM comments c
-        JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid
+        JOIN stackoverflow_posts p ON c.post_id = p.id
         WHERE
             c.id @@@ pdb.all()
             AND p.id @@@ pdb.all()
-            AND p.post_type_id = 2
-            AND p.score <= 0
+            AND p.score >= 10
         ORDER BY
             c.embedding <=> bench_query_vector('python_pandas_merge'),
-            c.comment_uuid
+            c.id
         LIMIT 400
     ) chunks
     GROUP BY
-        post_uuid
+        post_id
     ORDER BY
         min(distance),
-        post_uuid
+        post_id
     LIMIT 100
 ),
 fused AS (

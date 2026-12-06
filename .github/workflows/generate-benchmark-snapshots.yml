@@ -3,9 +3,8 @@
 # Generate Benchmark Heap Snapshots
 #
 # Stack Overflow, Cohere, and MS MARCO: native pgrx clusters backed up with pgBackRest to
-# s3://paradedb-benchmark/snapshots/{dataset}/{version}/{size}/pg_backrest/. Sampled source
-# data must exist at sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config,
-# and {version} is the last segment of that path (`benchmarks heap-snapshot-path` prints it).
+# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Sampled source
+# data must exist at datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in that bucket.
 # Stack Exchange and Wikipedia: benchmarker Docker heaps archived to
 # s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/zst/heap.tar.zst.
 # Each path uses the same platform and format as its benchmark's restore path.
@@ -22,13 +21,14 @@ on:
         options:
           - all
           - stackoverflow
+          - stackoverflow_vector
           - cohere
           - msmarco
           - stackexchange
           - wikipedia
         default: all
       size:
-        description: "Optional size for stackoverflow/cohere/msmarco (e.g. 100k, 1m, 20m, 113m). Blank = all sizes. Not supported for stackexchange/wikipedia."
+        description: "Optional size for stackoverflow/stackoverflow_vector/cohere/msmarco (e.g. 100k, 1m, 20m, 113m). Blank = all sizes. Not supported for stackexchange/wikipedia."
         required: false
         default: ""
       load_workers:
@@ -81,6 +81,9 @@ jobs:
             {"dataset":"stackoverflow","size":"100k"},
             {"dataset":"stackoverflow","size":"1m"},
             {"dataset":"stackoverflow","size":"20m"},
+            {"dataset":"stackoverflow_vector","size":"100k"},
+            {"dataset":"stackoverflow_vector","size":"1m"},
+            {"dataset":"stackoverflow_vector","size":"20m"},
             {"dataset":"cohere","size":"1m"},
             {"dataset":"cohere","size":"10m"}
           ]'
@@ -203,12 +206,9 @@ jobs:
       # (error 028: "info files exist but do not match the database"). Regenerating intentionally
       # replaces the old snapshot. Also aborts orphaned multipart uploads from any failed prior run.
       - name: Clear existing snapshot
-        working-directory: benchmarks/
         run: |
           set -euo pipefail
-          prefix="$(cargo run --release --quiet -- heap-snapshot-path \
-            --dataset "${{ matrix.dataset }}" --size "${{ matrix.size }}" \
-            --repo-path-prefix "${BACKREST_REPO_PATH_PREFIX}")/"
+          prefix="${BACKREST_REPO_PATH_PREFIX#/}/${{ matrix.dataset }}/v1/${{ matrix.size }}/pg_backrest/"
           aws s3api list-multipart-uploads --bucket "${BACKREST_REPO_BUCKET}" --prefix "$prefix" \
             --query 'Uploads[].{Key:Key,UploadId:UploadId}' --output text 2>/dev/null \
             | while read -r key uid; do

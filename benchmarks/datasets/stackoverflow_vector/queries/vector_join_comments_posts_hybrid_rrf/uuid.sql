@@ -1,8 +1,7 @@
--- @query_set vector
 SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; WITH lexical AS (
     SELECT
-        p.id,
-        RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank
+        p.post_uuid AS id,
+        RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank
     FROM stackoverflow_posts p
     WHERE
         (
@@ -13,19 +12,19 @@ SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; WITH lexical 
         AND p.score <= 0
     ORDER BY
         pdb.score(p.id) DESC,
-        p.id
+        p.post_uuid
     LIMIT 100
 ),
 semantic AS (
     SELECT
-        post_id AS id,
-        RANK() OVER (ORDER BY min(distance), post_id) AS rank
+        post_uuid AS id,
+        RANK() OVER (ORDER BY min(distance), post_uuid) AS rank
     FROM (
         SELECT
-            c.post_id,
+            c.post_uuid,
             c.embedding <=> bench_query_vector('python_pandas_merge') AS distance
         FROM comments c
-        JOIN stackoverflow_posts p ON c.post_id = p.id
+        JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid
         WHERE
             c.id @@@ pdb.all()
             AND p.id @@@ pdb.all()
@@ -33,14 +32,14 @@ semantic AS (
             AND p.score <= 0
         ORDER BY
             c.embedding <=> bench_query_vector('python_pandas_merge'),
-            c.id
+            c.comment_uuid
         LIMIT 400
     ) chunks
     GROUP BY
-        post_id
+        post_uuid
     ORDER BY
         min(distance),
-        post_id
+        post_uuid
     LIMIT 100
 ),
 fused AS (

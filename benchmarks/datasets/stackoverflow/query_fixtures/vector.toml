@@ -1,4 +1,0 @@
-# Query texts of the `vector` query set. A query passes a key to `bench_query_vector`.
-# `benchmarks/stackoverflow/embed.py queries` embeds the texts and writes `vector.sql`.
-
-python_pandas_merge = "How do I merge two pandas DataFrames on a common column?"

@@ -1,6 +1,6 @@
 # Stack Overflow embeddings
 
-`stackoverflow_posts` and `comments` have an `embedding vector(1024)` column. `embed.py` computes it for a sampled dataset, and it writes the query vectors that the `vector` queries order by. The default model is `text-embedding-3-small` at 1,024 dimensions, the model of the Hacker News benchmark with fewer dimensions.
+In the `stackoverflow_vector` dataset, `stackoverflow_posts` and `comments` have an `embedding vector(1024)` column. `embed.py` computes it for a sampled dataset, and it writes the query vectors that its queries order by. The default model is `text-embedding-3-small` at 1,024 dimensions, the model of the Hacker News benchmark with fewer dimensions.
 
 The script needs Python 3.11+ with `duckdb` and `pyarrow`. It calls any OpenAI-compatible `/embeddings` API. Set `OPENAI_API_KEY`, and `--base-url` for another server. The options go before `corpus` or `queries`.
 
@@ -20,17 +20,17 @@ python3 stackoverflow/embed.py corpus \
 - A rate limit slows the run and does not stop it. An account with no credits left stops it.
 - `manifest.json` in the output records the model and the row counts.
 
-After the upload, regenerate the heap snapshot of that size with the **Generate Benchmark Snapshots** workflow.
+After the upload, regenerate the `stackoverflow_vector` heap snapshot of that size with the **Generate Benchmark Snapshots** workflow.
 
 ## Query vectors
 
-`datasets/stackoverflow/query_fixtures/vector.toml` maps a name to a query text. This command embeds the texts and writes `query_fixtures/vector.sql`:
+`datasets/stackoverflow_vector/query_vectors.toml` maps a name to a query text. This command embeds the texts and writes `query_fixtures.sql` next to it:
 
 ```bash
 python3 stackoverflow/embed.py queries
 ```
 
-The fixture creates the `bench_query_vectors` table and the `bench_query_vector(name)` function. `benchmark` runs it before the queries of the `vector` set, with and without `--skip-index`. A query calls the function with a constant name, so the planner folds the call into a vector constant and the query text stays short.
+The fixture creates the `bench_query_vectors` table and the `bench_query_vector(name)` function. `benchmark` runs it before the queries, with and without `--skip-index`. A query calls the function with a constant name, so the planner folds the call into a vector constant and the query text stays short.
 
 The query vectors and the corpus must come from the same model. After a change of model, run both commands again.
 

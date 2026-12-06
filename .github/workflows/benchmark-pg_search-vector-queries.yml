@@ -1,0 +1,330 @@
+# workflows/benchmark-pg_search-vector-queries.yml
+#
+# Benchmark pg_search (Vector Queries)
+# Run the Stack Overflow vector queries benchmark suite against pg_search, once per index layout.
+
+name: Benchmark pg_search (Vector Queries)
+
+# Run Stack Overflow vector nightly on main, on labeled PRs, or manually.
+on:
+  schedule:
+    - cron: "30 6 * * Wed,Fri" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      runner_type:
+        description: "Runner availability"
+        type: choice
+        options: [spot, on-demand]
+        default: spot
+      commit:
+        description: "A specific commit hash or tag to benchmark. Uses `main` if not specified."
+        required: false
+        default: ""
+      size:
+        description: "Stack Overflow dataset size to benchmark."
+        type: choice
+        options: [all, 100k, 1m, 20m]
+        default: all
+      index:
+        description: "Index layout to benchmark."
+        type: choice
+        options:
+          [all, vector_by_join_key, vector_by_embedding, vector_unpartitioned]
+        default: all
+      query_filter:
+        description: "Optional regex matching the query names to benchmark."
+        type: string
+        required: false
+      fail_on_error:
+        description: "Whether to fail on query errors. Set to false for backfills against older versions."
+        required: false
+        type: boolean
+        default: true
+      use_benchmarks_from_ref:
+        description: "Whether to use benchmark code from the specified commit instead of main. Actions always come from this workflow."
+        required: false
+        type: boolean
+        default: false
+      publish_baseline:
+        description: "Whether to update the gh-pages baseline. Only applies to unfiltered runs of all sizes dispatched from main."
+        required: false
+        type: boolean
+        default: true
+      rebuild_index:
+        description: "Force rebuilding indexes from heap snapshots instead of restoring cached index snapshots."
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+# Benchmark jobs run in parallel. Publication jobs use the shared gh-pages queue.
+jobs:
+  remove-benchmark-label:
+    name: Remove Benchmark Label
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'benchmark-stackoverflow-vector'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove Benchmark Label
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" || true
+
+  benchmark-pg_search-vector-queries:
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    name: Run Benchmark Jobs (${{ matrix.index }})
+    timeout-minutes: 360
+    runs-on:
+      # To configure the runners: https://runs-on.com/configuration/job-labels/#how-it-works (runs in us-east-1)
+      - runs-on=${{ github.run_id }}
+      - spot=${{ (github.event_name == 'workflow_dispatch' && inputs.runner_type == 'spot') || (github.event_name != 'workflow_dispatch' && !contains(github.event.pull_request.labels.*.name, 'benchmark-nonspot')) }}
+      - retry=when-interrupted
+      - family=c8gd.metal-24xl # We use metal instances for benchmarks to keep variance low
+      - image=ubuntu26-full-arm64
+      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
+      # We deliberately do not enable EBS and instead rely on the on-machine NVMe drives to avoid the variance
+      # using EBS would cause
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event_name == 'pull_request' &&
+        github.event.label.name == 'benchmark-stackoverflow-vector'
+      )
+    strategy:
+      fail-fast: false
+      matrix:
+        index: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.index == 'all') && '["vector_by_join_key", "vector_by_embedding", "vector_unpartitioned"]' || format('["{0}"]', inputs.index)) }}
+    env:
+      pg_version: 18
+      # Only main writes the baseline. Every other run still fetches it and diffs against it,
+      # so a PR gets its comparison without being able to move the reference point.
+      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
+      REBUILD_INDEX: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+
+    steps:
+      - name: Determine Ref to Benchmark
+        id: determine-ref
+        env:
+          INPUTS_COMMIT: ${{ inputs.commit }}
+        run: |
+          # If a specific commit was provided via workflow_dispatch, use that.
+          # For pull_request events, benchmark the PR merge commit (github.sha),
+          # which exists in the base repo even for forks.
+          # Otherwise, default to main.
+          if [ -n "${INPUTS_COMMIT}" ]; then
+            echo "ref=${INPUTS_COMMIT}" >> "$GITHUB_OUTPUT"
+            echo "Determined ref from workflow_dispatch input: ${INPUTS_COMMIT}"
+          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+            echo "Determined ref from pull_request event: ${GITHUB_SHA}"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+            echo "Determined ref as default: main"
+          fi
+
+      # Keep workflow actions separate from the source commit being benchmarked
+      # so we can benchmark older commits with newer actions.
+      - name: Checkout Workflow Actions
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Checkout Source to Benchmark
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ steps.determine-ref.outputs.ref }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Resolve Benchmark Commit
+        id: commit_info
+        working-directory: source
+        run: echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # With extras=s3-cache, configure RunsOn before cache or artifact operations.
+      - name: Configure RunsOn Caching
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        with:
+          role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-read
+          role-session-name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 21600
+          allowed-account-ids: "858265286872" # ParadeDB CI AWS Account
+          unset-current-credentials: true
+          aws-region: us-east-1
+
+      - name: Fetch Latest Benchmark Code, Suites
+        if: >-
+          !inputs.use_benchmarks_from_ref &&
+          github.event.label.name != 'benchmark-stackoverflow-vector'
+        uses: ./.github/actions/benchmarks-from-main
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          source_directory: source
+
+      - name: Resolve Git Ref to PR
+        id: pr_label
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          # ← Set this to whatever ref you’re resolving:
+          # • a SHA:            ${{ github.sha }}
+          # • a branch name:    ${{ github.ref_name }}
+          # • a tag:            ${{ github.ref_name }}
+          # • a PR number:      e.g. “123”
+          TARGET_REF: ${{ steps.commit_info.outputs.commit_sha }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          result-encoding: string
+          script: |
+            const { owner, repo } = context.repo;
+            const ref = process.env.TARGET_REF;
+
+            let pr = null;
+
+            // If the ref is purely numeric, treat it as a PR number
+            if (/^\d+$/.test(ref)) {
+              try {
+                const { data } = await github.rest.pulls.get({
+                  owner,
+                  repo,
+                  pull_number: parseInt(ref, 10)
+                });
+                pr = data;
+              } catch (e) {
+                // not a valid PR number → fall through
+              }
+            }
+
+            // Otherwise, try to find any PR associated with this commit SHA
+            if (!pr) {
+              const res = await github.request(
+                'GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls',
+                {
+                  owner,
+                  repo,
+                  commit_sha: ref,
+                  headers: {
+                    accept: 'application/vnd.github.groot-preview+json'
+                  }
+                }
+              );
+              if (res.data.length) {
+                pr = res.data[0];
+              }
+            }
+
+            // Return “PR #123: Title” or the raw ref
+            return pr
+              ? `PR #${pr.number}: ${pr.title}`
+              : ref;
+
+      - name: Running for ${{ steps.pr_label.outputs.result }}
+        env:
+          STEP_PR_LABEL_RESULT: ${{ steps.pr_label.outputs.result }}
+        run: echo "${STEP_PR_LABEL_RESULT}"
+
+      - name: Set Up Benchmark Cluster
+        uses: ./.github/actions/setup-benchmark-cluster
+        with:
+          source_directory: source
+          pg_version: ${{ env.pg_version }}
+
+      # Benchmark "stackoverflow_vector" at multiple scales (100K, 1M, 20M). Each size restores a
+      # cached indexed snapshot on hit, or restores the heap, builds, and publishes on miss.
+      - name: Benchmark "stackoverflow_vector" Dataset (100K)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '100k'
+        uses: ./.github/actions/benchmark-queries
+        with:
+          source_directory: source
+          dataset: stackoverflow_vector
+          index: ${{ matrix.index }}
+          size: 100k
+          ref: ${{ steps.commit_info.outputs.commit_sha }}
+          pg_version: ${{ env.pg_version }}
+          fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
+          publish_baseline: ${{ env.PUBLISH_BASELINE }}
+          query_filter: ${{ inputs.query_filter }}
+          rebuild_index: ${{ env.REBUILD_INDEX }}
+          backfill: ${{ inputs.commit != '' }}
+
+      - name: Benchmark "stackoverflow_vector" Dataset (1M)
+        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '1m'
+        uses: ./.github/actions/benchmark-queries
+        with:
+          source_directory: source
+          dataset: stackoverflow_vector
+          index: ${{ matrix.index }}
+          size: 1m
+          ref: ${{ steps.commit_info.outputs.commit_sha }}
+          pg_version: ${{ env.pg_version }}
+          fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
+          publish_baseline: ${{ env.PUBLISH_BASELINE }}
+          query_filter: ${{ inputs.query_filter }}
+          rebuild_index: ${{ env.REBUILD_INDEX }}
+          backfill: ${{ inputs.commit != '' }}
+
+      # The scheduled run skips 20m. The build time of the 20m vector indexes is not known, and one
+      # job timeout covers all three sizes. A manual run with `size: 20m` runs them.
+      - name: Benchmark "stackoverflow_vector" Dataset (20M)
+        if: >-
+          (github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m') &&
+          github.event_name != 'schedule'
+        uses: ./.github/actions/benchmark-queries
+        with:
+          source_directory: source
+          dataset: stackoverflow_vector
+          index: ${{ matrix.index }}
+          size: 20m
+          ref: ${{ steps.commit_info.outputs.commit_sha }}
+          pg_version: ${{ env.pg_version }}
+          fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
+          publish_baseline: ${{ env.PUBLISH_BASELINE }}
+          query_filter: ${{ inputs.query_filter }}
+          rebuild_index: ${{ env.REBUILD_INDEX }}
+          backfill: ${{ inputs.commit != '' }}
+
+  publish-results:
+    name: Publish Benchmark Results
+    needs: [benchmark-pg_search-vector-queries]
+    if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/publish-benchmark-results.yml
+    secrets: inherit
+
+  notify-slack-on-failure:
+    name: Notify Slack on Failure
+    needs: [benchmark-pg_search-vector-queries, publish-results]
+    if: always() && (needs.benchmark-pg_search-vector-queries.result == 'failure' || needs.publish-results.result == 'failure') && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Notify Slack on Failure
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions
+          job_results: ${{ toJSON(needs) }}
+          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
+          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
+          title: "${{ github.workflow }} Failed"

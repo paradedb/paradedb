@@ -5,7 +5,7 @@ This document covers how to onboard a new non-synthetic dataset (or re-sample an
 ## User vs CI Responsibilities
 
 - **User (one-time per dataset or sample refresh)**: upload source Parquet files to S3, add the dataset config and SQL files under `benchmarks/datasets/{dataset-name}/`, run `sample` (and `convert` if the dataset loads from CSV), and register the dataset/sizes in `.github/workflows/generate-benchmark-snapshots.yml`.
-- **CI (`.github/workflows/generate-benchmark-snapshots.yml`)**: loads each sampled dataset into a Postgres 18 `c8gd.metal-24xl` cluster (`load-heap`) and publishes a reusable pgBackRest heap snapshot (`snapshot-heap`) to `s3://paradedb-benchmark/snapshots/{dataset}/{version}/{size}/pg_backrest/`, where `{version}` is the last segment of the size's `s3_base_path` (`v1` when it is not a version).
+- **CI (`.github/workflows/generate-benchmark-snapshots.yml`)**: loads each sampled dataset into a Postgres 18 `c8gd.metal-24xl` cluster (`load-heap`) and publishes a reusable pgBackRest heap snapshot (`snapshot-heap`) to `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/`.
 - **CI (benchmark workflows)**: automatically build, cache, and restore indexed snapshots under `s3://paradedb-benchmark/index-cache/v1/...` on top of those heap snapshots whenever index-affecting inputs change. You never need to build or upload index snapshots manually.
 
 Unless otherwise noted, run local commands from the `benchmarks/` directory.
@@ -57,7 +57,7 @@ join_col = "parent_id"
 Fields:
 
 - `sampling_seed`: Seed for deterministic, reproducible sampling.
-- `s3_base_path`: Default S3 prefix read by `load-heap` in CI (and locally). Its last segment, such as `v2`, is the data version that names the heap snapshots.
+- `s3_base_path`: Default S3 prefix read by `load-heap` in CI (and locally).
 - `load_format`: `csv` (default) or `parquet`. Datasets that set `load_format = "parquet"` can skip Step 4. A Parquet file must have every column of its table, except the `GENERATED` ones.
 - `[root_table]`: Primary table; `--rows` controls how many rows are sampled from it.
 - `primary_key`: Unique, non-null key used for deterministic root-table sampling.
@@ -93,7 +93,7 @@ Notes:
 
 ## Step 4: Convert Sampled Data to CSV (CSV Datasets Only)
 
-Skip this step if `config.toml` sets `load_format = "parquet"`. Stack Overflow is one of these datasets. Its sampled data gets embeddings in place of the conversion, see [stackoverflow/README.md](stackoverflow/README.md). Otherwise, run `convert` for each sampled size to produce `sampled/{size}/csv/`:
+Skip this step if `config.toml` sets `load_format = "parquet"`. Otherwise, run `convert` for each sampled size to produce `sampled/{size}/csv/`:
 
 ```bash
 cargo run --release -- convert \

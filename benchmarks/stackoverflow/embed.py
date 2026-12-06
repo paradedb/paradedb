@@ -20,7 +20,7 @@ import duckdb
 import pyarrow as pa  # pylint: disable=import-error
 import tomllib  # pylint: disable=wrong-import-order
 
-DATASET = Path(__file__).resolve().parents[1] / "datasets/stackoverflow"
+DATASET = Path(__file__).resolve().parents[1] / "datasets/stackoverflow_vector"
 COPIED_TABLES = ("users", "badges")
 TAG = re.compile(r"<[^>]+>")
 WHITESPACE = re.compile(r"\s+")
@@ -332,12 +332,8 @@ def main():
     )
     corpus.set_defaults(run=embed_corpus)
     queries = commands.add_parser("queries", help="Write the query vector fixture.")
-    queries.add_argument(
-        "--texts", type=Path, default=DATASET / "query_fixtures/vector.toml"
-    )
-    queries.add_argument(
-        "--output", type=Path, default=DATASET / "query_fixtures/vector.sql"
-    )
+    queries.add_argument("--texts", type=Path, default=DATASET / "query_vectors.toml")
+    queries.add_argument("--output", type=Path, default=DATASET / "query_fixtures.sql")
     queries.set_defaults(run=write_query_fixture)
     args = parser.parse_args()
     args.run(args)

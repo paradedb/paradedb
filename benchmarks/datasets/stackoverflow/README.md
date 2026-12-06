@@ -2,34 +2,6 @@
 
 This directory contains schemas, indexes, and queries for benchmarking ParadeDB on the Stack Overflow dataset, against best practice Postgres indexes.
 
-## Index Layouts
-
-ParadeDB allows one index per table, so each layout is a separate `--index` over the same heap:
-
-| `--index`              | `stackoverflow_posts` and `comments`           | `users` and `badges` | Queries       |
-| ---------------------- | ---------------------------------------------- | -------------------- | ------------- |
-| `bm25`                 | text only, partitioned by join key             | partitioned by key   | `default` set |
-| `vector_by_join_key`   | text and `embedding`, partitioned by join key  | no index             | `vector` set  |
-| `vector_by_embedding`  | text and `embedding`, partitioned by embedding | no index             | `vector` set  |
-| `vector_unpartitioned` | text and `embedding`, no partition key         | no index             | `vector` set  |
-
-`vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The three vector layouts run the same queries, so a difference between them comes from the layout. A vector layout indexes only the columns that the `vector` set reads.
-
-## Vector Queries
-
-The `vector` set has two queries:
-
-- `vector_join_comments_posts_hybrid_rrf`: the hybrid search query of a RAG application, with posts as documents and comments as chunks.
-- `vector_top_k`: the vector scan of that query alone, with no join and no filter.
-
-Each query has a `README.md` that says why it is in the set. A new query needs the same: a workload that it models, and a code path that the other queries do not measure.
-
-The planner picks `RankJoinExec` or a `HashJoinExec` from its own estimates. The benchmark log has the `EXPLAIN ANALYZE` output of each query.
-
-The selectivity of a filter does not say how hard a filtered vector query is. The over-fetch factor does, see [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md).
-
-The query vectors come from `query_fixtures/vector.sql`. See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings and the query vectors.
-
 ## Comparison Strategy
 
 Queries are split into three families with different comparison strategies:

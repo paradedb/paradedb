@@ -1,0 +1,17 @@
+sampling_seed = 723                                                # the seed of the `stackoverflow` sample
+load_format = "parquet"
+parquet_load_workers = 16
+s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v2"
+# A plan that reads most of the vectors in distance order takes minutes at 20m. The job runs each
+# query more than ten times, so without a timeout one slow plan can use up the job.
+statement_timeout_ms = 60000
+
+[root_table]
+name = "stackoverflow_posts"
+primary_key = "id"
+
+[[tables]]
+name = "comments"
+parent = "stackoverflow_posts"
+parent_join_col = "id"
+join_col = "post_id"

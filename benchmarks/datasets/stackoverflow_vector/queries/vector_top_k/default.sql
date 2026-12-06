@@ -1,4 +1,3 @@
--- @query_set vector
 SELECT
     id,
     post_id

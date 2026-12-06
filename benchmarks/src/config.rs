@@ -42,7 +42,6 @@ pub struct DatasetConfig {
     pub root_table: RootTableConfig,
     pub sampling_seed: u64,
     pub tables: Vec<TableConfig>,
-    /// Ends in the data version, such as `v2`, which also names the heap snapshots.
     #[serde(default)]
     pub s3_base_path: Option<String>,
     /// Storage format LoadHeap reads from `sampled/{size}/{load_format}/`. Defaults to CSV.
@@ -58,69 +57,13 @@ pub struct DatasetConfig {
     /// Index SQL references them with `{{ name }}`.
     #[serde(default)]
     pub params: HashMap<String, String>,
-    /// Settings of an index variant, keyed by its `--index` name. A variant without an entry
-    /// gets the defaults of [`IndexConfig`].
-    #[serde(default)]
-    pub indexes: HashMap<String, IndexConfig>,
-}
-
-/// The query set of a query file that has no `-- @query_set` annotation.
-pub const DEFAULT_QUERY_SET: &str = "default";
-
-/// The data version of a dataset whose `s3_base_path` does not end in a version.
-pub const DEFAULT_DATA_VERSION: &str = "v1";
-
-#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct IndexConfig {
-    /// Query sets this index variant runs. A query file joins a set with `-- @query_set <name>`.
-    #[serde(default = "default_query_sets")]
-    pub query_sets: Vec<String>,
-    /// Whether `prewarm.sql` runs for this index variant.
-    #[serde(default = "default_prewarm")]
-    pub prewarm: bool,
-    /// The `statement_timeout` of each query of this index variant. A query that reaches it is
-    /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
+    /// The `statement_timeout` of each benchmark query. A query that reaches it is recorded at
+    /// the timeout, so one slow plan cannot use up the time of the benchmark job.
     #[serde(default)]
     pub statement_timeout_ms: Option<u64>,
 }
 
-fn default_query_sets() -> Vec<String> {
-    vec![DEFAULT_QUERY_SET.to_owned()]
-}
-
-fn default_prewarm() -> bool {
-    true
-}
-
-impl Default for IndexConfig {
-    fn default() -> Self {
-        Self {
-            query_sets: default_query_sets(),
-            prewarm: default_prewarm(),
-            statement_timeout_ms: None,
-        }
-    }
-}
-
 impl DatasetConfig {
-    pub(crate) fn index(&self, name: &str) -> IndexConfig {
-        self.indexes.get(name).cloned().unwrap_or_default()
-    }
-
-    /// A heap snapshot holds the data of one version, so a new version gets new snapshots.
-    pub(crate) fn data_version(&self) -> &str {
-        self.s3_base_path
-            .as_deref()
-            .and_then(|path| path.trim_end_matches('/').rsplit('/').next())
-            .filter(|segment| {
-                segment
-                    .strip_prefix('v')
-                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-            })
-            .unwrap_or(DEFAULT_DATA_VERSION)
-    }
-
     /// Returns an iterator containing the root table name, then all of the other table names
     pub(crate) fn all_table_names(&self) -> impl Iterator<Item = &str> {
         let tables_iter = self.tables.iter().map(|t| t.name.as_str());
@@ -232,44 +175,8 @@ mod tests {
             pg_null_byte_replacement: None,
             parquet_load_workers: None,
             params: HashMap::new(),
-            indexes: HashMap::new(),
+            statement_timeout_ms: None,
         }
-    }
-
-    #[test]
-    fn index_variant_settings_default_per_field() {
-        let config: DatasetConfig = toml::from_str(
-            r#"
-            sampling_seed = 1
-            tables = []
-
-            [root_table]
-            name = "posts"
-            primary_key = "id"
-
-            [indexes.vector]
-            query_sets = ["vector"]
-            statement_timeout_ms = 60000
-            "#,
-        )
-        .unwrap();
-
-        assert_eq!(
-            config.index("vector"),
-            IndexConfig {
-                query_sets: vec!["vector".to_owned()],
-                prewarm: true,
-                statement_timeout_ms: Some(60000),
-            }
-        );
-        assert_eq!(
-            config.index("bm25"),
-            IndexConfig {
-                query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
-                prewarm: true,
-                statement_timeout_ms: None,
-            }
-        );
     }
 
     #[test]
@@ -350,17 +257,5 @@ mod tests {
             ],
         );
         assert!(validate_config_and_table_order(&config).is_err());
-    }
-
-    #[test]
-    fn data_version_is_the_last_segment_of_the_base_path() {
-        let mut config = make_config("posts", vec![]);
-        assert_eq!(config.data_version(), "v1");
-
-        config.s3_base_path = Some("s3://bucket/datasets/posts/v2/".to_string());
-        assert_eq!(config.data_version(), "v2");
-
-        config.s3_base_path = Some("benchmark-artifacts/fixtures".to_string());
-        assert_eq!(config.data_version(), "v1");
     }
 }

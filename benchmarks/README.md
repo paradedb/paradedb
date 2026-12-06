@@ -16,7 +16,7 @@ Benchmark CI runs in three stages:
    - On a cache miss (or when `rebuild_index` is requested), CI restores the heap snapshot, builds the index, publishes the indexed snapshot to S3 under a scoped write session (on `main`), and then runs queries.
 3. **Result publication** (`.github/workflows/publish-benchmark-results.yml`): serializes writes to `gh-pages`, updates rolling `main` baselines, and posts PR comparison comments.
 
-The Stack Overflow benchmark still restores its PG18 heap. Run **Generate Benchmark Snapshots** on `main` to prepare its PG19 heap. For Stack Exchange and Wikipedia, pass a released PG19 image as `base_paradedb_image` when generating their PG19 heaps. Verify each restore before moving the corresponding benchmark to PG19.
+Run **Generate Benchmark Snapshots** on `main` to prepare the PG19 heaps for Stack Overflow, Stack Exchange, and Wikipedia before running their PG19 benchmarks.
 
 SQL assets for vector suites live under `assets/<dataset>/`, with engine-specific queries in `assets/<dataset>/<engine>/`. Shared CI actions build pdbench, start the cluster, install comparison extensions, report index builds, and run k6 with profiling. Dataset workflows own fixture checks, recall profiles, and result context.
 

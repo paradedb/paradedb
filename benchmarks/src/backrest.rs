@@ -59,7 +59,7 @@ pub struct BackrestRepoArgs {
     pub repo_bucket: String,
 
     /// PostgreSQL major version for heap snapshots and index cache keys.
-    #[arg(long, default_value = "18")]
+    #[arg(long, default_value = "19")]
     pub pg_major: String,
 
     /// Override the default heap snapshot prefix for this PostgreSQL major.

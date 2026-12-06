@@ -860,7 +860,7 @@ fn prepare_heap_config(repo: &BackrestRepoArgs) -> Result<PreparedConfig> {
 
 pub fn heap_repo_path(repo: &BackrestRepoArgs) -> Result<String> {
     let prefix = repo.repo_path_prefix.trim_end_matches('/');
-    let version = heap_data_version(&repo.dataset, &repo.size)?;
+    let version = heap_data_version(&repo.dataset)?;
     Ok(format!(
         "{prefix}/{}/{version}/{}/pg_backrest",
         repo.dataset, repo.size
@@ -868,13 +868,13 @@ pub fn heap_repo_path(repo: &BackrestRepoArgs) -> Result<String> {
 }
 
 /// A dataset with no config in `datasets/`, such as `hackernews/vector`, has `v1` snapshots only.
-fn heap_data_version(dataset: &str, size: &str) -> Result<String> {
+fn heap_data_version(dataset: &str) -> Result<String> {
     let path = format!("datasets/{dataset}/config.toml");
     if !Path::new(&path).is_file() {
         return Ok(DEFAULT_DATA_VERSION.to_string());
     }
     let (config, _) = load_dataset_config(&path)?;
-    Ok(config.data_version(size).to_string())
+    Ok(config.data_version().to_string())
 }
 
 fn prepare_config_for_repo_path(
@@ -1210,7 +1210,7 @@ mod tests {
                 "stackoverflow",
                 "20m",
                 "/snapshots/",
-                "/snapshots/stackoverflow/v1/20m/pg_backrest",
+                "/snapshots/stackoverflow/v2/20m/pg_backrest",
             ),
             (
                 "cohere",

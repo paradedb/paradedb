@@ -280,8 +280,8 @@ jobs:
           rebuild_index: ${{ env.REBUILD_INDEX }}
           backfill: ${{ inputs.commit != '' }}
 
-      # The 20m heap has no embeddings yet (`s3_base_path_by_size` in the dataset config), so the
-      # scheduled run benchmarks the vector layouts at 100k and 1m only.
+      # The scheduled run skips the vector layouts at 20m. The build time of their 20m indexes is
+      # not known, and one job timeout covers all three sizes. A manual run with `size: 20m` runs them.
       - name: Benchmark "stackoverflow" Dataset (20M)
         if: >-
           (github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m') &&

@@ -58,7 +58,6 @@ Fields:
 
 - `sampling_seed`: Seed for deterministic, reproducible sampling.
 - `s3_base_path`: Default S3 prefix read by `load-heap` in CI (and locally). Its last segment, such as `v2`, is the data version that names the heap snapshots.
-- `[s3_base_path_by_size]`: `s3_base_path` of a size that stays on an older data version, such as `20m = "s3://.../v1"` while its new data is not ready.
 - `load_format`: `csv` (default) or `parquet`. Datasets that set `load_format = "parquet"` can skip Step 4. A Parquet file must have every column of its table, except the `GENERATED` ones.
 - `[root_table]`: Primary table; `--rows` controls how many rows are sampled from it.
 - `primary_key`: Unique, non-null key used for deterministic root-table sampling.

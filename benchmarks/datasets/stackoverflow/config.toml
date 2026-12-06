@@ -3,11 +3,6 @@ load_format = "parquet"
 parquet_load_workers = 16
 s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v2"
 
-# The 20m embeddings are not in v2 yet, so 20m loads v1 and restores the v1 heap snapshot. Its
-# heap has no `embedding` column, and the vector layouts do not run at 20m.
-[s3_base_path_by_size]
-20m = "s3://paradedb-benchmark/datasets/stackoverflow/v1"
-
 [root_table]
 name = "stackoverflow_posts"
 primary_key = "id"

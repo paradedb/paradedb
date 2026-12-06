@@ -1465,7 +1465,7 @@ fn load_external_data(
     // Determine data source path.
     let base_path = match data_source {
         Some(path) => path,
-        None => config.s3_base_path_for(size_label).with_context(|| {
+        None => config.s3_base_path.as_deref().with_context(|| {
             format!(
                 "Dataset '{dataset}' has no S3 base path. Provide --data-source or set \
                  s3_base_path in datasets/{dataset}/config.toml"

@@ -1,7 +1,7 @@
 ---
 title: Vector Search Quickstart
 sidebarTitle: Quickstart
-description: Store, index, query, verify, and tune a nearest-neighbor search in ParadeDB
+description: Run, verify, and tune a nearest-neighbor search in ParadeDB
 canonical: https://www.paradedb.com/docs/reference/vector/quickstart
 ---
 
@@ -10,7 +10,12 @@ canonical: https://www.paradedb.com/docs/reference/vector/quickstart
   improvements.
 </Note>
 
-This guide runs a nearest-neighbor search from start to finish: store vectors, index them, query, verify that the index is used, and tune recall. It uses the `mock_items` table from [Configure Your Environment](/start/configure-your-environment), which has an eight-dimensional `embedding` column. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
+This guide runs a nearest-neighbor search on the `mock_items` table using the `search_idx` index. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
+
+<Note>
+  If you haven’t created `search_idx` yet, complete [Create Your First
+  Index](/start/create-your-first-index), then come back here.
+</Note>
 
 ## 1. Store Vectors
 
@@ -39,106 +44,7 @@ VALUES ($1, $2, $3);
   Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
 </Note>
 
-## 2. Create the Index
-
-<Note>
-  If you created `search_idx` in [Create Your First
-  Index](/start/create-your-first-index), skip this step. That index already
-  includes `embedding`, and a table can have only one ParadeDB index.
-</Note>
-
-Add the vector column to a ParadeDB index together with every column you will filter or sort on. The operator class after the column sets the distance metric:
-
-<CodeGroup>
-```sql SQL
-CREATE INDEX vector_search_idx ON mock_items
-USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
-```
-
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-// In the pgTable definition:
-(table) => [
-  indexing
-    .paradedbIndex("vector_search_idx")
-    .on(
-      table.id,
-      table.description,
-      table.category,
-      indexing.vectorField(table.embedding, "cosine"),
-    ),
-];
-```
-
-```python Django
-from django.db import connection
-from paradedb.indexes import ParadeDBIndex
-
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        MockItem,
-        ParadeDBIndex(
-            fields={
-                "id": {},
-                "description": {},
-                "category": {},
-                "embedding": {"metric": "cosine"},
-            },
-            name="vector_search_idx",
-        ),
-    )
-```
-
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing
-
-idx = Index(
-    "vector_search_idx",
-    indexing.ParadeDBField(MockItem.id),
-    indexing.ParadeDBField(MockItem.description),
-    indexing.ParadeDBField(MockItem.category),
-    indexing.VectorField(MockItem.embedding, metric="cosine"),
-    postgresql_using="paradedb",
-)
-
-with engine.begin() as conn:
-    idx.create(conn)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :mock_items,
-  fields: {
-    id: {},
-    description: {},
-    category: {},
-    embedding: { metric: :cosine }
-  },
-  name: :vector_search_idx
-)
-```
-
-```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("vector_search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasField(e => e.Embedding, VectorMetric.Cosine);
-```
-
-</CodeGroup>
-
-| Operator class          | Distance      | Query operator |
-| ----------------------- | ------------- | -------------- |
-| `pdb.vector_l2_ops`     | Euclidean     | `<->`          |
-| `pdb.vector_cosine_ops` | Cosine        | `<=>`          |
-| `pdb.vector_ip_ops`     | Inner product | `<#>`          |
-
-Pick the metric your embedding model was trained for. For a large table, load the data first, then create the index.
-
-## 3. Query
+## 2. Query
 
 A vector search is an `ORDER BY` on the distance with a `LIMIT`. To use the ParadeDB index it also needs a ParadeDB search operator in the `WHERE` clause. With no filter, use `pdb.all()`.
 
@@ -358,7 +264,7 @@ await dbContext
   does not use the index, and no warning is raised.
 </Warning>
 
-## 4. Verify
+## 3. Verify
 
 `EXPLAIN` shows whether the index is doing the work. Look for `TopKScanExecState`:
 
@@ -375,7 +281,7 @@ LIMIT 5;
  Limit
    ->  Custom Scan (ParadeDB Base Scan) on mock_items
          Table: mock_items
-         Index: vector_search_idx
+         Index: search_idx
          Vector Search:
            Filtering: Pre (postings)
          Exec Method: TopKScanExecState
@@ -385,11 +291,9 @@ LIMIT 5;
          Tantivy Query: {"with_index":{"query":{"term":{"field":"category","value":"footwear"}}}}
 ```
 
-If you reused the index from Create Your First Index, the plan shows `Index: search_idx`.
-
 A `Sort` node above the scan means the query did not use the vector index. See [Troubleshooting](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index).
 
-## 5. Tune
+## 4. Tune
 
 Vector search over a large index is approximate. One setting trades accuracy for speed:
 

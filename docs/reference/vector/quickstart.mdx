@@ -41,11 +41,17 @@ VALUES ($1, $2, $3);
 
 ## 2. Create the Index
 
+<Note>
+  If you created `search_idx` in [Create Your First
+  Index](/start/create-your-first-index), skip this step. That index already
+  includes `embedding`, and a table can have only one ParadeDB index.
+</Note>
+
 Add the vector column to a ParadeDB index together with every column you will filter or sort on. The operator class after the column sets the distance metric:
 
 <CodeGroup>
 ```sql SQL
-CREATE INDEX search_idx ON mock_items
+CREATE INDEX vector_search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
@@ -55,7 +61,7 @@ import { indexing } from "@paradedb/drizzle-paradedb";
 // In the pgTable definition:
 (table) => [
   indexing
-    .paradedbIndex("search_idx")
+    .paradedbIndex("vector_search_idx")
     .on(
       table.id,
       table.description,
@@ -79,7 +85,7 @@ with connection.schema_editor() as schema_editor:
                 "category": {},
                 "embedding": {"metric": "cosine"},
             },
-            name="search_idx",
+            name="vector_search_idx",
         ),
     )
 ```
@@ -89,7 +95,7 @@ from sqlalchemy import Index
 from paradedb.sqlalchemy import indexing
 
 idx = Index(
-    "search_idx",
+    "vector_search_idx",
     indexing.ParadeDBField(MockItem.id),
     indexing.ParadeDBField(MockItem.description),
     indexing.ParadeDBField(MockItem.category),
@@ -110,25 +116,19 @@ ActiveRecord::Base.connection.add_paradedb_index(
     category: {},
     embedding: { metric: :cosine }
   },
-  name: :search_idx
+  name: :vector_search_idx
 )
 ```
 
 ```cs EF Core
 modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasParadeDbIndex("vector_search_idx", e => e.Id)
     .HasField(e => e.Description)
     .HasField(e => e.Category)
     .HasField(e => e.Embedding, VectorMetric.Cosine);
 ```
 
 </CodeGroup>
-
-<Note>
-  If you created `search_idx` in [Create Your First
-  Index](/start/create-your-first-index), skip this step. That index already
-  includes `embedding`, and a table can have only one ParadeDB index.
-</Note>
 
 | Operator class          | Distance      | Query operator |
 | ----------------------- | ------------- | -------------- |
@@ -375,7 +375,7 @@ LIMIT 5;
  Limit
    ->  Custom Scan (ParadeDB Base Scan) on mock_items
          Table: mock_items
-         Index: search_idx
+         Index: vector_search_idx
          Vector Search:
            Filtering: Pre (postings)
          Exec Method: TopKScanExecState
@@ -384,6 +384,8 @@ LIMIT 5;
             TopK Limit: 5
          Tantivy Query: {"with_index":{"query":{"term":{"field":"category","value":"footwear"}}}}
 ```
+
+If you reused the index from Create Your First Index, the plan shows `Index: search_idx`.
 
 A `Sort` node above the scan means the query did not use the vector index. See [Troubleshooting](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index).
 

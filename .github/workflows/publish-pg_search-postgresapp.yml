@@ -393,7 +393,8 @@ jobs:
           # preserving the rest of the file (title, description, info_url) and the
           # existing 4-space indentation used upstream.
           JSON_PATH="docs/_data/extensions/${PG_MAJOR_VERSION}/pg_search.json"
-          # The first release for a new major reuses the PG18 extension metadata.
+          # Use PG18 metadata as the template for new majors because PG18
+          # was the first Postgres.app version we published pg_search for.
           if [ ! -f "$JSON_PATH" ]; then
             mkdir -p "$(dirname "$JSON_PATH")"
             cp docs/_data/extensions/18/pg_search.json "$JSON_PATH"

@@ -14,7 +14,7 @@ ORDER BY pdb.score(id) DESC, id LIMIT 2;
 -- Generic plans must return the same ids, scores and order as these custom plans.
 SET plan_cache_mode = force_custom_plan;
 EXPLAIN (COSTS OFF) EXECUTE issue_7533('hello', 'a');
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicate: (category = 'a'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicate not covered by the index: (category = 'a'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                   QUERY PLAN                                                                                                                                                                  
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -29,7 +29,7 @@ WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicate: (ca
 (9 rows)
 
 EXECUTE issue_7533('hello', 'a');
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicate: (category = 'a'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicate not covered by the index: (category = 'a'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |   score   
 ----+-----------
   5 | 0.3331056
@@ -44,21 +44,21 @@ EXECUTE issue_7533('hello', NULL);
 (2 rows)
 
 EXECUTE issue_7533('hello', 'b');
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicate: (category = 'b'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicate not covered by the index: (category = 'b'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  score   
 ----+----------
   2 | 0.308732
 (1 row)
 
 EXECUTE issue_7533('hello', 'missing');
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicate: (category = 'missing'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicate not covered by the index: (category = 'missing'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | score 
 ----+-------
 (0 rows)
 
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE issue_7533('hello', 'a');
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicates: ($2 IS NULL), (category = $2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicates not covered by the index: ($2 IS NULL), (category = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                         
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -117,7 +117,7 @@ SELECT id, pdb.score(id) AS score FROM issue_7533_docs
 WHERE body ||| $1 AND (($2::varchar) IS NULL OR category = $2)
 ORDER BY pdb.score(id) DESC, id LIMIT 2;
 EXECUTE issue_7533_relabel('hello', 'b');
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicates: (($2)::character varying IS NULL), (category = $2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicates not covered by the index: (($2)::character varying IS NULL), (category = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  score   
 ----+----------
   2 | 0.308732
@@ -129,7 +129,7 @@ SELECT id, pdb.score(id) AS score FROM issue_7533_docs
 WHERE body ||| $1 AND (($2::varchar(10)) IS NULL OR category = $2)
 ORDER BY pdb.score(id) DESC, id LIMIT 2;
 EXECUTE issue_7533_typmod('hello', NULL);
-WARNING:  Query uses a heap filter on table "issue_7533_docs" for predicates: (($2)::character varying(10) IS NULL), (category = $2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7533_docs" has predicates not covered by the index: (($2)::character varying(10) IS NULL), (category = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |   score   
 ----+-----------
   5 | 0.3331056

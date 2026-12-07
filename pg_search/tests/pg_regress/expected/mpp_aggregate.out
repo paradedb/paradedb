@@ -915,7 +915,7 @@ SELECT DISTINCT title
 FROM mpp_files
 WHERE content ||| 'Section' AND nested_scan(id) AND id <= 2
 ORDER BY title;
-WARNING:  Query uses a heap filter on table "mpp_files" for predicate: nested_scan(id). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "mpp_files" has predicate not covered by the index: nested_scan(id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  title  
 --------
  file-1

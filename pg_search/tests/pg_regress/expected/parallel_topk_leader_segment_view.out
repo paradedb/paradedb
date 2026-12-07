@@ -57,7 +57,7 @@ WHERE NOT (psv_outer.age IN (
   AND (psv_outer.age IS NOT NULL)
   AND (psv_outer.id @@@ pdb.all());
 WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: psv_outer)
-WARNING:  Query uses a heap filter on table "psv_inner" for predicate: (rating = 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                     
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -97,7 +97,7 @@ WHERE NOT (psv_outer.age IN (
   AND (psv_outer.age IS NOT NULL)
   AND (psv_outer.id @@@ pdb.all());
 WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: psv_outer)
-WARNING:  Query uses a heap filter on table "psv_inner" for predicate: (rating = 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
@@ -114,7 +114,7 @@ WHERE psv_outer.age IN (
         LIMIT 5)
   AND (psv_outer.id @@@ pdb.all())
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "psv_inner" for predicate: (rating = 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -162,7 +162,7 @@ WHERE psv_outer.age IN (
         LIMIT 5)
   AND (psv_outer.id @@@ pdb.all())
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "psv_inner" for predicate: (rating = 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | age 
 ----+-----
   2 |  20

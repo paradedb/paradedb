@@ -653,10 +653,10 @@ fn record_heap_filter_warning(table_name: &str, filters: &BTreeSet<String>) {
     add_planner_warning(
         "Heap Filter",
         format!(
-            "Query uses a heap filter on table \"{table_name}\" for {label}: {joined}. \
-             Heap filters fetch rows from the heap and can degrade performance; consider adding \
-             the filtered columns to the ParadeDB index or creating a covering PostgreSQL index \
-             for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'"
+            "Query on table \"{table_name}\" has {label} not covered by the index: {joined}. \
+             Rows are read from the table rather than the index, which can degrade performance; \
+             add the filtered columns to the ParadeDB index. \
+             To disable this warning: SET paradedb.planner_warnings = 'off'"
         ),
         (),
     );
@@ -697,8 +697,8 @@ pub mod tests {
                 .expect("Heap Filter category must be present");
             assert_eq!(heap_warnings.len(), 2);
 
-            let expected_single = "Query uses a heap filter on table \"items\" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'";
-            let expected_multi = "Query uses a heap filter on table \"orders\" for predicates: a = 2, z > 1. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'";
+            let expected_single = "Query on table \"items\" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'";
+            let expected_multi = "Query on table \"orders\" has predicates not covered by the index: a = 2, z > 1. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'";
 
             assert!(heap_warnings.contains_key(expected_single));
             assert!(heap_warnings.contains_key(expected_multi));

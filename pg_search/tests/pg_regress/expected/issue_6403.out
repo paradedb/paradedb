@@ -94,7 +94,7 @@ SELECT id FROM memory_units
 WHERE bank_id = 'bank1' AND fact_type = 'observation'
   AND body ||| 'alpha'
 ORDER BY pdb.score(id) DESC, id LIMIT 10;
-WARNING:  Query uses a heap filter on table "memory_units" for predicates: (bank_id = 'bank1'::text), (fact_type = 'observation'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "memory_units" has predicates not covered by the index: (bank_id = 'bank1'::text), (fact_type = 'observation'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id  
 ------
     9
@@ -340,7 +340,7 @@ SELECT id FROM memory_units
 WHERE bank_id = 'bank1' AND fact_type = 'observation'
   AND body ||| 'alpha'
 ORDER BY pdb.score(id) DESC, id LIMIT 10;
-WARNING:  Query uses a heap filter on table "memory_units" for predicates: (bank_id = 'bank1'::text), (fact_type = 'observation'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "memory_units" has predicates not covered by the index: (bank_id = 'bank1'::text), (fact_type = 'observation'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id   
 -------
      9

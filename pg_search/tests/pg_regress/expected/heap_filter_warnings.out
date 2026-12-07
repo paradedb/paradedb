@@ -80,7 +80,7 @@ SELECT id FROM hfw_items WHERE body ||| 'database' AND category === 'even' ORDER
 -- ============================================================================
 EXPLAIN (COSTS OFF)
 SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                QUERY PLAN                                                                                                                                                                
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -96,7 +96,7 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed
 
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                QUERY PLAN                                                                                                                                                                
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit (actual rows=3.00 loops=1)
@@ -116,7 +116,7 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed
 (14 rows)
 
 SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   3
@@ -129,7 +129,7 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM hfw_items
 WHERE body ||| 'database' AND unindexed_score > 5 AND unindexed_flag
 ORDER BY id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicates: (unindexed_score > 5), unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicates not covered by the index: (unindexed_score > 5), unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                              
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -148,7 +148,7 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicates: (unindex
 -- ============================================================================
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM hfw_items WHERE body ||| 'database' AND unindexed_flag;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                             QUERY PLAN                                                                                                                                                             
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on hfw_items
@@ -159,7 +159,7 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed
 (5 rows)
 
 SELECT count(*) FROM hfw_items WHERE body ||| 'database' AND unindexed_flag;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    666
@@ -168,7 +168,7 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed
 -- Aggregate FILTER (WHERE ...) on an unindexed column.
 EXPLAIN (COSTS OFF)
 SELECT count(*) FILTER (WHERE unindexed_score > 7) FROM hfw_items WHERE body ||| 'database';
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: (unindexed_score > 7). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: (unindexed_score > 7). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                 QUERY PLAN                                                                                                
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on hfw_items
@@ -179,7 +179,7 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicate: (unindexe
 (5 rows)
 
 SELECT count(*) FILTER (WHERE unindexed_score > 7) FROM hfw_items WHERE body ||| 'database';
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: (unindexed_score > 7). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: (unindexed_score > 7). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    400
@@ -193,8 +193,8 @@ JOIN hfw_orders o ON i.id = o.item_id
 WHERE i.body ||| 'database' AND i.unindexed_flag AND o.unindexed_priority > 2
 GROUP BY i.category
 ORDER BY i.category;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
-WARNING:  Query uses a heap filter on table "hfw_orders" for predicate: (unindexed_priority > 2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_orders" has predicate not covered by the index: (unindexed_priority > 2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -221,8 +221,8 @@ JOIN hfw_orders o ON i.id = o.item_id
 WHERE i.body ||| 'database' AND i.unindexed_flag AND o.unindexed_priority > 2
 GROUP BY i.category
 ORDER BY i.category;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
-WARNING:  Query uses a heap filter on table "hfw_orders" for predicate: (unindexed_priority > 2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_orders" has predicate not covered by the index: (unindexed_priority > 2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  category | count 
 ----------+-------
  even     |   133
@@ -238,7 +238,7 @@ FROM hfw_items i
 JOIN hfw_orders o ON i.id = o.item_id
 WHERE i.body ||| 'database' AND i.unindexed_flag AND o.note ||| 'order'
 ORDER BY i.id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -262,7 +262,7 @@ FROM hfw_items i
 JOIN hfw_orders o ON i.id = o.item_id
 WHERE i.body ||| 'database' AND i.unindexed_flag AND o.note ||| 'order'
 ORDER BY i.id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | id 
 ----+----
   3 |  3
@@ -330,7 +330,7 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM hfw_items
 WHERE body ||| 'database' AND covered_tag = 'tag3' AND unindexed_flag
 ORDER BY id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -382,7 +382,7 @@ SET paradedb.planner_warnings = 'error';
 -- Plan-only EXPLAIN downgrades error to WARNING.
 EXPLAIN (COSTS OFF)
 SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                QUERY PLAN                                                                                                                                                                
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -399,9 +399,9 @@ WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed
 -- EXPLAIN ANALYZE and SELECT raise ERROR.
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
-ERROR:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
-ERROR:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 RESET paradedb.planner_warnings;
 -- ============================================================================
 -- 8. Generic cached plans: SET and SET LOCAL rollback must invalidate cache.
@@ -422,7 +422,7 @@ EXECUTE hfw_cached;
 -- Re-enabling planner_warnings invalidates the cached plan so it warns.
 SET paradedb.planner_warnings = 'warning';
 EXECUTE hfw_cached;
-WARNING:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   3
@@ -444,7 +444,7 @@ EXECUTE hfw_cached;
 
 COMMIT;
 EXECUTE hfw_cached;
-ERROR:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 -- Error mode + SET LOCAL off -> ROLLBACK restores error and invalidates cached plan.
 BEGIN;
 SET LOCAL paradedb.planner_warnings = 'off';
@@ -458,7 +458,7 @@ EXECUTE hfw_cached;
 
 ROLLBACK;
 EXECUTE hfw_cached;
-ERROR:  Query uses a heap filter on table "hfw_items" for predicate: unindexed_flag. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 DEALLOCATE hfw_cached;
 RESET plan_cache_mode;
 RESET paradedb.planner_warnings;

@@ -138,7 +138,7 @@ SELECT d.n, (SELECT array_agg(s.id ORDER BY s.id) FROM (
     WHERE bank_id = (SELECT 'bank' || d.n) AND body ||| 'alpha'
     ORDER BY pdb.score(id) DESC, id LIMIT 3) s) AS ids
 FROM drv d ORDER BY d.n;
-WARNING:  Query uses a heap filter on table "clean_units" for predicate: (bank_id = $2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "clean_units" has predicate not covered by the index: (bank_id = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                               QUERY PLAN                                                                                                                                                                              
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Merge
@@ -171,7 +171,7 @@ SELECT d.n, (SELECT array_agg(s.id ORDER BY s.id) FROM (
     WHERE bank_id = (SELECT 'bank' || d.n) AND body ||| 'alpha'
     ORDER BY pdb.score(id) DESC, id LIMIT 3) s) AS ids
 FROM drv d ORDER BY d.n;
-WARNING:  Query uses a heap filter on table "clean_units" for predicate: (bank_id = $2). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "clean_units" has predicate not covered by the index: (bank_id = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  n |   ids    
 ---+----------
  1 | {1,5,9}

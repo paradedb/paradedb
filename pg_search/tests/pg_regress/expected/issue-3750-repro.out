@@ -83,7 +83,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us';
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                       QUERY PLAN                                                                                                                                                                      
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
@@ -97,7 +97,7 @@ WARNING:  Query uses a heap filter on table "places" for predicate: (country_cod
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us';
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
  40000
@@ -127,7 +127,7 @@ WHERE name &&& 'assist wireless';
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us';
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
  40000
@@ -142,7 +142,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all();
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                              
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
@@ -156,7 +156,7 @@ WARNING:  Query uses a heap filter on table "places" for predicate: (country_cod
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all();
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
  40000
@@ -169,7 +169,7 @@ WARNING:  Query uses a heap filter on table "places" for predicate: (country_cod
 SELECT 
     (SELECT COUNT(*) FROM places WHERE name &&& 'assist wireless' AND country_code = 'us') as custom_scan_count,
     (SELECT COUNT(*) FROM places WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all()) as workaround_count;
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  custom_scan_count | workaround_count 
 -------------------+------------------
              40000 |            40000
@@ -178,7 +178,7 @@ WARNING:  Query uses a heap filter on table "places" for predicate: (country_cod
 SET paradedb.enable_custom_scan = off;
 SELECT 
     (SELECT COUNT(*) FROM places WHERE name &&& 'assist wireless' AND country_code = 'us') as index_scan_count;
-WARNING:  Query uses a heap filter on table "places" for predicate: (country_code = 'us'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  index_scan_count 
 ------------------
             40000

@@ -117,7 +117,7 @@ FROM products
 WHERE (name ||| 'Apple' OR description ||| 'smartphone')
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                                                                 
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -139,7 +139,7 @@ FROM products
 WHERE (name ||| 'Apple' OR description ||| 'smartphone')
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name      | category_name |   score   
 ----+----------------+---------------+-----------
   7 | Apple Watch    | Electronics   | 1.6239789
@@ -157,7 +157,7 @@ FROM products
 WHERE (name ||| 'Apple' OR description ||| 'smartphone')
   OR category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                                                                             
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -180,7 +180,7 @@ FROM products
 WHERE (name ||| 'Apple' OR description ||| 'smartphone')
   OR category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name       | category_name |   score   
 ----+-----------------+---------------+-----------
   1 | Apple iPhone 14 | Casual        | 2.5521502
@@ -201,7 +201,7 @@ FROM products
 WHERE (name ||| 'Apple' AND description ||| 'smartphone')
   OR category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                                                                         
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -224,7 +224,7 @@ FROM products
 WHERE (name ||| 'Apple' AND description ||| 'smartphone')
   OR category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name       | category_name |   score   
 ----+-----------------+---------------+-----------
   1 | Apple iPhone 14 | Casual        | 2.5521502
@@ -296,7 +296,7 @@ FROM products
 WHERE description ||| 'running'
   AND price < 200.00
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (price < 200.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (price < 200.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                    QUERY PLAN                                                                                                                                                                    
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -318,7 +318,7 @@ FROM products
 WHERE description ||| 'running'
   AND price < 200.00
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (price < 200.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (price < 200.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | price  |   score   
 ----+-------------------+--------+-----------
   3 | Nike Air Max      | 149.99 | 1.2838018
@@ -337,7 +337,7 @@ FROM products
 WHERE description ||| 'technology'
   AND in_stock = true
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: in_stock. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                 
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -359,7 +359,7 @@ FROM products
 WHERE description ||| 'technology'
   AND in_stock = true
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: in_stock. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | in_stock |   score   
 ----+-------------------+----------+-----------
   5 | Adidas Ultraboost | t        | 1.5177236
@@ -416,7 +416,7 @@ WHERE (name ||| 'shoes' OR description ||| 'running')
   AND category_name = 'Footwear'
   AND price BETWEEN 100.00 AND 200.00
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_name = 'Footwear'::text), (price <= 200.00), (price >= 100.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_name = 'Footwear'::text), (price <= 200.00), (price >= 100.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                       
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -440,7 +440,7 @@ WHERE (name ||| 'shoes' OR description ||| 'running')
   AND category_name = 'Footwear'
   AND price BETWEEN 100.00 AND 200.00
 ORDER BY score DESC; 
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_name = 'Footwear'::text), (price <= 200.00), (price >= 100.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_name = 'Footwear'::text), (price <= 200.00), (price >= 100.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | category_name | price  |   score   
 ----+-------------------+---------------+--------+-----------
   3 | Nike Air Max      | Footwear      | 149.99 | 1.2838018
@@ -464,7 +464,7 @@ WHERE description ||| 'Apple'
   AND price > 500.00
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_id = 1), (category_name = 'Electronics'::text), (price > 500.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_id = 1), (category_name = 'Electronics'::text), (price > 500.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                                      
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -490,7 +490,7 @@ WHERE description ||| 'Apple'
   AND price > 500.00
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_id = 1), (category_name = 'Electronics'::text), (price > 500.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_id = 1), (category_name = 'Electronics'::text), (price > 500.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    name     | category_id |  price  | category_name |   score   
 ----+-------------+-------------+---------+---------------+-----------
   2 | MacBook Pro |           1 | 2499.99 | Electronics   | 1.6343809
@@ -512,7 +512,7 @@ WHERE description ||| 'smartphone'
     (price > 800.00 AND category_name = 'Electronics')
   )
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_name = 'Electronics'::text), (price < 500.00), (price > 800.00), in_stock. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_name = 'Electronics'::text), (price < 500.00), (price > 800.00), in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                                                                                                                                                              
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -538,7 +538,7 @@ WHERE description ||| 'smartphone'
     (price > 800.00 AND category_name = 'Electronics')
   )
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_name = 'Electronics'::text), (price < 500.00), (price > 800.00), in_stock. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_name = 'Electronics'::text), (price < 500.00), (price > 800.00), in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name      | price  | in_stock |   score   
 ----+----------------+--------+----------+-----------
   4 | Samsung Galaxy | 899.99 | f        | 1.2838018
@@ -556,7 +556,7 @@ FROM products
 WHERE description ||| 'running'
   AND rating >= 4.0
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (rating >= '4'::double precision). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (rating >= '4'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                             QUERY PLAN                                                                                                                                                                            
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -578,7 +578,7 @@ FROM products
 WHERE description ||| 'running'
   AND rating >= 4.0
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (rating >= '4'::double precision). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (rating >= '4'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | rating |   score   
 ----+-------------------+--------+-----------
   3 | Nike Air Max      |    4.2 | 1.2838018
@@ -597,7 +597,7 @@ FROM products
 WHERE name ||| 'phone'
   AND tags IS NULL
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (tags IS NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (tags IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                               QUERY PLAN                                                                                                                                                              
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -619,7 +619,7 @@ FROM products
 WHERE name ||| 'phone'
   AND tags IS NULL
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (tags IS NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (tags IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |     name     | tags |   score   
 ----+--------------+------+-----------
  10 | Budget Phone |      | 2.1528337
@@ -635,7 +635,7 @@ FROM products
 WHERE name ||| 'phone'
   OR tags IS NULL
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (tags IS NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (tags IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                       QUERY PLAN                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -658,7 +658,7 @@ FROM products
 WHERE name ||| 'phone'
   OR tags IS NULL
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (tags IS NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (tags IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |     name      | tags |   score   
 ----+---------------+------+-----------
  10 | Budget Phone  |      | 2.1528337
@@ -677,7 +677,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND tags IS NOT NULL
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (tags IS NOT NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (tags IS NOT NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                    QUERY PLAN                                                                                                                                                                    
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -699,7 +699,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND tags IS NOT NULL
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (tags IS NOT NULL). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (tags IS NOT NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name       |        tags        |   score   
 ----+-----------------+--------------------+-----------
   2 | MacBook Pro     | {laptop,apple}     | 1.6343809
@@ -723,7 +723,7 @@ WHERE description ||| 'technology'
     in_stock = false
   )
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (NOT in_stock), (category_name = 'Electronics'::text), (price < 100.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (NOT in_stock), (category_name = 'Electronics'::text), (price < 100.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                                                                                                 
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -750,7 +750,7 @@ WHERE description ||| 'technology'
     in_stock = false
   )
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (NOT in_stock), (category_name = 'Electronics'::text), (price < 100.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (NOT in_stock), (category_name = 'Electronics'::text), (price < 100.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    name     | price  | category_name |   score   
 ----+-------------+--------+---------------+-----------
   6 | Nike Normal | 149.99 | Footwear      | 1.3281277
@@ -768,7 +768,7 @@ FROM products
 WHERE description ||| 'running'
   AND price > 1000.00  -- Should filter out all running items
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (price > 1000.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (price > 1000.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                     QUERY PLAN                                                                                                                                                                    
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -790,7 +790,7 @@ FROM products
 WHERE description ||| 'running'
   AND price > 1000.00  -- Should filter out all running items
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (price > 1000.00). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (price > 1000.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name | price | score 
 ----+------+-------+-------
 (0 rows)
@@ -839,7 +839,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND 'apple' = ANY(tags)
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: ('apple'::text = ANY (tags)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: ('apple'::text = ANY (tags)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                         QUERY PLAN                                                                                                                                                                         
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -861,7 +861,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND 'apple' = ANY(tags)
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: ('apple'::text = ANY (tags)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: ('apple'::text = ANY (tags)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name       |        tags        |   score   
 ----+-----------------+--------------------+-----------
   2 | MacBook Pro     | {laptop,apple}     | 1.6343809
@@ -880,7 +880,7 @@ FROM products
 WHERE name ||| 'Apple'
   AND created_at > '2024-01-01 00:00:00'::timestamp
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (created_at > 'Mon Jan 01 00:00:00 2024'::timestamp without time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (created_at > 'Mon Jan 01 00:00:00 2024'::timestamp without time zone). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -902,7 +902,7 @@ FROM products
 WHERE name ||| 'Apple'
   AND created_at > '2024-01-01 00:00:00'::timestamp
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (created_at > 'Mon Jan 01 00:00:00 2024'::timestamp without time zone). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (created_at > 'Mon Jan 01 00:00:00 2024'::timestamp without time zone). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name       |        created_at        |   score   
 ----+-----------------+--------------------------+-----------
   7 | Apple Watch     | Wed Jan 01 12:00:00 2025 | 1.6239789
@@ -925,7 +925,7 @@ WHERE description ||| 'shoes'
   AND rating > 4.0
   AND category_id = 2
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_id = 2), (price <= 200.00), (rating > '4'::double precision). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_id = 2), (price <= 200.00), (rating > '4'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                                                                    
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -951,7 +951,7 @@ WHERE description ||| 'shoes'
   AND rating > 4.0
   AND category_id = 2
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_id = 2), (price <= 200.00), (rating > '4'::double precision). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_id = 2), (price <= 200.00), (rating > '4'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | price  | rating | category_id |   score   
 ----+-------------------+--------+--------+-------------+-----------
   3 | Nike Air Max      | 149.99 |    4.2 |           2 | 1.2838018
@@ -970,7 +970,7 @@ FROM products
 WHERE description ||| 'technology'
   AND category_name LIKE 'Elect%'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name ~~ 'Elect%'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name ~~ 'Elect%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                              QUERY PLAN                                                                                                                                                                              
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -992,7 +992,7 @@ FROM products
 WHERE description ||| 'technology'
   AND category_name LIKE 'Elect%'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name ~~ 'Elect%'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name ~~ 'Elect%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name | category_name | score 
 ----+------+---------------+-------
 (0 rows)
@@ -1015,7 +1015,7 @@ WHERE (name ||| 'Apple' OR description ||| 'smartphone')
     (category_name = 'Electronics' AND rating > 4.5)
   )
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_name = 'Electronics'::text), (price < 300.00), (price > 500.00), (rating > '4.5'::double precision), (rating >= '4'::double precision), in_stock. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_name = 'Electronics'::text), (price < 300.00), (price > 500.00), (rating > '4.5'::double precision), (rating >= '4'::double precision), in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -1043,7 +1043,7 @@ WHERE (name ||| 'Apple' OR description ||| 'smartphone')
     (category_name = 'Electronics' AND rating > 4.5)
   )
 ORDER BY score DESC; 
-WARNING:  Query uses a heap filter on table "products" for predicates: (category_name = 'Electronics'::text), (price < 300.00), (price > 500.00), (rating > '4.5'::double precision), (rating >= '4'::double precision), in_stock. Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicates not covered by the index: (category_name = 'Electronics'::text), (price < 300.00), (price > 500.00), (rating > '4.5'::double precision), (rating >= '4'::double precision), in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      name       | price  | in_stock | rating |   score   
 ----+-----------------+--------+----------+--------+-----------
   1 | Apple iPhone 14 | 999.99 | t        |    4.5 | 2.5521502
@@ -1071,7 +1071,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                              QUERY PLAN                                                                                                                                                                             
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -1093,7 +1093,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "products" for predicate: (category_name = 'Electronics'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "products" has predicate not covered by the index: (category_name = 'Electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    name     | category_name |   score   
 ----+-------------+---------------+-----------
   2 | MacBook Pro | Electronics   | 1.6343809

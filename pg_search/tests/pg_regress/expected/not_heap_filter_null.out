@@ -14,7 +14,7 @@ INSERT INTO not_heap_null VALUES
 CREATE INDEX not_heap_null_idx ON not_heap_null USING paradedb (id, body);
 SET paradedb.enable_filter_pushdown = on;
 EXPLAIN (COSTS OFF) SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT flag;
-WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                   QUERY PLAN                                                                                                                                   
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on not_heap_null
@@ -27,7 +27,7 @@ WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (NOT 
 (7 rows)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT flag ORDER BY id;
-WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   2
@@ -43,14 +43,14 @@ FROM explain_redact_oid($q$
     WHERE body @@@ 'hello' AND NOT (flag AND body @@@ 'null')
 $q$) AS plan(line)
 WHERE line LIKE '%Tantivy Query:%';
-WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  mixed_not_pushdown 
 --------------------
  t
 (1 row)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT (flag AND body @@@ 'null') ORDER BY id;
-WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (NOT flag). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   1
@@ -58,7 +58,7 @@ WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (NOT 
 (2 rows)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND flag IS NOT TRUE ORDER BY id;
-WARNING:  Query uses a heap filter on table "not_heap_null" for predicate: (flag IS NOT TRUE). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (flag IS NOT TRUE). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   2

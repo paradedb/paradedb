@@ -33,7 +33,7 @@ SELECT *
 FROM booltest_simple
 WHERE description ||| 'hello'
   AND flag IS TRUE;
-WARNING:  Query uses a heap filter on table "booltest_simple" for predicate: (flag IS TRUE). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "booltest_simple" has predicate not covered by the index: (flag IS TRUE). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                               QUERY PLAN                                                                                                                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on booltest_simple
@@ -49,7 +49,7 @@ FROM booltest_simple
 WHERE description ||| 'hello'
   AND flag IS TRUE
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "booltest_simple" for predicate: (flag IS TRUE). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "booltest_simple" has predicate not covered by the index: (flag IS TRUE). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description | flag 
 ----+-------------+------
   1 | hello world | t

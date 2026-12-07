@@ -193,7 +193,7 @@
       "setup": [
         "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-001"
       ],
-      "warning": "heap filter on table \"mock_items_geo\""
+      "warning": "table \"mock_items_geo\" has predicate not covered by the index"
     },
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-009": {
       "setup": [

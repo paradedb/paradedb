@@ -248,7 +248,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric > 1000
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric > '1000'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric > '1000'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                             QUERY PLAN                                                                                                            
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -267,7 +267,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric > 1000
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric > '1000'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric > '1000'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   9 | 9223372036854775807
@@ -289,7 +289,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric > 18446744073709551613
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric > '18446744073709551613'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric > '18446744073709551613'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
  13 | 18446744073709551614
@@ -302,7 +302,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric > 3.0
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric > 3.0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric > 3.0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   7 | 42
@@ -339,7 +339,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric > -100
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric > '-100'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric > '-100'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   3 | -42
@@ -386,7 +386,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric < 10
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric < '10'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric < '10'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -409,7 +409,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric < 9223372036854775808
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric < '9223372036854775808'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric < '9223372036854775808'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -452,7 +452,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric < 1.0
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric < 1.0). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric < 1.0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -473,7 +473,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric < -1000
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric < '-1000'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric < '-1000'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -490,7 +490,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric >= 18446744073709551614
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric >= '18446744073709551614'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric >= '18446744073709551614'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
  13 | 18446744073709551614
@@ -503,7 +503,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric >= 1000
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric >= '1000'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric >= '1000'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   8 | 1000
@@ -526,7 +526,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric >= 0
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric >= '0'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric >= '0'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   5 | 0
@@ -569,7 +569,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric <= 1
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric <= '1'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric <= '1'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -591,7 +591,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric <= 9223372036854775808
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric <= '9223372036854775808'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric <= '9223372036854775808'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -635,7 +635,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric <= 0
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric <= '0'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric <= '0'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -660,7 +660,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 0 AND 100
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '0'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '0'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                          QUERY PLAN                                                                                                                                                                          
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -679,7 +679,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 0 AND 100
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '0'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '0'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  value  
 ----+---------
   5 | 0
@@ -701,7 +701,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 9223372036854775807 AND 9223372036854775808
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '9223372036854775808'::numeric), (((data ->> 'num'::text))::numeric >= '9223372036854775807'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '9223372036854775808'::numeric), (((data ->> 'num'::text))::numeric >= '9223372036854775807'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value        
 ----+---------------------
   9 | 9223372036854775807
@@ -714,7 +714,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 18446744073709551613 AND 18446744073709551615
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '18446744073709551615'::numeric), (((data ->> 'num'::text))::numeric >= '18446744073709551613'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '18446744073709551615'::numeric), (((data ->> 'num'::text))::numeric >= '18446744073709551613'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
  12 | 18446744073709551613
@@ -728,7 +728,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN -1000 AND -1
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '-1'::numeric), (((data ->> 'num'::text))::numeric >= '-1000'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '-1'::numeric), (((data ->> 'num'::text))::numeric >= '-1000'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  value   
 ----+----------
   2 | -1000
@@ -744,7 +744,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN -10 AND 10
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '10'::numeric), (((data ->> 'num'::text))::numeric >= '-10'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '10'::numeric), (((data ->> 'num'::text))::numeric >= '-10'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  value   
 ----+----------
   4 | -1
@@ -761,7 +761,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 99 AND 101
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '101'::numeric), (((data ->> 'num'::text))::numeric >= '99'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '101'::numeric), (((data ->> 'num'::text))::numeric >= '99'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | value | json_type 
 ----+-------+-----------
  20 | 100   | number
@@ -909,7 +909,7 @@ SELECT COUNT(*) as count_not_in_list
 FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric NOT IN (100, 999);
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric <> ALL ('{100,999}'::numeric[])). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric <> ALL ('{100,999}'::numeric[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count_not_in_list 
 -------------------
                 33
@@ -921,7 +921,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric NOT IN (0, -1, 1, 42)
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicate: (((data ->> 'num'::text))::numeric <> ALL ('{0,-1,1,42}'::numeric[])). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicate not covered by the index: (((data ->> 'num'::text))::numeric <> ALL ('{0,-1,1,42}'::numeric[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   1 | -9223372036854775808
@@ -1001,7 +1001,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 9007199254740991 AND 9007199254740993
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '9007199254740993'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740991'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '9007199254740993'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740991'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      value       
 ----+------------------
  26 | 9007199254740991
@@ -1018,7 +1018,7 @@ SELECT COUNT(*) as count_should_be_zero
 FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 200 AND 100;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '200'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '200'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count_should_be_zero 
 ----------------------
                     0
@@ -1031,7 +1031,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 100 AND 100
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '100'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | value 
 ----+-------
  20 | 100
@@ -1046,7 +1046,7 @@ WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric > 99
 AND (data->>'num')::numeric < 101
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric < '101'::numeric), (((data ->> 'num'::text))::numeric > '99'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric < '101'::numeric), (((data ->> 'num'::text))::numeric > '99'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | value 
 ----+-------
  20 | 100
@@ -1062,7 +1062,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 9007199254740993 AND 18446744073709551615
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '18446744073709551615'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740993'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '18446744073709551615'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740993'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |        value         
 ----+----------------------
   9 | 9223372036854775807
@@ -1083,7 +1083,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 99.5 AND 100.5
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= 100.5), (((data ->> 'num'::text))::numeric >= 99.5). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= 100.5), (((data ->> 'num'::text))::numeric >= 99.5). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | value 
 ----+-------
  20 | 100
@@ -1099,7 +1099,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 9007199254740991 AND 9007199254740992
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '9007199254740992'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740991'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '9007199254740992'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740991'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      value       
 ----+------------------
  26 | 9007199254740991
@@ -1113,7 +1113,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 9007199254740992 AND 9007199254740994
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '9007199254740994'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740992'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '9007199254740994'::numeric), (((data ->> 'num'::text))::numeric >= '9007199254740992'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      value       
 ----+------------------
  27 | 9007199254740992
@@ -1126,7 +1126,7 @@ SELECT COUNT(*) as count_should_be_zero
 FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 100 AND 50;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '50'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '50'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count_should_be_zero 
 ----------------------
                     0
@@ -1139,7 +1139,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric BETWEEN 100 AND 101
 ORDER BY id;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric <= '101'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric <= '101'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | value 
 ----+-------
  20 | 100
@@ -1155,7 +1155,7 @@ FROM json_numeric_types
 WHERE id @@@ paradedb.all()
 AND (data->>'num')::numeric >= 100
 AND (data->>'num')::numeric < 100;
-WARNING:  Query uses a heap filter on table "json_numeric_types" for predicates: (((data ->> 'num'::text))::numeric < '100'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "json_numeric_types" has predicates not covered by the index: (((data ->> 'num'::text))::numeric < '100'::numeric), (((data ->> 'num'::text))::numeric >= '100'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count_should_be_zero 
 ----------------------
                     0

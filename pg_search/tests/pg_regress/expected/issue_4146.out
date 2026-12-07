@@ -400,7 +400,7 @@ WHERE
 ORDER BY
     d.title ASC
 LIMIT 50;
-WARNING:  Query uses a heap filter on table "documents" for predicate: (parents ~~ 'SFR%'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "documents" has predicate not covered by the index: (parents ~~ 'SFR%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                         QUERY PLAN                                                                                                                         
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -438,7 +438,7 @@ WHERE
 ORDER BY
     d.title ASC
 LIMIT 50;
-WARNING:  Query uses a heap filter on table "documents" for predicate: (parents ~~ 'SFR%'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "documents" has predicate not covered by the index: (parents ~~ 'SFR%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                   id                  |                      title                       |         parents          
 --------------------------------------+--------------------------------------------------+--------------------------
  00000001-1000-0000-0110-000000011000 | Document Title 10670 - d4af2d263e57f8d5fb92df991 | SFR 615ee94d40192144e7fd

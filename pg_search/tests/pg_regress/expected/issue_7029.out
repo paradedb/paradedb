@@ -15,7 +15,7 @@ SET paradedb.enable_custom_scan = on;
 -- A NULL scalar against an indexed array column is left to PostgreSQL
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT id FROM issue_7029 WHERE NULL::text = ANY(description) AND id @@@ pdb.all();
-WARNING:  Query uses a heap filter on table "issue_7029" for predicate: (NULL::text = ANY (description)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7029" has predicate not covered by the index: (NULL::text = ANY (description)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on public.issue_7029
@@ -31,21 +31,21 @@ WARNING:  Query uses a heap filter on table "issue_7029" for predicate: (NULL::t
 (10 rows)
 
 SELECT id FROM issue_7029 WHERE NULL::text = ANY(description) AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "issue_7029" for predicate: (NULL::text = ANY (description)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7029" has predicate not covered by the index: (NULL::text = ANY (description)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
 (0 rows)
 
 -- and is true only for the empty array
 SELECT id FROM issue_7029 WHERE NULL::text <> ALL(description) AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "issue_7029" for predicate: (NULL::text <> ALL (description)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7029" has predicate not covered by the index: (NULL::text <> ALL (description)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   4
 (1 row)
 
 SELECT id FROM issue_7029 WHERE NOT (NULL::text = ANY(description)) AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "issue_7029" for predicate: (NULL::text <> ALL (description)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "issue_7029" has predicate not covered by the index: (NULL::text <> ALL (description)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   4

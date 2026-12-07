@@ -20,7 +20,7 @@ INSERT INTO jsonb_exists_test (description, data) VALUES ('Intern', '{"address":
 CREATE INDEX idx_jsonb_exists_test ON jsonb_exists_test USING paradedb (id, description, (data::pdb.literal));
 -- Test 1: Basic JSONB ? operator - should return rows where data has 'first_name' key
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (data ? 'first_name'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'first_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                        QUERY PLAN                                                                                                        
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -36,7 +36,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (data ? 'first_name'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'first_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    description    |                     data                      
 ----+-------------------+-----------------------------------------------
   1 | Marketing manager | {"last_name": "Smith", "first_name": "John"}
@@ -46,7 +46,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 
 -- Test 2: JSONB ? operator with OR condition
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'last_name' OR description ||| 'CEO' ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (data ? 'last_name'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                QUERY PLAN                                                                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -62,7 +62,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data ? 'last_name' OR description ||| 'CEO' ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (data ? 'last_name'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    description    |                     data                      
 ----+-------------------+-----------------------------------------------
   1 | Marketing manager | {"last_name": "Smith", "first_name": "John"}
@@ -73,7 +73,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 
 -- Test 3: JSONB ? operator with AND condition
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND data ? 'last_name'  AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicates: (data ? 'first_name'::text), (data ? 'last_name'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicates not covered by the index: (data ? 'first_name'::text), (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                         QUERY PLAN                                                                                                                                                         
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -89,7 +89,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicates: 
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND data ? 'last_name'  AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicates: (data ? 'first_name'::text), (data ? 'last_name'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicates not covered by the index: (data ? 'first_name'::text), (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    description    |                     data                      
 ----+-------------------+-----------------------------------------------
   1 | Marketing manager | {"last_name": "Smith", "first_name": "John"}
@@ -99,7 +99,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicates: 
 -- Test 5: JSONB ? with nested path using -> operator
 -- data->'address' ? 'city' checks if 'city' key exists in data.address
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data->'address' ? 'city' AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: ((data -> 'address'::text) ? 'city'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: ((data -> 'address'::text) ? 'city'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                QUERY PLAN                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -115,7 +115,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data->'address' ? 'city' AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: ((data -> 'address'::text) ? 'city'::text). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: ((data -> 'address'::text) ? 'city'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description |                       data                        
 ----+-------------+---------------------------------------------------
   6 | Intern      | {"address": {"zip": "10001", "city": "New York"}}
@@ -123,7 +123,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 
 -- Test 7: NOT EXISTS using JSONB ? operator
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE NOT (data ? 'first_name') AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (NOT (data ? 'first_name'::text)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (NOT (data ? 'first_name'::text)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                           QUERY PLAN                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -139,7 +139,7 @@ WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE NOT (data ? 'first_name') AND id @@@ pdb.all() ORDER BY id;
-WARNING:  Query uses a heap filter on table "jsonb_exists_test" for predicate: (NOT (data ? 'first_name'::text)). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (NOT (data ? 'first_name'::text)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description |                       data                        
 ----+-------------+---------------------------------------------------
   3 | Engineer    | {"last_name": "Wilson"}

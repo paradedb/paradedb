@@ -62,7 +62,7 @@ SELECT id, description, category, rating, pdb.score(id) as score
 FROM partial_test
 WHERE description ||| 'Apple' AND category = 'Electronics' AND rating >= 4
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "partial_test" for predicate: (rating >= 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                 
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -79,7 +79,7 @@ SELECT id, description, category, rating, pdb.score(id) as score
 FROM partial_test
 WHERE description ||| 'Apple' AND category = 'Electronics' AND rating >= 4
 ORDER BY score DESC;
-WARNING:  Query uses a heap filter on table "partial_test" for predicate: (rating >= 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description  |  category   | rating |   score    
 ----+--------------+-------------+--------+------------
   1 | Apple iPhone | Electronics |      5 | 0.47000363
@@ -96,7 +96,7 @@ FROM partial_test
 WHERE category = 'Electronics' AND rating >= 4
 AND id @@@ pdb.all()
 ORDER BY rating DESC;
-WARNING:  Query uses a heap filter on table "partial_test" for predicate: (rating >= 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                 QUERY PLAN                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -115,7 +115,7 @@ FROM partial_test
 WHERE category = 'Electronics' AND rating >= 4
 AND id @@@ pdb.all()
 ORDER BY rating DESC;
-WARNING:  Query uses a heap filter on table "partial_test" for predicate: (rating >= 4). Heap filters fetch rows from the heap and can degrade performance; consider adding the filtered columns to the ParadeDB index or creating a covering PostgreSQL index for bitmap intersection. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  description   |  category   | rating 
 ----+----------------+-------------+--------
   1 | Apple iPhone   | Electronics |      5

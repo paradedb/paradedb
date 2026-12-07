@@ -137,7 +137,7 @@ WHERE description ||| 'running shoes'
 ORDER BY id LIMIT 10;
 ```
 
-Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row. The `EXPLAIN` warns that this `location` predicate is a heap filter.
+Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row. The `EXPLAIN` warns that this `location` predicate is not covered by the index.
 Now add an index on `location` that can answer this kind of containment filter.
 
 ```sql

@@ -63,6 +63,15 @@ jobs:
             -t paradedb/stressgres:${{ github.sha }} \
             .
 
+      - name: Check Stressgres and Antithesis runtime tools
+        run: |
+          docker run --rm paradedb/stressgres:${{ github.sha }} bash -ec '
+            /symbols/stressgres --help >/dev/null
+            psql --version
+            flock --version
+            sed --version
+          '
+
       - name: Run the Stressgres Docker Image
         run: docker run -d --name stressgres paradedb/stressgres:${{ github.sha }}
 

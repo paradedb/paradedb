@@ -41,7 +41,7 @@ VALUES ($1, $2, $3);
 <Note>
   `pdb.vector` requires `0.27.2` or later. To use an existing pgvector column
   instead, see [Compatibility with pgvector
-  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
+  Types](/reference/indexing/indexing-vectors).
 </Note>
 
 ## 2. Query
@@ -298,7 +298,7 @@ Higher values find more of the true nearest neighbors and take longer. The defau
   <Card
     title="Indexing Vectors"
     icon="database"
-    href="/reference/indexing/field-types/vector"
+    href="/reference/indexing/indexing-vectors"
   >
     Add `pdb.vector` or pgvector `vector` columns to a ParadeDB index.
   </Card>
@@ -318,11 +318,11 @@ Higher values find more of the true nearest neighbors and take longer. The defau
     Trade recall against latency and read `EXPLAIN ANALYZE` for a vector query.
   </Card>
   <Card
-    title="Vector Indexes"
+    title="Index Build Tuning"
     icon="hammer"
-    href="/operate/performance-tuning/vector-indexes"
+    href="/operate/performance-tuning/create-index"
   >
-    Build large vector indexes and keep them fast under writes.
+    Tune parallel workers and memory for large index builds.
   </Card>
   <Card
     title="Troubleshooting"

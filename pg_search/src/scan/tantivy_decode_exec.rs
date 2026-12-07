@@ -28,7 +28,10 @@
 //!
 //! Dictionary lookups are random access whatever the row order, and an ordinal is far
 //! narrower than the string it names, so this node is the half of the lookup that can be
-//! pushed above joins and shuffles without changing its cost per row.
+//! pushed above joins and shuffles without changing its cost per row. In addition to
+//! top-level columns ([`DecodeTarget::Column`]), it can decode targeted fields inside a
+//! `List<Struct<...>>` column ([`DecodeTarget::ListStructField`]) so
+//! `DeferredAggregateRule` can decode surviving `topk_as_agg` state rows above `Partial`.
 
 use std::sync::Arc;
 
@@ -38,16 +41,19 @@ use crate::index::fast_fields_helper::{
 };
 use crate::scan::deferred_encode::{DeferredColumn, DeferredValue};
 use crate::scan::deferred_lookup::{
-    LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
+    DecodeTarget, LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
     rebuild_missing_ffhelpers,
 };
 use crate::scan::execution_plan::UnsafeSendStream;
 
 use crate::scan::filter_pushdown::schema_preserving_child_filter_description;
-use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array, new_null_array};
-use arrow_schema::{DataType, Field, Schema, SchemaRef};
+use arrow_array::cast::AsArray;
+use arrow_array::{
+    Array, ArrayRef, ListArray, RecordBatch, StructArray, UInt64Array, new_null_array,
+};
+use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use arrow_select::interleave::interleave;
-use datafusion::common::{DataFusionError, Result};
+use datafusion::common::{DataFusionError, Result, exec_err, internal_err, plan_err};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
@@ -152,7 +158,30 @@ impl TantivyDecodeExec {
     }
 }
 
-/// The input schema with each deferred column replaced by its decoded type.
+fn list_struct_fields(dt: &DataType) -> Option<(&FieldRef, &Fields)> {
+    let DataType::List(item) = dt else {
+        return None;
+    };
+    let DataType::Struct(fields) = item.data_type() else {
+        return None;
+    };
+    Some((item, fields))
+}
+
+fn decode_field(field: &Field, d: &PhysicalDeferredField) -> Result<Field> {
+    if field.data_type() != &DataType::UInt64 {
+        return plan_err!(
+            "TantivyDecodeExec: column {} ('{}') is {:?}, expected deferred UInt64",
+            d.col_idx,
+            d.display_name,
+            field.data_type()
+        );
+    }
+    Ok(Field::new(field.name(), d.output_data_type(), true))
+}
+
+/// The input schema with each deferred column (or nested `List<Struct>` slot) replaced by its
+/// decoded type.
 fn build_output_schema(
     input_schema: SchemaRef,
     deferred: &[PhysicalDeferredField],
@@ -163,36 +192,59 @@ fn build_output_schema(
         .map(|f| f.as_ref().clone())
         .collect();
     for d in deferred {
-        let field = fields.get_mut(d.col_idx).ok_or_else(|| {
-            DataFusionError::Plan(format!(
+        let Some(field) = fields.get_mut(d.col_idx) else {
+            return plan_err!(
                 "TantivyDecodeExec: column {} ('{}') is past the input schema",
-                d.col_idx, d.display_name
-            ))
-        })?;
-        if field.data_type() != &DataType::UInt64 {
-            return Err(DataFusionError::Plan(format!(
-                "TantivyDecodeExec: column {} ('{}') is {:?}, expected a deferred UInt64 column",
                 d.col_idx,
-                d.display_name,
-                field.data_type()
-            )));
+                d.display_name
+            );
+        };
+        match d.target {
+            DecodeTarget::Column => *field = decode_field(field, d)?,
+            DecodeTarget::ListStructField(struct_idx) => {
+                let Some((item_field, struct_fields)) = list_struct_fields(field.data_type())
+                else {
+                    return plan_err!(
+                        "TantivyDecodeExec: column {} ('{}') is {:?}, expected List<Struct<...>>",
+                        d.col_idx,
+                        d.display_name,
+                        field.data_type()
+                    );
+                };
+                let mut new_struct_fields: Vec<FieldRef> = struct_fields.iter().cloned().collect();
+                let Some(target_sf) = new_struct_fields.get_mut(struct_idx) else {
+                    return plan_err!(
+                        "TantivyDecodeExec: struct field {struct_idx} ('{}') is past column {}'s struct ({} fields)",
+                        d.display_name,
+                        d.col_idx,
+                        struct_fields.len()
+                    );
+                };
+                *target_sf = Arc::new(decode_field(target_sf, d)?);
+                let new_item = Arc::new(
+                    item_field
+                        .as_ref()
+                        .clone()
+                        .with_data_type(DataType::Struct(Fields::from(new_struct_fields))),
+                );
+                *field = field.clone().with_data_type(DataType::List(new_item));
+            }
         }
-        *field = Field::new(field.name(), d.output_data_type(), true);
     }
     Ok(Arc::new(Schema::new(fields)))
 }
 
 impl DisplayAs for TantivyDecodeExec {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(
-            f,
-            "TantivyDecodeExec: decode=[{}]",
-            self.deferred_fields
-                .iter()
-                .map(|d| d.display_name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
+        let items: Vec<String> = self
+            .deferred_fields
+            .iter()
+            .map(|d| match d.target {
+                DecodeTarget::Column => d.display_name.clone(),
+                DecodeTarget::ListStructField(idx) => format!("{}[c{idx}]", d.display_name),
+            })
+            .collect();
+        write!(f, "TantivyDecodeExec: decode=[{}]", items.join(", "))
     }
 }
 
@@ -293,6 +345,18 @@ impl ExecutionPlan for TantivyDecodeExec {
     }
 }
 
+fn decode_array(
+    ffhelpers: &HashMap<u32, Arc<FFHelper>>,
+    field: &PhysicalDeferredField,
+    column: &ArrayRef,
+) -> Result<ArrayRef> {
+    let ffhelper = ffhelper_for(ffhelpers, field)?;
+    match field.cardinality {
+        FieldCardinality::Scalar => decode_term_ordinals(ffhelper, field, column),
+        FieldCardinality::List => decode_lists(ffhelper, field, column),
+    }
+}
+
 fn decode_batch(
     batch: RecordBatch,
     deferred_fields: &[PhysicalDeferredField],
@@ -300,24 +364,66 @@ fn decode_batch(
     schema: &SchemaRef,
 ) -> Result<RecordBatch> {
     let mut columns = batch.columns().to_vec();
+    let mut list_struct_targets: HashMap<usize, Vec<(usize, &PhysicalDeferredField)>> =
+        HashMap::default();
     for field in deferred_fields {
-        let ffhelper = ffhelper_for(ffhelpers, field)?;
-        columns[field.col_idx] = match field.cardinality {
-            FieldCardinality::Scalar => {
-                decode_term_ordinals(ffhelper, field, &columns[field.col_idx])?
+        match field.target {
+            DecodeTarget::Column => {
+                columns[field.col_idx] = decode_array(ffhelpers, field, &columns[field.col_idx])?;
             }
-            FieldCardinality::List => decode_lists(ffhelper, field, &columns[field.col_idx])?,
-        };
+            DecodeTarget::ListStructField(struct_idx) => {
+                list_struct_targets
+                    .entry(field.col_idx)
+                    .or_default()
+                    .push((struct_idx, field));
+            }
+        }
     }
-    RecordBatch::try_new(schema.clone(), columns)
-        .map_err(|e| DataFusionError::ArrowError(Box::new(e), None))
+    for (col_idx, targets) in list_struct_targets {
+        let Some(list_arr) = columns[col_idx].as_list_opt::<i32>() else {
+            return exec_err!(
+                "TantivyDecodeExec: column {col_idx} is {:?}, expected ListArray",
+                columns[col_idx].data_type()
+            );
+        };
+        let Some(struct_arr) = list_arr.values().as_struct_opt() else {
+            return exec_err!(
+                "TantivyDecodeExec: column {col_idx} list values are {:?}, expected StructArray",
+                list_arr.values().data_type()
+            );
+        };
+        let Some((out_item, out_struct_fields)) =
+            list_struct_fields(schema.field(col_idx).data_type())
+        else {
+            return internal_err!(
+                "TantivyDecodeExec: output column {col_idx} is not List<Struct<...>>"
+            );
+        };
+        let mut struct_cols = struct_arr.columns().to_vec();
+        for (struct_idx, field) in targets {
+            struct_cols[struct_idx] = decode_array(ffhelpers, field, &struct_cols[struct_idx])?;
+        }
+        let new_struct = StructArray::try_new(
+            out_struct_fields.clone(),
+            struct_cols,
+            struct_arr.nulls().cloned(),
+        )?;
+        let new_list = ListArray::try_new(
+            Arc::clone(out_item),
+            list_arr.offsets().clone(),
+            Arc::new(new_struct),
+            list_arr.nulls().cloned(),
+        )?;
+        columns[col_idx] = Arc::new(new_list);
+    }
+    Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
 /// Decodes a State 1 deferred column into a `Utf8View` / `BinaryView` array.
 ///
 /// Rows are grouped by segment for one bulk dictionary lookup per segment, and
 /// [`interleave_rows`] puts them back in their original order.
-fn decode_term_ordinals(
+pub(crate) fn decode_term_ordinals(
     ffhelper: &FFHelper,
     field: &PhysicalDeferredField,
     column: &ArrayRef,

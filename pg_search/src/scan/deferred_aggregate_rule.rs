@@ -37,52 +37,150 @@
 //! every segment, so the final aggregate merges those groups like any other.
 //!
 //! A row that reaches the partial aggregate as a doc address (State 0) would group per
-//! document and reduce nothing. The placement leaves every column at a decode point
-//! resolved, by a fetch below it or by the scan itself, so a group key that arrives
+//! document and reduce nothing. The placement leaves every scalar column at a decode point
+//! resolved, by a fetch below it or by the scan itself, so a scalar column that arrives
 //! unresolved is a planning error and the rule fails rather than leaving the decode where
-//! it is. A column moves only when the aggregate reads it as a plain group key and nowhere
-//! else: an aggregate argument, filter or ordering wants the string, so such a column keeps
-//! its decode below. Taking those onto ordinals as well needs the segment as an extra group
-//! key, since ordinals compare only within one segment, and a second aggregate over the
-//! decoded groups in place of a final one, since a merged state would hold ordinals from
-//! different segments. A grouping set fills a key with a typed NULL for the sets that leave
-//! it out; the partial groups on ordinals, so that NULL becomes an ordinal NULL, and the
-//! grouping id passes through untouched.
+//! it is.
 //!
-//! The rewrite pays when the groups are far fewer than the rows. The dictionaries bound the
-//! groups from above (one per distinct term per segment), so a key whose dictionaries are
-//! nearly as large as its own table keeps its decode below: its partial aggregate would
-//! reduce little and its decode would run about as often as the scan's. Both sides of that
-//! comparison come from the scan, since the row count a join reports is its smaller input
-//! rather than its output.
+//! Three aggregate roles can consume a deferred column without decoding below:
 //!
-//! [`DeferredPlacementRule`] runs first and asks [`ordinal_group_keys`] the same question,
-//! so a join that multiplies the rows under such an aggregate keeps the decode deferred
-//! instead of pushing it into the scan.
+//! 1. Plain group keys (State 1 scalar columns whose dictionaries are small relative to the
+//!    scanned rows): `Partial` groups on term ordinals, `TantivyDecodeExec` decodes one row
+//!    per partial group, and `Final` merges across segments by string. A grouping set fills
+//!    omitted keys with an ordinal NULL while keeping `__grouping_id` untouched.
+//! 2. Null-only aggregate arguments: non-distinct `COUNT(col)` and custom UDAF arguments
+//!    identified by [`NullOnlyArgHook`] (such as `pdb_agg(value_count)` and
+//!    `pdb_precombine_agg(value_count)`). State 1 term ordinals preserve Arrow NULLity
+//!    exactly (including outer-join NULL-extension), so these columns need no decode above
+//!    at all; when only null-only columns move, `Single` mode stays `Single` with no split.
+//! 3. Bounded non-distinct `topk_as_agg` payload and ordering columns (finite `k`, with all
+//!    deferred ordering columns of a given `topk_as_agg` coming from one scan `heap_rti`):
+//!    `Partial` runs `FusedTopK` in segmented mode (or single-bucket mode when deferred
+//!    columns are payload-only, which also permits State 0 list columns), `TantivyDecodeExec`
+//!    decodes the targeted `List<Struct<...>>` state slots above `Partial`, and `Final` merges
+//!    decoded rows using the original decoded aggregate expression and input schema.
+//!
+//! Any column also read by a value-reading aggregate (`min`, `max`, `DISTINCT` aggregates,
+//! `cardinality`, `terms`), a `FILTER`, or a non-column expression stays decoded below.
+//!
+//! For group keys, the rewrite pays when the groups are far fewer than the rows. The
+//! dictionaries bound the groups from above (one per distinct term per segment), so a key
+//! whose dictionaries are nearly as large as its own table keeps its decode below: its
+//! partial aggregate would reduce little and its decode would run about as often as the
+//! scan's. Both sides of that comparison come from the scan, since the row count a join
+//! reports is its smaller input rather than its output. Null-only counts (zero decodes) and
+//! bounded `topk_as_agg` (bounded by `k`) are not gated on dictionary size.
+//!
+//! [`DeferredPlacementRule`] runs first and asks [`liftable_aggregate_columns`] the same
+//! question, so a join that multiplies the rows under such an aggregate keeps the decode
+//! deferred instead of pushing it into the scan.
 //!
 //! [`DeferredPlacementRule`]: crate::scan::deferred_placement_rule::DeferredPlacementRule
 
 use std::sync::Arc;
 
+use arrow_schema::SchemaRef;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::{Result, ScalarValue, internal_err};
+<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
 use datafusion::physical_expr::expressions::{Column, lit};
+=======
+use datafusion::physical_expr::PhysicalExpr;
+use datafusion::physical_expr::aggregate::{AggregateExprBuilder, AggregateFunctionExpr};
+use datafusion::physical_expr::expressions::{Column, Literal, lit};
+>>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy};
 use datafusion::physical_plan::{ChildrenPropertiesMode, ExecutionPlan, ReplaceChildrenOptions};
 
-use crate::api::HashSet;
+use crate::api::{HashMap, HashSet};
 use crate::index::fast_fields_helper::{FFType, FieldCardinality};
+<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
+=======
+use crate::postgres::customscan::datafusion::carry_value::CARRY_VALUE_NAME;
+use crate::postgres::customscan::datafusion::topk_agg::{
+    TOPK_AS_AGG_NAME, topk_k_is_bounded, topk_payload_len,
+};
+>>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
 use crate::scan::deferred_encode::{deferred_data_type, is_deferred_field};
-use crate::scan::deferred_lookup::PhysicalDeferredField;
+use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField};
 use crate::scan::deferred_placement_rule::same_columns;
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 
-#[derive(Debug)]
-pub struct DeferredAggregateRule;
+/// Hook identifying argument indices of custom UDAFs that only inspect Arrow NULLity
+/// (and therefore work identically on State 1 deferred `UInt64` term ordinals).
+/// Receives the UDAF name and its first literal argument (if any), so both logical
+/// (`LateMaterializationRule`) and physical (`DeferredAggregateRule`) rules can call it.
+pub type NullOnlyArgHook = Arc<dyn Fn(&str, Option<&ScalarValue>) -> Vec<usize> + Send + Sync>;
+
+/// Per-function lifting classification for a single aggregate call, shared between
+/// logical `LateMaterializationRule` and physical `DeferredAggregateRule`.
+pub(crate) enum LiftableAggCall {
+    /// Argument positions whose values are only checked for NULLity (State 1 term ordinals,
+    /// scalar only). Every other argument is ineligible.
+    NullOnlyArgs(Vec<usize>),
+    /// Bounded `topk_as_agg`: arguments `0..payload_len` are payload columns (lists allowed),
+    /// `order_bys` are comparison keys (State 1 term ordinals, scalar only, single scan).
+    TopK { payload_len: usize },
+    /// Aggregate cannot consume deferred columns.
+    Ineligible,
+}
+
+/// Classifies a single aggregate function call for deferred-column lifting.
+pub(crate) fn classify_liftable_agg_call<'a, A, S>(
+    name: &str,
+    is_distinct: bool,
+    args: &'a [A],
+    order_bys: &[S],
+    as_literal: impl Fn(&'a A) -> Option<&'a ScalarValue>,
+    null_only_hook: Option<&NullOnlyArgHook>,
+) -> LiftableAggCall {
+    if is_distinct {
+        return LiftableAggCall::Ineligible;
+    }
+    if order_bys.is_empty() {
+        let null_only = match name {
+            "count" if args.len() == 1 => vec![0],
+            _ => null_only_hook
+                .map(|h| h(name, args.first().and_then(&as_literal)))
+                .unwrap_or_default(),
+        };
+        if !null_only.is_empty() {
+            return LiftableAggCall::NullOnlyArgs(null_only);
+        }
+    }
+    if name == TOPK_AS_AGG_NAME
+        && let Some(payload_len) = topk_payload_len(args.len())
+        && args
+            .get(payload_len)
+            .and_then(&as_literal)
+            .is_some_and(topk_k_is_bounded)
+    {
+        return LiftableAggCall::TopK { payload_len };
+    }
+    LiftableAggCall::Ineligible
+}
+
+#[derive(Clone, Default)]
+pub struct DeferredAggregateRule {
+    null_only_hook: Option<NullOnlyArgHook>,
+}
+
+impl std::fmt::Debug for DeferredAggregateRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeferredAggregateRule")
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeferredAggregateRule {
+    pub fn new(null_only_hook: Option<NullOnlyArgHook>) -> Self {
+        Self { null_only_hook }
+    }
+}
 
 impl PhysicalOptimizerRule for DeferredAggregateRule {
     fn optimize(
@@ -90,7 +188,7 @@ impl PhysicalOptimizerRule for DeferredAggregateRule {
         plan: Arc<dyn ExecutionPlan>,
         _config: &ConfigOptions,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        rewrite(plan)
+        rewrite(plan, self.null_only_hook.as_ref())
     }
 
     fn name(&self) -> &str {
@@ -104,12 +202,15 @@ impl PhysicalOptimizerRule for DeferredAggregateRule {
 
 /// Rebuilds the plan bottom-up. The two-phase shape keeps an aggregate's output schema, so
 /// the ancestors only need their children swapped.
-fn rewrite(node: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
+fn rewrite(
+    node: Arc<dyn ExecutionPlan>,
+    null_only_hook: Option<&NullOnlyArgHook>,
+) -> Result<Arc<dyn ExecutionPlan>> {
     let children = node.children();
     let mut new_children = Vec::with_capacity(children.len());
     let mut changed = false;
     for child in children {
-        let new_child = rewrite(Arc::clone(child))?;
+        let new_child = rewrite(Arc::clone(child), null_only_hook)?;
         changed |= !Arc::ptr_eq(child, &new_child);
         new_children.push(new_child);
     }
@@ -122,67 +223,169 @@ fn rewrite(node: Arc<dyn ExecutionPlan>) -> Result<Arc<dyn ExecutionPlan>> {
         node
     };
     if let Some(agg) = node.downcast_ref::<AggregateExec>()
-        && let Some(two_phase) = two_phase(agg)?
+        && let Some(two_phase) = two_phase(agg, null_only_hook)?
     {
         return Ok(two_phase);
     }
     Ok(node)
 }
 
-/// Indexes into `decode.deferred_fields()` of the columns that `agg` reads only as plain
-/// group keys and whose dictionaries are small next to the aggregate's input.
+/// Indexes into `decode.deferred_fields()` of the columns that `agg` can consume while
+/// still deferred:
+/// - plain group keys whose dictionaries are small next to the scanned rows,
+/// - non-distinct `COUNT(col)` and `null_only_hook` arguments (State 1 NULLity check only),
+/// - bounded non-distinct `topk_as_agg` payload and ordering columns (with all deferred
+///   ordering columns of a `topk_as_agg` coming from a single scan `heap_rti`).
 ///
+<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
 /// A key that reaches the decode as doc addresses is an error, not a column to skip: the
 /// placement resolves every deferred column below its decode point, so a missing fetch
 /// means an earlier rule broke that.
 pub(crate) fn ordinal_group_keys(
     agg: &AggregateExec,
     decode: &TantivyDecodeExec,
+=======
+/// A scalar column that reaches the decode as doc addresses is an error, not a column to
+/// skip: placement resolves every scalar deferred column below its decode point, so a
+/// missing fetch means an earlier rule broke that.
+pub fn liftable_aggregate_columns(
+    agg: &AggregateExec,
+    decode: &TantivyDecodeExec,
+    null_only_hook: Option<&NullOnlyArgHook>,
+>>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
 ) -> Result<Vec<usize>> {
     if !matches!(agg.mode(), AggregateMode::Single | AggregateMode::Partial)
         || agg.limit_options().is_some()
     {
         return Ok(Vec::new());
     }
-    let mut keys: HashSet<usize> = HashSet::default();
-    let mut elsewhere: HashSet<usize> = HashSet::default();
+
+    const GROUP: u8 = 1 << 0;
+    const STATE1: u8 = 1 << 1;
+    const TOPK_PAYLOAD: u8 = 1 << 2;
+    const INELIGIBLE: u8 = 1 << 3;
+
+    let by_col_idx: HashMap<usize, &PhysicalDeferredField> = decode
+        .deferred_fields()
+        .iter()
+        .filter(|f| f.target == DecodeTarget::Column)
+        .map(|f| (f.col_idx, f))
+        .collect();
+
+    let mut roles = vec![0u8; agg.input().schema().fields().len()];
+    let mark_ineligible = |roles: &mut [u8], expr: &Arc<dyn PhysicalExpr>| {
+        for col in collect_columns(expr) {
+            roles[col.index()] |= INELIGIBLE;
+        }
+    };
+    let mark_col_or_ineligible =
+        |roles: &mut [u8], expr: &Arc<dyn PhysicalExpr>, flag: u8| match expr
+            .downcast_ref::<Column>()
+        {
+            Some(col) => roles[col.index()] |= flag,
+            None => mark_ineligible(roles, expr),
+        };
+
     for (expr, _) in agg.group_expr().expr() {
-        match expr.downcast_ref::<Column>() {
-            Some(col) => {
-                keys.insert(col.index());
-            }
-            None => elsewhere.extend(collect_columns(expr).iter().map(|c| c.index())),
-        }
-    }
-    for aggr in agg.aggr_expr() {
-        for expr in aggr.expressions() {
-            elsewhere.extend(collect_columns(&expr).iter().map(|c| c.index()));
-        }
-        for sort in aggr.order_bys() {
-            elsewhere.extend(collect_columns(&sort.expr).iter().map(|c| c.index()));
-        }
+        mark_col_or_ineligible(&mut roles, expr, GROUP);
     }
     for filter in agg.filter_expr().iter().flatten() {
-        elsewhere.extend(collect_columns(filter).iter().map(|c| c.index()));
+        mark_ineligible(&mut roles, filter);
     }
+
+    let mut topk_compare_groups: Vec<Vec<usize>> = Vec::new();
+    for aggr in agg.aggr_expr() {
+        let exprs = aggr.expressions();
+        match classify_liftable_agg_call(
+            aggr.fun().name(),
+            aggr.is_distinct(),
+            &exprs,
+            aggr.order_bys(),
+            |e| e.downcast_ref::<Literal>().map(Literal::value),
+            null_only_hook,
+        ) {
+            LiftableAggCall::NullOnlyArgs(allowed_null_only) => {
+                for (arg_idx, expr) in exprs.iter().enumerate() {
+                    if allowed_null_only.contains(&arg_idx) {
+                        mark_col_or_ineligible(&mut roles, expr, STATE1);
+                    } else {
+                        mark_ineligible(&mut roles, expr);
+                    }
+                }
+            }
+            LiftableAggCall::TopK { payload_len } => {
+                for expr in &exprs[..payload_len] {
+                    mark_col_or_ineligible(&mut roles, expr, TOPK_PAYLOAD);
+                }
+                for expr in &exprs[payload_len..] {
+                    mark_ineligible(&mut roles, expr);
+                }
+                let mut compare_cols = Vec::new();
+                for sort in aggr.order_bys() {
+                    mark_col_or_ineligible(&mut roles, &sort.expr, STATE1);
+                    if let Some(col) = sort.expr.downcast_ref::<Column>() {
+                        compare_cols.push(col.index());
+                    }
+                }
+                topk_compare_groups.push(compare_cols);
+            }
+            LiftableAggCall::Ineligible => {
+                for expr in exprs.iter().chain(aggr.order_bys().iter().map(|s| &s.expr)) {
+                    mark_ineligible(&mut roles, expr);
+                }
+            }
+        }
+    }
+
+    // Lists have no State 1 term ordinals, so they can only stay deferred as
+    // `topk_as_agg` payload columns (decoded from State 0 doc addresses above Partial).
+    for field in decode.deferred_fields() {
+        if field.cardinality == FieldCardinality::List
+            && roles[field.col_idx] & (GROUP | STATE1) != 0
+        {
+            roles[field.col_idx] |= INELIGIBLE;
+        }
+    }
+
+    // Segmented `FusedTopK` buckets rows by a single scan's segment ordinal, so all deferred
+    // ORDER BY columns of a `topk_as_agg` must come from one scan (`heap_rti`).
+    for compare_cols in topk_compare_groups {
+        let rtis: HashSet<u32> = compare_cols
+            .iter()
+            .filter(|&&idx| roles[idx] & INELIGIBLE == 0)
+            .filter_map(|idx| by_col_idx.get(idx))
+            .map(|f| f.heap_rti)
+            .collect();
+        if rtis.len() > 1 {
+            for idx in compare_cols {
+                if by_col_idx.contains_key(&idx) {
+                    roles[idx] |= INELIGIBLE;
+                }
+            }
+        }
+    }
+
     let mut lifted = Vec::new();
     for (i, field) in decode.deferred_fields().iter().enumerate() {
-        // A list has no term ordinal to group on, so it groups on its decoded value.
-        if field.cardinality == FieldCardinality::List
-            || !keys.contains(&field.col_idx)
-            || elsewhere.contains(&field.col_idx)
+        let role = roles[field.col_idx];
+        if field.target != DecodeTarget::Column
+            || role & INELIGIBLE != 0
+            || role & (GROUP | STATE1 | TOPK_PAYLOAD) == 0
         {
             continue;
         }
-        if !resolved_below(decode, field) {
-            return internal_err!(
-                "DeferredAggregate: group key '{}' reaches the aggregate as doc addresses, nothing below the decode resolves it",
-                field.display_name
-            );
+        if field.cardinality == FieldCardinality::Scalar {
+            if !resolved_below(decode, field) {
+                return internal_err!(
+                    "DeferredAggregate: column '{}' reaches the aggregate as doc addresses, nothing below the decode resolves it",
+                    field.display_name
+                );
+            }
+            if role & GROUP != 0 && !reduces_enough(decode, field) {
+                continue;
+            }
         }
-        if reduces_enough(decode, field) {
-            lifted.push(i);
-        }
+        lifted.push(i);
     }
     Ok(lifted)
 }
@@ -283,10 +486,79 @@ fn collect_scans<'a>(
     }
 }
 
+<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
 /// Splits `agg` into a partial aggregate on ordinals, the decode of its groups, and the
 /// final aggregate on strings. A `Partial` aggregate already has its final above, so it
 /// only gets the decode lifted over it.
 fn two_phase(agg: &AggregateExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+=======
+/// True if the only reader of input column `idx` is a `pdb_carry_value`, which carries a
+/// group-key-dependent column to the output: its packed term passes through, and the
+/// decode runs above the aggregate (see `carry_value`).
+fn only_carried(agg: &AggregateExec, idx: usize) -> bool {
+    let reads =
+        |expr: &Arc<dyn PhysicalExpr>| collect_columns(expr).iter().any(|c| c.index() == idx);
+    !agg.group_expr().expr().iter().any(|(e, _)| reads(e))
+        && !agg.filter_expr().iter().flatten().any(reads)
+        && agg
+            .aggr_expr()
+            .iter()
+            .all(|a| a.fun().name() == CARRY_VALUE_NAME || !a.expressions().iter().any(reads))
+}
+
+fn rebuild_aggr_for_schema(
+    aggr: &Arc<AggregateFunctionExpr>,
+    below_schema: &SchemaRef,
+    moved_by_col_idx: &HashMap<usize, &PhysicalDeferredField>,
+) -> Result<Arc<AggregateFunctionExpr>> {
+    let touches_moved = aggr.expressions().iter().any(|e| {
+        collect_columns(e)
+            .iter()
+            .any(|c| moved_by_col_idx.contains_key(&c.index()))
+    }) || aggr.order_bys().iter().any(|s| {
+        collect_columns(&s.expr)
+            .iter()
+            .any(|c| moved_by_col_idx.contains_key(&c.index()))
+    });
+    if !touches_moved {
+        return Ok(Arc::clone(aggr));
+    }
+
+    let mut builder = AggregateExprBuilder::new(Arc::new(aggr.fun().clone()), aggr.expressions())
+        .schema(Arc::clone(below_schema))
+        .alias(aggr.name())
+        .order_by(aggr.order_bys().to_vec());
+    if let Some(display) = aggr.human_display() {
+        builder = builder.human_display(display.to_string());
+        if let Some(alias) = aggr.human_display_alias() {
+            builder = builder.human_display_alias(alias.to_string());
+        }
+    }
+    if aggr.is_distinct() {
+        builder = builder.distinct();
+    }
+    if aggr.ignore_nulls() {
+        builder = builder.ignore_nulls();
+    }
+    if aggr.is_reversed() {
+        builder = builder.reversed();
+    }
+    Ok(Arc::new(builder.build()?))
+}
+
+/// Lifts eligible deferred columns above `agg`.
+///
+/// When any lifted column must be decoded above `Partial` (group keys or `topk_as_agg`
+/// payload/ordering fields), `Partial` gets a `TantivyDecodeExec` above it and `Single`
+/// splits into `Final -> TantivyDecodeExec -> Partial` (with `Final` running over the
+/// original decoded `aggr_expr` and `input_schema`). When lifted columns are only consumed
+/// by null-only aggregates (`COUNT` / `pdb_agg(value_count)`), no decode sits above and
+/// `Single` stays `Single`.
+fn two_phase(
+    agg: &AggregateExec,
+    null_only_hook: Option<&NullOnlyArgHook>,
+) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+>>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
     let Some(decode) = agg.input().downcast_ref::<TantivyDecodeExec>() else {
         // A deferred column reaches an aggregate only through the decode the logical rule
         // anchors directly under it, so an ordinal arriving any other way means an earlier
@@ -305,7 +577,7 @@ fn two_phase(agg: &AggregateExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         }
         return Ok(None);
     };
-    let lifted = ordinal_group_keys(agg, decode)?;
+    let lifted = liftable_aggregate_columns(agg, decode, null_only_hook)?;
     if lifted.is_empty() {
         return Ok(None);
     }
@@ -317,6 +589,8 @@ fn two_phase(agg: &AggregateExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         .partition(|(i, _)| lifted.contains(i));
     let kept: Vec<PhysicalDeferredField> = kept.into_iter().map(|(_, f)| f).collect();
     let moved: Vec<PhysicalDeferredField> = moved.into_iter().map(|(_, f)| f).collect();
+    let moved_by_col_idx: HashMap<usize, &PhysicalDeferredField> =
+        moved.iter().map(|f| (f.col_idx, f)).collect();
 
     let below: Arc<dyn ExecutionPlan> = if kept.is_empty() {
         Arc::clone(decode.children()[0])
@@ -331,7 +605,7 @@ fn two_phase(agg: &AggregateExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
         .enumerate()
         .filter(|(_, (expr, _))| {
             expr.downcast_ref::<Column>()
-                .is_some_and(|col| moved.iter().any(|f| f.col_idx == col.index()))
+                .is_some_and(|col| moved_by_col_idx.contains_key(&col.index()))
         })
         .map(|(i, _)| i)
         .collect();
@@ -350,49 +624,114 @@ fn two_phase(agg: &AggregateExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
             Ok((expr, name.clone()))
         })
         .collect::<Result<Vec<_>>>()?;
-    let partial = Arc::new(AggregateExec::try_new(
-        AggregateMode::Partial,
-        PhysicalGroupBy::new(
-            group_by.expr().to_vec(),
-            null_expr,
-            group_by.groups().to_vec(),
-            group_by.has_grouping_set(),
-        ),
-        agg.aggr_expr().to_vec(),
-        agg.filter_expr().to_vec(),
-        below,
-        Arc::clone(&below_schema),
-    )?);
+    let partial_group_by = PhysicalGroupBy::new(
+        group_by.expr().to_vec(),
+        null_expr,
+        group_by.groups().to_vec(),
+        group_by.has_grouping_set(),
+    );
+    let partial_aggr_expr: Vec<Arc<AggregateFunctionExpr>> = agg
+        .aggr_expr()
+        .iter()
+        .map(|aggr| rebuild_aggr_for_schema(aggr, &below_schema, &moved_by_col_idx))
+        .collect::<Result<_>>()?;
 
-    // The partial output lays the group keys out first, in group expression order.
+    // Collect every field in `Partial`'s output that still carries deferred `UInt64`s and
+    // needs decoding above `Partial`: group keys first, then `topk_as_agg` state slots.
     let mut lifted_fields = Vec::new();
-    for (i, (expr, _)) in partial.group_expr().expr().iter().enumerate() {
+    let mut push_lifted = |expr: &Arc<dyn PhysicalExpr>, col_idx: usize, target: DecodeTarget| {
         if let Some(col) = expr.downcast_ref::<Column>()
-            && let Some(field) = moved.iter().find(|f| f.col_idx == col.index())
+            && let Some(field) = moved_by_col_idx.get(&col.index())
         {
-            let mut field = field.clone();
-            field.col_idx = i;
+            let mut field = (*field).clone();
+            field.col_idx = col_idx;
+            field.target = target;
             lifted_fields.push(field);
         }
+    };
+    for (i, (expr, _)) in partial_group_by.expr().iter().enumerate() {
+        push_lifted(expr, i, DecodeTarget::Column);
     }
+    let mut state_col_idx = partial_group_by.num_group_exprs();
+    for aggr in &partial_aggr_expr {
+        let n_state = aggr.state_fields()?.len();
+        if aggr.fun().name() == TOPK_AS_AGG_NAME {
+            debug_assert_eq!(n_state, 1);
+            let exprs = aggr.expressions();
+            let payload_len = topk_payload_len(exprs.len()).ok_or_else(|| {
+                datafusion::common::DataFusionError::Internal(
+                    "DeferredAggregate: malformed topk_as_agg expression".into(),
+                )
+            })?;
+            for (p, expr) in exprs[..payload_len].iter().enumerate() {
+                push_lifted(expr, state_col_idx, DecodeTarget::ListStructField(p));
+            }
+            for (o, sort) in aggr.order_bys().iter().enumerate() {
+                push_lifted(
+                    &sort.expr,
+                    state_col_idx,
+                    DecodeTarget::ListStructField(payload_len + o),
+                );
+            }
+        }
+        state_col_idx += n_state;
+    }
+
+    // Null-only lifts (`COUNT` / `pdb_agg(value_count)`) produce no deferred outputs at all:
+    // keep the original aggregate mode (`Single` or `Partial`) with no decode above it.
+    if lifted_fields.is_empty() {
+        let rewritten = AggregateExec::try_new(
+            *agg.mode(),
+            partial_group_by,
+            partial_aggr_expr,
+            agg.filter_expr().to_vec(),
+            below,
+            below_schema,
+        )?;
+        if rewritten.schema() != agg.schema() {
+            pgrx::debug1!(
+                "DeferredAggregate: the null-only schema differs from the aggregate's, keeping the plan"
+            );
+            return Ok(None);
+        }
+        return Ok(Some(Arc::new(rewritten)));
+    }
+
+    let partial = Arc::new(AggregateExec::try_new(
+        AggregateMode::Partial,
+        partial_group_by,
+        partial_aggr_expr,
+        agg.filter_expr().to_vec(),
+        below,
+        below_schema,
+    )?);
+    debug_assert_eq!(state_col_idx, partial.schema().fields().len());
+
     let decoded: Arc<dyn ExecutionPlan> = Arc::new(TantivyDecodeExec::new(
         Arc::clone(&partial) as Arc<dyn ExecutionPlan>,
         lifted_fields,
         decode.ffhelpers().clone(),
     )?);
     if *agg.mode() == AggregateMode::Partial {
+        if decoded.schema() != agg.schema() {
+            pgrx::debug1!(
+                "DeferredAggregate: the partial decoded schema differs from the aggregate's, keeping the plan"
+            );
+            return Ok(None);
+        }
         return Ok(Some(decoded));
     }
 
     // The stream applies filters only while it reads raw rows; a final aggregate merges
-    // states and gets none.
+    // states and gets none. `Final` uses the original decoded `aggr_expr` and `input_schema`
+    // so `topk_as_agg` merges decoded strings with plain `FusedTopK`.
     let final_agg = AggregateExec::try_new(
         AggregateMode::Final,
-        partial.group_expr().as_final(),
-        partial.aggr_expr().to_vec(),
-        vec![None; partial.aggr_expr().len()],
+        agg.group_expr().as_final(),
+        agg.aggr_expr().to_vec(),
+        vec![None; agg.aggr_expr().len()],
         decoded,
-        below_schema,
+        agg.input_schema(),
     )?;
     if final_agg.schema() != agg.schema() {
         pgrx::debug1!(
@@ -431,6 +770,7 @@ mod tests {
     use crate::scan::late_materialization::DeferredField;
     use arrow_schema::{DataType, Field, Schema};
     use datafusion::functions_aggregate::count::count_udaf;
+    use datafusion::functions_aggregate::min_max::min_udaf;
     use datafusion::physical_expr::aggregate::{AggregateExprBuilder, AggregateFunctionExpr};
     use datafusion::physical_expr::expressions::Literal;
     use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
@@ -499,6 +839,7 @@ mod tests {
                 input,
                 vec![PhysicalDeferredField {
                     col_idx: 1,
+                    target: DecodeTarget::Column,
                     display_name: "category".into(),
                     is_bytes: false,
                     cardinality,
@@ -553,7 +894,7 @@ mod tests {
         let aggr = vec![count_star(&decode)];
         let single = group_by_category(decode, aggr);
 
-        let rewritten = rewrite(Arc::clone(&single)).unwrap();
+        let rewritten = rewrite(Arc::clone(&single), None).unwrap();
 
         let final_agg = rewritten
             .downcast_ref::<AggregateExec>()
@@ -603,7 +944,7 @@ mod tests {
             .unwrap(),
         ) as Arc<dyn ExecutionPlan>;
 
-        let rewritten = rewrite(Arc::clone(&partial)).unwrap();
+        let rewritten = rewrite(Arc::clone(&partial), None).unwrap();
 
         assert!(
             rewritten.is::<TantivyDecodeExec>(),
@@ -634,7 +975,7 @@ mod tests {
 
         let resolved = decode_over(Arc::clone(&union), 1);
         let single = group_by_category(Arc::clone(&resolved), vec![count_star(&resolved)]);
-        let rewritten = rewrite(single).unwrap();
+        let rewritten = rewrite(single, None).unwrap();
         assert!(
             rewritten
                 .downcast_ref::<AggregateExec>()
@@ -644,7 +985,7 @@ mod tests {
 
         let unresolved = decode_over(union, 2);
         let single = group_by_category(Arc::clone(&unresolved), vec![count_star(&unresolved)]);
-        let err = rewrite(single).expect_err("an unresolved key is a planning error");
+        let err = rewrite(single, None).expect_err("an unresolved key is a planning error");
         assert!(err.to_string().contains("doc addresses"), "{err}");
     }
 
@@ -654,7 +995,7 @@ mod tests {
     fn an_ordinal_reaching_an_aggregate_without_its_decode_is_a_planning_error() {
         let input: Arc<dyn ExecutionPlan> = Arc::new(CoalescePartitionsExec::new(scan(1, true)));
         let single = group_by_category(Arc::clone(&input), vec![count_star(&input)]);
-        let err = rewrite(single).expect_err("an undecoded ordinal is a planning error");
+        let err = rewrite(single, None).expect_err("an undecoded ordinal is a planning error");
         assert!(err.to_string().contains("without a decode"), "{err}");
     }
 
@@ -669,7 +1010,7 @@ mod tests {
         );
         let single = group_by_category(Arc::clone(&decode), vec![count_star(&decode)]);
 
-        let rewritten = rewrite(Arc::clone(&single)).unwrap();
+        let rewritten = rewrite(Arc::clone(&single), None).unwrap();
 
         assert!(Arc::ptr_eq(&rewritten, &single), "the plan is left alone");
     }
@@ -677,16 +1018,16 @@ mod tests {
     #[pg_test]
     fn a_key_the_aggregate_also_reads_stays_decoded_below() {
         let decode = decode_over_scan();
-        let count_category =
-            AggregateExprBuilder::new(count_udaf(), vec![Arc::new(Column::new("category", 1))])
+        let min_category =
+            AggregateExprBuilder::new(min_udaf(), vec![Arc::new(Column::new("category", 1))])
                 .schema(decode.schema())
                 .alias("agg_0")
                 .build()
                 .map(Arc::new)
                 .unwrap();
-        let single = group_by_category(decode, vec![count_category]);
+        let single = group_by_category(decode, vec![min_category]);
 
-        let rewritten = rewrite(Arc::clone(&single)).unwrap();
+        let rewritten = rewrite(Arc::clone(&single), None).unwrap();
 
         assert!(Arc::ptr_eq(&rewritten, &single), "the plan is left alone");
     }

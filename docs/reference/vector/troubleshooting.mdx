@@ -46,12 +46,12 @@ Run the query with `EXPLAIN ANALYZE` and read the [`Vector Search` group](/refer
 
 First [measure recall](/reference/vector/tuning#measuring-recall) with the same filter and `LIMIT` the application uses.
 
-| Check                                                                                                 | What to do                                                                                                                                   |
-| ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Stop: budget=` is above `0` in `EXPLAIN ANALYZE`.                                                    | Raise `paradedb.vector_cluster_max_probe`.                                                                                                   |
-| The query has a filter.                                                                               | Filtered queries get a smaller budget. Raise `paradedb.vector_cluster_max_probe` for them.                                                   |
-| `Stop: recall=` is above `0` and `budget=0`.                                                          | Adaptive probing ended the search, so raising the probe setting has no effect. Compare recall with `paradedb.vector_adaptive_probing = off`. |
-| The index metric differs from the one the embedding model uses.                                       | Create the index with the right operator class.                                                                                              |
+| Check                                                                                               | What to do                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Stop: budget=` is above `0` in `EXPLAIN ANALYZE`.                                                  | Raise `paradedb.vector_cluster_max_probe`.                                                                                                   |
+| The query has a filter.                                                                             | Filtered queries get a smaller budget. Raise `paradedb.vector_cluster_max_probe` for them.                                                   |
+| `Stop: recall=` is above `0` and `budget=0`.                                                        | Adaptive probing ended the search, so raising the probe setting has no effect. Compare recall with `paradedb.vector_adaptive_probing = off`. |
+| The index metric differs from the one the embedding model uses.                                     | Create the index with the right operator class.                                                                                              |
 | The index was built with non-default [options](/reference/indexing/indexing-vectors#index-options). | Rebuild with the defaults and compare.                                                                                                       |
 
 ## Fewer Rows Than the LIMIT
@@ -68,22 +68,22 @@ A query ordered by distance can return fewer rows than its `LIMIT` for these rea
 
 ## Errors
 
-| Message                                                                             | Fix                                                                                                                                        |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `vector field 'embedding' must declare dimensions using pdb.vector(N) or vector(N)` | Declare the column's dimension, as in `pdb.vector(1536)`.                                                                                  |
-| `a ParadeDB index may only index one vector field`                                  | Keep one vector column in the index.                                                                                                       |
-| `a relation may only have one ParadeDB index`                                       | Add the vector column to the table's existing ParadeDB index.                                                                              |
-| `operator class "halfvec_l2_ops" does not exist for access method "paradedb"`       | `halfvec`, `sparsevec`, and `bit` columns cannot be indexed. Use `pdb.vector` or pgvector's `vector`.                                      |
-| `invalid postgres oid passed to search index schema: Custom(...)`                   | The column has a type that cannot be indexed, such as `halfvec` with no operator class. Use `pdb.vector` or pgvector's `vector`.           |
-| `quantization requires dimension ≥ 64`                                              | Remove the `quantization` option for vectors under 64 dimensions.                                                                          |
-| `expected 3 dimensions, not 8`                                                      | The value's dimension differs from the column's.                                                                                           |
-| `query vector length 3 does not match field "embedding" dim 8`                      | The query vector's dimension differs from the column's.                                                                                    |
-| `vector ORDER BY parameter $1 is NULL`                                              | The query vector parameter is `NULL`. Pass a vector.                                                                                       |
-| `not implemented: Vector distance ORDER BY can only be the primary sort key`        | Put the distance first in `ORDER BY`.                                                                                                      |
+| Message                                                                             | Fix                                                                                                                                                           |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `vector field 'embedding' must declare dimensions using pdb.vector(N) or vector(N)` | Declare the column's dimension, as in `pdb.vector(1536)`.                                                                                                     |
+| `a ParadeDB index may only index one vector field`                                  | Keep one vector column in the index.                                                                                                                          |
+| `a relation may only have one ParadeDB index`                                       | Add the vector column to the table's existing ParadeDB index.                                                                                                 |
+| `operator class "halfvec_l2_ops" does not exist for access method "paradedb"`       | `halfvec`, `sparsevec`, and `bit` columns cannot be indexed. Use `pdb.vector` or pgvector's `vector`.                                                         |
+| `invalid postgres oid passed to search index schema: Custom(...)`                   | The column has a type that cannot be indexed, such as `halfvec` with no operator class. Use `pdb.vector` or pgvector's `vector`.                              |
+| `quantization requires dimension ≥ 64`                                              | Remove the `quantization` option for vectors under 64 dimensions.                                                                                             |
+| `expected 3 dimensions, not 8`                                                      | The value's dimension differs from the column's.                                                                                                              |
+| `query vector length 3 does not match field "embedding" dim 8`                      | The query vector's dimension differs from the column's.                                                                                                       |
+| `vector ORDER BY parameter $1 is NULL`                                              | The query vector parameter is `NULL`. Pass a vector.                                                                                                          |
+| `not implemented: Vector distance ORDER BY can only be the primary sort key`        | Put the distance first in `ORDER BY`.                                                                                                                         |
 | `` `maintenance_work_mem` is not high enough to give each parallel worker 15MB ``   | Raise `maintenance_work_mem` or lower `max_parallel_maintenance_workers`. See [Memory](/operate/performance-tuning/create-index#configuring-indexing-memory). |
-| `insufficient disk space to complete the index build`                               | The build estimated that the rest of the index does not fit. Free or add disk space.                                                       |
-| `index "x" has an unsupported vector storage format`                                | The index was written by a release with a different vector storage format. Run `REINDEX`.                                                  |
-| `pdb.score() cannot tie-break a vector distance ORDER BY`                           | Use an indexed column as the tiebreaker, or combine the rankings with [RRF](/reference/hybrid/rrf).                                        |
+| `insufficient disk space to complete the index build`                               | The build estimated that the rest of the index does not fit. Free or add disk space.                                                                          |
+| `index "x" has an unsupported vector storage format`                                | The index was written by a release with a different vector storage format. Run `REINDEX`.                                                                     |
+| `pdb.score() cannot tie-break a vector distance ORDER BY`                           | Use an indexed column as the tiebreaker, or combine the rankings with [RRF](/reference/hybrid/rrf).                                                           |
 
 ## Warnings and Notices During a Build
 

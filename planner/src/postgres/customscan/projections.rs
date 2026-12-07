@@ -314,14 +314,6 @@ unsafe fn var_reads_inheritance_parent(
         return false;
     }
 
-    // PostgreSQL can pull the SELECT source up into an INSERT. UPDATE and DELETE
-    // evaluate RETURNING expressions separately from the scan's target list.
-    if !matches!(
-        (*parse).commandType,
-        pg_sys::CmdType::CMD_SELECT | pg_sys::CmdType::CMD_INSERT
-    ) {
-        return false;
-    }
     let rtable = (*parse).rtable;
     if (*var).varno as usize > PgList::<pg_sys::RangeTblEntry>::from_pg(rtable).len() {
         return false;

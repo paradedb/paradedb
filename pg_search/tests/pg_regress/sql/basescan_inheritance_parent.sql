@@ -69,6 +69,12 @@ SELECT id, pdb.score(id), pdb.snippet(kind) FROM inh_parent WHERE kind ||| 'a c'
 SELECT id, score > 0 AS scored, snippet FROM inh_sink ORDER BY id;
 DROP TABLE inh_sink;
 
+-- So does an UPDATE on the parent that sets a column from `pdb.snippet`.
+BEGIN;
+UPDATE inh_parent SET kind = pdb.snippet(kind) WHERE kind ||| 'a c';
+SELECT tableoid::regclass AS tbl, id, kind FROM inh_parent ORDER BY id;
+ROLLBACK;
+
 -- The same with an aggregate above the `Append`.
 SELECT count(*), max(pdb.score(id)) > 0 AS scored FROM inh_parent WHERE kind ||| 'a c';
 SELECT max(pdb.snippet(kind)) FROM inh_parent WHERE kind ||| 'a c';

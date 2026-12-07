@@ -63,7 +63,7 @@ RUN apk upgrade --no-cache && apk add --no-cache \
     flock \
     libgcc \
     libssl3 \
-    postgresql-18-client \
+    postgresql-19-client \
     sed \
     zlib \
     zstd

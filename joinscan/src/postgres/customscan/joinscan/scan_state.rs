@@ -461,11 +461,17 @@ impl CustomScanState for JoinScanState {
 /// to run once the session's rules have settled, since a join DataFusion turns into a semi
 /// join on a later pass would otherwise find the extension node in its way, and the
 /// visibility rule has to see the ctid columns before that. New callers go through here.
+fn pdb_agg_null_only_hook() -> crate::scan::deferred_aggregate_rule::NullOnlyArgHook {
+    Arc::new(crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices)
+}
+
 pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
     let (state, plan) = df.into_parts();
     let plan = state.optimize(&plan)?;
     let late_materialization: Vec<Arc<dyn OptimizerRule + Send + Sync>> = vec![Arc::new(
-        crate::scan::late_materialization::LateMaterializationRule,
+        crate::scan::late_materialization::LateMaterializationRule::new(Some(
+            pdb_agg_null_only_hook(),
+        )),
     )];
     let planted =
         Optimizer::with_rules(late_materialization).optimize(plan.clone(), &state, |_, _| {})?;
@@ -534,9 +540,7 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
         physical_rules.insert(pos + 1, rank_join_rule);
         builder = builder.with_physical_optimizer_rules(physical_rules);
 
-        let null_only_hook: crate::scan::deferred_aggregate_rule::NullOnlyArgHook = Arc::new(
-            crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices,
-        );
+        let null_only_hook = pdb_agg_null_only_hook();
         // Placement reads the final join sides and modes, so it follows the co-partitioning
         // flip; the resolver rule follows it because placement rebuilds the fetch nodes.
         builder

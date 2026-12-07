@@ -21,8 +21,8 @@ use std::sync::Arc;
 
 use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, FieldCardinality};
 use crate::postgres::customscan::datafusion::carry_value::CARRY_VALUE_NAME;
-use crate::postgres::customscan::datafusion::topk_agg::{
-    TOPK_AS_AGG_NAME, topk_k_is_bounded, topk_payload_len,
+use crate::scan::deferred_aggregate_rule::{
+    LiftableAggCall, NullOnlyArgHook, classify_liftable_agg_call,
 };
 use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField, decoded_data_type};
 use crate::scan::execution_plan::PgSearchScanPlan;
@@ -59,8 +59,23 @@ use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 /// 4. If a deferred column successfully bubbles all the way to the root of the plan, we wrap
 ///    the final result in a `LateMaterializeNode` to ensure the client receives the standard
 ///    materialized strings.
-#[derive(Debug)]
-pub struct LateMaterializationRule;
+#[derive(Clone, Default)]
+pub struct LateMaterializationRule {
+    null_only_hook: Option<NullOnlyArgHook>,
+}
+
+impl Debug for LateMaterializationRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LateMaterializationRule")
+            .finish_non_exhaustive()
+    }
+}
+
+impl LateMaterializationRule {
+    pub fn new(null_only_hook: Option<NullOnlyArgHook>) -> Self {
+        Self { null_only_hook }
+    }
+}
 
 /// Traverses down from the given node to find the underlying `PgSearchTableProvider`
 /// to extract the list of deferred fields that must be materialized.
@@ -463,13 +478,14 @@ fn is_plain_df_col(plan: &LogicalPlan, expr: &Expr, df: &DeferredField) -> bool 
 }
 
 /// True if the first ancestor that anchors `df` is an aggregate that `DeferredAggregateRule`
-/// can lift `df` past (plain group key, non-distinct `COUNT(col)`, or bounded non-distinct
-/// `topk_as_agg` payload/sort column). That reduces or eliminates the decode on its own even
-/// without a filter or join below it.
+/// can lift `df` past (plain group key, non-distinct `COUNT(col)` or `null_only_hook` argument,
+/// or bounded non-distinct `topk_as_agg` payload/sort column). That reduces or eliminates the
+/// decode on its own even without a filter or join below it.
 fn reduced_at_anchor(
     ancestors: &[&LogicalPlan],
     is_stop: impl Fn(&LogicalPlan) -> bool,
     df: &DeferredField,
+    null_only_hook: Option<&NullOnlyArgHook>,
 ) -> bool {
     let Some(LogicalPlan::Aggregate(agg)) = ancestors.iter().rev().find(|a| is_stop(a)) else {
         return false;
@@ -494,36 +510,50 @@ fn reduced_at_anchor(
         let Expr::AggregateFunction(func) = unalias(expr) else {
             return false;
         };
-        if func.params.distinct
-            || func
-                .params
-                .filter
-                .as_ref()
-                .is_some_and(|f| expr_references_df(input, f, df))
+        if func
+            .params
+            .filter
+            .as_ref()
+            .is_some_and(|f| expr_references_df(input, f, df))
         {
             return false;
         }
-        match func.func.name() {
-            "count"
-                if func.params.order_by.is_empty()
-                    && func.params.args.len() == 1
-                    && is_plain_df_col(input, &func.params.args[0], df) =>
-            {
-                eligible_use = true;
-                needs_scalar = true;
-            }
-            TOPK_AS_AGG_NAME => {
-                let args = &func.params.args;
-                let Some(n) = topk_payload_len(args.len()) else {
-                    return false;
-                };
-                if !matches!(&args[n], Expr::Literal(k, _) if topk_k_is_bounded(k)) {
-                    return false;
+        let args = &func.params.args;
+        match classify_liftable_agg_call(
+            func.func.name(),
+            func.params.distinct,
+            args,
+            &func.params.order_by,
+            |e| match unalias(e) {
+                Expr::Literal(v, _) => Some(v),
+                _ => None,
+            },
+            null_only_hook,
+        ) {
+            LiftableAggCall::NullOnlyArgs(allowed) => {
+                for (arg_idx, arg) in args.iter().enumerate() {
+                    if allowed.contains(&arg_idx) {
+                        if is_plain_df_col(input, arg, df) {
+                            eligible_use = true;
+                            needs_scalar = true;
+                        } else if expr_references_df(input, arg, df) {
+                            return false;
+                        }
+                    } else if expr_references_df(input, arg, df) {
+                        return false;
+                    }
                 }
-                for arg in &args[..n] {
+            }
+            LiftableAggCall::TopK { payload_len } => {
+                for arg in &args[..payload_len] {
                     if is_plain_df_col(input, arg, df) {
                         eligible_use = true;
                     } else if expr_references_df(input, arg, df) {
+                        return false;
+                    }
+                }
+                for arg in &args[payload_len..] {
+                    if expr_references_df(input, arg, df) {
                         return false;
                     }
                 }
@@ -536,7 +566,7 @@ fn reduced_at_anchor(
                     }
                 }
             }
-            _ => return false,
+            LiftableAggCall::Ineligible => return false,
         }
     }
 
@@ -587,6 +617,7 @@ fn collect_beneficial_deferred_fields_inner<'a>(
     node: &'a LogicalPlan,
     ancestors: &mut Vec<&'a LogicalPlan>,
     beneficial: &mut HashSet<CanonicalColumn>,
+    null_only_hook: Option<&NullOnlyArgHook>,
 ) {
     if let LogicalPlan::TableScan(scan) = node {
         if let Some(provider) = pg_search_provider_from_scan(scan) {
@@ -602,7 +633,7 @@ fn collect_beneficial_deferred_fields_inner<'a>(
                 let anchors =
                     |ancestor: &LogicalPlan| should_anchor(ancestor, std::slice::from_ref(&df));
                 if has_reduction_before_stop(ancestors, anchors)
-                    || reduced_at_anchor(ancestors, anchors, &df)
+                    || reduced_at_anchor(ancestors, anchors, &df, null_only_hook)
                 {
                     beneficial.insert(df.canonical);
                 }
@@ -613,7 +644,7 @@ fn collect_beneficial_deferred_fields_inner<'a>(
 
     ancestors.push(node);
     for child in node.inputs() {
-        collect_beneficial_deferred_fields_inner(child, ancestors, beneficial);
+        collect_beneficial_deferred_fields_inner(child, ancestors, beneficial, null_only_hook);
     }
     ancestors.pop();
 }
@@ -621,10 +652,13 @@ fn collect_beneficial_deferred_fields_inner<'a>(
 /// Collects the set of `CanonicalColumn`s for deferred fields that actually benefit from
 /// late materialization (an intervening reduction node, or an anchoring aggregate that
 /// `DeferredAggregateRule` can lift the column past).
-fn collect_beneficial_deferred_fields(plan: &LogicalPlan) -> HashSet<CanonicalColumn> {
+fn collect_beneficial_deferred_fields(
+    plan: &LogicalPlan,
+    null_only_hook: Option<&NullOnlyArgHook>,
+) -> HashSet<CanonicalColumn> {
     let mut beneficial = HashSet::new();
     let mut ancestors = Vec::new();
-    collect_beneficial_deferred_fields_inner(plan, &mut ancestors, &mut beneficial);
+    collect_beneficial_deferred_fields_inner(plan, &mut ancestors, &mut beneficial, null_only_hook);
     beneficial
 }
 
@@ -638,7 +672,8 @@ impl OptimizerRule for LateMaterializationRule {
         plan: LogicalPlan,
         _config: &dyn OptimizerConfig,
     ) -> Result<Transformed<LogicalPlan>> {
-        let beneficial_fields = collect_beneficial_deferred_fields(&plan);
+        let beneficial_fields =
+            collect_beneficial_deferred_fields(&plan, self.null_only_hook.as_ref());
         if beneficial_fields.is_empty() {
             return Ok(Transformed::no(plan));
         }

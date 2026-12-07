@@ -390,6 +390,102 @@ fn joinscan_self_join_duplicate_name_sort_matches_fallback(
 }
 
 #[rstest]
+fn joinscan_self_join_multi_segment_sort_matches_fallback(
+    mut conn: PgConnection,
+) -> Result<(), sqlx::Error> {
+    // Multi-segment self-join with distinct per-segment term dictionaries.
+    // Previously, SegmentedTopKExec keyed buckets by indexrelid rather than scan
+    // identity, causing wrong ordering serially (cross-scan sort) and an
+    // out-of-bounds panic under parallel/MPP execution.
+    r#"
+    DROP TABLE IF EXISTS sj;
+    CREATE TABLE sj (id int PRIMARY KEY, ref_id int, author text);
+    CREATE INDEX sj_idx ON sj USING paradedb (id, ref_id, (author::pdb.literal));
+    SET paradedb.global_mutable_segment_rows = 0;
+    INSERT INTO sj
+        SELECT i, (i * 7919) % 400 + 1, 'a' || lpad((i % 53)::text, 2, '0')
+        FROM generate_series(1, 200) i;
+    INSERT INTO sj
+        SELECT i, (i * 7919) % 400 + 1, 'a' || lpad((i % 31 + 40)::text, 2, '0')
+        FROM generate_series(201, 400) i;
+    ANALYZE sj;
+    "#
+    .execute(&mut conn);
+
+    // Case 1 (serial): cross-scan sort across both aliases of the self-join.
+    let serial_query = r#"
+        SELECT a.id, a.author, b.author
+        FROM sj a JOIN sj b ON a.ref_id = b.id
+        WHERE a.id @@@ pdb.all()
+        ORDER BY a.author, b.author DESC, a.id
+        LIMIT 5
+    "#;
+    r#"
+    SET paradedb.enable_custom_scan = on;
+    SET paradedb.enable_join_custom_scan = on;
+    SET max_parallel_workers_per_gather = 0;
+    DISCARD PLANS;
+    "#
+    .execute(&mut conn);
+    let serial_explain = format!("EXPLAIN (COSTS OFF, VERBOSE) {serial_query}")
+        .fetch_scalar::<String>(&mut conn)
+        .join("\n");
+    assert!(
+        serial_explain.contains("Custom Scan (ParadeDB Join Scan)"),
+        "{serial_explain}"
+    );
+    // Only one side (`a`) remains deferred into SegmentedTopKExec; the fanned-out
+    // self-join side (`b`) is decoded eagerly so SegmentedTopKExec never mixes
+    // ordinals from two scans of the same index.
+    assert!(
+        serial_explain.contains("SegmentedTopKExec")
+            && serial_explain.contains("table=a, segments=2, fetch=[author]")
+            && serial_explain.contains("table=b, segments=2, eager=[author]"),
+        "{serial_explain}"
+    );
+    let serial_joinscan = serial_query.fetch_result::<(i32, String, String)>(&mut conn)?;
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    let serial_fallback = serial_query.fetch_result::<(i32, String, String)>(&mut conn)?;
+    assert_eq!(serial_joinscan, serial_fallback);
+    assert_eq!(serial_joinscan.len(), 5);
+
+    // Case 2 (parallel / MPP): single-side deferred sort on the multi-segment self-join.
+    let parallel_query = r#"
+        SELECT a.id, a.author
+        FROM sj a JOIN sj b ON a.ref_id = b.id
+        WHERE a.id @@@ pdb.all()
+        ORDER BY a.author DESC, a.id
+        LIMIT 5
+    "#;
+    r#"
+    SET paradedb.enable_join_custom_scan = on;
+    SET max_parallel_workers_per_gather = 2;
+    SET paradedb.mpp_min_rows = 0;
+    DISCARD PLANS;
+    "#
+    .execute(&mut conn);
+    let parallel_explain = format!("EXPLAIN (COSTS OFF, VERBOSE) {parallel_query}")
+        .fetch_scalar::<String>(&mut conn)
+        .join("\n");
+    assert!(
+        parallel_explain.contains("Custom Scan (ParadeDB Join Scan)"),
+        "{parallel_explain}"
+    );
+    assert!(
+        parallel_explain.contains("DistributedExec")
+            && parallel_explain.contains("SegmentedTopKExec"),
+        "{parallel_explain}"
+    );
+    let parallel_joinscan = parallel_query.fetch_result::<(i32, String)>(&mut conn)?;
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    let parallel_fallback = parallel_query.fetch_result::<(i32, String)>(&mut conn)?;
+    assert_eq!(parallel_joinscan, parallel_fallback);
+    assert_eq!(parallel_joinscan.len(), 5);
+
+    Ok(())
+}
+
+#[rstest]
 fn joinscan_cross_table_duplicate_output_name_matches_fallback(
     mut conn: PgConnection,
 ) -> Result<(), sqlx::Error> {

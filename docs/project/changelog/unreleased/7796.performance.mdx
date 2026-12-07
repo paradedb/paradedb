@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+- Queries that run `COUNT(col)` (or `pdb.agg` `value_count` / `missing` metrics) on indexed text columns no longer decode string values when only nullability is needed. Queries that combine `ORDER BY ... LIMIT` with aggregations or window counts (such as `COUNT(*) OVER ()`) now also defer text decoding until after selecting the top-K rows.

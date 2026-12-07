@@ -105,7 +105,57 @@ use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 
 /// Hook identifying argument indices of custom UDAFs that only inspect Arrow NULLity
 /// (and therefore work identically on State 1 deferred `UInt64` term ordinals).
-pub type NullOnlyArgHook = Arc<dyn Fn(&AggregateFunctionExpr) -> Vec<usize> + Send + Sync>;
+/// Receives the UDAF name and its first literal argument (if any), so both logical
+/// (`LateMaterializationRule`) and physical (`DeferredAggregateRule`) rules can call it.
+pub type NullOnlyArgHook = Arc<dyn Fn(&str, Option<&ScalarValue>) -> Vec<usize> + Send + Sync>;
+
+/// Per-function lifting classification for a single aggregate call, shared between
+/// logical `LateMaterializationRule` and physical `DeferredAggregateRule`.
+pub(crate) enum LiftableAggCall {
+    /// Argument positions whose values are only checked for NULLity (State 1 term ordinals,
+    /// scalar only). Every other argument is ineligible.
+    NullOnlyArgs(Vec<usize>),
+    /// Bounded `topk_as_agg`: arguments `0..payload_len` are payload columns (lists allowed),
+    /// `order_bys` are comparison keys (State 1 term ordinals, scalar only, single scan).
+    TopK { payload_len: usize },
+    /// Aggregate cannot consume deferred columns.
+    Ineligible,
+}
+
+/// Classifies a single aggregate function call for deferred-column lifting.
+pub(crate) fn classify_liftable_agg_call<'a, A, S>(
+    name: &str,
+    is_distinct: bool,
+    args: &'a [A],
+    order_bys: &[S],
+    as_literal: impl Fn(&'a A) -> Option<&'a ScalarValue>,
+    null_only_hook: Option<&NullOnlyArgHook>,
+) -> LiftableAggCall {
+    if is_distinct {
+        return LiftableAggCall::Ineligible;
+    }
+    if order_bys.is_empty() {
+        let null_only = match name {
+            "count" if args.len() == 1 => vec![0],
+            _ => null_only_hook
+                .map(|h| h(name, args.first().and_then(&as_literal)))
+                .unwrap_or_default(),
+        };
+        if !null_only.is_empty() {
+            return LiftableAggCall::NullOnlyArgs(null_only);
+        }
+    }
+    if name == TOPK_AS_AGG_NAME
+        && let Some(payload_len) = topk_payload_len(args.len())
+        && args
+            .get(payload_len)
+            .and_then(&as_literal)
+            .is_some_and(topk_k_is_bounded)
+    {
+        return LiftableAggCall::TopK { payload_len };
+    }
+    LiftableAggCall::Ineligible
+}
 
 #[derive(Clone, Default)]
 pub struct DeferredAggregateRule {
@@ -230,43 +280,43 @@ pub fn liftable_aggregate_columns(
     let mut topk_compare_groups: Vec<Vec<usize>> = Vec::new();
     for aggr in agg.aggr_expr() {
         let exprs = aggr.expressions();
-        let allowed_null_only = if !aggr.is_distinct() && aggr.order_bys().is_empty() {
-            match aggr.fun().name() {
-                "count" if exprs.len() == 1 => vec![0],
-                _ => null_only_hook.map(|h| h(aggr.as_ref())).unwrap_or_default(),
+        match classify_liftable_agg_call(
+            aggr.fun().name(),
+            aggr.is_distinct(),
+            &exprs,
+            aggr.order_bys(),
+            |e| e.downcast_ref::<Literal>().map(Literal::value),
+            null_only_hook,
+        ) {
+            LiftableAggCall::NullOnlyArgs(allowed_null_only) => {
+                for (arg_idx, expr) in exprs.iter().enumerate() {
+                    if allowed_null_only.contains(&arg_idx) {
+                        mark_col_or_ineligible(&mut roles, expr, STATE1);
+                    } else {
+                        mark_ineligible(&mut roles, expr);
+                    }
+                }
             }
-        } else {
-            Vec::new()
-        };
-        if !allowed_null_only.is_empty() {
-            for (arg_idx, expr) in exprs.iter().enumerate() {
-                if allowed_null_only.contains(&arg_idx) {
-                    mark_col_or_ineligible(&mut roles, expr, STATE1);
-                } else {
+            LiftableAggCall::TopK { payload_len } => {
+                for expr in &exprs[..payload_len] {
+                    mark_col_or_ineligible(&mut roles, expr, TOPK_PAYLOAD);
+                }
+                for expr in &exprs[payload_len..] {
                     mark_ineligible(&mut roles, expr);
                 }
-            }
-        } else if !aggr.is_distinct()
-            && aggr.fun().name() == TOPK_AS_AGG_NAME
-            && let Some(n) = topk_payload_len(exprs.len())
-            && exprs[n]
-                .downcast_ref::<Literal>()
-                .is_some_and(|l| topk_k_is_bounded(l.value()))
-        {
-            for expr in &exprs[..n] {
-                mark_col_or_ineligible(&mut roles, expr, TOPK_PAYLOAD);
-            }
-            let mut compare_cols = Vec::new();
-            for sort in aggr.order_bys() {
-                mark_col_or_ineligible(&mut roles, &sort.expr, STATE1);
-                if let Some(col) = sort.expr.downcast_ref::<Column>() {
-                    compare_cols.push(col.index());
+                let mut compare_cols = Vec::new();
+                for sort in aggr.order_bys() {
+                    mark_col_or_ineligible(&mut roles, &sort.expr, STATE1);
+                    if let Some(col) = sort.expr.downcast_ref::<Column>() {
+                        compare_cols.push(col.index());
+                    }
                 }
+                topk_compare_groups.push(compare_cols);
             }
-            topk_compare_groups.push(compare_cols);
-        } else {
-            for expr in exprs.iter().chain(aggr.order_bys().iter().map(|s| &s.expr)) {
-                mark_ineligible(&mut roles, expr);
+            LiftableAggCall::Ineligible => {
+                for expr in exprs.iter().chain(aggr.order_bys().iter().map(|s| &s.expr)) {
+                    mark_ineligible(&mut roles, expr);
+                }
             }
         }
     }
@@ -580,8 +630,7 @@ fn two_phase(
     for (i, (expr, _)) in partial_group_by.expr().iter().enumerate() {
         push_lifted(expr, i, DecodeTarget::Column);
     }
-    let mut state_col_idx =
-        partial_group_by.expr().len() + usize::from(partial_group_by.has_grouping_set());
+    let mut state_col_idx = partial_group_by.num_group_exprs();
     for aggr in &partial_aggr_expr {
         let n_state = aggr.state_fields()?.len();
         if aggr.fun().name() == TOPK_AS_AGG_NAME {

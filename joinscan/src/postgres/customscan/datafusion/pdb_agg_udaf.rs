@@ -284,39 +284,41 @@ fn is_null_only_metric(metric: &PdbMetricSpec) -> bool {
     )
 }
 
+fn metric_calls_with_arg_ranges(
+    plan: &PdbAggPlan,
+) -> impl Iterator<Item = (&PdbMetricSpec, PdbMetricCall, Range<usize>)> {
+    let mut next_arg = LITERAL_ARGS + plan.keys.len();
+    plan.metrics.iter().map(move |metric| {
+        let call = pdb_metric_call(metric, |_| lit(ScalarValue::Null));
+        let args = next_arg..next_arg + call.args.len();
+        next_arg = args.end;
+        (metric, call, args)
+    })
+}
+
 /// Returns the argument positions in a `pdb_agg` / `pdb_precombine_agg` call that only
 /// inspect Arrow NULLity (`PdbStat::Count` with `missing: None`). Those arguments run
 /// identically on State 1 deferred `UInt64` term ordinals without decoding strings.
-pub fn pdb_agg_null_only_arg_indices(aggr: &AggregateFunctionExpr) -> Vec<usize> {
-    let name = aggr.fun().name();
+pub fn pdb_agg_null_only_arg_indices(
+    name: &str,
+    first_literal: Option<&ScalarValue>,
+) -> Vec<usize> {
     if name != PDB_AGG_NAME && name != PDB_PRECOMBINE_AGG_NAME {
         return Vec::new();
     }
-    let exprs = aggr.expressions();
-    let Some(request_lit) = exprs
-        .first()
-        .and_then(|e| e.downcast_ref::<PhysicalLiteral>())
-    else {
+    let Some(request_lit) = first_literal else {
         return Vec::new();
     };
-    let Ok(request) = request_from_literal(request_lit.value()) else {
+    let Ok(request) = request_from_literal(request_lit) else {
         return Vec::new();
     };
     let Ok(plan) = request_plan(&request) else {
         return Vec::new();
     };
-    let mut next_arg = LITERAL_ARGS + plan.keys.len();
-    let mut indices = Vec::new();
-    for metric in &plan.metrics {
-        let arg_start = next_arg;
-        next_arg += pdb_metric_call(metric, |_| lit(ScalarValue::Null))
-            .args
-            .len();
-        if is_null_only_metric(metric) {
-            indices.push(arg_start);
-        }
-    }
-    indices
+    metric_calls_with_arg_ranges(&plan)
+        .filter(|(metric, _, _)| is_null_only_metric(metric))
+        .map(|(_, _, args)| args.start)
+        .collect()
 }
 
 /// One metric of the request's plan as the aggregate it runs as.
@@ -466,7 +468,6 @@ impl PdbAggAccumulator {
     ) -> Result<Self> {
         let plan = request_plan(&request)?;
 
-        let keys_end = LITERAL_ARGS + plan.keys.len();
         let key_fields: Vec<FieldRef> = plan
             .keys
             .iter()
@@ -488,12 +489,9 @@ impl PdbAggAccumulator {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut next_arg = keys_end;
         let mut metrics = Vec::with_capacity(plan.metrics.len());
-        for (j, metric) in plan.metrics.iter().enumerate() {
-            let mut call = pdb_metric_call(metric, |_| lit(ScalarValue::Null));
-            let metric_args = next_arg..next_arg + call.args.len();
-            next_arg = metric_args.end;
+        for (j, (metric, mut call, metric_args)) in metric_calls_with_arg_ranges(&plan).enumerate()
+        {
             // `value_count` without `missing` only checks Arrow NULLity, so accept a
             // State 1 deferred UInt64 term-ordinal column directly.
             if is_null_only_metric(metric)

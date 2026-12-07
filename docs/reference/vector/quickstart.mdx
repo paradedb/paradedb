@@ -199,7 +199,7 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import vector
+from paradedb.sqlalchemy import search, vector
 
 with Session(engine) as session:
     query_embedding = session.scalar(

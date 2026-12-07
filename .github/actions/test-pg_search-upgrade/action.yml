@@ -24,8 +24,9 @@ runs:
         PRIOR="${INPUTS_PRIOR_PG_SEARCH_VERSION#v}"
         for case_dir in "${GITHUB_ACTION_PATH}"/*; do
           [ -d "$case_dir" ] || continue
-          # These fixtures require pre-0.26 tokenizer behavior or vector storage.
-          # Skip these fixtures for starting releases that cannot build them.
+          # Skip the legacy regex, key-field tokenizer, and vector storage fixtures
+          # when upgrading from v0.26.0 or later. Their setup SQL needs the older
+          # tokenizer behavior or vector index format.
           case "$(basename "$case_dir")" in
             regex_tokenizers|key_field_tokenizers|vector_storage)
               if [ "$(printf '%s\n%s\n' '0.26.0' "$PRIOR" | sort -V | head -n 1)" = '0.26.0' ]; then

@@ -498,6 +498,12 @@ impl<'a> BuildWorker<'a> {
                 pg_sys::UnregisterSnapshot(snapshot);
             }
             drained?;
+            if build_state.ncompactions > 0 {
+                pgrx::debug1!(
+                    "build_worker {worker_number}: ran {} intermediate staged compactions",
+                    build_state.ncompactions
+                );
+            }
             build_state
                 .status
                 .record_share(reltuples as f64, build_state.nmerges);
@@ -777,6 +783,228 @@ impl PartitionSpill {
     }
 }
 
+#[derive(Debug, Clone)]
+struct StagedRun {
+    meta: SegmentMeta,
+    tier: u8,
+    raw_segments: usize,
+}
+
+#[derive(Debug, Clone)]
+struct StagedRunStack {
+    fan_in: Option<usize>,
+    runs: Vec<StagedRun>,
+}
+
+impl StagedRunStack {
+    fn new(fan_in: Option<usize>) -> Self {
+        if let Some(k) = fan_in {
+            debug_assert!(k >= 2, "compaction fan-in must be at least 2");
+        }
+        Self {
+            fan_in: fan_in.filter(|&k| k >= 2),
+            runs: Vec::new(),
+        }
+    }
+
+    fn from_metas(fan_in: Option<usize>, metas: impl IntoIterator<Item = SegmentMeta>) -> Self {
+        let mut stack = Self::new(fan_in);
+        for meta in metas {
+            stack.push(meta);
+        }
+        stack
+    }
+
+    fn fan_in(&self) -> Option<usize> {
+        self.fan_in
+    }
+
+    fn len(&self) -> usize {
+        self.runs.len()
+    }
+
+    fn total_raw_segments(&self) -> usize {
+        self.runs.iter().map(|run| run.raw_segments).sum()
+    }
+
+    fn push(&mut self, meta: SegmentMeta) {
+        self.runs.push(StagedRun {
+            meta,
+            tier: 0,
+            raw_segments: 1,
+        });
+    }
+
+    fn next_compaction_before_push(&self) -> Option<usize> {
+        let k = self.fan_in?;
+        if self.runs.len() < k {
+            return None;
+        }
+        let tail = &self.runs[self.runs.len() - k..];
+        let tier = tail[0].tier;
+        tail.iter().all(|run| run.tier == tier).then_some(k)
+    }
+
+    fn next_final_compaction(&self) -> Option<usize> {
+        let k = self.fan_in?;
+        (self.runs.len() > k).then(|| (self.runs.len() - k + 1).min(k))
+    }
+
+    fn tail_metas(&self, count: usize) -> Vec<SegmentMeta> {
+        let start = self.runs.len() - count;
+        self.runs[start..]
+            .iter()
+            .map(|run| run.meta.clone())
+            .collect()
+    }
+
+    fn replace_tail(&mut self, count: usize, compacted: SegmentMeta) {
+        assert!(count >= 2 && count <= self.runs.len());
+        let start = self.runs.len() - count;
+        let mut max_tier = 0u8;
+        let mut raw_segments = 0usize;
+        for run in self.runs.drain(start..) {
+            max_tier = max_tier.max(run.tier);
+            raw_segments += run.raw_segments;
+        }
+        self.runs.push(StagedRun {
+            meta: compacted,
+            tier: max_tier.saturating_add(1),
+            raw_segments,
+        });
+    }
+
+    fn take_all(&mut self) -> Vec<SegmentMeta> {
+        self.runs.drain(..).map(|run| run.meta).collect()
+    }
+
+    fn take_stack(&mut self) -> Self {
+        Self {
+            fan_in: self.fan_in,
+            runs: std::mem::take(&mut self.runs),
+        }
+    }
+}
+
+struct UnmergedStaging {
+    runs: StagedRunStack,
+    reserved_standalone: Vec<SegmentMeta>,
+    first_staged_docs: Option<u32>,
+}
+
+impl UnmergedStaging {
+    fn new(fan_in: Option<usize>) -> Self {
+        Self {
+            runs: StagedRunStack::new(fan_in),
+            reserved_standalone: Vec::new(),
+            first_staged_docs: None,
+        }
+    }
+
+    fn record_first_docs(&mut self, docs: u32) {
+        self.first_staged_docs.get_or_insert(docs);
+    }
+
+    fn first_staged_docs(&self) -> Option<u32> {
+        self.first_staged_docs
+    }
+
+    fn raw_run_segments(&self) -> usize {
+        self.runs.total_raw_segments()
+    }
+
+    fn should_reserve_standalone(&self, remaining_targets: usize) -> bool {
+        self.reserved_standalone.len() < remaining_targets.saturating_sub(1)
+    }
+
+    fn push_standalone(&mut self, meta: SegmentMeta) {
+        self.reserved_standalone.push(meta);
+    }
+
+    fn push_run(&mut self, meta: SegmentMeta) {
+        self.runs.push(meta);
+    }
+
+    fn take_runs(&mut self) -> StagedRunStack {
+        self.runs.take_stack()
+    }
+
+    fn take_final_merge_batch(&mut self, remaining_targets: usize) -> Option<StagedRunStack> {
+        let total_runs = self.reserved_standalone.len() + self.runs.len();
+        if total_runs == 0 {
+            return None;
+        }
+        let excess: i32 = total_runs as i32 - remaining_targets as i32 + 1;
+        if excess <= 1 {
+            return None;
+        }
+        let excess = excess as usize;
+        if excess >= self.runs.len() {
+            Some(self.runs.take_stack())
+        } else {
+            let mut metas = self.runs.take_all();
+            metas.sort_by_key(|entry| entry.max_doc());
+            let remainder = metas.split_off(excess);
+            self.reserved_standalone.extend(remainder);
+            Some(StagedRunStack::from_metas(self.runs.fan_in(), metas))
+        }
+    }
+
+    fn drain_remaining(&mut self) -> Vec<SegmentMeta> {
+        let mut remaining = std::mem::take(&mut self.reserved_standalone);
+        remaining.extend(self.runs.take_all());
+        remaining
+    }
+}
+
+fn chunk_size_smallest_first(
+    total_segments: usize,
+    target_segments: usize,
+    remaining_targets: usize,
+) -> usize {
+    chunk_range(total_segments, target_segments, remaining_targets).1
+}
+
+fn compact_before_push(
+    writer: &mut SerialIndexWriter,
+    status: &mut BuildStatus,
+    ncompactions: &mut usize,
+    runs: &mut StagedRunStack,
+    restore_phase: BuildPhase,
+) -> anyhow::Result<()> {
+    while let Some(count) = runs.next_compaction_before_push() {
+        compact_runs_tail(writer, status, ncompactions, runs, count, restore_phase)?;
+    }
+    Ok(())
+}
+
+fn compact_runs_tail(
+    writer: &mut SerialIndexWriter,
+    status: &mut BuildStatus,
+    ncompactions: &mut usize,
+    runs: &mut StagedRunStack,
+    count: usize,
+    restore_phase: BuildPhase,
+) -> anyhow::Result<()> {
+    let metas = runs.tail_metas(count);
+    let rows = metas.iter().map(|meta| u64::from(meta.num_docs())).sum();
+    status.enter_segment_build(BuildPhase::Merging, rows);
+    let result =
+        writer.compact_staged_segments(&metas, &mut |phase| status.set_merge_phase(Some(phase)));
+    status.set_merge_phase(None);
+    let compacted = match result {
+        Ok(meta) => meta,
+        Err(error) => {
+            check_for_interrupts();
+            return Err(error);
+        }
+    };
+    runs.replace_tail(count, compacted);
+    *ncompactions += 1;
+    status.enter(restore_phase);
+    Ok(())
+}
+
 /// Internal state used by each parallel build worker
 struct WorkerBuildState<'a> {
     writer: Option<SerialIndexWriter>,
@@ -796,15 +1024,12 @@ struct WorkerBuildState<'a> {
     //
     // 2b. how many segments are all workers together supposed to make?
     target_segment_count: usize,
-    //
-    // 3. how many merges has this worker done so far? (incrementing counter)
     nmerges: usize,
+    ncompactions: usize,
     //
     // 4. how many workers are there in total? (including the leader) - utilizing the `nparticipants` field in WorkerCoordination
     coordination: &'a mut WorkerCoordination, // passing in `WorkerCoordination` to have a shared view of `ntuples_done`, used for reporting `tuples_done` in progress monitoring view
-    //
-    // 5. unmerged segment metas that this worker has created so far
-    unmerged_metas: Vec<SegmentMeta>,
+    unmerged: UnmergedStaging,
     local_tuple_done_count: usize, // worker-local number of tuples done - used to updated the shared `ntuples_done` in `coordination`
     /// This process's record: its phase, row counts and final segments.
     status: &'a mut BuildStatus,
@@ -905,7 +1130,8 @@ impl<'a> WorkerBuildState<'a> {
             coordination,
             estimated_nsegments: OnceLock::new(),
             nmerges: Default::default(),
-            unmerged_metas: Default::default(),
+            ncompactions: 0,
+            unmerged: UnmergedStaging::new(gucs::build_compaction_fan_in()),
             local_tuple_done_count: 0,
             status,
             sampled_segment_bytes: None,
@@ -942,15 +1168,92 @@ impl<'a> WorkerBuildState<'a> {
             .set_remaining_segments(self.target_segment_count.saturating_sub(written));
     }
 
+    fn compact_to_fan_in(
+        &mut self,
+        runs: &mut StagedRunStack,
+        restore_phase: BuildPhase,
+    ) -> anyhow::Result<()> {
+        while let Some(count) = runs.next_final_compaction() {
+            compact_runs_tail(
+                self.writer.as_mut().expect("writer should be set"),
+                self.status,
+                &mut self.ncompactions,
+                runs,
+                count,
+                restore_phase,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn next_merge_chunk_size(&self) -> Option<usize> {
+        if self.nmerges >= self.worker_segment_target.saturating_sub(1) {
+            return None;
+        }
+        let first_docs = self.unmerged.first_staged_docs()?;
+        let chunk_size = chunk_size_smallest_first(
+            self.estimated_nsegments(first_docs),
+            self.worker_segment_target,
+            self.worker_segment_target.saturating_sub(self.nmerges),
+        );
+        (chunk_size > 1).then_some(chunk_size)
+    }
+
+    fn stage_unmerged_segment(&mut self, segment_meta: SegmentMeta) -> anyhow::Result<()> {
+        self.unmerged.record_first_docs(segment_meta.max_doc());
+        if let Some(chunk_size) = self.next_merge_chunk_size() {
+            if self.unmerged.raw_run_segments() + 1 >= chunk_size {
+                self.unmerged.push_run(segment_meta);
+                self.try_merge(false)?;
+            } else {
+                compact_before_push(
+                    self.writer.as_mut().expect("writer should be set"),
+                    self.status,
+                    &mut self.ncompactions,
+                    &mut self.unmerged.runs,
+                    BuildPhase::Indexing,
+                )?;
+                self.unmerged.push_run(segment_meta);
+            }
+            return Ok(());
+        }
+        let remaining_targets = self.worker_segment_target.saturating_sub(self.nmerges);
+        if self.unmerged.should_reserve_standalone(remaining_targets) {
+            self.unmerged.push_standalone(segment_meta);
+        } else {
+            compact_before_push(
+                self.writer.as_mut().expect("writer should be set"),
+                self.status,
+                &mut self.ncompactions,
+                &mut self.unmerged.runs,
+                BuildPhase::Indexing,
+            )?;
+            self.unmerged.push_run(segment_meta);
+        }
+        Ok(())
+    }
+
     fn commit(&mut self) -> anyhow::Result<()> {
         self.status.enter(BuildPhase::Committing);
-        let writer = self.writer.as_mut().expect("writer should be set");
-        if let Some(segment_meta) = writer.finalize_nocommit()? {
+        if let Some(segment_meta) = self
+            .writer
+            .as_mut()
+            .expect("writer should be set")
+            .finalize_nocommit()?
+        {
             self.on_segment_staged(&segment_meta)?;
-            self.unmerged_metas.push(segment_meta);
+            self.unmerged.record_first_docs(segment_meta.max_doc());
+            let remaining_targets = self.worker_segment_target.saturating_sub(self.nmerges);
+            if self.next_merge_chunk_size().is_none()
+                && self.unmerged.should_reserve_standalone(remaining_targets)
+            {
+                self.unmerged.push_standalone(segment_meta);
+            } else {
+                self.unmerged.push_run(segment_meta);
+            }
         }
         self.try_merge(true)?;
-        for meta in std::mem::take(&mut self.unmerged_metas) {
+        for meta in self.unmerged.drain_remaining() {
             self.persist_segments(&[meta])?;
         }
         self.writer.take();
@@ -960,66 +1263,33 @@ impl<'a> WorkerBuildState<'a> {
     /// Based on our calculated chunk size, merge down a chunk of segments into a single segment
     /// if we have created at least that many segments.
     fn try_merge(&mut self, is_last_merge: bool) -> anyhow::Result<()> {
-        // which segments should me merge together? if there's not enough, return early
-        let segments_to_merge = {
-            if self.unmerged_metas.is_empty() {
+        if !is_last_merge {
+            let Some(chunk_size) = self.next_merge_chunk_size() else {
+                return Ok(());
+            };
+            if self.unmerged.raw_run_segments() < chunk_size {
+                pgrx::debug1!(
+                    "try_merge: skipping merge because chunk_size: {chunk_size}, unmerged_raw: {}",
+                    self.unmerged.raw_run_segments()
+                );
                 return Ok(());
             }
+            let mut batch = self.unmerged.take_runs();
+            self.compact_to_fan_in(&mut batch, BuildPhase::Indexing)?;
+            let metas = batch.take_all();
+            pgrx::debug1!("try_merge: last merge false, merging {} runs", metas.len());
+            self.persist_segments(&metas)?;
+            return Ok(());
+        }
 
-            let chunk_size = if !is_last_merge {
-                // calculate the chunk size for this merge iteration
-                //
-                // chunk_range gives us chunks with the larger ones at the front
-                // we want the larger ones at the back, because the smallest "straggler" segment will be written last
-                //
-                // for instance, imagine we have 3 segments of size [100, 100, 5]
-                // we would want the chunks to be [1,2] (merging together [100, 5]) and not [2,1] (merging together [100, 100])
-                let (_, chunk_size) = chunk_range(
-                    self.estimated_nsegments(self.unmerged_metas[0].max_doc()),
-                    self.worker_segment_target,
-                    // this achieves the effect of reversing the chunks
-                    self.worker_segment_target.saturating_sub(self.nmerges),
-                );
-
-                if chunk_size <= 1 || self.unmerged_metas.len() < chunk_size {
-                    pgrx::debug1!(
-                        "try_merge: skipping merge because chunk_size: {chunk_size}, unmerged_metas: {:?}",
-                        self.unmerged_metas.len()
-                    );
-                    return Ok(());
-                }
-
-                if self.nmerges == self.worker_segment_target - 1 {
-                    pgrx::debug1!(
-                        "try_merge: skipping merge because this is not the last merge, and we can only do one more"
-                    );
-                    return Ok(());
-                }
-
-                chunk_size
-            } else {
-                // if it's the last merge, ignore the chunk size and instead solve the following equation for chunk_size:
-                //
-                // worker_segment_target = self.nmerges + unmerged_segments_len - chunk_size + 1
-                //
-                // this guarantees we hit the target segment count exactly, assuming we haven't already exceeded it
-                // convert to i32 because it's possible that chunk_size comes out negative
-                let chunk_size: i32 = self.nmerges as i32 - self.worker_segment_target as i32
-                    + self.unmerged_metas.len() as i32
-                    + 1;
-                if chunk_size <= 1 || self.unmerged_metas.len() < chunk_size as usize {
-                    return Ok(());
-                }
-
-                chunk_size as usize
-            };
-
-            self.unmerged_metas.sort_by_key(|entry| entry.max_doc());
-            self.unmerged_metas.drain(..chunk_size).collect::<Vec<_>>()
+        let remaining_targets = self.worker_segment_target.saturating_sub(self.nmerges);
+        let Some(mut batch) = self.unmerged.take_final_merge_batch(remaining_targets) else {
+            return Ok(());
         };
-
-        pgrx::debug1!("try_merge: last merge {is_last_merge}");
-        self.persist_segments(&segments_to_merge)?;
+        self.compact_to_fan_in(&mut batch, BuildPhase::Committing)?;
+        let metas = batch.take_all();
+        pgrx::debug1!("try_merge: last merge true, merging {} runs", metas.len());
+        self.persist_segments(&metas)?;
         Ok(())
     }
 
@@ -1241,7 +1511,7 @@ impl<'a> WorkerBuildState<'a> {
                 .as_mut()
                 .unwrap()
                 .set_vector_partition(model.vector_partition(partition));
-            let mut partition_metas: Vec<SegmentMeta> = Vec::new();
+            let mut partition_runs = StagedRunStack::new(gucs::build_compaction_fan_in());
             let mut ctids = PrefetchWindow::new(
                 &heaprel,
                 std::iter::from_fn(|| sorter.next_sorted().map(|ctid| ctid as u64)),
@@ -1265,7 +1535,14 @@ impl<'a> WorkerBuildState<'a> {
                     if let Some(segment_meta) = segment_meta {
                         self.status.enter(BuildPhase::Indexing);
                         self.on_segment_staged(&segment_meta)?;
-                        partition_metas.push(segment_meta);
+                        compact_before_push(
+                            self.writer.as_mut().expect("writer should be set"),
+                            self.status,
+                            &mut self.ncompactions,
+                            &mut partition_runs,
+                            BuildPhase::Indexing,
+                        )?;
+                        partition_runs.push(segment_meta);
                     }
                 }
                 unsafe { self.per_row_context.reset() };
@@ -1275,7 +1552,7 @@ impl<'a> WorkerBuildState<'a> {
             // top of the writer.
             drop(ctids);
             drop(sorter);
-            self.finish_partition(&mut partition_metas)?;
+            self.finish_partition(&mut partition_runs)?;
         }
         self.status.set_partition(None);
         pgrx::debug1!(
@@ -1308,22 +1585,20 @@ impl<'a> WorkerBuildState<'a> {
         }
     }
 
-    /// Finalize the current partition: commit the writer's pending segment and, if the partition's rows
-    /// exceeded the writer budget and flushed multiple segments, merge them down to one in a
-    /// single merge, as the regular path does for a worker's last merge. Merges stay scoped to
-    /// a single partition within a single worker; never across workers.
-    fn finish_partition(&mut self, partition_metas: &mut Vec<SegmentMeta>) -> anyhow::Result<()> {
-        let writer = self
+    fn finish_partition(&mut self, partition_runs: &mut StagedRunStack) -> anyhow::Result<()> {
+        self.status.enter(BuildPhase::Committing);
+        if let Some(segment_meta) = self
             .writer
             .as_mut()
-            .expect("finish_partition: writer should be set");
-        self.status.enter(BuildPhase::Committing);
-        if let Some(segment_meta) = writer.finalize_nocommit()? {
+            .expect("finish_partition: writer should be set")
+            .finalize_nocommit()?
+        {
             self.on_segment_staged(&segment_meta)?;
-            partition_metas.push(segment_meta);
+            partition_runs.push(segment_meta);
         }
-        self.persist_segments(partition_metas)?;
-        partition_metas.clear();
+        self.compact_to_fan_in(partition_runs, BuildPhase::Committing)?;
+        let metas = partition_runs.take_all();
+        self.persist_segments(&metas)?;
         self.writer.take();
         Ok(())
     }
@@ -1430,9 +1705,8 @@ unsafe extern "C-unwind" fn build_callback(
         build_state
             .on_segment_staged(&segment_meta)
             .unwrap_or_else(|e| panic!("{e}"));
-        build_state.unmerged_metas.push(segment_meta);
         build_state
-            .try_merge(false)
+            .stage_unmerged_segment(segment_meta)
             .unwrap_or_else(|e| panic!("{e}"));
     }
 }
@@ -1770,6 +2044,185 @@ pub mod plan {
         };
 
         npages as usize * pg_sys::BLCKSZ as usize
+    }
+}
+
+#[cfg(test)]
+mod staged_run_stack_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use tantivy::index::{SegmentId, SegmentMetaInventory};
+
+    fn make_meta(inv: &SegmentMetaInventory, docs: u32) -> SegmentMeta {
+        inv.new_segment_meta(SegmentId::generate_random(), docs)
+    }
+
+    fn simulate_pushes(
+        n: usize,
+        fan_in: Option<usize>,
+    ) -> (
+        StagedRunStack,
+        HashMap<SegmentId, Vec<usize>>,
+        usize,
+        usize,
+        u8,
+    ) {
+        let inv = SegmentMetaInventory::default();
+        let mut stack = StagedRunStack::new(fan_in);
+        let mut ranges: HashMap<SegmentId, Vec<usize>> = HashMap::new();
+        let mut compactions = 0usize;
+        let mut max_runs = 0usize;
+        let mut max_tier_seen = 0u8;
+
+        for i in 0..n {
+            while let Some(count) = stack.next_compaction_before_push() {
+                if let Some(k) = fan_in {
+                    assert_eq!(count, k);
+                }
+                let tail = stack.tail_metas(count);
+                let mut combined = Vec::new();
+                let mut docs = 0u32;
+                for meta in &tail {
+                    combined.extend(ranges.remove(&meta.id()).expect("run range"));
+                    docs += meta.max_doc();
+                }
+                assert!(
+                    combined.windows(2).all(|w| w[1] == w[0] + 1),
+                    "compacted runs must remain contiguous: {combined:?}"
+                );
+                let compacted = make_meta(&inv, docs);
+                ranges.insert(compacted.id(), combined);
+                stack.replace_tail(count, compacted);
+                compactions += 1;
+                max_tier_seen = max_tier_seen.max(stack.runs.last().unwrap().tier);
+                assert!(
+                    stack.runs.windows(2).all(|w| w[0].tier >= w[1].tier),
+                    "tiers must remain monotonically non-increasing: {:?}",
+                    stack.runs.iter().map(|r| r.tier).collect::<Vec<_>>()
+                );
+            }
+            let meta = make_meta(&inv, 10);
+            ranges.insert(meta.id(), vec![i]);
+            stack.push(meta);
+            max_runs = max_runs.max(stack.len());
+            assert_eq!(stack.total_raw_segments(), i + 1);
+            assert!(
+                stack.runs.windows(2).all(|w| w[0].tier >= w[1].tier),
+                "tiers must remain monotonically non-increasing after push"
+            );
+        }
+
+        (stack, ranges, compactions, max_runs, max_tier_seen)
+    }
+
+    #[test]
+    fn disabled_fan_in_never_compacts() {
+        let (mut stack, ranges, compactions, _, _) = simulate_pushes(50, None);
+        assert_eq!(compactions, 0);
+        assert_eq!(stack.len(), 50);
+        assert_eq!(stack.next_compaction_before_push(), None);
+        assert_eq!(stack.next_final_compaction(), None);
+        let ordered: Vec<usize> = stack
+            .take_all()
+            .into_iter()
+            .flat_map(|m| ranges.get(&m.id()).unwrap().iter().copied())
+            .collect();
+        assert_eq!(ordered, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn up_to_fan_in_performs_zero_compactions() {
+        for k in [2, 4, 16] {
+            for n in 0..=k {
+                let (stack, _, compactions, _, _) = simulate_pushes(n, Some(k));
+                assert_eq!(compactions, 0, "n={n}, k={k}");
+                assert_eq!(stack.len(), n, "n={n}, k={k}");
+                assert_eq!(stack.next_final_compaction(), None, "n={n}, k={k}");
+            }
+        }
+    }
+
+    #[test]
+    fn multi_tier_compaction_preserves_order_and_bounds_runs() {
+        let inv = SegmentMetaInventory::default();
+        let k = 4;
+        let n = 100;
+        let (mut stack, mut ranges, compactions, max_runs, max_tier_seen) =
+            simulate_pushes(n, Some(k));
+        assert!(compactions > 0);
+        assert_eq!(max_tier_seen, 3);
+        assert!(
+            max_runs <= (k - 1) * (max_tier_seen as usize) + k,
+            "max_runs={max_runs} exceeded bound"
+        );
+
+        while let Some(count) = stack.next_final_compaction() {
+            assert!((2..=k).contains(&count), "invalid final count {count}");
+            let tail = stack.tail_metas(count);
+            let mut combined = Vec::new();
+            let mut docs = 0u32;
+            for meta in &tail {
+                combined.extend(ranges.remove(&meta.id()).expect("run range"));
+                docs += meta.max_doc();
+            }
+            assert!(
+                combined.windows(2).all(|w| w[1] == w[0] + 1),
+                "final compaction must preserve contiguity: {combined:?}"
+            );
+            let compacted = make_meta(&inv, docs);
+            ranges.insert(compacted.id(), combined);
+            stack.replace_tail(count, compacted);
+        }
+
+        assert!(stack.len() <= k);
+        assert_eq!(stack.total_raw_segments(), n);
+        let ordered: Vec<usize> = stack
+            .take_all()
+            .into_iter()
+            .flat_map(|m| ranges.get(&m.id()).unwrap().iter().copied())
+            .collect();
+        assert_eq!(ordered, (0..n).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn final_compaction_compacts_only_smallest_trailing_runs() {
+        let inv = SegmentMetaInventory::default();
+        let (mut stack, mut ranges, _, _, _) = simulate_pushes(14, Some(4));
+        assert_eq!(stack.len(), 5);
+        assert_eq!(
+            stack
+                .runs
+                .iter()
+                .map(|r| r.raw_segments)
+                .collect::<Vec<_>>(),
+            vec![4, 4, 4, 1, 1]
+        );
+        assert_eq!(stack.next_final_compaction(), Some(2));
+        let tail = stack.tail_metas(2);
+        let mut combined = Vec::new();
+        for meta in &tail {
+            combined.extend(ranges.remove(&meta.id()).unwrap());
+        }
+        assert_eq!(combined, vec![12, 13]);
+        let compacted = make_meta(&inv, 20);
+        ranges.insert(compacted.id(), combined);
+        stack.replace_tail(2, compacted);
+        assert_eq!(stack.len(), 4);
+        assert_eq!(
+            stack
+                .runs
+                .iter()
+                .map(|r| r.raw_segments)
+                .collect::<Vec<_>>(),
+            vec![4, 4, 4, 2]
+        );
+        assert_eq!(stack.next_final_compaction(), None);
+        let ordered: Vec<usize> = stack
+            .take_all()
+            .into_iter()
+            .flat_map(|m| ranges.get(&m.id()).unwrap().iter().copied())
+            .collect();
+        assert_eq!(ordered, (0..14).collect::<Vec<_>>());
     }
 }
 
@@ -2906,5 +3359,147 @@ mod tests {
                 Spi::run("DROP INDEX partitioned_passes_idx;").unwrap();
             }
         }
+    }
+
+    #[pg_test]
+    fn test_build_compaction_fan_in_guc() {
+        Spi::run("RESET paradedb.build_compaction_fan_in;").unwrap();
+        assert_eq!(crate::gucs::build_compaction_fan_in(), Some(16));
+
+        Spi::run("SET paradedb.build_compaction_fan_in = 0;").unwrap();
+        assert_eq!(crate::gucs::build_compaction_fan_in(), None);
+
+        Spi::run("SET paradedb.build_compaction_fan_in = 2;").unwrap();
+        assert_eq!(crate::gucs::build_compaction_fan_in(), Some(2));
+
+        Spi::run("SET paradedb.build_compaction_fan_in = 1024;").unwrap();
+        assert_eq!(crate::gucs::build_compaction_fan_in(), Some(1024));
+
+        Spi::run("RESET paradedb.build_compaction_fan_in;").unwrap();
+        assert_eq!(crate::gucs::build_compaction_fan_in(), Some(16));
+    }
+
+    #[pg_test(error = "paradedb.build_compaction_fan_in must be 0 (disabled) or at least 2")]
+    fn test_build_compaction_fan_in_rejects_one() {
+        Spi::run("SET paradedb.build_compaction_fan_in = 1;").unwrap();
+    }
+
+    #[pg_test]
+    fn test_bounded_build_compaction_parity() {
+        Spi::run(
+            r#"
+            CREATE EXTENSION IF NOT EXISTS vector;
+            SET max_parallel_maintenance_workers = 0;
+            SET max_parallel_workers_per_gather = 0;
+            SET maintenance_work_mem = '15MB';
+            SET paradedb.vector_clustering_threshold = 1;
+            SET paradedb.vector_adaptive_probing = off;
+            SET paradedb.vector_cluster_max_probe = 100000;
+            CREATE TABLE compaction_parity (
+                id BIGINT,
+                tenant_id BIGINT,
+                body TEXT,
+                emb vector(64)
+            );
+            INSERT INTO compaction_parity
+            SELECT
+                i,
+                i % 2,
+                (CASE WHEN i % 5 = 0 THEN 'needle ' ELSE 'haystack ' END)
+                    || (SELECT string_agg(md5((i * 24 + j)::text), ' ') FROM generate_series(1, 24) j),
+                (SELECT array_agg(
+                    sin(i * (d + 1) * 0.37)::real + CASE WHEN d = i % 64 THEN 3 ELSE 0 END
+                    ORDER BY d)
+                 FROM generate_series(0, 63) d)::vector
+            FROM generate_series(1, 14000) i;
+            "#,
+        )
+        .unwrap();
+
+        let query_vector =
+            Spi::get_one::<String>("SELECT emb::text FROM compaction_parity WHERE id = 7777")
+                .unwrap()
+                .unwrap();
+
+        let collect_results = |index_name: &str| -> (i64, i64, String, Vec<i64>) {
+            let segments: i64 = Spi::get_one(&format!(
+                "SELECT count(*)::bigint FROM paradedb.index_info('{index_name}')"
+            ))
+            .unwrap()
+            .unwrap();
+            let docs: i64 = Spi::get_one(&format!(
+                "SELECT coalesce(sum(num_docs), 0)::bigint FROM paradedb.index_info('{index_name}')"
+            ))
+            .unwrap()
+            .unwrap();
+            assert_eq!(
+                Spi::get_one::<bool>(&format!(
+                    "SELECT bool_and(vector_format = 'ivf') AND sum(vector_num_vectors) = 14000 \
+                     FROM paradedb.vector_info('{index_name}', 'emb')"
+                ))
+                .unwrap(),
+                Some(true)
+            );
+            let needle_ids: String = Spi::get_one(
+                "SELECT coalesce(string_agg(id::text, ',' ORDER BY id), '') \
+                 FROM compaction_parity WHERE body ||| 'needle'",
+            )
+            .unwrap()
+            .unwrap();
+            let nearest: Vec<i64> = Spi::get_one(&format!(
+                "SELECT array_agg(id) FROM ( \
+                    SELECT id FROM compaction_parity \
+                    WHERE id @@@ paradedb.all() \
+                    ORDER BY emb <=> '{query_vector}' LIMIT 10 \
+                 ) q"
+            ))
+            .unwrap()
+            .unwrap();
+            (segments, docs, needle_ids, nearest)
+        };
+
+        for (label, with_clause, expected_segments) in [
+            ("non_partitioned_single", "target_segment_count = 1", 1_i64),
+            ("non_partitioned_multi", "target_segment_count = 4", 4_i64),
+            (
+                "partitioned_streamed_vector",
+                "partition_by = 'tenant_id', target_segment_count = 2",
+                2_i64,
+            ),
+        ] {
+            Spi::run("SET paradedb.build_compaction_fan_in = 0;").unwrap();
+            Spi::run(&format!(
+                "CREATE INDEX compaction_parity_idx ON compaction_parity USING paradedb \
+                 (id, tenant_id, (body::pdb.simple('pnorms=true')), emb vector_cosine_ops) \
+                 WITH ({with_clause});"
+            ))
+            .unwrap();
+            let baseline = collect_results("compaction_parity_idx");
+            assert_eq!(baseline.0, expected_segments, "{label} baseline segments");
+            assert_eq!(baseline.1, 14000, "{label} baseline docs");
+            assert_eq!(
+                baseline.3.first().copied(),
+                Some(7777),
+                "{label} baseline top-1"
+            );
+            Spi::run("DROP INDEX compaction_parity_idx;").unwrap();
+
+            for fan_in in [2, 3] {
+                Spi::run(&format!("SET paradedb.build_compaction_fan_in = {fan_in};")).unwrap();
+                Spi::run(&format!(
+                    "CREATE INDEX compaction_parity_idx ON compaction_parity USING paradedb \
+                     (id, tenant_id, (body::pdb.simple('pnorms=true')), emb vector_cosine_ops) \
+                     WITH ({with_clause});"
+                ))
+                .unwrap();
+                let compacted = collect_results("compaction_parity_idx");
+                assert_eq!(
+                    compacted, baseline,
+                    "{label} fan_in={fan_in} must match fan_in=0"
+                );
+                Spi::run("DROP INDEX compaction_parity_idx;").unwrap();
+            }
+        }
+        Spi::run("RESET paradedb.build_compaction_fan_in;").unwrap();
     }
 }

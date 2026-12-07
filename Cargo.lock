@@ -1766,7 +1766,7 @@ dependencies = [
 [[package]]
 name = "datafusion"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -1810,7 +1810,7 @@ dependencies = [
 [[package]]
 name = "datafusion-catalog"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1834,7 +1834,7 @@ dependencies = [
 [[package]]
 name = "datafusion-catalog-listing"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1857,7 +1857,7 @@ dependencies = [
 [[package]]
 name = "datafusion-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-ipc",
@@ -1881,7 +1881,7 @@ dependencies = [
 [[package]]
 name = "datafusion-common-runtime"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "futures",
  "log",
@@ -1891,7 +1891,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1922,7 +1922,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource-arrow"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-ipc",
@@ -1946,7 +1946,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource-csv"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1969,7 +1969,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource-json"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1992,7 +1992,7 @@ dependencies = [
 [[package]]
 name = "datafusion-distributed"
 version = "5.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git?rev=snapshot-main-2026-11-24-221933#5facc871ba1528170f9c77999523ad83038d0115"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=target-patch-2026-11-24-185810#854b744f37414bd13153c3133477f7a40f0026c2"
 dependencies = [
  "arrow-flight",
  "arrow-ipc",
@@ -2030,12 +2030,12 @@ dependencies = [
 [[package]]
 name = "datafusion-doc"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 
 [[package]]
 name = "datafusion-execution"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-buffer",
@@ -2060,7 +2060,7 @@ dependencies = [
 [[package]]
 name = "datafusion-expr"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2084,7 +2084,7 @@ dependencies = [
 [[package]]
 name = "datafusion-expr-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2095,7 +2095,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-buffer",
@@ -2123,7 +2123,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-aggregate"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-select",
@@ -2145,7 +2145,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-aggregate-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2156,7 +2156,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-nested"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-ord",
@@ -2180,7 +2180,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-table"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2197,7 +2197,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-window"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2213,7 +2213,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-window-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "datafusion-common",
  "datafusion-physical-expr-common",
@@ -2222,7 +2222,7 @@ dependencies = [
 [[package]]
 name = "datafusion-macros"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "datafusion-doc",
  "quote",
@@ -2232,7 +2232,7 @@ dependencies = [
 [[package]]
 name = "datafusion-optimizer"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "chrono",
@@ -2250,7 +2250,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-expr"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2273,7 +2273,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-expr-adapter"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2287,7 +2287,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-expr-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "chrono",
@@ -2305,7 +2305,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-optimizer"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2324,7 +2324,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-plan"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-data",
@@ -2363,7 +2363,7 @@ dependencies = [
 [[package]]
 name = "datafusion-proto"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-catalog",
@@ -2388,7 +2388,7 @@ dependencies = [
 [[package]]
 name = "datafusion-proto-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2398,7 +2398,7 @@ dependencies = [
 [[package]]
 name = "datafusion-proto-models"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "datafusion-common",
  "datafusion-proto-common",
@@ -2408,7 +2408,7 @@ dependencies = [
 [[package]]
 name = "datafusion-pruning"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2423,7 +2423,7 @@ dependencies = [
 [[package]]
 name = "datafusion-session"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow-schema",
  "async-trait",
@@ -2438,7 +2438,7 @@ dependencies = [
 [[package]]
 name = "datafusion-sql"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#3a19833e6cbfdb873d6563e3d90aabae7e5b5aa4"
+source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2821,7 +2821,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5083,7 +5083,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5900,7 +5900,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "log",
  "multimap",
  "once_cell",
@@ -5920,7 +5920,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -5933,7 +5933,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6498,7 +6498,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7534,10 +7534,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8416,7 +8416,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

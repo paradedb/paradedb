@@ -51,7 +51,7 @@ INSERT INTO products (id, name, description, supplier_id, price) VALUES
 (207, 'Mouse Pad', 'Large gaming mouse pad with wireless charging', 152, 39.69),
 (208, 'Cable Organizer', 'Desktop cable organizer for clean setup', 153, 14.99);
 
--- Create BM25 indexes on both tables
+-- Create ParadeDB indexes on both tables
 -- Note: JoinScan requires all join key columns and ORDER BY columns to be fast fields
 CREATE INDEX products_bm25_idx ON products USING paradedb (id, name, description, supplier_id, price);
 CREATE INDEX suppliers_bm25_idx ON suppliers USING paradedb (id, name, contact_info, country);
@@ -392,7 +392,7 @@ LIMIT 5;
 -- =============================================================================
 -- This test demonstrates JoinScan handling multi-table predicates (conditions
 -- that reference columns from both tables) when ALL referenced columns are
--- fast fields in their respective BM25 indexes.
+-- fast fields in their respective ParadeDB indexes.
 --
 -- Multi-table predicates like `p.price >= s.min_order_value` are supported
 -- when both `price` and `min_order_value` are indexed as fast fields.
@@ -446,7 +446,7 @@ ORDER BY p.id
 LIMIT 10;
 
 -- Test case: Multi-table predicate with NON-indexed column
--- This should NOT use JoinScan because category_id is not in the BM25 index
+-- This should NOT use JoinScan because category_id is not in the ParadeDB index
 -- (demonstrating the rejection of non-fast-field multi-table predicates)
 -- Note: category_id was added via ALTER TABLE but is NOT in the recreated index
 ALTER TABLE products ADD COLUMN category_id INTEGER;
@@ -456,7 +456,7 @@ SELECT p.id, p.name, s.name as supplier
 FROM products p
 JOIN suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
-  AND p.category_id > s.id  -- category_id is NOT in the BM25 index
+  AND p.category_id > s.id  -- category_id is NOT in the ParadeDB index
 LIMIT 10;
 
 -- =============================================================================

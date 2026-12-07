@@ -47,7 +47,7 @@ fn assert_uses_joinscan(conn: &mut sqlx::PgConnection, query: &str) {
 /// Test that JoinScan returns correct results while rows are being updated concurrently.
 ///
 /// This test:
-/// 1. Creates two tables with a join relationship and BM25 indexes
+/// 1. Creates two tables with a join relationship and ParadeDB indexes
 /// 2. Spawns writer tasks that continuously UPDATE rows
 /// 3. Spawns reader tasks that run JoinScan queries
 /// 4. Verifies readers always see consistent results (no phantom rows, no missing rows)
@@ -98,7 +98,7 @@ async fn joinscan_visibility_under_concurrent_updates(database: Db) -> Result<()
     -- items index: id (key), name (fast), content, category_id (fast), version (fast)
     CREATE INDEX items_bm25_idx ON items USING paradedb (id, (name::pdb.literal_normalized), content, category_id, version);
 
-    -- categories needs BM25 index with fast fields for all columns used in query
+    -- categories needs ParadeDB index with fast fields for all columns used in query
     CREATE INDEX categories_bm25_idx ON categories USING paradedb (id, (name::pdb.literal_normalized));
     "#
     .execute(&mut setup_conn);
@@ -372,7 +372,7 @@ async fn joinscan_join_key_updates(database: Db) -> Result<()> {
     -- products index: id (key), name (fast), content, supplier_id (fast)
     CREATE INDEX products_bm25_idx ON products USING paradedb (id, (name::pdb.literal_normalized), content, supplier_id);
 
-    -- suppliers needs BM25 index with fast fields for all columns used in query
+    -- suppliers needs ParadeDB index with fast fields for all columns used in query
     CREATE INDEX suppliers_bm25_idx ON suppliers USING paradedb (id, (name::pdb.literal_normalized));
     "#
     .execute(&mut setup_conn);
@@ -445,7 +445,7 @@ async fn joinscan_rapid_updates_stress(database: Db) -> Result<()> {
     -- stress_items index: id (key), content (fast text), ref_id (fast), counter (fast)
     CREATE INDEX stress_items_bm25_idx ON stress_items USING paradedb (id, (content::pdb.unicode_words('columnar=true')), ref_id, counter);
 
-    -- stress_refs needs BM25 index with fast fields for all columns used in query
+    -- stress_refs needs ParadeDB index with fast fields for all columns used in query
     CREATE INDEX stress_refs_bm25_idx ON stress_refs USING paradedb (id, (ref_name::pdb.literal_normalized));
     "#
     .execute(&mut setup_conn);

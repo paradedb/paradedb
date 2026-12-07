@@ -35,7 +35,7 @@ CREATE TABLE items (
     name TEXT NOT NULL
 );
 
--- Create BM25 index BEFORE inserting data to create multiple segments
+-- Create ParadeDB index BEFORE inserting data to create multiple segments
 CREATE INDEX items_bm25_idx ON items
 USING paradedb (id, name);
 

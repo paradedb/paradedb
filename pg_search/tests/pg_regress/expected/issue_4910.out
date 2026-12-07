@@ -1,7 +1,7 @@
 -- Regression test for issue paradedb/paradedb#4910:
 -- "Joins: JoinScan declines in parallel mode for 3-way EXISTS + NOT EXISTS".
 --
--- The original failing query joins a primary BM25-indexed table with two
+-- The original failing query joins a primary ParadeDB-indexed table with two
 -- related tables via EXISTS and NOT EXISTS. In parallel mode, the 3-way
 -- absorption walker bailed when cheapest_total_path was wrapped in
 -- GatherPath / GatherMergePath / MaterialPath / ProjectionPath, so the
@@ -38,7 +38,7 @@ INSERT INTO csa_exists (company_id) SELECT s FROM generate_series(1, 10) s;
 INSERT INTO csa_not_exists (company_id, speciality)
   SELECT s, CASE WHEN s % 2 = 0 THEN 'salesforce' ELSE 'other' END
   FROM generate_series(1, 10) s;
--- v2 BM25 index syntax: numeric columns are fast by default; the speciality
+-- v2 ParadeDB index syntax: numeric columns are fast by default; the speciality
 -- text column uses pdb.literal (raw tokenizer + fast field) for equality
 -- matching with a tokenizer cast.
 CREATE INDEX cccf_idx ON cccf

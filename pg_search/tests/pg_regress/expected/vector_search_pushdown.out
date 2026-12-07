@@ -2,7 +2,7 @@
 --
 -- For each pgvector opclass (vector_l2_ops, vector_cosine_ops,
 -- vector_ip_ops):
---   1. Build a BM25 index that names the opclass on the vector column.
+--   1. Build a ParadeDB index that names the opclass on the vector column.
 --   2. EXPLAIN three queries — one per distance operator (<->, <=>, <#>).
 --      The matching operator must push down through TopK; the other two
 --      must fall back to a regular sort with the planner emitting the

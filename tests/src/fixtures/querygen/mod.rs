@@ -141,7 +141,7 @@ impl Column {
         self
     }
 
-    /// Whether this column is included in the BM25 index.
+    /// Whether this column is included in the ParadeDB index.
     ///
     /// Columns are marked unindexed almost exclusively to exercise heap-filter
     /// pushdown in `WHERE` clauses. Because ParadeDB's aggregate backends read
@@ -236,7 +236,7 @@ impl std::fmt::Display for SetupScript {
 /// `IF NOT EXISTS`). `BEGIN`/`COMMIT` are kept out of the returned script, which is replayed
 /// statement by statement.
 ///
-/// The seed also decides whether the BM25 indexes are `partition_by` (see `pick_partition_by`).
+/// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`).
 pub fn generated_queries_setup(
     pool: &MutexObjectPool<PgConnection>,
     tables: &[(&str, usize)],

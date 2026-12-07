@@ -68,7 +68,7 @@ impl TryFrom<pg_sys::StrategyNumber> for ScanStrategy {
 
 /// Outcome of looking up the usable `USING paradedb` search index on a relation.
 #[derive(Debug)]
-pub enum Bm25IndexLookup {
+pub enum ParadeDbIndexLookup {
     Found {
         table: PgSearchRelation,
         index: PgSearchRelation,
@@ -81,9 +81,9 @@ pub enum Bm25IndexLookup {
     BlockedAfterPromotion(PgSearchRelation),
 }
 
-impl Bm25IndexLookup {
+impl ParadeDbIndexLookup {
     /// Returns `(table, index)` when usable, or raises the error for this outcome (`missing`
-    /// supplies the caller's message for [`Bm25IndexLookup::Missing`]).
+    /// supplies the caller's message for [`ParadeDbIndexLookup::Missing`]).
     pub fn unwrap_or_report(
         self,
         missing: impl FnOnce() -> String,
@@ -98,31 +98,31 @@ impl Bm25IndexLookup {
 }
 
 /// Looks up the `USING paradedb` search index on `relid`, along with its heap relation.
-/// [`PgSearchRelation::bm25_index`] picks the index.
-pub fn lookup_bm25_index(relid: pg_sys::Oid) -> Bm25IndexLookup {
+/// [`PgSearchRelation::paradedb_index`] picks the index.
+pub fn lookup_paradedb_index(relid: pg_sys::Oid) -> ParadeDbIndexLookup {
     if relid == pg_sys::Oid::INVALID {
-        return Bm25IndexLookup::Missing;
+        return ParadeDbIndexLookup::Missing;
     }
     if crate::postgres::utils::in_hot_standby() {
-        return Bm25IndexLookup::HotStandby;
+        return ParadeDbIndexLookup::HotStandby;
     }
 
     let table = PgSearchRelation::with_lock(relid, pg_sys::AccessShareLock as _);
-    match table.bm25_index() {
+    match table.paradedb_index() {
         Some(index) if index.blocked_after_promotion() => {
-            Bm25IndexLookup::BlockedAfterPromotion(index)
+            ParadeDbIndexLookup::BlockedAfterPromotion(index)
         }
-        Some(index) => Bm25IndexLookup::Found { table, index },
-        None => Bm25IndexLookup::Missing,
+        Some(index) => ParadeDbIndexLookup::Found { table, index },
+        None => ParadeDbIndexLookup::Missing,
     }
 }
 
-/// [`lookup_bm25_index`] for callers that plan without the index when there is none.
-pub fn rel_get_bm25_index(
+/// [`lookup_paradedb_index`] for callers that plan without the index when there is none.
+pub fn rel_get_paradedb_index(
     relid: pg_sys::Oid,
 ) -> Option<(rel::PgSearchRelation, rel::PgSearchRelation)> {
-    match lookup_bm25_index(relid) {
-        Bm25IndexLookup::Found { table, index } => Some((table, index)),
+    match lookup_paradedb_index(relid) {
+        ParadeDbIndexLookup::Found { table, index } => Some((table, index)),
         _ => None,
     }
 }

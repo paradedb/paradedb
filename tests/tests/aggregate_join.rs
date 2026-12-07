@@ -20,7 +20,7 @@ use sqlx::PgConnection;
 use tests::fixtures::db::Query;
 use tests::fixtures::*;
 
-/// Set up two tables with BM25 indexes for join aggregate tests.
+/// Set up two tables with ParadeDB indexes for join aggregate tests.
 fn setup_join_tables(conn: &mut PgConnection) {
     r#"
     CREATE TABLE products (

@@ -23,7 +23,7 @@ INSERT INTO json_test (metadata_json) VALUES
     ('{"value": "cherry", "count": 6}'::JSONB),
     ('{"value": "banana", "count": 8}'::JSONB);
 
--- Create BM25 index with JSON field as fast field
+-- Create ParadeDB index with JSON field as fast field
 CREATE INDEX json_test_idx ON json_test
 USING paradedb (id, (metadata_json::pdb.unicode_words('columnar=true')));
 

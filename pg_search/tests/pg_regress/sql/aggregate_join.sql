@@ -602,7 +602,7 @@ VALUES (9902, 'nullsort test beta', 20.00, 'NullSortB', 2.0);
 INSERT INTO agg_join_tags (product_id, tag_name) VALUES (9902, 'real_tag_1');
 INSERT INTO agg_join_tags (product_id, tag_name) VALUES (9902, 'real_tag_2');
 
--- Rebuild the BM25 index so the new rows are visible
+-- Rebuild the ParadeDB index so the new rows are visible
 DROP INDEX agg_join_products_idx;
 CREATE INDEX agg_join_products_idx ON agg_join_products
 USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), price, rating);
@@ -813,7 +813,7 @@ SET paradedb.enable_aggregate_custom_scan TO on;
 ALTER TABLE agg_join_products ADD COLUMN in_stock BOOLEAN DEFAULT true;
 UPDATE agg_join_products SET in_stock = false WHERE category = 'Toys';
 
--- We need fast field access for in_stock; recreate BM25 index
+-- We need fast field access for in_stock; recreate ParadeDB index
 DROP INDEX agg_join_products_idx;
 CREATE INDEX agg_join_products_idx ON agg_join_products
 USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), price, rating, in_stock);

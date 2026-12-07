@@ -249,7 +249,7 @@ async fn test_logical_replication() -> Result<()> {
     schema.execute(&mut source_conn);
     schema.execute(&mut target_conn);
 
-    // Create the bm25 index on the description field
+    // Create the ParadeDB index on the description field
     "CREATE INDEX mock_items_bm25_idx ON public.mock_items
     USING paradedb (id, (description::pdb.unicode_words('lowercase=true')));
     "
@@ -420,7 +420,7 @@ async fn test_ephemeral_postgres_with_pg_basebackup() -> Result<()> {
         (ARRAY['delta', 'echo', 'foxtrot'])"
         .execute(&mut source_conn);
 
-    // Create pg_search extension and bm25 index
+    // Create pg_search extension and ParadeDB index
     "CREATE EXTENSION IF NOT EXISTS vector".execute(&mut source_conn);
     "CREATE EXTENSION IF NOT EXISTS pg_search".execute(&mut source_conn);
 

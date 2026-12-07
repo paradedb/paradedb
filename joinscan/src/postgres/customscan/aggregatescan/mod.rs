@@ -74,7 +74,8 @@ use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::ParallelScanArgs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::aggregatescan::datafusion_build::{
-    all_have_bm25_index, collect_join_agg_sources, extract_join_tree_from_parse, has_any_bm25_index,
+    all_have_paradedb_index, collect_join_agg_sources, extract_join_tree_from_parse,
+    has_any_paradedb_index,
 };
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     build_join_aggregate_plan, create_aggregate_session_context,
@@ -125,7 +126,7 @@ use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{
     ExprContextGuard, add_vars_to_tlist, is_unnest_func, make_text_const,
 };
-use crate::postgres::{lookup_bm25_index, rel_get_bm25_index};
+use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
@@ -403,7 +404,7 @@ enum AggregatePathDecline {
 
 /// Specific reason a `Warn` decline was raised.
 enum AggregateDeclineReason {
-    NotAllBm25,
+    NotAllParadeDb,
     JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
@@ -431,7 +432,7 @@ impl RequiredPdbFunc {
 impl AggregateDeclineReason {
     fn detail(&self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::NotAllBm25 => "all tables in the join must have ParadeDB indexes".into(),
+            Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
             Self::NondeterministicCollation => {
@@ -1606,11 +1607,11 @@ impl AggregateScan {
         };
 
         let (_table, index) = if has_paradedb_agg {
-            lookup_bm25_index(heap_relid).unwrap_or_report(|| {
+            lookup_paradedb_index(heap_relid).unwrap_or_report(|| {
                 "Cannot execute pdb.agg: table must have a ParadeDB index".to_string()
             })
         } else {
-            let Some(found) = rel_get_bm25_index(heap_relid) else {
+            let Some(found) = rel_get_paradedb_index(heap_relid) else {
                 return Vec::new();
             };
             found
@@ -1780,7 +1781,7 @@ impl AggregateScan {
         if sources.is_empty() {
             return Err(AggregatePathDecline::Quiet);
         }
-        if !has_any_bm25_index(&sources) {
+        if !has_any_paradedb_index(&sources) {
             return Err(AggregatePathDecline::Quiet);
         }
 
@@ -1866,8 +1867,8 @@ impl AggregateScan {
         }
 
         // All tables must have ParadeDB indexes (DataFusion scans all via PgSearchTableProvider).
-        if !all_have_bm25_index(&sources) {
-            return Err(warn(AggregateDeclineReason::NotAllBm25));
+        if !all_have_paradedb_index(&sources) {
+            return Err(warn(AggregateDeclineReason::NotAllParadeDb));
         }
 
         let path_info = match datafusion_build::check_join_path_predicates(

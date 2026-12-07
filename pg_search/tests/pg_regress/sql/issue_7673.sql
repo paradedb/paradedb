@@ -19,7 +19,7 @@ SELECT string_agg(format('(%L, %L, %s)', 'doc' || (i % 10), 'ed' || (i % 10), i)
     AS issue_7673_rows
 FROM generate_series(1, 1000) i \gset
 
--- 1) No BM25 index. The connection must stay usable after the long list.
+-- 1) No ParadeDB index. The connection must stay usable after the long list.
 SELECT count(*) FROM issue_7673_items WHERE (doc, edition, seq) IN (:issue_7673_rows);
 SELECT 1;
 
@@ -28,7 +28,7 @@ SELECT count(*) FROM issue_7673_items WHERE (doc, edition, seq) IN (:issue_7673_
 SELECT 1;
 RESET paradedb.enable_custom_scan;
 
--- 2) A BM25 index and a window function. The scan cannot run the list without filter pushdown,
+-- 2) A ParadeDB index and a window function. The scan cannot run the list without filter pushdown,
 --    so PostgreSQL keeps its own `WindowAgg`.
 CREATE INDEX issue_7673_items_idx ON issue_7673_items USING bm25 (id, doc);
 

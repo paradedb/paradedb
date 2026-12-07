@@ -318,11 +318,12 @@ fn multiple_fields(mut conn: PgConnection) {
 
 #[rstest]
 fn missing_schema_index(mut conn: PgConnection) {
-    match "SELECT paradedb.schema('paradedb.missing_bm25_index')".fetch_result::<(i64,)>(&mut conn)
+    match "SELECT paradedb.schema('paradedb.missing_paradedb_index')"
+        .fetch_result::<(i64,)>(&mut conn)
     {
         Err(err) => assert!(
             err.to_string()
-                .contains(r#"relation "paradedb.missing_bm25_index" does not exist"#)
+                .contains(r#"relation "paradedb.missing_paradedb_index" does not exist"#)
         ),
         _ => panic!("non-existing index should throw an error"),
     }
@@ -468,7 +469,7 @@ fn partitioned_all(mut conn: PgConnection) {
 
 #[rstest]
 fn partitioned_query(mut conn: PgConnection) {
-    // Set up the partitioned table with two partitions and a BM25 index.
+    // Set up the partitioned table with two partitions and a ParadeDB index.
     PartitionedTable::setup().execute(&mut conn);
 
     // Insert some data.
@@ -500,7 +501,7 @@ fn partitioned_query(mut conn: PgConnection) {
     .fetch(&mut conn);
     assert_eq!(rows_q2.len(), 3, "Expected 3 rows in Q2 partition");
 
-    // Test: Search using the bm25 index against both the parent and child tables.
+    // Test: Search using the ParadeDB index against both the parent and child tables.
     for table in ["sales", "sales_2023_q1"] {
         let search_results: Vec<(i32, String)> = format!(
             r#"
@@ -742,7 +743,7 @@ fn setup_table_for_order_by_limit_test(conn: &mut PgConnection, is_partitioned: 
         ('Camera', 600.00, '2024-04-22'),
         ('Speaker', 120.00, '2024-06-30');
 
-        -- Create BM25 indexes for both tables
+        -- Create ParadeDB indexes for both tables
         CREATE INDEX idx_products_2023_bm25 ON products_2023
         USING paradedb (id, product_name, amount, sale_date);
 
@@ -795,7 +796,7 @@ fn setup_view_for_order_by_limit_test(conn: &mut PgConnection) {
     ('Camera', 600.00, '2024-04-22'),
     ('Speaker', 120.00, '2024-06-30');
 
-    -- Create BM25 indexes for both tables
+    -- Create ParadeDB indexes for both tables
     CREATE INDEX idx_products_2023_view_bm25 ON products_2023_view
     USING paradedb (id, product_name, amount, sale_date);
 

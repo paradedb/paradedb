@@ -287,35 +287,32 @@ fn tokenizer_from_name(name: &str) -> Option<SearchTokenizer> {
 }
 
 pub fn tokenizer_from_expression(expr: &str) -> Option<SearchTokenizer> {
-    let (name, inner) = match expr.find('(') {
-        Some(idx) => (&expr[..idx], Some(&expr[idx + 1..expr.len() - 1])),
-        None => (expr, None),
-    };
-
+    let (name, parsed) = parse_tokenizer_expression(expr).ok()?;
     let mut tokenizer = tokenizer_from_name(name)?;
-
-    if let Some(params_str) = inner {
-        let parsed = parse_tokenizer_params(params_str);
-        apply_expression_params(&mut tokenizer, &parsed);
-    }
-
+    apply_expression_params(&mut tokenizer, &parsed);
     Some(tokenizer)
 }
 
-fn parse_tokenizer_params(inner: &str) -> typmod::ParsedTypmod {
-    let mut parsed = typmod::ParsedTypmod::new();
-    for part in inner.split(',') {
-        let trimmed = part.trim();
-        if !trimmed.is_empty()
-            && let Ok(prop) = trimmed.parse::<typmod::Property>()
-        {
-            parsed.add_property(prop);
-        }
-    }
-    parsed
+fn parse_tokenizer_expression(expr: &str) -> Result<(&str, ParsedTypmod), String> {
+    let Some((name, inner)) = expr.split_once('(') else {
+        return Ok((expr, ParsedTypmod::new()));
+    };
+    let inner = inner
+        .strip_suffix(')')
+        .ok_or_else(|| format!("missing closing `)` in tokenizer `{expr}`"))?;
+    let params: Vec<String> = inner
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    Ok((
+        name,
+        ParsedTypmod::try_from(params).map_err(|e| e.to_string())?,
+    ))
 }
 
-fn apply_expression_params(tokenizer: &mut SearchTokenizer, parsed: &typmod::ParsedTypmod) {
+fn apply_expression_params(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) {
     match tokenizer {
         SearchTokenizer::Ngram {
             min_gram,
@@ -1002,6 +999,7 @@ pub mod tests {
         }
     }
 
+    #[cfg_attr(test, test)]
     pub fn unicode_words_expression_remove_emojis() {
         assert!(!remove_emojis("unicode_words"));
         assert!(remove_emojis("unicode_words(remove_emojis)"));

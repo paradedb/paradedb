@@ -41,7 +41,7 @@ use tokio::time::sleep;
 // growing, so its scan is distributed and broadcast. `mppc_test` stays in one segment (the
 // leader-hosted shape); `mppc_test_multi` spans three (the worker-hosted shape).
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 
 CREATE TABLE mppc_categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
 CREATE TABLE mppc_test (

@@ -28,7 +28,7 @@ use tests::fixtures::*;
 use tokio::time::timeout;
 
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 SELECT 'x'::pdb.simple('alias=reentrant_seed');
 -- While the session setting is on, the first row check calls back into the typmod functions:
 -- `generic_typmod_out` goes through `load_typmod`, and the cast through `save_typmod`.

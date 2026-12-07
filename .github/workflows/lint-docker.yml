@@ -36,7 +36,6 @@ jobs:
 
       - name: Verify Generated Dockerfiles Are In Sync With Template
         run: |
-          # PG19 snapshots can only be generated after the first PG19 .debs are published.
           for dockerfile in docker/Dockerfile.paradedb-*; do
             [[ "$dockerfile" =~ -([0-9]+)$ ]] || continue
             pg_version="${BASH_REMATCH[1]}"

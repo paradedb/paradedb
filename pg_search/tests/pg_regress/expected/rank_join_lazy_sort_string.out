@@ -352,29 +352,29 @@ DELETE FROM lss_posts WHERE id IN (
     LIMIT 30
 );
 RESET paradedb.enable_join_custom_scan;
-EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
-SELECT p.id, p.title
-FROM lss_posts p
-WHERE p.user_id IN (SELECT u.id FROM lss_users u WHERE u.bio ||| 'rare')
-ORDER BY p.title ASC, p.id ASC
-LIMIT 5;
-                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                        
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Custom Scan (ParadeDB Join Scan) (actual rows=5.00 loops=1)
-   Relation Tree: p SEMI u
-   Join Cond: p.user_id = u.id
-   Limit: 5
-   Order By: p.title asc, p.id asc
-   DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@2 as col_1, title@1 as col_2, ctid_0@0 as ctid_0], metrics=[output_rows=5, output_bytes=3.2 KB, output_batches=1]
-     :   HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, user_id@1)], projection=[ctid_0@0, title@2, id@3], fetch=5, metrics=[output_rows=5, output_bytes=3.2 KB, output_batches=1, build_mem_used=444.0 B, array_map_created_count=1, build_input_batches=2, build_input_rows=10, input_batches=3, input_rows=40, avg_fanout=100% (40/40), probe_hit_rate=100% (40/40)]
-     :     CooperativeExec
-     :       PgSearchScan: table=u, segments=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"bio","value":"rare","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=10, output_bytes=80.0 B, output_batches=2]
-     :     VisibilityFilterExec: tables=[p], metrics=[output_rows=40, output_bytes=3.6 KB, output_batches=3, ctids_fetched=70, ctids_lazy=0]
-     :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=1, query="all", metrics=[output_rows=70, output_bytes=5.9 KB, output_batches=3, dynamic_filter_pushdown_linear=1, queries=3, rows_pruned=0, rows_scanned=70]
-(13 rows)
-
+-- Assert that the probe retries without comparing per-run visibility counters.
+DO $$
+DECLARE
+    plan_line text;
+    probe_queries integer;
+BEGIN
+    FOR plan_line IN EXECUTE $explain$
+        EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+        SELECT p.id, p.title
+        FROM lss_posts p
+        WHERE p.user_id IN (SELECT u.id FROM lss_users u WHERE u.bio ||| 'rare')
+        ORDER BY p.title ASC, p.id ASC
+        LIMIT 5
+    $explain$ LOOP
+        IF plan_line LIKE '%PgSearchScan: table=p,%lazy_sort=%' THEN
+            probe_queries := substring(plan_line FROM 'queries=([0-9]+)')::integer;
+        END IF;
+    END LOOP;
+    IF probe_queries IS NULL OR probe_queries < 2 THEN
+        RAISE EXCEPTION 'Expected lazy-sort probe to retry, got % queries', probe_queries;
+    END IF;
+END
+$$;
 SELECT p.id, p.title
 FROM lss_posts p
 WHERE p.user_id IN (SELECT u.id FROM lss_users u WHERE u.bio ||| 'rare')

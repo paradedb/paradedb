@@ -16,8 +16,9 @@ BEGIN
     RAISE EXCEPTION 'mutable segment flushing workers did not stop';
 END
 $$;
-CREATE EXTENSION IF NOT EXISTS vector;
+-- Install pg_search before enabling pgvector to check that it is optional.
 CREATE EXTENSION IF NOT EXISTS pg_search;
+CREATE EXTENSION IF NOT EXISTS vector;
 
 -- Pin parallelism so regress plans and index builds don't depend on the local cluster's worker
 -- config. These values drive how much a query or build parallelizes, so a stock cluster and a

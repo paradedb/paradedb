@@ -45,7 +45,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
         postgresql-@@PG_VERSION_MAJOR@@-pgvector=0.8.6-1.pgdg13+1 \
         postgresql-@@PG_VERSION_MAJOR@@-cron=1.6.8-1.pgdg13+2 \
-        postgresql-@@PG_VERSION_MAJOR@@-pg-ivm=@@PG_IVM_VERSION@@ \
+        postgresql-@@PG_VERSION_MAJOR@@-pg-ivm=1.17-1.pgdg13+2 \
         postgresql-@@PG_VERSION_MAJOR@@-postgis-$POSTGIS_VERSION_MAJOR=3.6.4+dfsg-2.pgdg13+1 \
         postgresql-@@PG_VERSION_MAJOR@@-postgis-$POSTGIS_VERSION_MAJOR-scripts=3.6.4+dfsg-2.pgdg13+1; \
     apt-get dist-clean

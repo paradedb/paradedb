@@ -51,17 +51,12 @@ render() {
   local pg_search_deb_amd64_sha256="$3"
   local pg_search_deb_arm64_sha256="$4"
   local output="${script_dir}/Dockerfile.$flavor-$pg_version"
-  local pg_ivm_version=1.15-2.pgdg13+1
-  if [[ "$pg_version" == 19 ]]; then
-    pg_ivm_version=1.17-1.pgdg13+2
-  fi
 
   awk \
     -v pg_version="$pg_version" \
     -v pg_search_version="$PG_SEARCH_VERSION" \
     -v pg_search_deb_amd64_sha256="$pg_search_deb_amd64_sha256" \
     -v pg_search_deb_arm64_sha256="$pg_search_deb_arm64_sha256" \
-    -v pg_ivm_version="$pg_ivm_version" \
     -v flavor="$flavor" '
       BEGIN { include = 1 }
       /^# %%BARMAN_BEGIN%%$/ { include = flavor != "official"; next }
@@ -73,7 +68,6 @@ render() {
         gsub(/@@PG_SEARCH_VERSION@@/, pg_search_version)
         gsub(/@@PG_SEARCH_DEB_AMD64_SHA256@@/, pg_search_deb_amd64_sha256)
         gsub(/@@PG_SEARCH_DEB_ARM64_SHA256@@/, pg_search_deb_arm64_sha256)
-        gsub(/@@PG_IVM_VERSION@@/, pg_ivm_version)
         print
       }
     ' "${script_dir}/Dockerfile.template" >"$output"

@@ -25,9 +25,8 @@ let
   importLock = args: rustPlatform.importCargoLock ({ allowBuiltinFetchGit = true; } // args);
   selectPackages = blocks: lib.concatStringsSep "\n[[package]]\n" ([ header ] ++ blocks);
   workspaceHashes = {
-    # The fork rebases main. Fetch the exact Cargo.lock commit directly.
+    # These forks rewrite main. Fetch the exact Cargo.lock commits directly.
     "opencc-jieba-rs-0.9.1" = "sha256-vSsc7oy7vjvJ0A91zksn8wIGS+GW7sjXGpzMg/JnZLM=";
-    # The locked FST commit is available by SHA after the fork rewrote main.
     "tantivy-fst-0.5.0" = "sha256-5Iouyn4YTqu6HhwXRWy/mPXi0HuSrJvzvekJHLwnDg8=";
   };
   workspaceVendor = importLock {

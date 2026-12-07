@@ -4,6 +4,8 @@ description: Run nearest-neighbor vector search inside the ParadeDB index
 canonical: https://www.paradedb.com/docs/reference/vector/querying
 ---
 
+import { VectorQueryShape } from "/snippets/vector-query-shape.jsx";
+
 <Note>
   This is a beta feature available in versions `0.25.0` and above. We strongly
   recommend `0.27.0` or later for substantial vector search improvements. See
@@ -14,17 +16,14 @@ canonical: https://www.paradedb.com/docs/reference/vector/querying
 
 Vector search returns the rows whose embeddings are closest to a query vector. In ParadeDB, this is an `ORDER BY <distance> ... LIMIT k` query over a vector column in the ParadeDB index.
 
-When one of ParadeDB's [search operators](/reference/filtering/indexed) is present at the same level as the `ORDER BY ... LIMIT`, ParadeDB can accelerate the vector search query.
-
 ## Unfiltered Nearest Neighbors
 
-When you are not filtering, use `pdb.all()`, which matches every row:
+When you are not filtering, order by vector distance and specify a limit:
 
 <CodeGroup>
 ```sql SQL
 SELECT id, description
 FROM mock_items
-WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
 ```
@@ -37,20 +36,16 @@ const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 await db
   .select({ id: mockItems.id, description: mockItems.description })
   .from(mockItems)
-  .where(search.all(mockItems.id))
   .orderBy(search.cosineDistance(mockItems.embedding, queryEmbedding))
   .limit(5);
 ```
 
 ```python Django
-from paradedb import All, ParadeDB
 from paradedb.vector import CosineDistance
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
-MockItem.objects.filter(
-    id=ParadeDB(All())
-).order_by(
+MockItem.objects.order_by(
     CosineDistance('embedding', query_embedding)
 ).values('id', 'description')[:5]
 ```
@@ -58,13 +53,12 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
 stmt = (
     select(MockItem.id, MockItem.description)
-    .where(search.all(MockItem.id))
     .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
     .limit(5)
 )
@@ -85,7 +79,7 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
 await dbContext
-    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
@@ -93,12 +87,6 @@ await dbContext
 ```
 
 </CodeGroup>
-
-<Note>
-  Rails' `nearest` adds the match-all predicate automatically when the relation
-  has no other search predicate, and defaults the metric to the one the index
-  was built with.
-</Note>
 
 The `<=>` operator computes cosine distance, so this returns the five rows whose embeddings are nearest the query vector `[1, 2, 3, 4, 5, 6, 7, 8]`.
 
@@ -112,8 +100,9 @@ This operator must match the distance metric used by the index. Otherwise, Parad
 
 ## Filtered Nearest Neighbors
 
-To search within a subset of rows, replace `pdb.all()` with a real predicate using any of the [search operators](/reference/filtering/indexed#non-text-columns).
-For instance, the following query finds the nearest neighbors among results whose `category` contains the term `footwear`.
+To search within a subset of rows, add regular SQL filters on [indexed columns](/reference/filtering/indexed), or use a ParadeDB search operator for text search.
+
+The following query uses `===` to find the nearest neighbors among rows whose `category` contains the term `footwear`.
 Note the lowercase `footwear` — the default tokenizer lowercases terms, so `Footwear` would not match.
 
 <CodeGroup>
@@ -210,7 +199,6 @@ Rows whose embeddings are equidistant from the query vector are returned in an a
 ```sql SQL
 SELECT id, description
 FROM mock_items
-WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', id
 LIMIT 5;
 ```
@@ -223,7 +211,6 @@ const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 await db
   .select({ id: mockItems.id, description: mockItems.description })
   .from(mockItems)
-  .where(search.all(mockItems.id))
   .orderBy(
     search.cosineDistance(mockItems.embedding, queryEmbedding),
     mockItems.id,
@@ -232,14 +219,11 @@ await db
 ```
 
 ```python Django
-from paradedb import All, ParadeDB
 from paradedb.vector import CosineDistance
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
-MockItem.objects.filter(
-    id=ParadeDB(All())
-).order_by(
+MockItem.objects.order_by(
     CosineDistance('embedding', query_embedding), 'id'
 ).values('id', 'description')[:5]
 ```
@@ -247,13 +231,12 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 
 stmt = (
     select(MockItem.id, MockItem.description)
-    .where(search.all(MockItem.id))
     .order_by(vector.cosine_distance(MockItem.embedding, query_embedding), MockItem.id)
     .limit(5)
 )
@@ -275,7 +258,7 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
 await dbContext
-    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .ThenBy(item => item.Id)
     .Select(item => new { item.Id, item.Description })
@@ -285,7 +268,140 @@ await dbContext
 
 </CodeGroup>
 
-The tiebreaker is applied only within a group of equal distances, so it never changes which rows are nearest. Multiple tiebreakers and `DESC` are both supported, and every tiebreaker column must be in the ParadeDB index to keep the Top K optimization.
+The tiebreaker is applied only within a group of equal distances, so it never changes which rows are nearest. Up to four tiebreakers are supported, each ascending or descending. Every tiebreaker must be a [sortable column](/reference/full-text/top-k) of the ParadeDB index.
+
+`OFFSET` is supported. Page with a tiebreaker so rows at the same distance do not move between pages.
+
+## The Query Vector
+
+Pass the query vector as a literal or a bind parameter:
+
+```sql
+PREPARE nearest (pdb.vector) AS
+SELECT id, description
+FROM mock_items
+ORDER BY embedding <=> $1
+LIMIT 5;
+
+EXECUTE nearest('[1, 2, 3, 4, 5, 6, 7, 8]');
+```
+
+The query vector must have the column's dimension and cannot be `NULL`. A subquery or a column of another table is not accelerated. To find rows similar to a stored row, read its vector first, then pass it as the parameter. A function does both in one call:
+
+```sql
+CREATE FUNCTION similar_items(source_id int, k int)
+RETURNS TABLE (id int, description text)
+LANGUAGE plpgsql STABLE
+AS $$
+DECLARE
+  query_vector pdb.vector;
+BEGIN
+  SELECT m.embedding INTO query_vector FROM mock_items m WHERE m.id = source_id;
+
+  RETURN QUERY
+  SELECT m.id, m.description
+  FROM mock_items m
+  ORDER BY m.embedding <=> query_vector
+  LIMIT k;
+END;
+$$;
+
+SELECT * FROM similar_items(3, 5);
+```
+
+## Returning the Distance
+
+Add the distance expression to the `SELECT` list. Keep the bare expression in `ORDER BY`:
+
+```sql
+SELECT id, description,
+       embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]' AS distance
+FROM mock_items
+ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+LIMIT 5;
+```
+
+For a cosine index, similarity is `1 - distance`.
+
+A distance condition in `WHERE` is not pushed into the index. To keep only close matches, take the nearest rows first, then filter them in an outer query:
+
+```sql
+SELECT id, description, distance
+FROM (
+  SELECT id, description,
+         embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]' AS distance
+  FROM mock_items
+  ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+  LIMIT 20
+) AS nearest
+WHERE distance < 0.3
+ORDER BY distance;
+```
+
+## Joins
+
+A join can be ordered by vector distance when it meets the [requirements for join pushdown](/reference/joins/overview#requirements-for-join-pushdown). The typical shape filters one table by another and returns the nearest rows of the first:
+
+```sql
+SELECT m.id, o.order_id
+FROM mock_items m
+JOIN orders o ON o.product_id = m.id
+WHERE o.customer_name ||| 'John'
+ORDER BY m.embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', m.id
+LIMIT 5;
+```
+
+Tiebreakers must come from the same table as the vector column. When a join cannot be pushed down, ParadeDB raises a warning beginning with `JoinScan not used:` that states the reason.
+
+## Exact Search
+
+To get exact nearest neighbors, disable the custom scan for the query. Postgres then compares the query against every row that passes the filter:
+
+```sql
+BEGIN;
+SET LOCAL paradedb.enable_custom_scan = off;
+
+SELECT id, description
+FROM mock_items
+WHERE category = 'footwear'
+ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
+LIMIT 5;
+
+COMMIT;
+```
+
+## Requirements
+
+A query uses the vector index when all of these hold. Otherwise it returns correct results, but Postgres sorts the rows itself.
+
+- The query has a `LIMIT`.
+- The distance is the first `ORDER BY` key, ascending, on the indexed column itself.
+- The distance operator [matches the index](#distance-operators).
+- The [query vector](#the-query-vector) is a literal or a parameter.
+
+<Warning>
+  A query with no `LIMIT` raises no warning. Check new queries with
+  [`EXPLAIN`](#verifying-pushdown).
+</Warning>
+
+Click a part of the query below to break it and see what `EXPLAIN` shows.
+
+<div data-vector-figure="shape">
+  <VectorQueryShape />
+</div>
+
+### Unsupported Query Shapes
+
+These shapes are not supported together with a ParadeDB search operator:
+
+| Query shape                                                                   | What happens                                          |
+| ----------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Descending distance, as in `ORDER BY embedding <=> '...' DESC`                | The query returns the nearest rows, not the farthest. |
+| Distance after another sort key, as in `ORDER BY rating, embedding <=> '...'` | The query fails with an error.                        |
+| `pdb.score()` in the `SELECT` list                                            | The value is not a text relevance score.              |
+| `pdb.score()` as a tiebreaker                                                 | The query fails with an error.                        |
+
+To rank by both text relevance and vector distance, see [Hybrid Search](/reference/hybrid/overview).
 
 ## Verifying Pushdown
 

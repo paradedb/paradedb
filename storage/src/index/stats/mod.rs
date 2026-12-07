@@ -44,7 +44,7 @@ use crate::schema::{SearchField, SearchFieldType};
 mod plugin;
 
 use plugin::stats_component;
-pub use plugin::{StatsWriter, logical_bounds_hold, register};
+pub use plugin::{StatsWriter, logical_bounds_hold, register, write_segment_stats};
 
 const EMPIRICAL_IDX: usize = 0;
 const LOGICAL_IDX: usize = 1;

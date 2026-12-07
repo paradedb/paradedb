@@ -24,7 +24,7 @@ use std::sync::Arc;
 use tantivy::index::SegmentId;
 use tantivy::indexer::merger::IndexMerger;
 use tantivy::indexer::{AddOperation, IndexWriterOptions, SegmentWriter};
-use tantivy::schema::{Field, Value};
+use tantivy::schema::{Field, FieldEntry, FieldType, Schema, Value};
 use tantivy::vector::{VectorBuildReport, VectorRowsWriter};
 use tantivy::{
     Directory, DocId, Index, IndexMeta, IndexSortByField, IndexWriter, MergePhase, Opstamp, Order,
@@ -41,7 +41,7 @@ use crate::index::setup_tokenizers;
 use crate::index::stats::{self, LogicalBoundsByField, StatsWriter, VectorPartition};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::block::{STATS_EXT, SegmentMetaEntry};
+use crate::postgres::storage::block::{CTID_MAP_EXT, STATS_EXT, SegmentMetaEntry};
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::{format_bytes, format_u64_ctid};
 use crate::schema::SearchIndexSchema;
@@ -340,6 +340,36 @@ impl StreamedPartition {
     }
 }
 
+fn staging_schema(schema: &Schema) -> Schema {
+    let mut builder = Schema::builder();
+    for (field, entry) in schema.fields() {
+        let field_type = match entry.field_type() {
+            FieldType::Str(options) => {
+                let mut options = options.clone();
+                if let Some(indexing) = options.get_indexing_options().cloned() {
+                    options = options.set_indexing_options(
+                        indexing.set_pnorms(false).set_bitmap_postings(false),
+                    );
+                }
+                FieldType::Str(options)
+            }
+            FieldType::JsonObject(options) => {
+                let mut options = options.clone();
+                if let Some(indexing) = options.get_text_indexing_options().cloned() {
+                    options = options.set_indexing_options(
+                        indexing.set_pnorms(false).set_bitmap_postings(false),
+                    );
+                }
+                FieldType::JsonObject(options)
+            }
+            other => other.clone(),
+        };
+        let added = builder.add_field(FieldEntry::new(entry.name().to_string(), field_type));
+        debug_assert_eq!(added, field);
+    }
+    builder.build()
+}
+
 impl SerialIndexWriter {
     pub fn for_build(
         index_relation: &PgSearchRelation,
@@ -353,7 +383,15 @@ impl SerialIndexWriter {
             writer.config.memory_budget.get(),
         );
         let directory = BuildDirectory::new();
-        let mut index = writer.index.clone();
+        let mut staging_settings = writer.index.settings().clone();
+        staging_settings.vector_clustering_threshold = usize::MAX;
+        staging_settings.bitmap_postings.min_docs = u32::MAX;
+        let mut index = Index::builder()
+            .schema(staging_schema(&writer.index.schema()))
+            .settings(staging_settings)
+            .tokenizers(writer.index.tokenizers().clone())
+            .fast_field_tokenizers(writer.index.fast_field_tokenizer().clone())
+            .create_in_ram()?;
         *index.directory_mut() = ManagedDirectory::wrap(Box::new(directory.clone()))?;
         writer.build = Some(BuildSegments {
             directory,
@@ -364,6 +402,75 @@ impl SerialIndexWriter {
             streamed: None,
         });
         Ok(writer)
+    }
+
+    /// Compacts contiguous staged segments inside the worker-local `BuildDirectory` without
+    /// building query-only structures (`.stats`, `.ctid_map`, `.pnorm`, `.bmap`) or IVF clusters.
+    pub fn compact_staged_segments(
+        &mut self,
+        metas: &[SegmentMeta],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<SegmentMeta> {
+        pgrx::check_for_interrupts();
+        if let [meta] = metas {
+            return Ok(meta.clone());
+        }
+        anyhow::ensure!(
+            metas.len() >= 2,
+            "compact_staged_segments requires at least 2 segments, got {}",
+            metas.len()
+        );
+        let build = self.build.as_ref().expect("writer must be an index build");
+        let segments: Vec<_> = metas
+            .iter()
+            .map(|meta| build.index.segment(meta.clone()))
+            .collect();
+        let directory = self.index.directory().clone();
+        let merger = IndexMerger::open(
+            build.index.schema(),
+            build.index.settings().clone(),
+            &segments,
+            Box::new(move || directory.wants_cancel()),
+            true,
+        )?;
+        let target = build.index.new_segment();
+        let num_docs = merger.write_with_progress(&target, None, progress)?;
+        for path in build
+            .directory
+            .segment_files(metas.iter().map(SegmentMeta::id))
+        {
+            build.directory.delete(&path)?;
+        }
+        Ok(target.with_max_doc(num_docs).meta().clone())
+    }
+
+    fn segment_needs_query_structures_merge(&self, meta: &SegmentMeta) -> bool {
+        let min_docs = self.index.settings().bitmap_postings.min_docs as usize;
+        let num_docs = meta.num_docs() as usize;
+        self.index.schema().fields().any(|(_, entry)| {
+            entry.has_pnorms() || (entry.has_bitmap_postings() && num_docs >= min_docs)
+        })
+    }
+
+    fn write_query_plugins(
+        &self,
+        segment: &Segment,
+        mut progress: Option<&mut dyn FnMut(MergePhase<'_>)>,
+    ) -> Result<()> {
+        if let Some(progress) = progress.as_deref_mut() {
+            progress(MergePhase::Custom(&[STATS_EXT]));
+        }
+        stats::write_segment_stats(
+            segment,
+            &self.index.schema(),
+            self.logical_bounds.as_deref(),
+            self.vector_partition.as_deref(),
+        )?;
+        if let Some(progress) = progress {
+            progress(MergePhase::Custom(&[CTID_MAP_EXT]));
+        }
+        ctid_map::write_segment(segment)?;
+        Ok(())
     }
 
     /// Starts a partition of `ctids` rows on a build writer that drains partitions, before its
@@ -410,8 +517,13 @@ impl SerialIndexWriter {
             return Ok(None);
         }
         pgrx::check_for_interrupts();
-        let build = self.build.as_mut().expect("writer must be an index build");
-        let streamed = build.streamed.take();
+        let streamed = self
+            .build
+            .as_mut()
+            .expect("writer must be an index build")
+            .streamed
+            .take();
+        let build = self.build.as_ref().expect("writer must be an index build");
         if let Some(disk_guard) = &self.disk_guard {
             // A streamed partition's rows are in the index relation already.
             disk_guard.check_written(streamed.as_ref().map_or(0, |s| s.bytes_written()))?;
@@ -443,13 +555,13 @@ impl SerialIndexWriter {
                 true,
             )?;
             let num_docs = merger.write_with_progress(&target, Some(rows), progress)?;
-            (
-                target.with_max_doc(num_docs),
-                merger.take_vector_build_report(),
-            )
+            let segment = target.with_max_doc(num_docs);
+            self.write_query_plugins(&segment, Some(progress))?;
+            (segment, merger.take_vector_build_report())
         } else if let [meta] = metas
             && (!self.schema.has_vector_field()
                 || (meta.num_docs() as usize) < self.index.settings().vector_clustering_threshold())
+            && !self.segment_needs_query_structures_merge(meta)
         {
             let paths = build.directory.segment_files([meta.id()]);
             anyhow::ensure!(
@@ -466,7 +578,9 @@ impl SerialIndexWriter {
                 }
                 target.terminate()?;
             }
-            (self.index.segment(meta.clone()), None)
+            let segment = self.index.segment(meta.clone());
+            self.write_query_plugins(&segment, None)?;
+            (segment, None)
         } else {
             let segments: Vec<_> = metas
                 .iter()
@@ -482,10 +596,9 @@ impl SerialIndexWriter {
             )?;
             let target = self.index.new_segment();
             let num_docs = merger.write_with_progress(&target, None, progress)?;
-            (
-                target.with_max_doc(num_docs),
-                merger.take_vector_build_report(),
-            )
+            let segment = target.with_max_doc(num_docs);
+            self.write_query_plugins(&segment, Some(progress))?;
+            (segment, merger.take_vector_build_report())
         };
         let meta = self.commit_segment(segment)?;
         let build = self.build.as_ref().unwrap();
@@ -1333,6 +1446,187 @@ mod tests {
         );
         let streamed = writer.build.as_ref().unwrap().streamed.as_ref().unwrap();
         assert_eq!(streamed.next_doc, 2);
+    }
+
+    #[pg_test]
+    fn test_staged_and_compacted_segments_defer_query_structures() {
+        use crate::index::stats::SegmentStats;
+        use crate::postgres::storage::block::VECTOR_CENTROIDS_EXT;
+        use std::collections::BTreeMap;
+        use tantivy::index::SegmentComponent;
+        use tantivy::postings::Postings;
+        use tantivy::schema::OwnedValue;
+
+        Spi::run(
+            r#"
+            SET paradedb.vector_clustering_threshold = 4;
+            CREATE TABLE defer_query_structs (
+                id BIGINT,
+                data TEXT,
+                meta JSONB,
+                emb pdb.vector(3)
+            );
+            CREATE INDEX defer_query_structs_idx ON defer_query_structs USING paradedb
+                (id, (data::pdb.simple('pnorms=true', 'bitmap_postings=true')), meta, emb pdb.vector_l2_ops);
+            "#,
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'defer_query_structs_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let indexrel = PgSearchRelation::open(oid);
+        let config = IndexWriterConfig {
+            memory_budget: NonZeroUsize::new(15 * 1024 * 1024).unwrap(),
+            max_docs_per_segment: Some(150),
+        };
+        let mut writer = SerialIndexWriter::for_build(&indexrel, config.clone(), 0).unwrap();
+        let id_field = writer.schema().search_field("id").unwrap().field();
+        let data_field = writer.schema().search_field("data").unwrap().field();
+        let meta_field = writer.schema().search_field("meta").unwrap().field();
+        let emb_field = writer.schema().search_field("emb").unwrap().field();
+
+        let forbidden_staging_exts = [
+            STATS_EXT,
+            CTID_MAP_EXT,
+            "pnorm",
+            "bmap",
+            VECTOR_CENTROIDS_EXT,
+        ];
+        let assert_no_query_components = |paths: &[std::path::PathBuf], label: &str| {
+            assert!(!paths.is_empty(), "{label}: expected staged files");
+            for path in paths {
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                assert!(
+                    !forbidden_staging_exts.contains(&ext),
+                    "{label}: unexpected deferred component {path:?}"
+                );
+            }
+        };
+
+        let mut metas = Vec::new();
+        for i in 1..=450u64 {
+            let mut doc = TantivyDocument::new();
+            doc.add_i64(id_field, i as i64);
+            let text = if i % 2 == 0 {
+                "alpha common"
+            } else {
+                "beta common"
+            };
+            doc.add_text(data_field, text);
+            let mut obj = BTreeMap::new();
+            obj.insert(
+                "tag".to_string(),
+                OwnedValue::Str(if i % 2 == 0 { "alpha" } else { "beta" }.to_string()),
+            );
+            doc.add_object(meta_field, obj);
+            doc.add_vector(emb_field, &[i as f32, (i % 13) as f32, 1.0]);
+            if let Some(meta) = writer.insert(doc, i, || {}).unwrap() {
+                metas.push(meta);
+            }
+        }
+        metas.extend(writer.finalize_nocommit().unwrap());
+        assert_eq!(metas.len(), 3);
+
+        let staged_paths = writer
+            .build
+            .as_ref()
+            .unwrap()
+            .directory
+            .segment_files(metas.iter().map(SegmentMeta::id));
+        assert_no_query_components(&staged_paths, "staged");
+
+        let compacted = writer
+            .compact_staged_segments(&metas[..2], &mut |_| {})
+            .unwrap();
+        assert_eq!(compacted.num_docs(), 300);
+        let build_dir = &writer.build.as_ref().unwrap().directory;
+        assert!(
+            build_dir
+                .segment_files([metas[0].id(), metas[1].id()])
+                .is_empty(),
+            "compaction must delete input temp files"
+        );
+        let compacted_paths = build_dir.segment_files([compacted.id()]);
+        assert_no_query_components(&compacted_paths, "compacted");
+
+        let mut phases = Vec::new();
+        let built = writer
+            .persist_build_segments(&[compacted, metas[2].clone()], &mut |phase| {
+                phases.push(format!("{phase:?}"))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(built.meta.num_docs(), 450);
+        assert!(
+            built.vector.is_some(),
+            "final persist above threshold must run IVF clustering"
+        );
+        assert!(
+            phases.iter().any(|p| p == "Custom([\"stats\"])"),
+            "expected stats phase in {phases:?}"
+        );
+        assert!(
+            phases.iter().any(|p| p == "Custom([\"ctid_map\"])"),
+            "expected ctid_map phase in {phases:?}"
+        );
+        assert!(
+            writer
+                .build
+                .as_ref()
+                .unwrap()
+                .directory
+                .list_managed_files()
+                .unwrap()
+                .is_empty()
+        );
+        drop(writer);
+
+        let persisted = SerialIndexWriter::open(&indexrel, config, 0).unwrap();
+        let segment = persisted
+            .index
+            .searchable_segments()
+            .unwrap()
+            .into_iter()
+            .find(|seg| seg.id() == built.meta.id())
+            .expect("persisted segment must be searchable");
+        assert!(
+            SegmentStats::of_segment(&segment).unwrap().is_some(),
+            "final segment must have .stats"
+        );
+        assert!(
+            segment.open_read(ctid_map::component()).is_ok(),
+            "final segment must have .ctid_map"
+        );
+        assert!(
+            segment.open_read(SegmentComponent::PostingNorms).is_ok(),
+            "final segment must have .pnorm"
+        );
+        assert!(
+            segment.open_read(SegmentComponent::PostingBitmaps).is_ok(),
+            "final segment must have .bmap"
+        );
+        assert!(
+            segment
+                .open_read(SegmentComponent::Custom(VECTOR_CENTROIDS_EXT.to_string()))
+                .is_ok(),
+            "final segment must have .centroids"
+        );
+        let reader = tantivy::SegmentReader::open(&segment).unwrap();
+        let inverted = reader.inverted_index(data_field).unwrap();
+        let term = tantivy::Term::from_field_text(data_field, "alpha");
+        let term_info = inverted.get_term_info(&term).unwrap().unwrap();
+        assert!(
+            term_info.bitmap_offset.is_some(),
+            "eligible term must have bitmap postings after persist"
+        );
+        let postings = inverted
+            .read_postings(&term, tantivy::schema::IndexRecordOption::WithFreqs)
+            .unwrap()
+            .unwrap();
+        assert!(
+            postings.fieldnorm_id().is_some(),
+            "pnorms field must carry posting norms after persist"
+        );
     }
 
     #[pg_test]

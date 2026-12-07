@@ -54,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       pg_versions: ${{ steps.dockerfiles.outputs.pg_versions }}
-      extension_pg_versions: ${{ steps.dockerfiles.outputs.extension_pg_versions }}
+      extension_image_pg_versions: ${{ steps.dockerfiles.outputs.extension_image_pg_versions }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       release_branch: ${{ steps.version.outputs.release_branch }}
@@ -139,7 +139,7 @@ jobs:
           PG_MAJORS=$(jq -r 'map(tostring) | join(" ")' <<< "$PG_VERSIONS")
           docker/generate-dockerfiles.sh "${STEP_VERSION_VERSION}" "$PG_MAJORS"
           echo "pg_versions=$PG_VERSIONS" >> "$GITHUB_OUTPUT"
-          echo "extension_pg_versions=$(jq -c 'map(select(. >= 18))' <<< "$PG_VERSIONS")" >> "$GITHUB_OUTPUT"
+          echo "extension_image_pg_versions=$(jq -c 'map(select(. >= 18))' <<< "$PG_VERSIONS")" >> "$GITHUB_OUTPUT"
 
       # RC Dockerfiles are needed by downstream jobs, but must not create a repository branch.
       - name: Upload RC Dockerfiles
@@ -342,13 +342,13 @@ jobs:
     needs:
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ needs.generate-dockerfiles.outputs.extension_pg_versions != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
+    if: ${{ needs.generate-dockerfiles.outputs.extension_image_pg_versions != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
     strategy:
       matrix:
         # Mounted extension images require PostgreSQL 18+ because
         # extension_control_path was introduced in PG 18. Older PG majors cannot
         # see a mounted /share/extension directory.
-        pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.extension_pg_versions) }}
+        pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.extension_image_pg_versions) }}
     env:
       image_name: paradedb/${{ github.event.repository.name }}-extension
       image_os: trixie

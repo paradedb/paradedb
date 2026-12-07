@@ -65,7 +65,7 @@ cargo pgrx regress
 
 ```bash
 cd pg_search
-cargo pgrx regress pg18 PREFIX_your_test
+cargo pgrx regress pg19 PREFIX_your_test
 ```
 
 Use `--auto` only when you intentionally want to replace the expected output of a failing test with its current output.

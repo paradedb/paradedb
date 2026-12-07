@@ -81,6 +81,24 @@ SELECT COUNT(COALESCE(rating, 0)) FROM mock_items WHERE id @@@ pdb.all();
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT COUNT(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
+                            QUERY PLAN                            
+------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on mock_items
+   Index: mock_items_id_description_rating_category_metadata_idx
+   Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT COUNT(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
+ count 
+-------
+    43
+(1 row)
+
+-- PG19 simplifies COUNT(COALESCE(...)) to COUNT(*). MIN still checks the text default.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT MIN(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
 WARNING:  Aggregate Scan not used: unsupported constant type in COALESCE default value. To disable this warning: SET paradedb.planner_warnings = 'off' (table: mock_items)
                                QUERY PLAN                               
 ------------------------------------------------------------------------
@@ -94,11 +112,11 @@ WARNING:  Aggregate Scan not used: unsupported constant type in COALESCE default
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (8 rows)
 
-SELECT COUNT(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
+SELECT MIN(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
 WARNING:  Aggregate Scan not used: unsupported constant type in COALESCE default value. To disable this warning: SET paradedb.planner_warnings = 'off' (table: mock_items)
- count 
+  min  
 -------
-    43
+ Black
 (1 row)
 
 DROP TABLE mock_items;

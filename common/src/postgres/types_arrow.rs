@@ -23,7 +23,7 @@ use anyhow::{Context, anyhow};
 use arrow_array::Array;
 use arrow_array::cast::AsArray;
 use arrow_schema::DataType;
-use decimal_bytes::{Decimal, Decimal64NoScale};
+use decimal_bytes::{Decimal64NoScale, decode_to_string_with_scale};
 use pgrx::pg_sys;
 use pgrx::{IntoDatum, PgBuiltInOids, PgOid, datum};
 
@@ -472,12 +472,9 @@ pub fn decimal_bytes_to_anynumeric(
     bytes: &[u8],
     scale: Option<i16>,
 ) -> anyhow::Result<pgrx::AnyNumeric> {
-    let decimal = Decimal::from_bytes(bytes)
+    // Scale 0 adds no padding and removes no digits, so it also fits a column with no scale.
+    let decimal_str = decode_to_string_with_scale(bytes, i32::from(scale.unwrap_or(0)))
         .map_err(|e| anyhow!("Failed to decode bytes as Decimal: {e:?}"))?;
-    let decimal_str = match scale {
-        Some(scale) => decimal.to_string_with_scale(scale as i32),
-        None => decimal.to_string(),
-    };
     decimal_str
         .parse()
         .map_err(|e| anyhow!("Failed to parse Decimal string as AnyNumeric: {e}"))

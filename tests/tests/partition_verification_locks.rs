@@ -31,7 +31,7 @@ use tests::fixtures::*;
 #[async_std::test]
 async fn verification_locks_heap_before_index(database: Db, #[case] target: &str) -> Result<()> {
     let mut writer = database.connection().await;
-    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE".execute(&mut writer);
+    "CREATE EXTENSION IF NOT EXISTS pg_search".execute(&mut writer);
     if target == "plain" {
         "CREATE TABLE lock_plain(id integer);
          INSERT INTO lock_plain VALUES (1);

@@ -150,7 +150,7 @@ impl Fixture {
             ).unwrap().get(0)
         });
         controller
-            .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE")
+            .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_search")
             .unwrap();
         let index = format!("{table}_idx");
         let options = if mutable {

@@ -28,7 +28,7 @@ async fn direct_metadata_locks_heap_before_index(
     #[values("pdb.index_segments", "paradedb.fsm_info", "paradedb.fsm_size")] function: &str,
 ) -> Result<()> {
     let mut writer = database.connection().await;
-    "CREATE EXTENSION pg_search CASCADE;
+    "CREATE EXTENSION pg_search;
      CREATE TABLE direct_lock_docs(id integer);
      INSERT INTO direct_lock_docs VALUES (1);
      CREATE INDEX direct_lock_idx ON direct_lock_docs USING paradedb(id);"

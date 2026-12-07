@@ -30,7 +30,7 @@ use tests::fixtures::*;
 const SIZES: [i64; 3] = [200_000, 800_000, 3_200_000];
 
 async fn setup(conn: &mut PgConnection) {
-    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;")
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_search;")
         .execute(&mut *conn)
         .await
         .expect("create extension");

@@ -27,7 +27,7 @@ use tests::fixtures::*;
 #[async_std::test]
 async fn create_index_holds_no_lock_while_it_waits_for_a_writer(database: Db) -> Result<()> {
     let mut writer = database.connection().await;
-    "CREATE EXTENSION pg_search CASCADE;
+    "CREATE EXTENSION pg_search;
      CREATE TABLE vic_writer (id integer, body text);"
         .execute(&mut writer);
     let mut builder = database.connection().await;

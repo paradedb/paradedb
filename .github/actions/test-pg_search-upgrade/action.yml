@@ -2,11 +2,11 @@ name: Test pg_search Upgrade
 description: Test that the pg_search extension can upgrade via ALTER EXTENSION from a given prior version
 
 inputs:
-  prior_requires_pgvector:
-    description: "Whether the starting release requires pgvector"
-    required: true
   prior_pg_search_version:
     description: "The prior pg_search version (git tag) to upgrade from, e.g. v0.21.0"
+    required: true
+  prior_requires_pgvector:
+    description: "Whether the starting release requires pgvector"
     required: true
   prior_pgrx_version:
     description: "The pgrx version compatible with the prior pg_search version, e.g. 0.16.1"

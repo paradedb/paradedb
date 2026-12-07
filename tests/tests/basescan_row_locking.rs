@@ -28,7 +28,7 @@ const QUERY: &str = "SELECT id, rating FROM topk_locked
 
 async fn setup(database: &Db) -> (PgConnection, PgConnection) {
     let mut writer = database.connection().await;
-    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+    "CREATE EXTENSION IF NOT EXISTS pg_search;
      CREATE TABLE topk_locked (id int PRIMARY KEY, body text NOT NULL, rating int NOT NULL);
      INSERT INTO topk_locked SELECT i, 'alpha ' || i, 110 - 10 * i FROM generate_series(1, 8) i;
      CREATE INDEX topk_locked_idx ON topk_locked USING paradedb (id, body, rating);

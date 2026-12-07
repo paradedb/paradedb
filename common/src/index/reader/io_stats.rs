@@ -82,17 +82,88 @@ struct IoCounters {
     blks_read: u64,
 }
 
-#[derive(Debug, Default)]
-struct SegmentIo {
+/// One segment's buffer counters: by component, by vector stage, and by component while the
+/// reader initialized.
+#[derive(Debug, Default, Clone)]
+pub struct SegmentBuffers {
     components: BTreeMap<String, IoCounters>,
     stages: BTreeMap<String, IoCounters>,
     scan_init_components: BTreeMap<String, IoCounters>,
 }
 
-impl SegmentIo {
+impl SegmentBuffers {
     fn is_empty(&self) -> bool {
         self.components.is_empty()
     }
+
+    /// Adds a later read of the same segment.
+    pub fn absorb(&mut self, later: SegmentBuffers) {
+        for (target, source) in [
+            (&mut self.components, later.components),
+            (&mut self.stages, later.stages),
+            (&mut self.scan_init_components, later.scan_init_components),
+        ] {
+            for (key, counters) in source {
+                let total = target.entry(key).or_default();
+                total.blks_hit += counters.blks_hit;
+                total.blks_read += counters.blks_read;
+            }
+        }
+    }
+
+    /// Writes the segment's `io_<component>_*`, `buffer_*`, `blocks_fetched`, `<stage>_buffer_*`
+    /// and `scan_init_io_<component>_*` EXPLAIN keys.
+    pub fn write_json(&self, map: &mut serde_json::Map<String, serde_json::Value>) {
+        let mut total = IoCounters::default();
+        for (component, counters) in &self.components {
+            total.blks_hit += counters.blks_hit;
+            total.blks_read += counters.blks_read;
+            let component = json_key(component);
+            map.insert(
+                format!("io_{component}_buffer_hits"),
+                counters.blks_hit.into(),
+            );
+            map.insert(
+                format!("io_{component}_buffer_reads"),
+                counters.blks_read.into(),
+            );
+        }
+        map.insert("buffer_hits".to_string(), total.blks_hit.into());
+        map.insert("buffer_reads".to_string(), total.blks_read.into());
+        map.insert(
+            "blocks_fetched".to_string(),
+            (total.blks_hit + total.blks_read).into(),
+        );
+        for (name, counters) in &self.stages {
+            map.insert(format!("{name}_buffer_hits"), counters.blks_hit.into());
+            map.insert(format!("{name}_buffer_reads"), counters.blks_read.into());
+        }
+        for (component, counters) in &self.scan_init_components {
+            let component = json_key(component);
+            map.insert(
+                format!("scan_init_io_{component}_buffer_hits"),
+                counters.blks_hit.into(),
+            );
+            map.insert(
+                format!("scan_init_io_{component}_buffer_reads"),
+                counters.blks_read.into(),
+            );
+        }
+    }
+}
+
+/// A component name as a JSON key fragment: lowercase alphanumerics, everything else `_`.
+fn json_key(component: &str) -> String {
+    component
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 #[derive(Debug, Default)]
@@ -100,8 +171,8 @@ struct Data {
     total: u64,
     components: BTreeMap<String, u64>,
     vector_hits: [u64; 3],
-    current: SegmentIo,
-    per_segment: BTreeMap<SegmentId, SegmentIo>,
+    current: SegmentBuffers,
+    per_segment: BTreeMap<SegmentId, SegmentBuffers>,
     scan_init: bool,
     preserve_next_reset: bool,
     depth: usize,
@@ -218,7 +289,7 @@ impl Trace {
 
     pub fn begin_scan_init(&self) -> ScanInitGuard {
         let mut data = self.0.lock();
-        data.current = SegmentIo::default();
+        data.current = SegmentBuffers::default();
         data.per_segment.clear();
         data.scan_init = true;
         data.preserve_next_reset = false;
@@ -233,28 +304,25 @@ impl Trace {
         if std::mem::take(&mut data.preserve_next_reset) {
             return;
         }
-        data.current = SegmentIo::default();
+        data.current = SegmentBuffers::default();
         data.per_segment.clear();
     }
 
     pub fn end_segment(&self, segment_id: SegmentId) {
         let mut data = self.0.lock();
         let current = std::mem::take(&mut data.current);
-        let accumulated = data.per_segment.entry(segment_id).or_default();
-        for (target, source) in [
-            (&mut accumulated.components, current.components),
-            (&mut accumulated.stages, current.stages),
-            (
-                &mut accumulated.scan_init_components,
-                current.scan_init_components,
-            ),
-        ] {
-            for (key, counters) in source {
-                let total = target.entry(key).or_default();
-                total.blks_hit += counters.blks_hit;
-                total.blks_read += counters.blks_read;
-            }
-        }
+        data.per_segment
+            .entry(segment_id)
+            .or_default()
+            .absorb(current);
+    }
+
+    /// Takes the buffer counters of every segment ended since the last reset, leaving out
+    /// segments that read no component.
+    pub fn take_segments(&self) -> BTreeMap<SegmentId, SegmentBuffers> {
+        let mut per_segment = std::mem::take(&mut self.0.lock().per_segment);
+        per_segment.retain(|_, buffers| !buffers.is_empty());
+        per_segment
     }
 
     pub fn hits(&self) -> Vec<(String, u64)> {
@@ -315,70 +383,6 @@ impl Trace {
             ("Full Precision", full_precision),
             ("Other", other),
         ]
-    }
-
-    pub fn attach(&self, segment_info: &mut BTreeMap<SegmentId, serde_json::Value>) {
-        let per_segment = std::mem::take(&mut self.0.lock().per_segment);
-        for (segment_id, io) in per_segment {
-            if io.is_empty() {
-                continue;
-            }
-            if let Some(serde_json::Value::Object(map)) = segment_info.get_mut(&segment_id) {
-                let mut total = IoCounters::default();
-                for (component, counters) in io.components {
-                    total.blks_hit += counters.blks_hit;
-                    total.blks_read += counters.blks_read;
-                    let component = component
-                        .chars()
-                        .map(|character| {
-                            if character.is_ascii_alphanumeric() {
-                                character.to_ascii_lowercase()
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect::<String>();
-                    map.insert(
-                        format!("io_{component}_buffer_hits"),
-                        counters.blks_hit.into(),
-                    );
-                    map.insert(
-                        format!("io_{component}_buffer_reads"),
-                        counters.blks_read.into(),
-                    );
-                }
-                map.insert("buffer_hits".to_string(), total.blks_hit.into());
-                map.insert("buffer_reads".to_string(), total.blks_read.into());
-                map.insert(
-                    "blocks_fetched".to_string(),
-                    (total.blks_hit + total.blks_read).into(),
-                );
-                for (name, counters) in io.stages {
-                    map.insert(format!("{name}_buffer_hits"), counters.blks_hit.into());
-                    map.insert(format!("{name}_buffer_reads"), counters.blks_read.into());
-                }
-                for (component, counters) in io.scan_init_components {
-                    let component = component
-                        .chars()
-                        .map(|character| {
-                            if character.is_ascii_alphanumeric() {
-                                character.to_ascii_lowercase()
-                            } else {
-                                '_'
-                            }
-                        })
-                        .collect::<String>();
-                    map.insert(
-                        format!("scan_init_io_{component}_buffer_hits"),
-                        counters.blks_hit.into(),
-                    );
-                    map.insert(
-                        format!("scan_init_io_{component}_buffer_reads"),
-                        counters.blks_read.into(),
-                    );
-                }
-            }
-        }
     }
 
     #[cfg(any(test, feature = "pg_test"))]
@@ -457,6 +461,19 @@ fn snapshot() -> (i64, i64) {
 mod tests {
     use super::*;
 
+    /// The EXPLAIN keys of each segment the trace ended since its last reset.
+    fn segment_json(trace: &Trace) -> BTreeMap<SegmentId, serde_json::Value> {
+        trace
+            .take_segments()
+            .into_iter()
+            .map(|(segment, buffers)| {
+                let mut map = serde_json::Map::new();
+                buffers.write_json(&mut map);
+                (segment, serde_json::Value::Object(map))
+            })
+            .collect()
+    }
+
     fn read_buffers(stats: Option<&ComponentStats>, hits: i64, reads: i64) {
         let read = || unsafe {
             pg_sys::pgBufferUsage.shared_blks_hit += hits;
@@ -493,8 +510,7 @@ mod tests {
         assert!(!hits.contains_key("Other"));
         let segment = SegmentId::generate_random();
         trace.end_segment(segment);
-        let mut info = BTreeMap::from([(segment, serde_json::json!({}))]);
-        trace.attach(&mut info);
+        let info = segment_json(&trace);
         let counters = &info[&segment];
         assert_eq!(counters["io_vec_buffer_hits"], hits["Vectors"]);
         assert_eq!(counters["io_vec_buffer_reads"], 1);
@@ -517,11 +533,7 @@ mod tests {
             read_buffers(Some(&vectors), hits, reads);
             trace.end_segment(segment);
         }
-        let mut info = BTreeMap::from([
-            (first, serde_json::json!({})),
-            (second, serde_json::json!({})),
-        ]);
-        trace.attach(&mut info);
+        let info = segment_json(&trace);
         for segment in [first, second] {
             for name in [
                 "buffer_hits",
@@ -555,8 +567,7 @@ mod tests {
         trace.reset();
         let segment = SegmentId::generate_random();
         trace.end_segment(segment);
-        let mut info = BTreeMap::from([(segment, serde_json::json!({}))]);
-        trace.attach(&mut info);
+        let info = segment_json(&trace);
         let counters = &info[&segment];
         assert_eq!(counters["io_vec_buffer_hits"], 2);
         assert_eq!(counters["io_vec_buffer_reads"], 3);
@@ -599,8 +610,7 @@ mod tests {
             (inner, "io_centroids_buffer_hits", 4),
         ] {
             trace.end_segment(segment);
-            let mut info = BTreeMap::from([(segment, serde_json::json!({}))]);
-            trace.attach(&mut info);
+            let info = segment_json(&trace);
             assert_eq!(info[&segment][component], hits);
             assert_eq!(info[&segment]["buffer_hits"], hits);
         }

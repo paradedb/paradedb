@@ -19,8 +19,10 @@
 //! Parallel-aware BaseScan: DSM attach hooks and the process-local handle to
 //! shared work assignment / telemetry IPC.
 
+use std::cell::RefCell;
 use std::os::raw::c_void;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::index::reader::io_stats::Trace;
@@ -29,6 +31,7 @@ use crate::postgres::customscan::basescan::BaseScan;
 use crate::postgres::customscan::basescan::telemetry::ScanTelemetry;
 use crate::postgres::customscan::builders::custom_state::CustomScanStateWrapper;
 use crate::postgres::customscan::dsm::ParallelQueryCapable;
+use crate::postgres::customscan::mpp::interrupt::PgTokioRuntimeShutdownHandle;
 
 use pgrx::pg_sys::{self, Size, dsa_area, shm_toc};
 
@@ -70,11 +73,11 @@ impl ParallelScanHandle {
         self.dsm.as_ptr()
     }
 
-    /// Worker Shutdown: flush local segment_info into DSM.
+    /// Worker Shutdown: publish local vector statistics into DSM.
     pub fn publish_telemetry(&self, local: &ScanTelemetry, trace: Option<&Trace>) {
         debug_assert_eq!(self.role, ParallelRole::Worker);
         let dsm = unsafe { &mut *self.dsm.as_ptr() };
-        dsm.publish_segment_info(local.segment_info());
+        dsm.publish_segment_info(&local.vector_stats().published_entries());
         if let Some(trace) = trace {
             let hits = trace.shared_hits();
             let _lock = dsm.acquire_mutex();
@@ -82,13 +85,13 @@ impl ParallelScanHandle {
         }
     }
 
-    /// Leader Shutdown: snapshot explain metadata + worker segment_info, merge
-    /// segment_info into local.
+    /// Leader Shutdown: snapshot explain metadata and add the workers' vector statistics to
+    /// local.
     pub fn finalize_explain(&self, local: &mut ScanTelemetry) {
         debug_assert_eq!(self.role, ParallelRole::Leader);
         let dsm = unsafe { &mut *self.dsm.as_ptr() };
         let explain_data = dsm.explain_data();
-        local.accumulate_segment_info(dsm.take_segment_info());
+        local.add_published_vector_stats(dsm.take_segment_info());
         local.set_parallel_explain(explain_data);
     }
 
@@ -98,16 +101,33 @@ impl ParallelScanHandle {
     }
 }
 
+struct BaseScanDsmDetach {
+    parallel: ParallelScanHandle,
+    trace: Option<Trace>,
+    runtime_shutdown: Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>>,
+}
+
 // LIMIT can shut down the leader scan before its workers; collect after Gather joins them.
+// On abnormal transaction/subtransaction abort (`!IsTransactionState()`), `AtEOXact_Parallel` /
+// `AtEOSubXact_Parallel` detaches `Gather`'s DSM segment before `AtSubAbort_Portals` and
+// `XactCallback` / `SubXactCallback` run, so shut down this specific `BaseScan`'s `PgTokioRuntime`
+// directly via its handle before the segment unmaps while leaving unrelated runtimes intact.
 #[pgrx::pg_guard]
-unsafe extern "C-unwind" fn collect_buffer_hits_on_detach(
+unsafe extern "C-unwind" fn on_basescan_dsm_detach(
     _seg: *mut pg_sys::dsm_segment,
     arg: pg_sys::Datum,
 ) {
-    let (parallel, trace) =
-        *unsafe { Box::from_raw(arg.cast_mut_ptr::<(ParallelScanHandle, Trace)>()) };
+    let BaseScanDsmDetach {
+        parallel,
+        trace,
+        runtime_shutdown,
+    } = *unsafe { Box::from_raw(arg.cast_mut_ptr::<BaseScanDsmDetach>()) };
     if unsafe { pg_sys::IsTransactionState() } {
-        parallel.finalize_buffer_hits(&trace);
+        if let Some(trace) = trace {
+            parallel.finalize_buffer_hits(&trace);
+        }
+    } else if let Some(handle) = runtime_shutdown.borrow_mut().take() {
+        handle.shutdown_workers();
     }
 }
 
@@ -151,16 +171,16 @@ impl ParallelQueryCapable for BaseScan {
                 .attach_parallel(pscan_state, ParallelRole::Leader);
             leader_publish_query(state, &mut *pscan_state, area);
 
-            if !(*pcxt).seg.is_null()
-                && let Some(trace) = state.custom_state().io_trace.clone()
-            {
-                let callback = Box::new((
-                    ParallelScanHandle::new(pscan_state, ParallelRole::Leader),
-                    trace,
-                ));
+            if !(*pcxt).seg.is_null() {
+                let runtime_shutdown = state.custom_state_mut().alloc_dsm_runtime_shutdown_slot();
+                let callback = Box::new(BaseScanDsmDetach {
+                    parallel: ParallelScanHandle::new(pscan_state, ParallelRole::Leader),
+                    trace: state.custom_state().io_trace.clone(),
+                    runtime_shutdown,
+                });
                 pg_sys::on_dsm_detach(
                     (*pcxt).seg,
-                    Some(collect_buffer_hits_on_detach),
+                    Some(on_basescan_dsm_detach),
                     pg_sys::Datum::from(Box::into_raw(callback)),
                 );
             }

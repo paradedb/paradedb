@@ -1,5 +1,5 @@
 -- Tests for Issue #4906:
--- Push down PostgreSQL ltree descendant operator `<@` into ParadeDB BM25 index.
+-- Push down PostgreSQL ltree descendant operator `<@` into ParadeDB index.
 --
 -- Required semantics:
 --   lhs <@ rhs  means lhs is descendant of rhs, or equal to rhs.
@@ -96,7 +96,7 @@ $$;
 
 -- 1. Core planner assertion:
 --    With `id @@@ pdb.all()` forcing the Custom Scan, `category <@ 'Top.Science'`
---    is pushed down into the BM25 index as a facet subtree query.
+--    is pushed down into the ParadeDB index as a facet subtree query.
 SELECT
     plan LIKE '%Custom Scan (ParadeDB Base Scan)%' AS uses_paradedb_custom_scan,
     plan LIKE '%Index: issue_4906_ltree_idx%' AS uses_bm25_index,
@@ -132,7 +132,7 @@ FROM (
 -- 2. The same predicate on a non-indexed ltree column must NOT be pushed into
 --    ParadeDB Custom Scan, even when `pdb.all()` forces the scan. This catches
 --    accidental pushdown of the wrong field: `unindexed_category` is not in the
---    BM25 index, so it stays a heap filter rather than a facet query.
+--    ParadeDB index, so it stays a heap filter rather than a facet query.
 SELECT
     plan NOT LIKE '%"field":"unindexed_category"%' AS nonindexed_ltree_column_not_pushed_down
 FROM (
@@ -302,14 +302,14 @@ FROM (
 
 DROP TABLE issue_4906_ltree CASCADE;
 
--- 13. Partial BM25 index + ltree `<@` pushdown.
+-- 13. Partial ParadeDB index + ltree `<@` pushdown.
 --
 --     This is a real PostgreSQL partial index test, not merely "partial qual
---     extraction". The BM25 index only contains rows where `is_indexed` is true.
+--     extraction". The ParadeDB index only contains rows where `is_indexed` is true.
 --
 --     PostgreSQL may use a partial index only if the query WHERE clause implies
 --     the index predicate. Here the query explicitly contains `is_indexed`,
---     so the partial BM25 index is safe to use.
+--     so the partial ParadeDB index is safe to use.
 DROP TABLE IF EXISTS issue_4906_ltree_partial CASCADE;
 
 CREATE TABLE issue_4906_ltree_partial (
@@ -349,7 +349,7 @@ SET paradedb.enable_custom_scan_without_operator = off;
 SET paradedb.enable_filter_pushdown = on;
 
 -- 13a. Query implies the partial-index predicate and should use the partial
---      BM25 index. `id @@@ pdb.all()` forces the Custom Scan; the `<@` predicate
+--      ParadeDB index. `id @@@ pdb.all()` forces the Custom Scan; the `<@` predicate
 --      is then pushed down as a facet query.
 SELECT
     plan LIKE '%Custom Scan (ParadeDB Base Scan)%' AS partial_index_uses_paradedb_custom_scan,
@@ -394,7 +394,7 @@ SELECT
     ) AS partial_index_matches_ltree_noindex_semantics;
 
 -- 13d. The query does NOT imply the partial-index predicate. Even with
---      `pdb.all()` asking for our scan, the partial BM25 index cannot be used
+--      `pdb.all()` asking for our scan, the partial ParadeDB index cannot be used
 --      (the query doesn't guarantee is_indexed), so no ParadeDB Custom Scan.
 SELECT
     plan NOT LIKE '%Custom Scan (ParadeDB Base Scan)%' AS partial_index_not_used_without_predicate
@@ -407,7 +407,7 @@ FROM (
     ) AS plan
 ) s;
 
--- 13e. Contradictory predicate also must not use the partial BM25 index.
+-- 13e. Contradictory predicate also must not use the partial ParadeDB index.
 SELECT
     plan NOT LIKE '%Custom Scan (ParadeDB Base Scan)%' AS partial_index_not_used_for_contradictory_predicate
 FROM (

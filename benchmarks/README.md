@@ -1,150 +1,116 @@
 # ParadeDB Benchmarks
 
-Vector CI uses pdbench for recall calibration and k6 for latency and throughput:
+## How CI Benchmarks Work
 
-- [Cohere](cohere/README.md)
-- [Hacker News](hn/README.md)
-- [MS MARCO](msmarco/README.md)
+Benchmark CI runs in three stages:
 
-SQL assets live under `assets/<dataset>/`, with engine-specific queries in
-`assets/<dataset>/<engine>/`. Shared CI actions build pdbench, start the cluster,
-install comparison extensions, report index builds, and run k6 with profiling.
-Dataset workflows own fixture checks, recall profiles, and result context.
-For MS MARCO 113M vector CI, see [the MS MARCO pipeline](msmarco/README.md).
+1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled dataset files from S3 into a Postgres 18 cluster and publishes reusable heap snapshots to `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/` (or `zst` archives for Stack Exchange and Wikipedia).
+2. **Benchmark runs** (nightly on `main`, PR labels, or manual `workflow_dispatch`):
+   - Query suite: `.github/workflows/benchmark-pg_search-queries.yml` (Stack Overflow `100k`, `1m`, `20m`).
+   - Vector suites (pdbench for recall calibration, k6 for latency and throughput):
+     - [Cohere](cohere/README.md)
+     - [Hacker News](hn/README.md)
+     - [MS MARCO](msmarco/README.md)
+   - Each pgBackRest-backed run computes an index fingerprint from `index_write`'s transitive Cargo dependency closure, index DDL/load configs, the heap backup label, and build settings.
+   - On a cache hit, CI restores the cached indexed cluster from `s3://paradedb-benchmark/index-cache/v1/...`, verifies the freshly built `pg_search` extension in place without dropping indexes, and runs queries immediately.
+   - On a cache miss (or when `rebuild_index` is requested), CI restores the heap snapshot, builds the index, publishes the indexed snapshot to S3 under a scoped write session (on `main`), and then runs queries.
+3. **Result publication** (`.github/workflows/publish-benchmark-results.yml`): serializes writes to `gh-pages`, updates rolling `main` baselines, and posts PR comparison comments.
 
-RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot`
-before the PR benchmark trigger label, or select `runner_type=on-demand` in
-**Run workflow** (CLI: `-f runner_type=on-demand`). Stack Overflow comment-triggered
-runs also honor the label. Scheduled runs remain on Spot.
+SQL assets for vector suites live under `assets/<dataset>/`, with engine-specific queries in `assets/<dataset>/<engine>/`. Shared CI actions build pdbench, start the cluster, install comparison extensions, report index builds, and run k6 with profiling. Dataset workflows own fixture checks, recall profiles, and result context.
 
-This is a basic, single-query latency, benchmarking suite for ParadeDB. It executes all of the queries belonging to a dataset, capturing both hot and cold measurements of their performance. After setup, queries are executed until a 3-run window shows <0.1% variance/mean (or 10 runs pass). Then `--runs` samples are taken for the hot measurements. The cold measurement is always recorded from the first query run.
+RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before the PR benchmark trigger label, or select `runner_type=on-demand` in **Run workflow** (CLI: `-f runner_type=on-demand`). Scheduled runs remain on Spot.
 
-## Prerequisites
+## Benchmarking a PR
 
-The benchmarking scripts require a Postgres database with [`pg_search`](/pg_search) installed. If you are building `pg_search` with
-`cargo pgrx`, make sure to build in `--release` mode. It also requires AWS credentials with access to the CI account’s `paradedb-benchmark` bucket to load data and restore snapshots.
+Apply `benchmark-stackoverflow` to run the Stack Overflow query suite or `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
 
-### pg_stat_statements
+To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset `size` (`100k` or `1m` gives a faster turnaround than `20m`). Turn off `publish_baseline` for PR comparisons.
 
-Query timing is done via `pg_stat_statements`, so you'll need to configure it. The important settings are:
+Manual `workflow_dispatch` runs on both the query and vector workflows also accept `rebuild_index=true` to bypass the S3 index snapshot cache and force rebuilding from the heap snapshot.
 
-- `pg_stat_statements` must be in `shared_preload_libraries`.
-  - `ALTER SYSTEM SET shared_preload_libraries = 'pg_search,pg_stat_statements';`
-- After restarting Postgres, configure it:
+## Running Query Benchmarks Locally
 
-  ```sql
-  CREATE EXTENSION pg_stat_statements;
-  ALTER SYSTEM SET pg_stat_statements.track_planning = on;
-  ALTER SYSTEM SET pg_stat_statements.track = top;
-  SELECT pg_reload_conf();
-  ```
+The `benchmarks` binary also runs single-query latency benchmarks locally against a Postgres instance. After setup, each query runs until a 3-run window shows <0.1% variance/mean (or 10 runs pass), then `--runs` samples are taken for hot measurements. The cold measurement is always recorded from the first run.
 
-  New sessions will use these settings after the configuration reload.
+### Prerequisites
 
-## Usage
+- A local Postgres instance with [`pg_search`](/pg_search) installed (built in `--release` mode if using `cargo pgrx`).
+- AWS credentials with read access to the CI account's `paradedb-benchmark` bucket (needed for `load-heap`).
+- `pg_stat_statements` enabled and configured (used for query timing):
+  - Add `pg_stat_statements` to `shared_preload_libraries`:
+    - `ALTER SYSTEM SET shared_preload_libraries = 'pg_search,pg_stat_statements';`
+  - After restarting Postgres:
 
-The `benchmark` subcommand runs benchmarks against an already-loaded heap. `load-heap` bulk-loads CSV data into Postgres, `snapshot-heap` and `restore-heap` manage pgBackRest heap snapshots, and `sample`/`convert` prepare source data. See [DATASET_PREPARATION.md](DATASET_PREPARATION.md) for the full dataset flow.
+    ```sql
+    CREATE EXTENSION pg_stat_statements;
+    ALTER SYSTEM SET pg_stat_statements.track_planning = on;
+    ALTER SYSTEM SET pg_stat_statements.track = top;
+    SELECT pg_reload_conf();
+    ```
 
-To reproduce a benchmark locally from existing CSV data, load the heap once and then run `benchmark`:
+### Loading a Small Dataset and Iterating
+
+The pgBackRest snapshots in S3 are Linux/arm64 Postgres 18 cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
 
 ```bash
 POSTGRES_URL="postgresql://localhost:28818/postgres"
 
+# Load a small sample once
 cargo run --release -- load-heap \
   --url "${POSTGRES_URL}" \
   --dataset stackoverflow \
   --size 100k
 
+# Build the index and run queries (set --clear-caches false on macOS)
 cargo run --release -- benchmark \
   --url "${POSTGRES_URL}" \
   --dataset stackoverflow \
+  --index bm25 \
+  --clear-caches false
+
+# Iterate quickly on specific queries without rebuilding the index
+cargo run --release -- benchmark \
+  --url "${POSTGRES_URL}" \
+  --dataset stackoverflow \
+  --index bm25 \
+  --skip-index \
+  --clear-caches false \
+  --query-filter '^count_filter'
+```
+
+To check locally whether a branch changes the CI index cache key (and see which workspace crates are included in `index_write`'s write closure):
+
+```bash
+cargo run -- index-fingerprint \
+  --dataset stackoverflow \
+  --size 20m \
   --index bm25
 ```
 
-Heap snapshots live at `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/`. To reuse that heap through pgBackRest, stop Postgres before snapshotting or restoring:
+CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `snapshot-index`, `refresh-extension`) are documented in `cargo run -- --help`.
 
-```bash
-PGDATA="/home/runner/.pgrx/data-18"
-BACKREST_ARGS=(
-  --stanza bench
-  --repo-bucket paradedb-benchmark
-  --repo-path-prefix /snapshots
-  --repo-region us-east-1
-  --repo-endpoint s3.us-east-1.amazonaws.com
-  --repo-s3-key-type shared
-)
+### Notable `benchmark` Options
 
-(cd ../pg_search && cargo pgrx stop pg18)
-cargo run --release -- snapshot-heap \
-  --dataset stackoverflow \
-  --size 100k \
-  --pgdata "${PGDATA}" \
-  "${BACKREST_ARGS[@]}"
-cargo run --release -- restore-heap \
-  --dataset stackoverflow \
-  --size 100k \
-  --pgdata "${PGDATA}" \
-  "${BACKREST_ARGS[@]}"
-(cd ../pg_search && cargo pgrx start pg18)
-```
-
-For more options:
-
-```bash
-cargo run -- --help
-```
-
-## Notable `benchmark` Options
-
-- `--dataset` defaults to "stackoverflow"
-- `--index` (required): Selects the index to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
-- `--clear-caches` must be set to `false` if you're running on a non-Linux system. (It defaults to `true`).
-- `--skip-index`: Including this skips index creation (and the after-create-index hook). Useful for iterating on queries against an already-indexed database.
-- `--runs`: How many warm samples to capture from each query. Defaults to 3.
-- `--query-filter`: Runs only the queries whose name (`{query}` or `{query} - {variant}`) matches this regex. The dirty (`% visible`) runs of a matching query also run.
-- `--vacuum`: Controls whether `VACUUM FULL ANALYZE`, followed by `VACUUM ANALYZE` to update the visibility map, runs before the queries. Defaults to `true`.
-
-## Notable Heap Options
-
-- `load-heap --size`: Selects `sampled/{size}/csv` under the data source.
-- `load-heap --data-source`: Overrides `s3_base_path` in `datasets/{dataset}/config.toml`.
-- `snapshot-heap --pgdata` / `restore-heap --pgdata`: Points pgBackRest at the stopped Postgres data directory. This can also be provided with `PGDATA`.
-- `snapshot-heap --config` / `restore-heap --config`: Uses an existing pgBackRest config instead of generating one.
-- `snapshot-heap --repo-*` / `restore-heap --repo-*`: Provides the S3 repository settings when generating a pgBackRest config.
-
-## Benchmarking a PR
-
-The `benchmark-stackoverflow` label runs every Stack Overflow query on a PR. To run only some of them, add a conversation comment (not a review comment) with a regex. The workflow passes it to `--query-filter`:
-
-```text
-@paradedb stackoverflow ^count_filter
-```
-
-With a size before the regex, the workflow runs only that dataset size. The `20m` size takes most of a full run, so `100k` or `1m` gives a faster result:
-
-```text
-@paradedb stackoverflow 1m ^count_filter
-```
-
-The commenter needs write access, and the PR branch must be in `paradedb/paradedb`. The workflow replies with a link to the run. Then it posts the results to the PR, one comment for each dataset size.
+- `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
+- `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
+- `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
+- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
+- `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
+- `--runs`: Number of warm samples to capture per query (defaults to `3`).
+- `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).
+- `--vacuum`: Controls whether vacuum runs (`VACUUM FULL ANALYZE` before index creation on full builds, `VACUUM ANALYZE` before queries). Defaults to `true`.
 
 ## Datasets
 
-Each benchmark run uses a single dataset located under `datasets/$name`. The heap must already be present — loaded by `load-heap` (which reads from the dataset's `data-source` at the given `--size`) or restored from a snapshot.
-
-The queries that are benchmarked for a dataset are located directly under `datasets/$name/queries/`, or under `datasets/$name/queries/{index}/` when index variants need different SQL. Queries can be defined either as a nested directory (e.g. `queries/{query}/` containing a `README.md` and one or more `.sql` files representing variants such as `postgres.sql`, `hash_partitioned.sql`, `range_partitioned.sql`) or as a standalone `queries/{query}.sql` file. Each SQL file contains a single query. When multiple variants are present in a query directory, they are benchmarked and charted together under the `{query} - {variant}` naming convention.
-
-### Dataset Directory Layout
-
-`datasets/{name}/`:
+Each query benchmark dataset lives under `datasets/{name}/`:
 
 - `config.toml`
 - `create_tables.sql`
 - `indexes/{index}.sql` (one file per index variant, e.g. `bm25`; chosen with `benchmark --index`)
 - `prewarm.sql`
-- `queries/{query}/*.sql` or `queries/{query}.sql` (or under `queries/{index}/`)
+- `queries/{query}/*.sql` or `queries/{query}.sql` (or under `queries/{index}/` when index variants need different SQL)
 - `after_create_index.sql` (optional)
 
-### Preparing Datasets
+Queries can be defined either as a nested directory (e.g. `queries/{query}/` containing a `README.md` and one or more `.sql` variant files such as `postgres.sql`, `hash_partitioned.sql`, `range_partitioned.sql`) or as a standalone `queries/{query}.sql` file. When multiple variants are present in a query directory, they are benchmarked and charted together under `{query} - {variant}`.
 
-For preparing and managing non-synthetic datasets (loading source data, sampling, and conversion), see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).
+To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

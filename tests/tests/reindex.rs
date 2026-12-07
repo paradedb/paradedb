@@ -33,7 +33,7 @@ async fn basic_reindex(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![1, 2]);
 
     // Perform REINDEX
-    "REINDEX INDEX paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "REINDEX INDEX paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Verify search still works after reindex
     let columns: SimpleProductsTableVec =
@@ -56,7 +56,7 @@ async fn concurrent_reindex(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![1, 2]);
 
     // Perform concurrent REINDEX
-    "REINDEX INDEX CONCURRENTLY paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "REINDEX INDEX CONCURRENTLY paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Verify search still works after concurrent reindex
     let columns: SimpleProductsTableVec =
@@ -90,7 +90,7 @@ async fn reindex_with_updates(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![1, 2, 42]);
 
     // Perform REINDEX
-    "REINDEX INDEX paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "REINDEX INDEX paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Verify all updates are still searchable after reindex
     let columns: SimpleProductsTableVec =
@@ -122,7 +122,7 @@ async fn reindex_with_deletes(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![2]);
 
     // Perform REINDEX
-    "REINDEX INDEX paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "REINDEX INDEX paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Verify deleted records are still not searchable after reindex
     let columns: SimpleProductsTableVec =
@@ -140,15 +140,15 @@ async fn reindex_schema_validation(mut conn: PgConnection) -> Result<()> {
 
     // Get initial schema
     let initial_schema: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.bm25_search_bm25_index') ORDER BY name"
+        "SELECT name, field_type FROM paradedb.schema('paradedb.bm25_search_paradedb_idx') ORDER BY name"
             .fetch(&mut conn);
 
     // Perform REINDEX
-    "REINDEX INDEX paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "REINDEX INDEX paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Get schema after reindex
     let reindexed_schema: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.bm25_search_bm25_index') ORDER BY name"
+        "SELECT name, field_type FROM paradedb.schema('paradedb.bm25_search_paradedb_idx') ORDER BY name"
             .fetch(&mut conn);
 
     // Verify schema hasn't changed
@@ -199,7 +199,7 @@ async fn concurrent_reindex_with_updates(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![1, 2]);
 
     // Start concurrent reindex
-    "REINDEX INDEX CONCURRENTLY paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "REINDEX INDEX CONCURRENTLY paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Make updates during reindex
     "UPDATE paradedb.bm25_search SET description = 'Mechanical keyboard' WHERE id = 1"
@@ -244,7 +244,7 @@ async fn concurrent_index_creation(mut conn: PgConnection) -> Result<()> {
     SimpleProductsTable::setup().execute(&mut conn);
 
     // Create a second index concurrently
-    r#"CREATE INDEX CONCURRENTLY bm25_search_bm25_index_2 ON paradedb.bm25_search
+    r#"CREATE INDEX CONCURRENTLY bm25_search_paradedb_idx_2 ON paradedb.bm25_search
     USING paradedb (id, (description::pdb.simple), category, rating, in_stock, metadata, created_at, last_updated_date)"#.execute(&mut conn);
 
     // Query using the new index
@@ -254,7 +254,7 @@ async fn concurrent_index_creation(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![1, 2]);
 
     // Drop the original index
-    "DROP INDEX paradedb.bm25_search_bm25_index".execute(&mut conn);
+    "DROP INDEX paradedb.bm25_search_paradedb_idx".execute(&mut conn);
 
     // Verify the new index still works
     let columns: SimpleProductsTableVec =
@@ -263,4 +263,45 @@ async fn concurrent_index_creation(mut conn: PgConnection) -> Result<()> {
     assert_eq!(columns.id, vec![1, 2]);
 
     Ok(())
+}
+
+#[rstest]
+fn concurrent_index_replacement(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, description, category, rating);
+    "#
+    .execute(&mut conn);
+
+    r#"
+    CREATE INDEX CONCURRENTLY search_idx_v2 ON mock_items
+    USING paradedb (id, description, category, rating, in_stock);
+    "#
+    .execute(&mut conn);
+
+    r#"
+    DROP INDEX search_idx;
+    "#
+    .execute(&mut conn);
+
+    let query = r#"
+    SELECT description, rating, category
+    FROM mock_items
+    WHERE description ||| 'shoes' AND in_stock = true
+    ORDER BY rating DESC
+    "#;
+    let plan: Vec<(String,)> = format!("EXPLAIN (COSTS OFF) {query}").fetch(&mut conn);
+    assert!(
+        plan.iter()
+            .any(|(line,)| line.trim() == "Index: search_idx_v2"),
+        "{plan:?}"
+    );
+
+    let rows: Vec<(String, i32, String)> = query.fetch(&mut conn);
+    assert_eq!(rows.len(), 2);
 }

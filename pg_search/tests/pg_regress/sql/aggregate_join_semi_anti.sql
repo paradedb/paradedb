@@ -42,7 +42,7 @@ CREATE TABLE asa_cccf (
 CREATE TABLE asa_contact_list (
     id      serial PRIMARY KEY,
     list_id text NOT NULL,
-    ldf_id  bigint NOT NULL
+    ldf_id  bigint
 );
 
 INSERT INTO asa_cccf
@@ -109,8 +109,9 @@ ORDER BY doc_count DESC, job_title;
 -- Test 3: single-column NOT IN that Postgres does NOT pull up to ANTI -
 --         pushes down via the null-aware Anti lift in `wrap_with_semi_anti`
 --         (single-column equi-key is the supported case for null_aware=true).
---         The inner column `ldf_id` here is NOT NULL, so null-aware mode is
---         exercised but doesn't fire its zero-rows fast path - the result
+--         The nullable inner column prevents PG19's NOT IN pull-up. With no
+--         NULLs in the fixture, null-aware mode doesn't fire its zero-rows
+--         fast path - the result
 --         is the same as plain LeftAnti would produce. Test 6 below exercises
 --         the actual NULL-bomb behavior. This case must use Aggregate Scan
 --         and return rows that match `enable_aggregate_custom_scan = off`.
@@ -149,6 +150,26 @@ ORDER BY doc_count DESC, job_title;
 
 SET paradedb.enable_aggregate_custom_scan TO on;
 
+-- With both keys NOT NULL, PG19 pulls NOT IN up into a regular anti join.
+ALTER TABLE asa_contact_list ALTER COLUMN ldf_id SET NOT NULL;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT job_title, COUNT(*) AS doc_count
+FROM asa_cccf
+WHERE contact_id IN     (SELECT ldf_id FROM asa_contact_list WHERE list_id ||| 'list-A')
+  AND contact_id NOT IN (SELECT ldf_id FROM asa_contact_list WHERE list_id ||| 'list-B')
+  AND job_title ||| 'Senior'
+GROUP BY job_title
+ORDER BY doc_count DESC, job_title;
+
+SELECT job_title, COUNT(*) AS doc_count
+FROM asa_cccf
+WHERE contact_id IN     (SELECT ldf_id FROM asa_contact_list WHERE list_id ||| 'list-A')
+  AND contact_id NOT IN (SELECT ldf_id FROM asa_contact_list WHERE list_id ||| 'list-B')
+  AND job_title ||| 'Senior'
+GROUP BY job_title
+ORDER BY doc_count DESC, job_title;
+
 -- =====================================================================
 -- Test 5: multi-column NOT IN inside an agg-on-join - wrap_with_semi_anti
 --         cannot lift the SubPlan (DataFusion null-aware mode requires a
@@ -169,8 +190,8 @@ CREATE TABLE asa_pair_outer (
 );
 CREATE TABLE asa_pair_inner (
     pid serial PRIMARY KEY,
-    x   int NOT NULL,
-    y   int NOT NULL
+    x   int,
+    y   int
 );
 CREATE TABLE asa_pair_include (
     id bigint NOT NULL
@@ -380,8 +401,8 @@ CREATE INDEX asa_adv_left_idx ON asa_adv_left
 USING paradedb (id, fk, (label::pdb.literal_normalized));
 CREATE INDEX asa_adv_right_idx ON asa_adv_right
 USING paradedb (id, (body::pdb.unicode_words('columnar=true')));
--- BM25 index on the third table so the IN sublink in 7c reaches the
--- agg-on-join lift logic instead of declining earlier on "no BM25 index".
+-- ParadeDB index on the third table so the IN sublink in 7c reaches the
+-- agg-on-join lift logic instead of declining earlier on "no ParadeDB index".
 CREATE INDEX asa_adv_third_idx ON asa_adv_third
 USING paradedb (id);
 

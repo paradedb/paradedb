@@ -39,25 +39,26 @@
 //! distinct key (Postgres requires it in the select list), so state order is
 //! ORDER BY order in both modes and the worst row is always last. Without an
 //! ORDER BY or DISTINCT the state is simply the first K rows to arrive.
+//!
+//! When any ORDER BY key in a non-DISTINCT call carries State 1 deferred term
+//! ordinals, [`TopKAgg::accumulator`] puts `FusedTopK` into its segmented mode.
+//! Within a single Tantivy segment, State 1 `UInt64` ordinals preserve exact
+//! lexicographic string order and equality, so rows are bucketed per
+//! `Option<SegmentOrdinal>` (with `None` for rows where every deferred sort key
+//! is NULL) and each bucket keeps at most K rows. When non-deferred sort keys
+//! precede the first deferred sort key, a cross-segment `prefix_cutoff` prunes
+//! dominated incoming rows and dominated buckets in `state()`, leaving
+//! `TantivyDecodeExec` to decode only the surviving rows before the `Final`
+//! aggregate merges them in single-bucket mode. Payload-only deferred columns
+//! do not need bucketing and stay in single-bucket mode directly.
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::UInt64Type;
-use arrow_array::{
-    Array, ArrayRef, BooleanArray, RecordBatch, RecordBatchOptions, Scalar, StructArray,
-    UInt32Array,
-};
+use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions, StructArray};
 use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef, SortOptions};
-use arrow_select::coalesce::BatchCoalescer;
-use arrow_select::concat::concat_batches;
-use arrow_select::filter::filter_record_batch;
-use arrow_select::interleave::interleave_record_batch;
-use arrow_select::take::take;
-use datafusion::arrow::compute::SortColumn;
-use datafusion::common::float_semantics::normalize_floats;
 use datafusion::common::internal_err;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::utils::SingleRowListArrayBuilder;
-use datafusion::common::utils::memory::RecordBatchMemoryCounter;
 use datafusion::error::{DataFusionError, Result};
 use datafusion::logical_expr::expr::AggregateFunction;
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
@@ -69,8 +70,9 @@ use datafusion::prelude::{Expr, lit};
 use datafusion::scalar::ScalarValue;
 use std::sync::{Arc, LazyLock};
 
-use crate::postgres::customscan::datafusion::fill_nulls_u64;
 use crate::postgres::customscan::limit_offset::LimitOffset;
+use crate::scan::deferred_encode::is_deferred_field;
+use crate::scan::segmented_topk::{SegmentedTopK, TopKBucket, TopKConfig};
 
 use super::literal_arg;
 
@@ -210,18 +212,55 @@ impl AggregateUDFImpl for TopKAgg {
             (sort, Vec::new())
         };
 
-        Ok(Box::new(FusedTopK::new(
-            schema,
-            sort,
-            ctid_positions,
-            k,
-            acc_args.is_distinct,
-            n,
-        )?))
+        // Check whether any sort key is a deferred UInt64 term-ordinal column.
+        // DataFusion's `ordering_fields` strips field metadata, so inspect ORDER BY
+        // expressions against `acc_args.schema` directly.
+        let mut first_deferred_sort: Option<usize> = None;
+        let mut deferred_sort_cols: Vec<usize> = Vec::new();
+        for (sort_idx, &(col_pos, _)) in sort.iter().enumerate() {
+            let is_deferred = if col_pos >= n {
+                let field = acc_args.order_bys[col_pos - n]
+                    .expr
+                    .return_field(acc_args.schema)?;
+                is_deferred_field(field.as_ref())
+            } else {
+                is_deferred_field(acc_args.expr_fields[col_pos].as_ref())
+            };
+            if is_deferred {
+                if acc_args.is_distinct {
+                    return internal_err!(
+                        "{name} DISTINCT does not support deferred term-ordinal sort or key columns"
+                    );
+                }
+                first_deferred_sort.get_or_insert(sort_idx);
+                deferred_sort_cols.push(col_pos);
+            }
+        }
+
+        let acc = FusedTopK::new(schema, sort, ctid_positions, k, acc_args.is_distinct, n)?;
+        Ok(Box::new(match first_deferred_sort {
+            Some(prefix_len) => acc.into_segmented(deferred_sort_cols, prefix_len),
+            None => acc,
+        }))
     }
 }
 
 const NUM_TRAILING_ARG_LITERALS: usize = 2;
+
+/// Number of payload arguments in a `topk_as_agg` call with `num_args` total arguments.
+pub(crate) fn topk_payload_len(num_args: usize) -> Option<usize> {
+    num_args.checked_sub(NUM_TRAILING_ARG_LITERALS)
+}
+
+/// Whether the `k` literal argument of a `topk_as_agg` call represents a bounded Top-K
+/// (either a finite `UInt64` below `usize::MAX`, or an unbound `$n` parameter placeholder).
+pub(crate) fn topk_k_is_bounded(scalar: &ScalarValue) -> bool {
+    match scalar {
+        ScalarValue::UInt64(Some(k)) => *k < (usize::MAX as u64),
+        ScalarValue::Utf8(Some(_)) => true,
+        _ => false,
+    }
+}
 
 /// Every argument but the `trailing` literals.
 fn payload_fields(arg_fields: &[FieldRef]) -> Result<&[FieldRef]> {
@@ -325,41 +364,33 @@ fn row_schema(acc_args: &AccumulatorArgs) -> Result<SchemaRef> {
     )))
 }
 
-/// The K best rows under an ORDER BY, kept as a RecordBatch sorted by `sort`.
+enum TopKState {
+    Single(TopKBucket),
+    Segmented(SegmentedTopK),
+}
+
+/// The K best rows under an ORDER BY, kept as a RecordBatch sorted by `sort`
+/// (or one bucket per Tantivy segment when an ORDER BY key carries deferred term ordinals).
 /// A row is the payload followed by the ordering columns (see `row_schema`).
 struct FusedTopK {
-    schema: SchemaRef,
-    key_schema: SchemaRef,
-    k: usize,
-    /// Row positions with their sort options: the ordering columns, one per
-    /// ORDER BY key with its direction, followed in distinct mode by every
-    /// non-ctid payload column (default options), so that it is the full
-    /// distinct key. Empty without an ORDER BY or DISTINCT.
-    sort: Vec<(usize, Option<SortOptions>)>,
-    /// Payload positions of the ctid columns.
-    ctid_positions: Vec<usize>,
-    distinct: bool,
-    /// At most K rows in `sort` order, so the last row is the worst; in arrival
-    /// order when `sort` is empty.
-    entries: RecordBatch,
-    /// A key-only subset of the record batch in which the keys have been normalized to facitlitate
-    /// comparisons according to PostgreSQL semantics. Sorted in the same order.
-    normalized_keys: RecordBatch,
-    /// Where the payload ends and the ordering columns begin: `update_batch`
-    /// cuts the trailing literals out of its input at this point, and `evaluate`
-    /// projects the state down to it.
-    num_payload_fields: usize,
+    cfg: TopKConfig,
+    state: TopKState,
 }
 
 impl std::fmt::Debug for FusedTopK {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FusedTopK")
-            .field("k", &self.k)
-            .field("sort", &self.sort)
-            .field("distinct", &self.distinct)
-            .field("entries", &self.entries.num_rows())
-            .field("ctid_positions", &self.ctid_positions)
-            .finish_non_exhaustive()
+        let mut s = f.debug_struct("FusedTopK");
+        s.field("k", &self.cfg.k)
+            .field("sort", &self.cfg.sort)
+            .field("distinct", &self.cfg.distinct)
+            .field("ctid_positions", &self.cfg.ctid_positions);
+        match &self.state {
+            TopKState::Single(bucket) => s.field("entries", &bucket.num_rows()),
+            TopKState::Segmented(seg) => s
+                .field("prefix_len", &seg.prefix_len())
+                .field("buckets", &seg.num_buckets()),
+        };
+        s.finish_non_exhaustive()
     }
 }
 
@@ -372,342 +403,50 @@ impl FusedTopK {
         distinct: bool,
         num_payload_fields: usize,
     ) -> Result<Self> {
-        let sort_pos: Vec<_> = sort.iter().map(|(i, _)| *i).collect();
-        let key_schema = Arc::new(schema.project(&sort_pos)?);
-
-        Ok(Self {
-            entries: RecordBatch::new_empty(Arc::clone(&schema)),
-            normalized_keys: RecordBatch::new_empty(Arc::clone(&key_schema)),
-            key_schema,
-            sort,
+        let cfg = TopKConfig::new(
             schema,
+            sort,
             ctid_positions,
             k,
             distinct,
             num_payload_fields,
-        })
+        )?;
+        let state = TopKState::Single(TopKBucket::empty(&cfg));
+        Ok(Self { cfg, state })
     }
 
-    /// The `sort` columns of the worst row, one single-row array each, once the
-    /// state is full. `None` while it is not, so that nothing is filtered.
-    fn worst_key(&self) -> Option<Vec<ArrayRef>> {
-        if self.normalized_keys.num_rows() < self.k {
-            None
-        } else {
-            let last = self.normalized_keys.num_rows() - 1;
-            let worst = self
-                .normalized_keys
-                .columns()
-                .iter()
-                .map(|c| c.slice(last, 1))
-                .collect();
-            Some(worst)
-        }
+    fn into_segmented(mut self, deferred_sort_cols: Vec<usize>, prefix_len: usize) -> Self {
+        self.state = TopKState::Segmented(SegmentedTopK::new(deferred_sort_cols, prefix_len));
+        self
     }
 
-    /// Which rows of `batch` could still enter the state: all of them while it is
-    /// not full, otherwise those sorting at or before the worst row on `sort`.
-    /// A lexicographic comparison done column by column with kernels: a row is
-    /// decided by the first column on which it differs from the worst row.
-    ///
-    /// Ties on every column pass. In distinct mode a tie is a duplicate of the
-    /// worst row, which may still win on ctid; otherwise it is merely
-    /// conservative, and the sort decides.
-    fn could_enter(&self, key_batch: &RecordBatch) -> Result<BooleanArray> {
-        use datafusion::arrow::compute::kernels::cmp::not_distinct;
-        use datafusion::arrow::compute::{and, or};
-
-        let Some(worst) = self.worst_key() else {
-            return Ok(BooleanArray::from(vec![true; key_batch.num_rows()]));
-        };
-
-        let mut survivors = BooleanArray::from(vec![false; key_batch.num_rows()]);
-        // rows still tied with the worst row on every column seen so far
-        let mut ties = BooleanArray::from(vec![true; key_batch.num_rows()]);
-
-        for (((_, opts), wcol), key_col) in
-            self.sort.iter().zip(worst.iter()).zip(key_batch.columns())
-        {
-            // find all that sort before for this column
-            let opts = (*opts).unwrap_or(SortOptions::default());
-            let before = sorts_before(key_col, wcol, &opts)?;
-            // a row that was tied so far and sorts before on this column is decided:
-            // OR it into the survivors
-            survivors = or(&survivors, &and(&ties, &before)?)?;
-            // ties now becomes all points where the comparison is equal (not_distinct = same value or both null)
-            ties = and(&ties, &not_distinct(key_col, &Scalar::new(wcol))?)?;
-            if ties.true_count() == 0 {
-                // nothing left to decide
-                break;
-            }
-        }
-        // Any remaining ties could enter, so OR them into the survivors
-        survivors = or(&survivors, &ties)?;
-
-        Ok(survivors)
-    }
-
-    /// The normalized `sort` columns over state ++ `batch`, in that order, so that an index
-    /// below `entries.num_rows()` names a state row and anything else a row of
-    /// `batch` (see `pick_indices_from_sorted_concat`).
-    fn concatenated_sort_columns(&self, batch_keys: &RecordBatch) -> Result<Vec<SortColumn>> {
-        use datafusion::arrow::compute::concat;
-
-        let sort_columns = self
-            .normalized_keys
-            .columns()
-            .iter()
-            .zip(batch_keys.columns().iter())
-            .zip(self.sort.iter().map(|(_, opt)| opt))
-            .map(|((state_keys, incoming_keys), sort_opts)| {
-                Ok(SortColumn {
-                    values: concat(&[state_keys, incoming_keys])?,
-                    options: *sort_opts,
-                })
-            });
-        sort_columns.collect()
-    }
-
-    fn pick_indices_from_sorted_concat(&self, i: u32) -> (usize, usize) {
-        let i = i as usize;
-        let n = self.entries.num_rows();
-        if i < n { (0, i) } else { (1, i - n) }
-    }
-
-    /// Returns (entries batch, keys batch)
-    fn new_batches_from_sorted(
-        &self,
-        order: &UInt32Array,
-        incoming_full: &RecordBatch,
-        incoming_keys: &RecordBatch,
-    ) -> Result<(RecordBatch, RecordBatch)> {
-        let picks: Vec<_> = order
-            .values()
-            .iter()
-            .map(|i| self.pick_indices_from_sorted_concat(*i))
-            .collect();
-        let entries_batch = interleave_record_batch(&[&self.entries, incoming_full], &picks)?;
-        let keys_batch = interleave_record_batch(&[&self.normalized_keys, incoming_keys], &picks)?;
-        Ok((entries_batch, keys_batch))
-    }
-
-    /// Rebuild `entries`  and `normalized_keys` through a `BatchCoalescer`. The kernels in `absorb`
-    /// share `Utf8View`/`BinaryView` data buffers instead of copying them, so
-    /// without this the K-row state would pin whole input batches (and `size`
-    /// would report them). The coalescer copies sparse view buffers into a
-    /// compact one and leaves everything else alone.
-    fn compact_entries(&mut self) -> Result<()> {
-        if self.entries.num_rows() == 0 {
+    fn absorb_batches(&mut self, batches: impl Iterator<Item = Result<RecordBatch>>) -> Result<()> {
+        if self.cfg.k == 0 {
             return Ok(());
         }
-        let (entries_batch, keys_batch) = self.drain();
-
-        // entries
-        let mut entries_coalescer =
-            BatchCoalescer::new(Arc::clone(&self.schema), entries_batch.num_rows());
-        entries_coalescer.push_batch(entries_batch)?;
-        entries_coalescer.finish_buffered_batch()?;
-        self.entries = entries_coalescer
-            .next_completed_batch()
-            .expect("one pushed batch should always yield one finished batch");
-
-        // keys
-        let mut keys_coalescer =
-            BatchCoalescer::new(Arc::clone(&self.key_schema), keys_batch.num_rows());
-        keys_coalescer.push_batch(keys_batch)?;
-        keys_coalescer.finish_buffered_batch()?;
-        self.normalized_keys = keys_coalescer
-            .next_completed_batch()
-            .expect("one pushed batch should always yield one finished batch");
-
-        Ok(())
-    }
-
-    /// Admits the rows of `batch` (a row of `schema`: payload then ordering
-    /// columns) that belong in the K best, and returns whether `entries` was
-    /// replaced.
-    fn absorb(&mut self, batch: &RecordBatch) -> Result<bool> {
-        use datafusion::arrow::compute::concat;
-        use datafusion::arrow::compute::{lexsort_to_indices, partition};
-
-        if self.k == 0 {
-            return Ok(false);
-        }
-
-        // Arrival mode (no ORDER BY, no DISTINCT) admits in arrival order, so once
-        // full nothing later can enter: skip the batch outright.
-        if !self.distinct && self.sort.is_empty() && self.entries.num_rows() == self.k {
-            return Ok(false);
-        }
-
-        let normalized_key_batch = self.normalized_key_batch(batch)?;
-        let survivors_pred = self.could_enter(&normalized_key_batch)?;
-
-        // 1) kernel-based prefilter against the worst row
-        let survivors = filter_record_batch(batch, &survivors_pred)?;
-        let survivor_keys = filter_record_batch(&normalized_key_batch, &survivors_pred)?;
-        if survivors.num_rows() == 0 {
-            // nothing can enter
-            return Ok(false);
-        }
-
-        // 1a) Arrival mode, not yet full: take enough survivors to fill k and call it good.
-        if self.sort.is_empty() {
-            let sk = (self.k - self.entries.num_rows()).min(survivors.num_rows());
-            let enough_survivors = survivors.slice(0, sk);
-            self.entries = concat_batches(&self.schema, [&self.entries, &enough_survivors])?;
-            let enough_survivor_keys = survivor_keys.slice(0, sk);
-            self.normalized_keys = concat_batches(
-                &self.key_schema,
-                [&self.normalized_keys, &enough_survivor_keys],
-            )?;
-            return Ok(true);
-        }
-
-        // 2) Sort (state ++ survivors)
-        let sort_columns = self.concatenated_sort_columns(&survivor_keys)?;
-        // DISTINCT collapses duplicates after the sort, so every survivor must be
-        // placed; non-DISTINCT is purely sort order, so only the top k are needed.
-        let sort_limit = if self.distinct { None } else { Some(self.k) };
-        let order = lexsort_to_indices(&sort_columns, sort_limit)?;
-
-        if self.distinct {
-            // 3) materialize the full key in sorted order, so that equal rows are
-            // adjacent and `partition` yields one range per distinct group
-            let sorted_keys: Vec<_> = sort_columns
-                .iter()
-                .map(|c| Ok(take(c.values.as_ref(), &order, None)?))
-                .collect::<Result<_>>()?;
-            let ranges = partition(&sorted_keys)?.ranges();
-
-            // prep ctids in the same order, filling NULLS with u64::MAX so they sort last in min_by
-            let ctids: Vec<_> = self
-                .ctid_positions
-                .iter()
-                .map(|idx| {
-                    let arr = take(
-                        &concat(&[self.entries.column(*idx), survivors.column(*idx)])?,
-                        &order,
-                        None,
-                    )?;
-                    fill_nulls_u64(arr, u64::MAX)
-                })
-                .collect::<Result<_>>()?;
-            let ctids: Vec<_> = ctids
-                .iter()
-                .map(|a| a.as_primitive::<UInt64Type>())
-                .collect();
-
-            // 4) For each of the first k groups, pick one row to represent it.
-            let mut picks = Vec::with_capacity(self.k.min(ranges.len()));
-            for range in ranges.iter().take(self.k) {
-                // Every row of a group carries the same key values, so for the
-                // output any row will do; without ctid columns the pick cannot be
-                // observed at all.
-                if range.len() == 1 || ctids.is_empty() {
-                    picks.push(self.pick_indices_from_sorted_concat(order.value(range.start)));
-                    continue;
+        match &mut self.state {
+            TopKState::Single(bucket) => {
+                let mut updated = false;
+                for batch in batches {
+                    let batch = batch?;
+                    if batch.num_rows() > 0 {
+                        updated |= bucket.absorb(&self.cfg, &batch)?;
+                    }
                 }
-
-                // Otherwise take the row with the lexicographically smallest ctid
-                // tuple, NULLs last (mapped to u64::MAX). Like a group-by's
-                // `min(ctid)`, that is a property of the group's rows, not of the
-                // order they arrived or sorted in, so the state is the same
-                // whatever the batching.
-                let sorted_order_min_ctid_idx = range
-                    .clone()
-                    .min_by(|a, b| {
-                        let at = ctids.iter().map(|c| c.value(*a));
-                        let bt = ctids.iter().map(|c| c.value(*b));
-                        at.cmp(bt)
-                    })
-                    .expect("should always produce a value since range.len() > 0");
-                picks.push(
-                    self.pick_indices_from_sorted_concat(order.value(sorted_order_min_ctid_idx)),
-                );
+                if updated {
+                    bucket.compact(&self.cfg)?;
+                }
             }
-
-            // 5) Construct the new record batch and keys accordingly
-            self.entries = interleave_record_batch(&[&self.entries, &survivors], &picks)?;
-            self.normalized_keys =
-                interleave_record_batch(&[&self.normalized_keys, &survivor_keys], &picks)?;
-            Ok(true)
-        } else {
-            // 3) Interleave the record batches based on sort order
-            let (new_entries, new_keys) =
-                self.new_batches_from_sorted(&order, &survivors, &survivor_keys)?;
-            self.entries = new_entries;
-            self.normalized_keys = new_keys;
-            Ok(true)
+            TopKState::Segmented(seg) => {
+                for batch in batches {
+                    let batch = batch?;
+                    if batch.num_rows() > 0 {
+                        seg.absorb(&self.cfg, batch)?;
+                    }
+                }
+            }
         }
-    }
-
-    /// Return the existing record batch and normalized key batch, and replace them with empty ones.
-    fn drain(&mut self) -> (RecordBatch, RecordBatch) {
-        let mut entries_res = RecordBatch::new_empty(Arc::clone(&self.schema));
-        std::mem::swap(&mut self.entries, &mut entries_res);
-        let mut keys_res = RecordBatch::new_empty(Arc::clone(&self.key_schema));
-        std::mem::swap(&mut self.normalized_keys, &mut keys_res);
-        (entries_res, keys_res)
-    }
-
-    fn normalized_key_batch(&self, batch: &RecordBatch) -> Result<RecordBatch> {
-        let batch_cols = batch.columns();
-        //  select and normalize, in order, sort columns
-        let columns: Vec<_> = self
-            .sort
-            .iter()
-            .map(|(i, _)| normalize_floats(&batch_cols[*i]))
-            .collect();
-
-        let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-        let normalized =
-            RecordBatch::try_new_with_options(Arc::clone(&self.key_schema), columns, &options)?;
-        Ok(normalized)
-    }
-}
-
-/// The rows of `col` that sort strictly before the single value in `refcol`
-/// under `opts`, as a null-free boolean array.
-fn sorts_before(col: &ArrayRef, refcol: &ArrayRef, opts: &SortOptions) -> Result<BooleanArray> {
-    use arrow_select::filter::prep_null_mask_filter;
-    use datafusion::arrow::compute::kernels::cmp::{gt, lt};
-    use datafusion::arrow::compute::or;
-    use datafusion::arrow::compute::{is_not_null, is_null};
-
-    // if refcol is null, then the result depends only on opts.nulls_first.
-    if refcol.is_null(0) {
-        if opts.nulls_first {
-            return Ok(BooleanArray::from(vec![false; col.len()]));
-        } else {
-            return Ok(is_not_null(col)?);
-        }
-    }
-
-    // otherwise compare using sort direction
-    let refval = Scalar::new(refcol);
-    let cmp = if opts.descending {
-        gt(col, &refval)?
-    } else {
-        lt(col, &refval)?
-    };
-    // lt/gt comparisons with null will leave nulls in the boolean array, which are treated as
-    // "UNKNOWN". This converts them to false, leaving cmp as an array containing everything that
-    // definitively sorts before the refcol when considering sort direction.
-    //
-    // When null_count() is 0 there is no null bitmap on cmp, and `prep_null_mask_filter`
-    // panics on its absence.
-    let cmp = match cmp.null_count() {
-        0 => cmp,
-        _ => prep_null_mask_filter(&cmp),
-    };
-
-    // if nulls_first and the column has nulls, OR those into the result since they sort
-    // before the non-null refcol
-    if opts.nulls_first && col.null_count() > 0 {
-        Ok(or(&cmp, &is_null(col)?)?)
-    } else {
-        Ok(cmp)
+        Ok(())
     }
 }
 
@@ -715,7 +454,7 @@ impl Accumulator for FusedTopK {
     fn update_batch(&mut self, values: &[ArrayRef]) -> Result<()> {
         // DataFusion's column layout here is payload ++ trailing literals ++ ORDER BYs, so skip
         // the literals.
-        let n = self.num_payload_fields;
+        let n = self.cfg.num_payload_fields;
         let columns = values[..n]
             .iter()
             .chain(values[n + NUM_TRAILING_ARG_LITERALS..].iter())
@@ -725,12 +464,9 @@ impl Accumulator for FusedTopK {
         // we must specify a row count to cover for the case where there are no payload columns
         let num_rows = values.first().map_or(0, |a| a.len());
         let options = RecordBatchOptions::new().with_row_count(Some(num_rows));
-        let batch = RecordBatch::try_new_with_options(Arc::clone(&self.schema), columns, &options)?;
-        let updated = self.absorb(&batch)?;
-        if updated {
-            self.compact_entries()?;
-        }
-        Ok(())
+        let batch =
+            RecordBatch::try_new_with_options(Arc::clone(&self.cfg.schema), columns, &options)?;
+        self.absorb_batches(std::iter::once(Ok(batch)))
     }
 
     /// Other partials' K rows, with their ordering columns, so they go through
@@ -739,52 +475,57 @@ impl Accumulator for FusedTopK {
     /// distinct mode. A state list is a whole row of `schema`, so nothing is
     /// sliced off here.
     fn merge_batch(&mut self, states: &[ArrayRef]) -> Result<()> {
-        let mut updated = false;
-        for rows in states[0].as_list::<i32>().iter().flatten() {
-            if !rows.is_empty() {
-                let columns = rows.as_struct().columns();
-                // we must specify a row count to cover for the case where there are no payload columns
+        let schema = Arc::clone(&self.cfg.schema);
+        let batches = states[0]
+            .as_list::<i32>()
+            .iter()
+            .flatten()
+            .filter(|rows| !rows.is_empty())
+            .map(|rows| {
                 let options = RecordBatchOptions::new().with_row_count(Some(rows.len()));
-                let batch = RecordBatch::try_new_with_options(
-                    Arc::clone(&self.schema),
-                    columns.to_vec(),
+                RecordBatch::try_new_with_options(
+                    Arc::clone(&schema),
+                    rows.as_struct().columns().to_vec(),
                     &options,
-                )?;
-                updated |= self.absorb(&batch)?;
-            }
-        }
-        if updated {
-            self.compact_entries()?;
-        }
-        Ok(())
+                )
+                .map_err(DataFusionError::from)
+            });
+        self.absorb_batches(batches)
     }
 
     /// The result is the payload alone, so the ordering columns are projected
     /// away; `state` keeps them.
     fn evaluate(&mut self) -> Result<ScalarValue> {
-        let (batch, _) = self.drain();
-        let payload_indices: Vec<_> = (0..self.num_payload_fields).collect();
+        let TopKState::Single(bucket) = &mut self.state else {
+            return internal_err!(
+                "FusedTopK cannot evaluate undecoded deferred sort columns directly; a TantivyDecodeExec and Final aggregate must sit above it"
+            );
+        };
+        let (batch, _) = bucket.drain(&self.cfg);
+        let payload_indices: Vec<_> = (0..self.cfg.num_payload_fields).collect();
         let batch = batch.project(&payload_indices)?;
         Ok(SingleRowListArrayBuilder::new(Arc::new(StructArray::from(batch))).build_list_scalar())
     }
 
     fn state(&mut self) -> Result<Vec<ScalarValue>> {
-        let (batch, _) = self.drain();
+        let batch = match &mut self.state {
+            TopKState::Single(bucket) => bucket.drain(&self.cfg).0,
+            TopKState::Segmented(seg) => seg.drain_to_batch(&self.cfg)?,
+        };
         Ok(vec![
             SingleRowListArrayBuilder::new(Arc::new(StructArray::from(batch))).build_list_scalar(),
         ])
     }
 
     fn size(&self) -> usize {
-        let mut counter = RecordBatchMemoryCounter::new();
-        counter.count_batch(&self.entries);
-        counter.count_batch(&self.normalized_keys);
-        let record_batches_usage = counter.memory_usage();
-
+        let state_size = match &self.state {
+            TopKState::Single(bucket) => bucket.memory_usage(),
+            TopKState::Segmented(seg) => seg.memory_usage(),
+        };
         size_of_val(self)
-            + record_batches_usage
-            + self.sort.capacity() * size_of::<(usize, Option<SortOptions>)>()
-            + self.ctid_positions.capacity() * size_of::<usize>()
+            + state_size
+            + self.cfg.sort.capacity() * size_of::<(usize, Option<SortOptions>)>()
+            + self.cfg.ctid_positions.capacity() * size_of::<usize>()
     }
 }
 

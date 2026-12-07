@@ -34,6 +34,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::scan::vector_metrics::CollectVectorMetrics;
+
 use datafusion::catalog::Session;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{
@@ -293,6 +295,7 @@ pub struct RelationState {
     pub ffhelper: Option<Arc<FFHelper>>,
     pub visibility_checker: VisibilityChecker,
     pub fetch_slot: *mut pg_sys::TupleTableSlot,
+    pub slot_owner: crate::postgres::resowner::ResourceOwnerStamp,
     /// Index of the CTID column for this relation in the result RecordBatch.
     pub ctid_col_idx: Option<usize>,
     /// Keeps the relation open and locked during the scan.
@@ -301,11 +304,11 @@ pub struct RelationState {
 }
 
 crate::impl_safe_drop!(RelationState, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() && !self.fetch_slot.is_null() {
-            pg_sys::ExecDropSingleTupleTableSlot(self.fetch_slot);
-            self.fetch_slot = std::ptr::null_mut();
-        }
+    if !self.fetch_slot.is_null() {
+        let fetch_slot = std::mem::replace(&mut self.fetch_slot, std::ptr::null_mut());
+        self.slot_owner.run_if_live(|| unsafe {
+            pg_sys::ExecDropSingleTupleTableSlot(fetch_slot);
+        });
     }
 });
 
@@ -462,7 +465,9 @@ pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
     let (state, plan) = df.into_parts();
     let plan = state.optimize(&plan)?;
     let late_materialization: Vec<Arc<dyn OptimizerRule + Send + Sync>> = vec![Arc::new(
-        crate::scan::late_materialization::LateMaterializationRule,
+        crate::scan::late_materialization::LateMaterializationRule::new(Some(
+            pdb_agg_null_only_hook(),
+        )),
     )];
     let planted =
         Optimizer::with_rules(late_materialization).optimize(plan.clone(), &state, |_, _| {})?;
@@ -470,6 +475,10 @@ pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
         return Ok(planted);
     }
     state.optimizer().optimize(planted, &state, |_, _| {})
+}
+
+fn pdb_agg_null_only_hook() -> crate::scan::deferred_aggregate_rule::NullOnlyArgHook {
+    Arc::new(crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices)
 }
 
 static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionState> =
@@ -531,14 +540,19 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
         physical_rules.insert(pos + 1, rank_join_rule);
         builder = builder.with_physical_optimizer_rules(physical_rules);
 
+        let null_only_hook = pdb_agg_null_only_hook();
         // Placement reads the final join sides and modes, so it follows the co-partitioning
         // flip; the resolver rule follows it because placement rebuilds the fetch nodes.
         builder
             .with_physical_optimizer_rule(Arc::new(
-                crate::scan::deferred_placement_rule::DeferredPlacementRule,
+                crate::scan::deferred_placement_rule::DeferredPlacementRule::new(Some(Arc::clone(
+                    &null_only_hook,
+                ))),
             ))
             .with_physical_optimizer_rule(Arc::new(
-                crate::scan::deferred_aggregate_rule::DeferredAggregateRule,
+                crate::scan::deferred_aggregate_rule::DeferredAggregateRule::new(Some(
+                    null_only_hook,
+                )),
             ))
             .with_physical_optimizer_rule(Arc::new(VisibilityCtidResolverRule))
             .with_physical_optimizer_rule(Arc::new(
@@ -579,20 +593,16 @@ pub fn build_base_session(mut config: SessionConfig) -> SessionStateBuilder {
     builder
 }
 
-/// Applies ParadeDB's optimizer GUC settings (`hash_join_inlist_pushdown_max_size`,
-/// `hash_join_inlist_pushdown_max_distinct_values` initialized to [`InListPushdownMode::Standard`],
+/// Applies ParadeDB's optimizer GUC settings (`hash_join_filter_pushdown`,
+/// `hash_join_inlist_max_size`, `hash_join_inlist_max_distinct_values`,
 /// `hash_join_single_partition_threshold_rows`, `hash_join_single_partition_threshold`,
 /// `enable_topk_dynamic_filter_pushdown`, and `enable_round_robin_repartition = false`) to a
 /// DataFusion [`SessionConfig`].
 ///
 /// Called both when constructing the leader's session context and when initializing each MPP
 /// worker's base `SessionState` in `worker::worker_base_session_state`, because operators such as
-/// `HashJoinExec` read `hash_join_inlist_pushdown_max_*` from `TaskContext::session_config()` at
-/// execution time (`build_task_context` and `worker_base_session_state` elevate the distinct-key
-/// cap to [`InListPushdownMode::LazySortProbe`] when the physical plan probes a `lazy_sort` scan).
-///
-/// [`InListPushdownMode::Standard`]: crate::gucs::InListPushdownMode::Standard
-/// [`InListPushdownMode::LazySortProbe`]: crate::gucs::InListPushdownMode::LazySortProbe
+/// `HashJoinExec` read DataFusion's `optimizer.hash_join_inlist_pushdown_max_*` from
+/// `TaskContext::session_config()` at execution time.
 pub fn apply_paradedb_session_config(config: &mut SessionConfig) {
     // Disable round-robin repartitioning: ParadeDB uses partitioning exclusively for MPP task
     // distribution across worker processes, never for intra-task round-robin repartitioning.
@@ -605,16 +615,17 @@ pub fn apply_paradedb_session_config(config: &mut SessionConfig) {
     config
         .options_mut()
         .optimizer
-        .hash_join_inlist_pushdown_max_size =
-        crate::gucs::hash_join_inlist_pushdown_max_size() as usize;
-    // 0 is DataFusion's kill switch: HashJoinExec rejects InList
-    // materialization when num_of_distinct_key() > max_distinct_values, and
-    // any non-empty build side has at least one distinct key.
+        .hash_join_inlist_pushdown_max_size = crate::gucs::hash_join_inlist_max_size() as usize;
+    // Setting `hash_join_inlist_pushdown_max_distinct_values = 0` in DataFusion forces
+    // `HashJoinExec` to emit `HashTableLookupExpr` for every non-empty build side.
     config
         .options_mut()
         .optimizer
         .hash_join_inlist_pushdown_max_distinct_values =
-        crate::gucs::InListPushdownMode::Standard.max_distinct_values();
+        match crate::gucs::hash_join_filter_pushdown() {
+            crate::gucs::HashJoinFilterPushdown::Hash => 0,
+            _ => crate::gucs::hash_join_inlist_max_distinct_values().max(0) as usize,
+        };
     config
         .options_mut()
         .optimizer
@@ -634,8 +645,17 @@ pub fn apply_paradedb_session_config(config: &mut SessionConfig) {
 /// Creates a DataFusion [`SessionContext`] with visibility filtering, late materialization,
 /// `PgSearchQueryPlanner`, topk dynamic filtering, range partitioning, and post-optimization filter pushdown.
 pub fn create_datafusion_session_context() -> SessionContext {
+    create_serial_execution_context(false)
+}
+
+/// The serial session [`create_datafusion_session_context`] builds, asking scan leaves for vector
+/// search metrics when `collect_vector_metrics`, as EXPLAIN ANALYZE does.
+pub fn create_serial_execution_context(collect_vector_metrics: bool) -> SessionContext {
     let mut config = SessionConfig::new().with_target_partitions(1);
     apply_paradedb_session_config(&mut config);
+    if collect_vector_metrics {
+        config = config.with_extension(Arc::new(CollectVectorMetrics));
+    }
 
     let builder = build_base_session(config);
     SessionContext::new_with_state(builder.build())
@@ -709,9 +729,7 @@ pub async fn build_physical_plan(
 /// Sizes a DataFusion memory pool (`create_memory_pool`) against the supplied
 /// `work_mem_bytes` and `hash_mem_multiplier` (typically PostgreSQL's `work_mem * 1024`
 /// and `hash_mem_multiplier` GUCs), bundles it into a fresh `RuntimeEnv`, and pairs that
-/// with the session config from `ctx` (elevating `hash_join_inlist_pushdown_max_distinct_values`
-/// to `paradedb.lazy_sort_inlist_pushdown_max_distinct_values` when `plan` contains a
-/// `HashJoinExec` probing a `lazy_sort` scan).
+/// with the session config from `ctx`.
 ///
 /// Shared by JoinScan and AggregateScan; both call this immediately before
 /// `physical_plan.execute(0, task_ctx)`.
@@ -723,16 +741,7 @@ pub fn build_task_context(
     on_spill: crate::postgres::customscan::datafusion::spill::SpillNotify,
 ) -> Arc<TaskContext> {
     let memory_pool = create_memory_pool(plan, work_mem_bytes, hash_mem_multiplier);
-    let task_ctx = TaskContext::from(ctx).with_runtime(build_runtime_env(memory_pool, on_spill));
-    let inlist_mode = crate::scan::execution_plan::plan_inlist_pushdown_mode(plan);
-    if inlist_mode == crate::gucs::InListPushdownMode::LazySortProbe {
-        let mut cfg = task_ctx.session_config().clone();
-        cfg.options_mut()
-            .optimizer
-            .hash_join_inlist_pushdown_max_distinct_values = inlist_mode.max_distinct_values();
-        return Arc::new(clone_task_context_with_config(&task_ctx, cfg));
-    }
-    Arc::new(task_ctx)
+    Arc::new(TaskContext::from(ctx).with_runtime(build_runtime_env(memory_pool, on_spill)))
 }
 
 /// Clones `task_ctx` with an updated `SessionConfig`, preserving all function registries
@@ -2255,6 +2264,12 @@ fn build_source_df<'a>(
                         }
                     }
                     OrderByFeature::Var { rti, attno, .. } => {
+                        // TODO: PostgreSQL includes every SELECT DISTINCT column in
+                        // `distinct_pathkeys` (which populates `join_clause.order_by`), so
+                        // inserting `OrderByFeature::Var` here forces plain DISTINCT columns
+                        // to be decoded eagerly in the scan. Relaxing this would allow
+                        // extending `DeferredAggregateRule` and `FusedTopK`'s segmented mode
+                        // to keep DISTINCT columns deferred through the join.
                         // Only insert columns belonging to THIS source
                         if source.contains_rti(*rti)
                             && let Some(col_name) = source.column_name(*attno)

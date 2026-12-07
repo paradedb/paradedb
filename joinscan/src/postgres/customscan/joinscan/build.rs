@@ -45,6 +45,7 @@ use anyhow::anyhow;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use pgrx::{PgList, pg_sys};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -205,9 +206,9 @@ impl TryFrom<pg_sys::JoinType::Type> for JoinType {
             // null-aware case is constructed in `wrap_with_semi_anti` for
             // un-pulled-up `NOT IN`.
             pg_sys::JoinType::JOIN_ANTI => Ok(JoinType::Anti { null_aware: false }),
-            #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+            #[cfg(not(feature = "pg15"))]
             pg_sys::JoinType::JOIN_RIGHT_ANTI => Ok(JoinType::RightAnti),
-            #[cfg(feature = "pg18")]
+            #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
             pg_sys::JoinType::JOIN_RIGHT_SEMI => Ok(JoinType::RightSemi),
             pg_sys::JoinType::JOIN_UNIQUE_OUTER => Ok(JoinType::UniqueOuter),
             pg_sys::JoinType::JOIN_UNIQUE_INNER => Ok(JoinType::UniqueInner),
@@ -227,8 +228,9 @@ pub struct JoinKeyPair {
     pub inner_rti: pg_sys::Index,
     /// Attribute number from the inner relation.
     pub inner_attno: pg_sys::AttrNumber,
-    /// PostgreSQL type OID of the join key.
-    pub type_oid: pg_sys::Oid,
+    /// PostgreSQL type OID when both join-key columns share the same type (`None` for cross-type
+    /// equalities such as `int4 = int8`).
+    pub same_type_oid: Option<pg_sys::Oid>,
     /// Type length from pg_type.typlen (-1 for varlena, -2 for cstring).
     pub typlen: i16,
     /// Whether type is pass-by-value.
@@ -277,7 +279,7 @@ impl JoinKeyPair {
     /// Flip the outer/inner orientation of this key. Used when a join node's
     /// two children are swapped (e.g. canonicalizing `RightSemi` to `Semi` in
     /// [`JoinNode::canonicalize_orientation`]); the key still describes the same
-    /// equality, just from the mirrored side. `type_oid`/`typlen`/`typbyval`
+    /// equality, just from the mirrored side. `same_type_oid`/`typlen`/`typbyval`
     /// describe the (single) key type and are unaffected by which side is outer.
     pub fn swap_sides(&mut self) {
         std::mem::swap(&mut self.outer_rti, &mut self.inner_rti);
@@ -402,7 +404,7 @@ impl JoinSourceCandidate {
         self
     }
 
-    pub fn has_bm25_index(&self) -> bool {
+    pub fn has_paradedb_index(&self) -> bool {
         self.indexrelid.is_some()
     }
 
@@ -429,7 +431,7 @@ impl JoinSourceCandidate {
     /// an upper bound - looser estimate but avoids evaluating Param-bearing
     /// expressions during planning (would segfault on unbound PARAM_EXEC).
     pub fn estimate_rows(&mut self) {
-        if !self.has_bm25_index() {
+        if !self.has_paradedb_index() {
             return;
         }
 
@@ -1727,6 +1729,28 @@ impl RelNode {
         }
     }
 
+    /// Prune duplicate and transitively redundant equi-keys bottom-up throughout the plan tree.
+    ///
+    /// When PostgreSQL's `EquivalenceClass` machinery reorders a shared-key chain such as
+    /// `users.k = products.k AND products.k = orders.k` into `(users INNER orders) INNER products`,
+    /// it attaches both `users.k = products.k` and `orders.k = products.k` to the outer join even
+    /// though the child `INNER` join already guarantees non-null equality `users.k = orders.k` on
+    /// every row emitted by its side. Dropping the redundant key avoids duplicate hash-table key
+    /// columns and allows downstream rules like `RankJoinRule` to route outer join keys to a single
+    /// child of the inner join.
+    pub fn prune_redundant_transitive_equi_keys(&mut self) {
+        match self {
+            RelNode::Join(join_node) => {
+                join_node.left.prune_redundant_transitive_equi_keys();
+                join_node.right.prune_redundant_transitive_equi_keys();
+                join_node.prune_redundant_transitive_equi_keys();
+            }
+            RelNode::Filter(filter) => filter.input.prune_redundant_transitive_equi_keys(),
+            RelNode::Unnest(unnest) => unnest.input.prune_redundant_transitive_equi_keys(),
+            RelNode::Scan(_) => {}
+        }
+    }
+
     /// Find metadata for a LATERAL unnest function RTI if present in this plan tree.
     pub fn find_lateral_unnest(&self, function_rti: pg_sys::Index) -> Option<&LateralUnnestInfo> {
         match self {
@@ -2342,7 +2366,11 @@ pub fn assign_tagged_queries<'a>(
 /// Strip expression wrappers (`RelabelType`, `PlaceHolderVar`) to get the
 /// underlying node. Used when extracting `Var` nodes from join conditions
 /// that may have implicit type casts.
-pub fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+///
+/// # Safety
+/// `node` and each child followed through a wrapper must be null or point to
+/// a live PostgreSQL node whose layout matches its tag.
+pub unsafe fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     loop {
         if node.is_null() {
             return node;
@@ -2378,22 +2406,15 @@ pub unsafe fn try_extract_equi_key(
         return None;
     }
 
+    let left_arg = args.get_ptr(0)?;
+    let left_var = nodecast!(Var, strip_node_wrappers(left_arg))?;
+    let right_var = nodecast!(Var, strip_node_wrappers(args.get_ptr(1)?))?;
+
     // For `array_eq` and `record_eq`, `op_mergejoinable` looks up the type
-    // cache with the input type, so it needs the operand type.
-    if !pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(args.get_ptr(0)?)) {
+    // cache with the input type, so it needs the original operand type.
+    if !pg_sys::op_mergejoinable((*op).opno, pg_sys::exprType(left_arg)) {
         return None;
     }
-
-    let left_node = strip_node_wrappers(args.get_ptr(0)?);
-    let right_node = strip_node_wrappers(args.get_ptr(1)?);
-
-    if (*left_node).type_ != pg_sys::NodeTag::T_Var || (*right_node).type_ != pg_sys::NodeTag::T_Var
-    {
-        return None;
-    }
-
-    let left_var = left_node as *mut pg_sys::Var;
-    let right_var = right_node as *mut pg_sys::Var;
 
     let left_rti = (*left_var).varno as pg_sys::Index;
     let right_rti = (*right_var).varno as pg_sys::Index;
@@ -2419,7 +2440,7 @@ pub unsafe fn try_extract_equi_key(
         outer_attno: (*left_var).varattno,
         inner_rti: right_rti,
         inner_attno: (*right_var).varattno,
-        type_oid: (*left_var).vartype,
+        same_type_oid: ((*left_var).vartype == (*right_var).vartype).then_some((*left_var).vartype),
         typlen,
         typbyval,
     })
@@ -2430,7 +2451,10 @@ pub unsafe fn try_extract_equi_key(
 /// When an equivalence class contains a constant (`ec_has_const == true`), PostgreSQL's
 /// optimizer generates a `var = const` restriction for the base relation, pushing it down
 /// to the scan level (see `generate_base_implied_equalities_const` in `equivclass.c`).
-pub fn var_in_const_ec(
+///
+/// # Safety
+/// A non-null `root` must point to a live planner with valid equivalence classes.
+unsafe fn var_in_const_ec(
     root: *mut pg_sys::PlannerInfo,
     target_rti: pg_sys::Index,
     target_attno: pg_sys::AttrNumber,
@@ -2536,6 +2560,142 @@ pub unsafe fn prune_redundant_const_equi_keys(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct EquiKeyCol {
+    rti: pg_sys::Index,
+    attno: pg_sys::AttrNumber,
+}
+
+/// Disjoint-set map over `(rti, attno)` pairs guaranteed to be non-null and equal on every row
+/// emitted by a [`RelNode`] subtree.
+#[derive(Default)]
+struct EquiColSets {
+    parent: HashMap<EquiKeyCol, EquiKeyCol>,
+}
+
+impl EquiColSets {
+    fn find(&self, mut col: EquiKeyCol) -> EquiKeyCol {
+        while let Some(&p) = self.parent.get(&col) {
+            if p == col {
+                break;
+            }
+            col = p;
+        }
+        col
+    }
+
+    fn union(&mut self, a: EquiKeyCol, b: EquiKeyCol) {
+        let ra = self.find(a);
+        let rb = self.find(b);
+        if ra != rb {
+            self.parent.insert(rb, ra);
+        }
+    }
+
+    /// Collects column equalities guaranteed to hold (with both columns non-null, since SQL `=` is
+    /// strict) on every row emitted by `node`. Never propagates equalities across null-extending
+    /// outer-join sides.
+    fn collect_from_subtree(&mut self, node: &RelNode) {
+        match node {
+            RelNode::Scan(_) => {}
+            RelNode::Filter(f) => self.collect_from_subtree(&f.input),
+            RelNode::Unnest(u) => self.collect_from_subtree(&u.input),
+            RelNode::Join(j) => match j.join_type {
+                JoinType::Inner => {
+                    self.collect_from_subtree(&j.left);
+                    self.collect_from_subtree(&j.right);
+                    for jk in &j.equi_keys {
+                        if jk.same_type_oid.is_some() {
+                            self.union(
+                                EquiKeyCol {
+                                    rti: jk.outer_rti,
+                                    attno: jk.outer_attno,
+                                },
+                                EquiKeyCol {
+                                    rti: jk.inner_rti,
+                                    attno: jk.inner_attno,
+                                },
+                            );
+                        }
+                    }
+                }
+                JoinType::Left | JoinType::Semi | JoinType::Anti { .. } | JoinType::LeftMark => {
+                    self.collect_from_subtree(&j.left);
+                }
+                JoinType::Right
+                | JoinType::RightSemi
+                | JoinType::RightAnti
+                | JoinType::RightMark => {
+                    self.collect_from_subtree(&j.right);
+                }
+                JoinType::Full | JoinType::UniqueOuter | JoinType::UniqueInner => {}
+            },
+        }
+    }
+}
+
+impl JoinNode {
+    fn orient_equi_key(
+        left: &RelNode,
+        right: &RelNode,
+        jk: &JoinKeyPair,
+    ) -> Option<(EquiKeyCol, EquiKeyCol)> {
+        if left.contains_output_rti(jk.outer_rti) && right.contains_output_rti(jk.inner_rti) {
+            Some((
+                EquiKeyCol {
+                    rti: jk.outer_rti,
+                    attno: jk.outer_attno,
+                },
+                EquiKeyCol {
+                    rti: jk.inner_rti,
+                    attno: jk.inner_attno,
+                },
+            ))
+        } else if left.contains_output_rti(jk.inner_rti) && right.contains_output_rti(jk.outer_rti)
+        {
+            Some((
+                EquiKeyCol {
+                    rti: jk.inner_rti,
+                    attno: jk.inner_attno,
+                },
+                EquiKeyCol {
+                    rti: jk.outer_rti,
+                    attno: jk.outer_attno,
+                },
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn prune_redundant_transitive_equi_keys(&mut self) {
+        if self.equi_keys.len() <= 1 {
+            return;
+        }
+
+        let mut left_equivs = EquiColSets::default();
+        left_equivs.collect_from_subtree(&self.left);
+        let mut right_equivs = EquiColSets::default();
+        right_equivs.collect_from_subtree(&self.right);
+
+        let left = &self.left;
+        let right = &self.right;
+        let mut seen = HashSet::new();
+        self.equi_keys.retain(|jk| {
+            let (Some(type_oid), Some((left_col, right_col))) =
+                (jk.same_type_oid, Self::orient_equi_key(left, right, jk))
+            else {
+                return true;
+            };
+            seen.insert((
+                left_equivs.find(left_col),
+                right_equivs.find(right_col),
+                type_oid,
+            ))
+        });
+    }
+}
+
 pub use planner::postgres::customscan::joinscan::build::lookup_base_rel_info;
 
 /// Inspect an RTE to determine if it represents a LATERAL unnest function call
@@ -2572,11 +2732,11 @@ pub unsafe fn try_extract_lateral_unnest_from_rte(
         return None;
     }
 
-    let (source_relid, alias, bm25_index) = lookup_base_rel_info(root, source_rti.0)?;
+    let (source_relid, alias, paradedb_index) = lookup_base_rel_info(root, source_rti.0)?;
     let context = SourceContext::new(
         source_rti.0,
         PgSearchRelation::open(source_relid),
-        bm25_index,
+        paradedb_index,
         alias,
     );
     let resolved = context.resolve_fast_field(ResTarget::Attno(source_attno), Access::List)?;
@@ -2633,7 +2793,7 @@ mod tests {
             outer_attno: 1,
             inner_rti,
             inner_attno: 2,
-            type_oid: pg_sys::Oid::INVALID,
+            same_type_oid: Some(pg_sys::Oid::INVALID),
             typlen: 4,
             typbyval: true,
         }

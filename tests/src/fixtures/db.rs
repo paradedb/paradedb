@@ -112,9 +112,8 @@ impl Db {
         CLEANUP.call_once(|| {
             block_on(async {
                 let url = dotenvy::var("DATABASE_URL").expect("DATABASE_URL must be set");
-                let mut conn = PgConnection::connect(&url)
-                    .await
-                    .expect("test cleanup connection");
+                let mut conn =
+                    tolerate_transient_setup!("test cleanup connection", PgConnection::connect(&url));
                 let exists: bool =
                     sqlx::query_scalar("SELECT to_regclass('_sqlx_test.databases') IS NOT NULL")
                         .fetch_one(&mut conn)

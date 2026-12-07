@@ -5,6 +5,7 @@
 -- executed via the DataFusion custom scan backend.
 
 CREATE EXTENSION IF NOT EXISTS pg_search;
+SET paradedb.enable_mutable_segment_cache = off;
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan TO on;
 
@@ -601,7 +602,7 @@ VALUES (9902, 'nullsort test beta', 20.00, 'NullSortB', 2.0);
 INSERT INTO agg_join_tags (product_id, tag_name) VALUES (9902, 'real_tag_1');
 INSERT INTO agg_join_tags (product_id, tag_name) VALUES (9902, 'real_tag_2');
 
--- Rebuild the BM25 index so the new rows are visible
+-- Rebuild the ParadeDB index so the new rows are visible
 DROP INDEX agg_join_products_idx;
 CREATE INDEX agg_join_products_idx ON agg_join_products
 USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), price, rating);
@@ -812,7 +813,7 @@ SET paradedb.enable_aggregate_custom_scan TO on;
 ALTER TABLE agg_join_products ADD COLUMN in_stock BOOLEAN DEFAULT true;
 UPDATE agg_join_products SET in_stock = false WHERE category = 'Toys';
 
--- We need fast field access for in_stock; recreate BM25 index
+-- We need fast field access for in_stock; recreate ParadeDB index
 DROP INDEX agg_join_products_idx;
 CREATE INDEX agg_join_products_idx ON agg_join_products
 USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), price, rating, in_stock);
@@ -1050,14 +1051,14 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT i.metadata->>'category' AS category, COUNT(*), SUM(o.qty)
 FROM agg_json_items i
 JOIN agg_json_orders o ON i.id = o.item_id
-WHERE i.id @@@ paradedb.all()
+WHERE i.id @@@ pdb.all()
 GROUP BY i.metadata->>'category';
 
 -- Test 17.2: JSON sub-field GROUP BY results
 SELECT i.metadata->>'category' AS category, COUNT(*), SUM(o.qty)
 FROM agg_json_items i
 JOIN agg_json_orders o ON i.id = o.item_id
-WHERE i.id @@@ paradedb.all()
+WHERE i.id @@@ pdb.all()
 GROUP BY i.metadata->>'category'
 ORDER BY category;
 
@@ -1066,7 +1067,7 @@ SET paradedb.enable_aggregate_custom_scan TO off;
 SELECT i.metadata->>'category' AS category, COUNT(*), SUM(o.qty)
 FROM agg_json_items i
 JOIN agg_json_orders o ON i.id = o.item_id
-WHERE i.id @@@ paradedb.all()
+WHERE i.id @@@ pdb.all()
 GROUP BY i.metadata->>'category'
 ORDER BY category;
 SET paradedb.enable_aggregate_custom_scan TO on;
@@ -1174,7 +1175,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT p.category,
        COUNT(*) FILTER (WHERE p.description ||| 'gaming') AS gaming,
        COUNT(*) FILTER (WHERE p.description &&& 'laptop kids') AS kids_laptops,
-       MAX(p.price) FILTER (WHERE p.description @@@ pdb.term('laptop')) AS max_laptop_price,
+       MAX(p.price) FILTER (WHERE p.description === 'laptop') AS max_laptop_price,
        COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') AS tech_tags,
        COUNT(*) FILTER (WHERE NOT (t.tag_name ||| 'tech')) AS other_tags
 FROM agg_join_products p
@@ -1184,7 +1185,7 @@ GROUP BY p.category;
 SELECT p.category,
        COUNT(*) FILTER (WHERE p.description ||| 'gaming') AS gaming,
        COUNT(*) FILTER (WHERE p.description &&& 'laptop kids') AS kids_laptops,
-       MAX(p.price) FILTER (WHERE p.description @@@ pdb.term('laptop')) AS max_laptop_price,
+       MAX(p.price) FILTER (WHERE p.description === 'laptop') AS max_laptop_price,
        COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') AS tech_tags,
        COUNT(*) FILTER (WHERE NOT (t.tag_name ||| 'tech')) AS other_tags
 FROM agg_join_products p
@@ -1197,7 +1198,7 @@ SET paradedb.enable_aggregate_custom_scan TO off;
 SELECT p.category,
        COUNT(*) FILTER (WHERE p.description ||| 'gaming') AS gaming,
        COUNT(*) FILTER (WHERE p.description &&& 'laptop kids') AS kids_laptops,
-       MAX(p.price) FILTER (WHERE p.description @@@ pdb.term('laptop')) AS max_laptop_price,
+       MAX(p.price) FILTER (WHERE p.description === 'laptop') AS max_laptop_price,
        COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') AS tech_tags,
        COUNT(*) FILTER (WHERE NOT (t.tag_name ||| 'tech')) AS other_tags
 FROM agg_join_products p
@@ -1242,3 +1243,5 @@ WHERE p.description ||| 'laptop';
 -- =====================================================================
 DROP TABLE agg_join_tags;
 DROP TABLE agg_join_products;
+
+RESET paradedb.enable_mutable_segment_cache;

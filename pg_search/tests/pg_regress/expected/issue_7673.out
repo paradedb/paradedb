@@ -1,0 +1,91 @@
+-- Regression coverage for issue #7673.
+--
+-- PostgreSQL parses a row-value `IN` list into one nested `OR` for each row, so the planner
+-- hook sees a tree as deep as the list is long.
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE issue_7673_items (
+    id int PRIMARY KEY,
+    doc text NOT NULL,
+    edition text NOT NULL,
+    seq int NOT NULL
+);
+INSERT INTO issue_7673_items
+SELECT i, 'doc' || (i % 10), 'ed' || (i % 10), i FROM generate_series(1, 5000) i;
+SELECT string_agg(format('(%L, %L, %s)', 'doc' || (i % 10), 'ed' || (i % 10), i), ', ')
+    AS issue_7673_rows
+FROM generate_series(1, 1000) i \gset
+-- 1) No ParadeDB index. The connection must stay usable after the long list.
+SELECT count(*) FROM issue_7673_items WHERE (doc, edition, seq) IN (:issue_7673_rows);
+ count 
+-------
+  1000
+(1 row)
+
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+SET paradedb.enable_custom_scan = off;
+SELECT count(*) FROM issue_7673_items WHERE (doc, edition, seq) IN (:issue_7673_rows);
+ count 
+-------
+  1000
+(1 row)
+
+SELECT 1;
+ ?column? 
+----------
+        1
+(1 row)
+
+RESET paradedb.enable_custom_scan;
+-- 2) A ParadeDB index and a window function. The scan cannot run the list without filter pushdown,
+--    so PostgreSQL keeps its own `WindowAgg`.
+CREATE INDEX issue_7673_items_idx ON issue_7673_items USING paradedb (id, doc);
+SET paradedb.enable_filter_pushdown = off;
+-- The text plan prints every row of the list and the OID of the index.
+CREATE FUNCTION pg_temp.issue_7673_plan_nodes(query text) RETURNS SETOF text
+LANGUAGE plpgsql AS $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) ' || query INTO plan;
+    RETURN QUERY
+    SELECT jsonb_path_query(plan, 'strict $.**."Node Type"', silent => true) #>> '{}';
+END;
+$$;
+SELECT pg_temp.issue_7673_plan_nodes(format(
+    'SELECT id, count(*) OVER () FROM issue_7673_items
+     WHERE doc ||| ''doc1'' AND (doc, edition, seq) IN (%s)
+     ORDER BY id LIMIT 3',
+    :'issue_7673_rows'));
+ issue_7673_plan_nodes 
+-----------------------
+ Limit
+ Sort
+ WindowAgg
+ Bitmap Heap Scan
+ Bitmap Index Scan
+(5 rows)
+
+SELECT id, count(*) OVER () FROM issue_7673_items
+WHERE doc ||| 'doc1' AND (doc, edition, seq) IN (:issue_7673_rows)
+ORDER BY id LIMIT 3;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id | count 
+----+-------
+  1 |   100
+ 11 |   100
+ 21 |   100
+(3 rows)
+
+RESET paradedb.enable_filter_pushdown;
+DROP TABLE issue_7673_items;

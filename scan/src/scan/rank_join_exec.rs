@@ -74,8 +74,10 @@ use std::sync::Arc;
 
 use crate::api::{HashMap, HashSet};
 use crate::scan::pre_filter::RankLookupPhysicalExpr;
-use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, RecordBatchOptions};
-use arrow_schema::{DataType, SchemaRef};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, RecordBatchOptions, new_null_array,
+};
+use arrow_schema::{DataType, Schema, SchemaRef, SortOptions};
 use datafusion::arrow::compute::{cast, interleave};
 use datafusion::arrow::row::{OwnedRow, RowConverter, SortField};
 use datafusion::common::config::ConfigOptions;
@@ -87,7 +89,9 @@ use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::logical_expr::JoinType;
 use datafusion::physical_expr::equivalence::{ProjectionMapping, join_equivalence_properties};
-use datafusion::physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, Literal, lit};
+use datafusion::physical_expr::expressions::{
+    CastExpr, Column, DynamicFilterPhysicalExpr, Literal, TryCastExpr, lit,
+};
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_expr::{
     Distribution, LexOrdering, OrderingRequirements, Partitioning, PhysicalExpr, PhysicalSortExpr,
@@ -1376,6 +1380,24 @@ impl ExecutionPlan for RankJoinExec {
                     | DataType::Time64(_)
             )
         );
+        // When a 3+ way two-sided scored join combines composite child score expressions (for
+        // example, an associatively regrouped `((score(u) + score(p)) + score(o))` over
+        // `(p INNER o) INNER u`), IEEE-754 floating-point non-associativity can cause
+        // `combiner.eval(left_score, right_score)` to differ from `output_ordering[0].expr` by a
+        // few ULPs. Evaluate `output_ordering[0].expr` directly for candidate ranking and widen
+        // the stopping threshold by `EXACT_SCORE_REL_SLACK` so emitted rows match `SortExec`.
+        let exact_primary_score = if self.combiner.uses_left()
+            && self.combiner.uses_right()
+            && (!is_leaf_score_expr(&self.sort_exprs.left.expr)
+                || !is_leaf_score_expr(&self.sort_exprs.right.expr))
+        {
+            Some(ExactPrimaryScoreEval::new(
+                &schema,
+                &self.sort_exprs.output[0].expr,
+            ))
+        } else {
+            None
+        };
         let parent_target_probed =
             vec![ParentTargetProbedKeys::default(); self.parent_lookup_filters.len()];
         let mut state = RankJoinStream {
@@ -1388,6 +1410,7 @@ impl ExecutionPlan for RankJoinExec {
             output_ordering: self.sort_exprs.output.clone(),
             primary_score_is_f32,
             primary_sort_needs_exact_tie_break,
+            exact_primary_score,
             combiner: self.combiner.clone(),
             parent_lookup_filters: self.parent_lookup_filters.clone(),
             parent_target_probed,
@@ -1941,57 +1964,7 @@ impl RankedInputCursor {
     fn evaluate_batch(&self, batch: &RecordBatch) -> Result<(Vec<f64>, Vec<Option<OwnedRow>>)> {
         let num_rows = batch.num_rows();
         let score_arr = self.sort_expr.expr.evaluate(batch)?.into_array(num_rows)?;
-        // TODO: Support string and bytes primary sort columns in single-sided (`NRJN`) rank joins:
-        // <https://github.com/paradedb/paradedb/issues/7244>.
-        let score_f64_arr = match score_arr.data_type() {
-            DataType::Float64 => score_arr,
-            DataType::Boolean => {
-                let u8_arr = cast(&score_arr, &DataType::UInt8)?;
-                cast(&u8_arr, &DataType::Float64)?
-            }
-            DataType::Timestamp(_, _) | DataType::Date64 | DataType::Time64(_) => {
-                let i64_arr = cast(&score_arr, &DataType::Int64)?;
-                cast(&i64_arr, &DataType::Float64)?
-            }
-            DataType::Date32 | DataType::Time32(_) => {
-                let i32_arr = cast(&score_arr, &DataType::Int32)?;
-                cast(&i32_arr, &DataType::Float64)?
-            }
-            _ => cast(&score_arr, &DataType::Float64)?,
-        };
-        let f64_col = score_f64_arr
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .ok_or_else(|| {
-                DataFusionError::Internal("RankJoinStream: score cast to Float64 failed".into())
-            })?;
-        // Map `NULL` to a finite extreme (`f64::MAX` or `f64::MIN`) according to `(descending, nulls_first)`
-        // so that `to_rank_value(score)` stays strictly above `f64::NEG_INFINITY` (which is reserved
-        // as the "no rows available" sentinel in `compute_detailed_bounds`).
-        let null_score = if self.sort_expr.options.descending == self.sort_expr.options.nulls_first
-        {
-            f64::MAX
-        } else {
-            f64::MIN
-        };
-        let scores: Vec<f64> = (0..num_rows)
-            .map(|i| {
-                if f64_col.is_null(i) {
-                    null_score
-                } else {
-                    let v = f64_col.value(i);
-                    if v.is_nan() {
-                        1.2e308_f64
-                    } else if v == f64::INFINITY {
-                        1.1e308_f64
-                    } else if v == f64::NEG_INFINITY {
-                        -1.1e308_f64
-                    } else {
-                        v.clamp(-1.0e308_f64, 1.0e308_f64)
-                    }
-                }
-            })
-            .collect();
+        let scores = array_to_sort_scores(&score_arr, self.sort_expr.options)?;
 
         let key_arrays: Vec<ArrayRef> = self
             .key_exprs
@@ -2200,6 +2173,116 @@ impl ParentTargetProbedKeys {
     }
 }
 
+/// Converts an evaluated sort-expression array into finite `f64` scores with `NULL` / `NaN` /
+/// `Inf` mapped to finite sentinels strictly above `f64::NEG_INFINITY`.
+fn array_to_sort_scores(score_arr: &ArrayRef, options: SortOptions) -> Result<Vec<f64>> {
+    let num_rows = score_arr.len();
+    // TODO: Support string and bytes primary sort columns in single-sided (`NRJN`) rank joins:
+    // <https://github.com/paradedb/paradedb/issues/7244>.
+    let score_f64_arr = match score_arr.data_type() {
+        DataType::Float64 => Arc::clone(score_arr),
+        DataType::Boolean => {
+            let u8_arr = cast(score_arr, &DataType::UInt8)?;
+            cast(&u8_arr, &DataType::Float64)?
+        }
+        DataType::Timestamp(_, _) | DataType::Date64 | DataType::Time64(_) => {
+            let i64_arr = cast(score_arr, &DataType::Int64)?;
+            cast(&i64_arr, &DataType::Float64)?
+        }
+        DataType::Date32 | DataType::Time32(_) => {
+            let i32_arr = cast(score_arr, &DataType::Int32)?;
+            cast(&i32_arr, &DataType::Float64)?
+        }
+        _ => cast(score_arr, &DataType::Float64)?,
+    };
+    let f64_col = score_f64_arr
+        .as_any()
+        .downcast_ref::<Float64Array>()
+        .ok_or_else(|| {
+            DataFusionError::Internal("RankJoinStream: score cast to Float64 failed".into())
+        })?;
+    // Map `NULL` to a finite extreme (`f64::MAX` or `f64::MIN`) according to `(descending, nulls_first)`
+    // so that `to_rank_value(score)` stays strictly above `f64::NEG_INFINITY` (which is reserved
+    // as the "no rows available" sentinel in `compute_detailed_bounds`).
+    let null_score = if options.descending == options.nulls_first {
+        f64::MAX
+    } else {
+        f64::MIN
+    };
+    Ok((0..num_rows)
+        .map(|i| {
+            if f64_col.is_null(i) {
+                null_score
+            } else {
+                let v = f64_col.value(i);
+                if v.is_nan() {
+                    1.2e308_f64
+                } else if v == f64::INFINITY {
+                    1.1e308_f64
+                } else if v == f64::NEG_INFINITY {
+                    -1.1e308_f64
+                } else {
+                    v.clamp(-1.0e308_f64, 1.0e308_f64)
+                }
+            }
+        })
+        .collect())
+}
+
+fn is_leaf_score_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    if expr.is::<Column>() || expr.is::<Literal>() {
+        return true;
+    }
+    if let Some(cast) = expr.downcast_ref::<CastExpr>() {
+        return is_leaf_score_expr(cast.expr());
+    }
+    if let Some(try_cast) = expr.downcast_ref::<TryCastExpr>() {
+        return is_leaf_score_expr(try_cast.expr());
+    }
+    false
+}
+
+/// Relative threshold slack used when candidates are ranked by exact `output_ordering[0]`
+/// while upper bounds are computed via a regrouped `ScoreCombiner`. Matches the `1e-5` safety
+/// margin in [`ScoreCombiner::threshold_for`] (~80 `f32` ULPs).
+const EXACT_SCORE_REL_SLACK: f64 = 1e-5;
+
+/// Exact `output_ordering[0]` candidate evaluation and threshold slack for 3+ way two-sided scored
+/// joins whose combined score may differ from `output_ordering[0]` by IEEE-754 rounding under
+/// associative regrouping.
+struct ExactPrimaryScoreEval {
+    eval_schema: SchemaRef,
+    referenced_cols: HashSet<usize>,
+}
+
+impl ExactPrimaryScoreEval {
+    fn new(schema: &SchemaRef, primary_expr: &Arc<dyn PhysicalExpr>) -> Self {
+        let eval_schema = Arc::new(Schema::new(
+            schema
+                .fields()
+                .iter()
+                .map(|f| Arc::new(f.as_ref().clone().with_nullable(true)))
+                .collect::<Vec<_>>(),
+        ));
+        let referenced_cols = collect_columns(primary_expr)
+            .into_iter()
+            .map(|c| c.index())
+            .collect();
+        Self {
+            eval_schema,
+            referenced_cols,
+        }
+    }
+
+    fn threshold_upper_bound(threshold: f64) -> f64 {
+        if !threshold.is_finite() || threshold == 0.0 {
+            threshold
+        } else {
+            threshold + EXACT_SCORE_REL_SLACK * threshold.abs() + (f32::MIN_POSITIVE as f64)
+        }
+    }
+}
+
 /// Streaming state machine for [`RankJoinExec`].
 struct RankJoinStream {
     schema: SchemaRef,
@@ -2211,6 +2294,7 @@ struct RankJoinStream {
     output_ordering: LexOrdering,
     primary_score_is_f32: bool,
     primary_sort_needs_exact_tie_break: bool,
+    exact_primary_score: Option<ExactPrimaryScoreEval>,
     combiner: ScoreCombiner,
     parent_lookup_filters: Vec<(JoinSide, Arc<dyn PhysicalExpr>)>,
     parent_target_probed: Vec<ParentTargetProbedKeys>,
@@ -2386,10 +2470,17 @@ impl RankJoinStream {
         )
     }
 
-    /// Global stopping threshold `T = max(u_ra_l, u_ra_r, u_sa)`.
+    /// Global stopping threshold `T = max(u_ra_l, u_ra_r, u_sa)`, widened by
+    /// `EXACT_SCORE_REL_SLACK` when candidates are ranked by exact `output_ordering[0]`
+    /// while bounds are computed via a regrouped `ScoreCombiner`.
     fn stopping_threshold(&self) -> f64 {
         let (u_ra_l, u_ra_r, u_sa) = self.compute_bounds();
-        u_ra_l.max(u_ra_r).max(u_sa)
+        let raw = u_ra_l.max(u_ra_r).max(u_sa);
+        if self.exact_primary_score.is_some() {
+            ExactPrimaryScoreEval::threshold_upper_bound(raw)
+        } else {
+            raw
+        }
     }
 
     fn has_tie_breakers(&self) -> bool {
@@ -2438,57 +2529,113 @@ impl RankJoinStream {
         cursor.advance_buffered_row(opp_cursor.ra_capable, &opp_cursor.ra_probed_keys);
     }
 
+    /// Evaluates `self.output_ordering[0].expr` on `candidates` (interleaving only the columns
+    /// referenced by that expression) and pushes them onto `self.candidate_heap` with their exact
+    /// primary `rank_value`.
+    fn push_candidates_with_exact_rank(
+        &mut self,
+        mut candidates: Vec<CandidateMatch>,
+    ) -> Result<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let Some(exact) = &self.exact_primary_score else {
+            self.candidate_heap.extend(candidates);
+            return Ok(());
+        };
+        let eval_batch = self.materialize_batch_with_columns(
+            &candidates,
+            &exact.eval_schema,
+            Some(&exact.referenced_cols),
+        )?;
+        let primary_sort = &self.output_ordering[0];
+        let score_arr = primary_sort
+            .expr
+            .evaluate(&eval_batch)?
+            .into_array(candidates.len())?;
+        let scores = array_to_sort_scores(&score_arr, primary_sort.options)?;
+        let primary_score_is_f32 = self.primary_score_is_f32;
+        let descending = primary_sort.options.descending;
+        for (cand, score) in candidates.iter_mut().zip(scores) {
+            cand.rank_value = Self::score_to_rank_value(score, primary_score_is_f32, descending);
+        }
+        self.candidate_heap.extend(candidates);
+        Ok(())
+    }
+
     /// Inserts all rows of the newly pulled `SA` batch on `side` into `side`'s hash table
     /// (`from_sa: true`) and pairs them with existing entries in the opposite hash table.
-    fn insert_current_sa_batch_into_hash_table(&mut self, side: AdvanceSide) {
-        let _timer = self.elapsed_compute.timer();
+    fn insert_current_sa_batch_into_hash_table(&mut self, side: AdvanceSide) -> Result<()> {
+        let elapsed_compute = self.elapsed_compute.clone();
+        let _timer = elapsed_compute.timer();
         let primary_score_is_f32 = self.primary_score_is_f32;
         let descending = self.output_ordering[0].options.descending;
-        let (cursor, opp_cursor) = match side {
-            AdvanceSide::Left => (&mut self.left_cursor, &self.right_cursor),
-            AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
-        };
-        let Some(batch_idx) = cursor.sa_batch_idx else {
-            return;
-        };
-        let num_rows = cursor.current_batch_scores.len();
-        for row_idx in 0..num_rows {
-            let Some(key) = cursor.current_batch_keys[row_idx].clone() else {
-                continue;
+        let use_exact_rank = self.exact_primary_score.is_some();
+        let mut pending_exact = Vec::new();
+        {
+            let (cursor, opp_cursor) = match side {
+                AdvanceSide::Left => (&mut self.left_cursor, &self.right_cursor),
+                AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
             };
-            let score = cursor.current_batch_scores[row_idx];
-            let row_ref = BufferedRowRef {
-                batch: BatchIndex(batch_idx),
-                row: RowIndex(row_idx),
+            let Some(batch_idx) = cursor.sa_batch_idx else {
+                return Ok(());
             };
-            if let Some(matches) = opp_cursor.hash_table.get(&key) {
-                for opp_entry in matches {
-                    let combined =
-                        self.combiner
-                            .eval(InputScorePair::for_side(side, score, opp_entry.score));
-                    let rank_value =
-                        Self::score_to_rank_value(combined, primary_score_is_f32, descending);
-                    let seq = self.next_sequence;
-                    self.next_sequence += 1;
-                    self.candidate_heap.push(CandidateMatch::for_side(
-                        side,
-                        row_ref,
-                        opp_entry.row_ref,
-                        rank_value,
-                        seq,
-                    ));
+            let num_rows = cursor.current_batch_scores.len();
+            for row_idx in 0..num_rows {
+                let Some(key) = cursor.current_batch_keys[row_idx].clone() else {
+                    continue;
+                };
+                let score = cursor.current_batch_scores[row_idx];
+                let row_ref = BufferedRowRef {
+                    batch: BatchIndex(batch_idx),
+                    row: RowIndex(row_idx),
+                };
+                if let Some(matches) = opp_cursor.hash_table.get(&key) {
+                    for opp_entry in matches {
+                        let seq = self.next_sequence;
+                        self.next_sequence += 1;
+                        let rank_value = if use_exact_rank {
+                            0.0
+                        } else {
+                            Self::score_to_rank_value(
+                                self.combiner.eval(InputScorePair::for_side(
+                                    side,
+                                    score,
+                                    opp_entry.score,
+                                )),
+                                primary_score_is_f32,
+                                descending,
+                            )
+                        };
+                        let cand = CandidateMatch::for_side(
+                            side,
+                            row_ref,
+                            opp_entry.row_ref,
+                            rank_value,
+                            seq,
+                        );
+                        if use_exact_rank {
+                            pending_exact.push(cand);
+                        } else {
+                            self.candidate_heap.push(cand);
+                        }
+                    }
                 }
+                cursor
+                    .hash_table
+                    .entry(key)
+                    .or_default()
+                    .push(HashTableEntry {
+                        row_ref,
+                        score,
+                        from_sa: true,
+                    });
             }
-            cursor
-                .hash_table
-                .entry(key)
-                .or_default()
-                .push(HashTableEntry {
-                    row_ref,
-                    score,
-                    from_sa: true,
-                });
         }
+        if !pending_exact.is_empty() {
+            self.push_candidates_with_exact_rank(pending_exact)?;
+        }
+        Ok(())
     }
 
     /// Ingests a `RecordBatch` returned from a Random Access (`RA`) point lookup on `side`
@@ -2504,61 +2651,87 @@ impl RankJoinStream {
         if batch.num_rows() == 0 {
             return Ok(());
         }
-        let _timer = self.elapsed_compute.timer();
+        let elapsed_compute = self.elapsed_compute.clone();
+        let _timer = elapsed_compute.timer();
         let primary_score_is_f32 = self.primary_score_is_f32;
         let descending = self.output_ordering[0].options.descending;
-        let (cursor, opp_cursor) = match side {
-            AdvanceSide::Left => (&mut self.left_cursor, &self.right_cursor),
-            AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
-        };
-        let (scores, keys) = cursor.evaluate_batch(&batch)?;
-        RankedInputCursor::reserve_batch_memory(&mut cursor.reservation, &batch, &scores, &keys)?;
-        let batch_idx = cursor.batches.len();
-        cursor.batches.push(batch);
-        cursor.batch_scores.push(scores.clone());
-        for (row_idx, (score, key_opt)) in scores.into_iter().zip(keys).enumerate() {
-            let Some(key) = key_opt else {
-                continue;
+        let use_exact_rank = self.exact_primary_score.is_some();
+        let mut pending_exact = Vec::new();
+        {
+            let (cursor, opp_cursor) = match side {
+                AdvanceSide::Left => (&mut self.left_cursor, &self.right_cursor),
+                AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
             };
-            let row_ref = BufferedRowRef {
-                batch: BatchIndex(batch_idx),
-                row: RowIndex(row_idx),
-            };
-            let from_sa = match cursor.mode {
-                CursorMode::UnscoredRaOnly => false,
-                CursorMode::ScoredConjunctive => true,
-                CursorMode::ScoredDisjunctive => score > 0.0,
-            };
-            if let Some(matches) = opp_cursor.hash_table.get(&key) {
-                for opp_entry in matches.iter().filter(|e| from_sa || e.from_sa) {
-                    let combined =
-                        self.combiner
-                            .eval(InputScorePair::for_side(side, score, opp_entry.score));
-                    let rank_value =
-                        Self::score_to_rank_value(combined, primary_score_is_f32, descending);
-                    let seq = self.next_sequence;
-                    self.next_sequence += 1;
-                    self.candidate_heap.push(CandidateMatch::for_side(
-                        side,
-                        row_ref,
-                        opp_entry.row_ref,
-                        rank_value,
-                        seq,
-                    ));
+            let (scores, keys) = cursor.evaluate_batch(&batch)?;
+            RankedInputCursor::reserve_batch_memory(
+                &mut cursor.reservation,
+                &batch,
+                &scores,
+                &keys,
+            )?;
+            let batch_idx = cursor.batches.len();
+            cursor.batches.push(batch);
+            cursor.batch_scores.push(scores.clone());
+            for (row_idx, (score, key_opt)) in scores.into_iter().zip(keys).enumerate() {
+                let Some(key) = key_opt else {
+                    continue;
+                };
+                let row_ref = BufferedRowRef {
+                    batch: BatchIndex(batch_idx),
+                    row: RowIndex(row_idx),
+                };
+                let from_sa = match cursor.mode {
+                    CursorMode::UnscoredRaOnly => false,
+                    CursorMode::ScoredConjunctive => true,
+                    CursorMode::ScoredDisjunctive => score > 0.0,
+                };
+                if let Some(matches) = opp_cursor.hash_table.get(&key) {
+                    for opp_entry in matches.iter().filter(|e| from_sa || e.from_sa) {
+                        let seq = self.next_sequence;
+                        self.next_sequence += 1;
+                        let rank_value = if use_exact_rank {
+                            0.0
+                        } else {
+                            Self::score_to_rank_value(
+                                self.combiner.eval(InputScorePair::for_side(
+                                    side,
+                                    score,
+                                    opp_entry.score,
+                                )),
+                                primary_score_is_f32,
+                                descending,
+                            )
+                        };
+                        let cand = CandidateMatch::for_side(
+                            side,
+                            row_ref,
+                            opp_entry.row_ref,
+                            rank_value,
+                            seq,
+                        );
+                        if use_exact_rank {
+                            pending_exact.push(cand);
+                        } else {
+                            self.candidate_heap.push(cand);
+                        }
+                    }
                 }
+                if from_sa && opp_cursor.ra_capable && !opp_cursor.ra_probed_keys.contains(&key) {
+                    cursor.record_positive_key(key.clone(), score);
+                }
+                cursor
+                    .hash_table
+                    .entry(key)
+                    .or_default()
+                    .push(HashTableEntry {
+                        row_ref,
+                        score,
+                        from_sa,
+                    });
             }
-            if from_sa && opp_cursor.ra_capable && !opp_cursor.ra_probed_keys.contains(&key) {
-                cursor.record_positive_key(key.clone(), score);
-            }
-            cursor
-                .hash_table
-                .entry(key)
-                .or_default()
-                .push(HashTableEntry {
-                    row_ref,
-                    score,
-                    from_sa,
-                });
+        }
+        if !pending_exact.is_empty() {
+            self.push_candidates_with_exact_rank(pending_exact)?;
         }
         Ok(())
     }
@@ -2698,7 +2871,17 @@ impl RankJoinStream {
         lookup: RankLookupPhysicalExpr,
     ) -> Result<RecordBatch> {
         let opposite_side = target_side.opposite();
-        let parent_thresh = lookup.score_threshold();
+        // Deflate positive parent thresholds by `EXACT_SCORE_REL_SLACK` when this join uses a
+        // regrouped combiner so `combiner.eval(...)` rounding never prunes a row whose exact
+        // `output_ordering[0]` score exceeds `pt`.
+        let parent_thresh = lookup.score_threshold().map(|pt| {
+            if self.exact_primary_score.is_some() && pt > 0.0 {
+                let deflated = ((pt as f64) / (1.0 + EXACT_SCORE_REL_SLACK)) as f32;
+                deflated.min(pt.next_down()).max(0.0)
+            } else {
+                pt
+            }
+        });
         let target_thresh = parent_thresh.and_then(|pt| {
             if !self.initialized {
                 return None;
@@ -2717,7 +2900,7 @@ impl RankJoinStream {
             if unprobed_target_keys.is_empty() {
                 let _ = update_lookup_filter(&active_pf, lit(true));
             } else {
-                if target_thresh != parent_thresh
+                if target_thresh != lookup.score_threshold()
                     || unprobed_target_keys.len() != lookup.keys().len()
                 {
                     let target_lookup: Arc<dyn PhysicalExpr> = Arc::new(
@@ -3004,6 +3187,15 @@ impl RankJoinStream {
     }
 
     fn materialize_batch(&self, candidates: &[CandidateMatch]) -> Result<RecordBatch> {
+        self.materialize_batch_with_columns(candidates, &self.schema, None)
+    }
+
+    fn materialize_batch_with_columns(
+        &self,
+        candidates: &[CandidateMatch],
+        schema: &SchemaRef,
+        referenced_cols: Option<&HashSet<usize>>,
+    ) -> Result<RecordBatch> {
         let left_indices: Vec<(usize, usize)> = candidates
             .iter()
             .map(|c| (c.left_row.batch.0, c.left_row.row.0))
@@ -3024,7 +3216,14 @@ impl RankJoinStream {
         };
 
         let mut columns = Vec::with_capacity(output_col_indices.len());
-        for join_col_idx in output_col_indices {
+        for (out_pos, join_col_idx) in output_col_indices.into_iter().enumerate() {
+            if referenced_cols.is_some_and(|cols| !cols.contains(&out_pos)) {
+                columns.push(new_null_array(
+                    schema.field(out_pos).data_type(),
+                    candidates.len(),
+                ));
+                continue;
+            }
             let array = if join_col_idx < join_left_cols {
                 Self::interleave_column(&self.left_cursor.batches, join_col_idx, &left_indices)?
             } else {
@@ -3035,7 +3234,7 @@ impl RankJoinStream {
         }
 
         let batch = RecordBatch::try_new_with_options(
-            Arc::clone(&self.schema),
+            Arc::clone(schema),
             columns,
             &RecordBatchOptions::new().with_row_count(Some(candidates.len())),
         )?;
@@ -3076,7 +3275,7 @@ impl RankJoinStream {
         let had_buffered = self.cursor(side).has_buffered_rows();
         let has_buffered = self.cursor_mut(side).ensure_buffered().await?;
         if !had_buffered && has_buffered {
-            self.insert_current_sa_batch_into_hash_table(side);
+            self.insert_current_sa_batch_into_hash_table(side)?;
         }
         Ok(has_buffered)
     }

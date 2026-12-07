@@ -627,7 +627,7 @@ checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -760,7 +760,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "basescan"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "arrow-array",
  "datafusion",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "benchmarks"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "approx",
@@ -786,6 +786,7 @@ dependencies = [
  "rstest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "tokio",
  "toml",
@@ -852,7 +853,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "shlex 2.0.1",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1221,7 +1222,7 @@ dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1302,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -1380,6 +1381,15 @@ dependencies = [
  "getrandom 0.2.17",
  "once_cell",
  "tiny-keccak",
+]
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -2216,7 +2226,7 @@ source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-
 dependencies = [
  "datafusion-doc",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2445,15 +2455,15 @@ dependencies = [
 
 [[package]]
 name = "datasketches"
-version = "0.3.0"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46c4cf71a36b46dcfc00e5014c0c20ccad2b1b6a008304d7d57d2749b2d41b3d"
+checksum = "11c0bd7d22989969a619bae09147b992a6aa7f31dd4f9d9af6345f533744781f"
 
 [[package]]
 name = "decimal-bytes"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0da0e75e3c2ab565f8f2b6ef214da9bcbeaf048c0b4c5eddd977bef7619d6db1"
+checksum = "fd61c396c820ae9f522712967e3a2a73bb4bc3bf8f640530e4d19b6614fd994b"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2583,7 +2593,7 @@ checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2615,7 +2625,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "dst"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "antithesis-instrumentation",
  "antithesis_sdk",
@@ -2624,9 +2634,9 @@ dependencies = [
 
 [[package]]
 name = "duckdb"
-version = "1.20000.1"
+version = "1.20001.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d807ca47d4fa206f102ff568046e018fb84518eb0a0b5e65a165a2eb7bd4a7c2"
+checksum = "eb19e64a2117302336d7e1cc85156b04e7cc2e6fbd974df918cf3b90d35e9f05"
 dependencies = [
  "arrow",
  "cast",
@@ -3063,7 +3073,7 @@ checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3190,7 +3200,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -3268,9 +3278,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi 6.0.0",
  "rand_core 0.10.1",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3851,7 +3863,7 @@ checksum = "964de6e86d545b246d84badc0fef527924ace5134f30641c203ef52ba83f58d5"
 
 [[package]]
 name = "index_read"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -3867,7 +3879,6 @@ dependencies = [
  "postcard",
  "proptest 1.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "rstest",
- "rustix 1.1.5",
  "serde",
  "serde_cbor",
  "serde_json",
@@ -3877,17 +3888,15 @@ dependencies = [
  "tantivy-fst",
  "thiserror 2.0.21",
  "tokenizers",
- "uuid",
 ]
 
 [[package]]
 name = "index_write"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "bytemuck",
  "common",
- "index_read",
  "log",
  "pgrx",
  "pgrx-tests",
@@ -3896,6 +3905,7 @@ dependencies = [
  "rand 0.10.3",
  "serde",
  "serde_json",
+ "storage",
  "superkmeans-rs",
  "tantivy",
 ]
@@ -4076,7 +4086,7 @@ dependencies = [
 
 [[package]]
 name = "joinscan"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -4234,16 +4244,16 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libduckdb-sys"
-version = "1.20000.1"
+version = "1.20001.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0140448c472968ee5cf5ba697435deebe558b366ef1e5c080d24d9696b600725"
+checksum = "d1c27e11ec482b43f1e55c782835ec441b3f188a065bfa0d8962b1ba678711ed"
 dependencies = [
  "cc",
  "flate2",
  "pkg-config",
  "serde",
  "serde_json",
- "sha2 0.11.0",
+ "sha2 0.11.3",
  "tar",
  "ureq",
  "vcpkg",
@@ -4320,34 +4330,26 @@ dependencies = [
 
 [[package]]
 name = "lindera"
-version = "6.2.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "acdfde95c0360c7214c7f97cbd52f293c41da5c7f215979b065b2b41772d199f"
+checksum = "bc87cd511a26460cb77f026b4087a780eb68ea65ac82c09c6f09c9d4a512e45d"
 dependencies = [
- "anyhow",
- "lindera-cc-cedict",
- "lindera-dictionary",
- "lindera-ipadic",
- "lindera-ko-dic",
- "log",
- "percent-encoding",
- "serde",
- "serde_json",
- "strum 0.28.0",
- "strum_macros 0.28.0",
- "url",
+ "lindera-analysis",
+ "lindera-segmenter",
 ]
 
 [[package]]
 name = "lindera-analysis"
-version = "6.2.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fc22736d2d4d12bd7a70b9ea65ea25c7f6413fad16ac2498b4769fcbf2479f7"
+checksum = "ffcc747b73d9892329027cb35f7dc238716c2fbc6b4a5cbb5155cfa8351fba02"
 dependencies = [
  "anyhow",
  "daachorse",
  "kanaria",
- "lindera",
+ "lindera-crf",
+ "lindera-segmenter",
+ "log",
  "regex",
  "serde",
  "serde_json",
@@ -4359,18 +4361,28 @@ dependencies = [
 
 [[package]]
 name = "lindera-cc-cedict"
-version = "6.2.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce9bb2d9b03414ced8f197fc79449658fcb0122526f75d3a5430b00bfc306500"
+checksum = "62e7ff75457ed395b95cdb7d28b973f41bfe1289cf8235cc14c2e14495d83967"
 dependencies = [
  "lindera-dictionary",
 ]
 
 [[package]]
-name = "lindera-dictionary"
-version = "6.2.0"
+name = "lindera-crf"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e68a62cebe5344df42b4458f603c973a4b2ad997af4a0d55d72a9def1ac47701"
+checksum = "a8b3e298490de6cec5e02984e5f6036e734add28d3bd51c1c3b24340c106f6ee"
+dependencies = [
+ "hashbrown 0.17.1",
+ "rkyv",
+]
+
+[[package]]
+name = "lindera-dictionary"
+version = "7.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a505efad6f87483c7a0ffaa5409b5260b4614ec5527e65e0b700eb2cfa94d659"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -4391,29 +4403,51 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "strum 0.28.0",
  "strum_macros 0.28.0",
  "tar",
  "thiserror 2.0.21",
  "ureq",
+ "zip",
 ]
 
 [[package]]
 name = "lindera-ipadic"
-version = "6.2.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a768d9679036f287bbb94fef447148c263931dd72e9c438a04d75bf7d19111b8"
+checksum = "31ad7150bdb54af73d9d179e73612932a04873ee9a34957f3fbdbcc5d8979611"
 dependencies = [
  "lindera-dictionary",
 ]
 
 [[package]]
 name = "lindera-ko-dic"
-version = "6.2.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb09bbb8d3dbd6064f25831d06433a949f4057d8774361a7d69ca425e34bad7d"
+checksum = "d5504879acd440887cbde47be7b3671c86a6b2292abddd0962d4c6e1d19b7515"
 dependencies = [
  "lindera-dictionary",
+]
+
+[[package]]
+name = "lindera-segmenter"
+version = "7.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34008c7b8f923d0bacc8ac72ab4d2258f19c5dd32ee62ad26cb50fe7ea46607f"
+dependencies = [
+ "anyhow",
+ "lindera-cc-cedict",
+ "lindera-dictionary",
+ "lindera-ipadic",
+ "lindera-ko-dic",
+ "log",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "strum 0.28.0",
+ "strum_macros 0.28.0",
+ "url",
 ]
 
 [[package]]
@@ -4433,7 +4467,7 @@ checksum = "77060ebe535362c3da75682cd17b0431017b6e7c5661e714fc69a7ad017d1301"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4516,11 +4550,11 @@ dependencies = [
 
 [[package]]
 name = "macros"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
  "uuid",
 ]
 
@@ -4703,6 +4737,18 @@ name = "nix"
 version = "0.31.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if",
@@ -4934,7 +4980,7 @@ dependencies = [
  "http",
  "humantime",
  "itertools 0.15.0",
- "nix",
+ "nix 0.31.4",
  "parking_lot 0.12.5",
  "percent-encoding",
  "thiserror 2.0.21",
@@ -4967,8 +5013,8 @@ checksum = "269bca4c2591a28585d6bf10d9ed0332b7d76900a1b02bec41bdc3a2cdcda107"
 
 [[package]]
 name = "opencc-jieba-rs"
-version = "0.9.0"
-source = "git+https://github.com/paradedb/opencc-jieba-rs?branch=main#edfe347cfba463385337893feb4f5e2ff7309c83"
+version = "0.9.1"
+source = "git+https://github.com/paradedb/opencc-jieba-rs?rev=83075f7f48fbef12651f386c61a854c3b53be9c0#83075f7f48fbef12651f386c61a854c3b53be9c0"
 dependencies = [
  "bytecount",
  "rayon",
@@ -5043,7 +5089,7 @@ dependencies = [
 [[package]]
 name = "ownedbytes"
 version = "0.9.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "stable_deref_trait",
 ]
@@ -5172,9 +5218,9 @@ dependencies = [
 
 [[package]]
 name = "pg_query"
-version = "6.2.1"
+version = "18.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da43168013d137b3ca49b0044c1108ec09ff596a0626d4db89209c0a1d450cd2"
+checksum = "457bfe74085c505ecaf5468416450969e2e52a66d26bc1a4b2f6944a2daee73f"
 dependencies = [
  "bindgen 0.66.1",
  "cc",
@@ -5190,7 +5236,7 @@ dependencies = [
 
 [[package]]
 name = "pg_search"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "antithesis-instrumentation",
  "anyhow",
@@ -5272,7 +5318,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
- "sha2 0.11.0",
+ "sha2 0.11.3",
  "shlex 2.0.1",
  "tempfile",
  "thiserror 2.0.21",
@@ -5451,7 +5497,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
 name = "planner"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -5574,9 +5620,9 @@ dependencies = [
 
 [[package]]
 name = "postcard"
-version = "1.1.3"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6764c3b5dd454e283a30e6dfe78e9b31096d9e32036b5d1eaac7a6119ccb9a24"
+checksum = "5431b3dcfdf6d1985c87d11f267a171c0dec0a8cd544c6727b747d36365f1fca"
 dependencies = [
  "cobs",
  "embedded-io 0.4.0",
@@ -5624,7 +5670,7 @@ dependencies = [
  "md-5",
  "memchr",
  "rand 0.10.3",
- "sha2 0.11.0",
+ "sha2 0.11.3",
  "stringprep",
 ]
 
@@ -5747,7 +5793,7 @@ dependencies = [
  "proc-macro-error-attr3",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5824,7 +5870,7 @@ checksum = "587d11bad8340bf431e47b2ca2a3f11ecac3b09ecbf2f6e17dcf6655eead1ca9"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6353,9 +6399,9 @@ checksum = "3582f63211428f83597b51b2ddb88e2a91a9d52d12831f9d08f5e624e8977422"
 
 [[package]]
 name = "rstest"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b376e512f30a7686a8dbc6aeaace99b3ade1c26c1c63473473a817ade226dafc"
+checksum = "1493d41b35c0ca33433425bd25fc76f9595f2d6031727bc54a86317d73974f05"
 dependencies = [
  "futures-timer",
  "futures-util",
@@ -6364,9 +6410,9 @@ dependencies = [
 
 [[package]]
 name = "rstest_macros"
-version = "0.28.0"
+version = "0.29.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88512dbfb5b73a0dfa38aef7bc73b5657035fce477b923faf12d332dd83051ea"
+checksum = "25018259fbc1cbcb0d01b5b3bc2296c1bbe2e20d0e72efe81dde11e860b7e3b4"
 dependencies = [
  "cfg-if",
  "glob",
@@ -6376,7 +6422,7 @@ dependencies = [
  "regex",
  "relative-path",
  "rustc_version",
- "syn 2.0.119",
+ "syn 3.0.10",
  "unicode-ident",
 ]
 
@@ -6525,7 +6571,7 @@ dependencies = [
 
 [[package]]
 name = "scan"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -6559,7 +6605,7 @@ dependencies = [
 
 [[package]]
 name = "schemabot"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "pg_query",
  "serde_json",
@@ -6594,6 +6640,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "serde-tuple-vec-map"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a04d0ebe0de77d7d445bb729a895dcb0a288854b267ca85f030ce51cdc578c82"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "serde_cbor"
 version = "0.11.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6620,15 +6675,16 @@ checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",
@@ -6694,9 +6750,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.0"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -6849,7 +6905,7 @@ checksum = "2905ae8e8148d8f7f5748ea95d1e949fa4fc1d7f5161547b758ad118b2e4b0aa"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -6965,7 +7021,7 @@ dependencies = [
  "percent-encoding",
  "serde",
  "sha1",
- "sha2 0.11.0",
+ "sha2 0.11.3",
  "sqlx-core",
  "thiserror 2.0.21",
  "time",
@@ -7002,7 +7058,7 @@ dependencies = [
  "rand 0.10.3",
  "serde",
  "serde_json",
- "sha2 0.11.0",
+ "sha2 0.11.3",
  "smallvec",
  "sqlx-core",
  "stringprep",
@@ -7054,7 +7110,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "bincode",
@@ -7064,6 +7120,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "pgrx",
  "pgrx-tests",
+ "postcard",
  "postgres",
  "proptest 1.11.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "rand 0.10.3",
@@ -7081,7 +7138,7 @@ dependencies = [
 
 [[package]]
 name = "stressgres"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -7215,9 +7272,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.6"
+version = "3.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8593e8e72159ed2257d083c7a454a85cbf854f37a0966d8d483aff8c8a3ebcee"
+checksum = "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7266,7 +7323,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 [[package]]
 name = "tantivy"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7300,6 +7357,7 @@ dependencies = [
  "regex",
  "rustc-hash 2.1.3",
  "serde",
+ "serde-tuple-vec-map",
  "serde_json",
  "sketches-ddsketch 0.4.1",
  "smallvec",
@@ -7324,20 +7382,21 @@ dependencies = [
 
 [[package]]
 name = "tantivy-bitpacker"
-version = "0.10.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "bitpacking",
 ]
 
 [[package]]
 name = "tantivy-columnar"
-version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "downcast-rs",
  "fastdivide",
  "itertools 0.14.0",
+ "rand 0.9.5",
  "serde",
  "tantivy-bitpacker",
  "tantivy-common",
@@ -7347,11 +7406,12 @@ dependencies = [
 
 [[package]]
 name = "tantivy-common"
-version = "0.11.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "async-trait",
  "byteorder",
+ "futures-util",
  "ownedbytes",
  "serde",
  "time",
@@ -7360,7 +7420,7 @@ dependencies = [
 [[package]]
 name = "tantivy-fst"
 version = "0.5.0"
-source = "git+https://github.com/paradedb/fst.git?rev=1d2e473c6de63d17749030eb8538ba4d647f3430#1d2e473c6de63d17749030eb8538ba4d647f3430"
+source = "git+https://github.com/paradedb/fst.git?rev=d725da8b9aa979351ca08e1f4b064cbecb12e359#d725da8b9aa979351ca08e1f4b064cbecb12e359"
 dependencies = [
  "byteorder",
  "regex-syntax",
@@ -7381,7 +7441,7 @@ dependencies = [
 [[package]]
 name = "tantivy-quant"
 version = "0.1.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7389,8 +7449,8 @@ dependencies = [
 
 [[package]]
 name = "tantivy-query-grammar"
-version = "0.26.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "fnv",
  "nom 7.1.3",
@@ -7401,27 +7461,26 @@ dependencies = [
 
 [[package]]
 name = "tantivy-sstable"
-version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "futures-util",
  "itertools 0.14.0",
  "tantivy-bitpacker",
  "tantivy-common",
  "tantivy-fst",
- "zstd 0.13.6",
+ "zstd 0.14.5",
 ]
 
 [[package]]
 name = "tantivy-stacker"
-version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+version = "0.27.0"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "fixedbitset",
  "murmurhash32",
  "once_cell",
  "parking_lot 0.12.5",
- "rand_distr",
  "tantivy-common",
 ]
 
@@ -7452,7 +7511,7 @@ dependencies = [
 [[package]]
 name = "tantivy-tokenizer-api"
 version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=733db59d262675dcd8de3c2b1dc677653bccf8be#733db59d262675dcd8de3c2b1dc677653bccf8be"
+source = "git+https://github.com/paradedb/tantivy.git?branch=main#19ef34b74006b1bf0ac1ff4f71deae200dd0b18c"
 dependencies = [
  "serde",
 ]
@@ -7483,7 +7542,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "approx",
@@ -7553,7 +7612,7 @@ checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7637,14 +7696,13 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokenizers"
-version = "0.27.0"
+version = "0.27.1"
 dependencies = [
  "anyhow",
  "emojis",
  "icu_properties",
  "icu_segmenter",
  "lindera",
- "lindera-analysis",
  "once_cell",
  "opencc-jieba-rs",
  "rstest",
@@ -7683,7 +7741,7 @@ checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -7923,6 +7981,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8464ec13c3691491391d9fce00f6416c9a48e46972f72d7865688be2080192c9"
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typeid"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7955,7 +8019,7 @@ checksum = "f153acc4e99a5f2a5aefa09fb078be54e26271b2813f6041200b224c098d8328"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -8691,6 +8755,20 @@ name = "zeroize"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
+dependencies = [
+ "zeroize_derive",
+]
+
+[[package]]
+name = "zeroize_derive"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c50655cbb0fe3fc43170059e702f1ce5e19b84cec58dc87b037a09935c2f328"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "zerotrie"
@@ -8724,7 +8802,26 @@ checksum = "34df6fc39dbd26ddc9c10e6a2984476e13acce22e64e4487636ef494369225da"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "zip"
+version = "9.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+dependencies = [
+ "constant_time_eq",
+ "crc32fast",
+ "flate2",
+ "getrandom 0.4.3",
+ "indexmap",
+ "libc",
+ "memchr",
+ "nix 0.32.0",
+ "typed-path",
+ "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

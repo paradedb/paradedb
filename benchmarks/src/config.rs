@@ -57,6 +57,9 @@ pub struct DatasetConfig {
     /// Index SQL references them with `{{ name }}`.
     #[serde(default)]
     pub params: HashMap<String, String>,
+    // TODO(https://github.com/paradedb/paradedb/issues/7718): add per-index layout configuration
+    // (e.g. `[indexes.<name>]` for per-layout prewarm and query capability filtering) when adding
+    // a second Stack Overflow index layout.
 }
 
 impl DatasetConfig {

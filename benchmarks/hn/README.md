@@ -12,8 +12,8 @@ Apply one of these PR labels, or select its engine in a manual workflow run:
 
 | Engine                  | PR label                             |
 | ----------------------- | ------------------------------------ |
-| `pg_search`             | `benchmark-hn-vector`                |
-| `pg_vectorsearch`       | `benchmark-hn-pg_vectorsearch`       |
+| `pg_search`             | `benchmark-hn-pg-search`             |
+| `pg_vectorsearch`       | `benchmark-hn-pg-vectorsearch`       |
 | `vectorchord`           | `benchmark-hn-vectorchord`           |
 | `vectorchord-prefilter` | `benchmark-hn-vectorchord-prefilter` |
 
@@ -24,7 +24,11 @@ gh workflow run benchmark-pg_search-benchmarker-hn.yml \
 
 Labels are removed when runs start. Daily runs use `pg_search`. Scheduled and
 manual runs on main update each engine's baseline unless `commit` is set to
-benchmark another revision.
+benchmark another revision. Runs restore a cached indexed snapshot from
+`s3://paradedb-benchmark/index-cache/` when the index fingerprint matches, or
+restore the heap, build the index, and publish the snapshot on a miss (pass
+`-f rebuild_index=true` to force a rebuild; index build metrics are only published
+on misses).
 
 ## Workloads and results
 

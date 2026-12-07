@@ -15,61 +15,35 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use crate::query::proximity::weight::ProximityWeight;
-use crate::query::proximity::{ProximityClause, ProximityDistance, WhichTerms};
-use tantivy::query::{Bm25Weight, EnableScoring, Query, Weight};
+use crate::query::proximity::ProximityClause;
+use crate::query::proximity::spans::SpanSource;
+use tantivy::fieldnorm::FieldNormReader;
+use tantivy::query::{
+    Bm25Weight, EmptyScorer, EnableScoring, Explanation, Query, Scorer, Weight, does_not_match,
+};
 use tantivy::schema::{Field, IndexRecordOption};
-use tantivy::{SegmentReader, TantivyError, Term};
+use tantivy::{DocId, DocSet, Score, SegmentReader, TERMINATED, TantivyError, Term};
 
+/// Matches the documents in which a [`ProximityClause`] has at least one span.
 #[derive(Debug, Clone)]
 pub struct ProximityQuery {
     field: Field,
-    left: ProximityClause,
-    distance: ProximityDistance,
-    right: ProximityClause,
+    clause: ProximityClause,
 }
 
 impl ProximityQuery {
-    pub fn new(
-        field: Field,
-        left: ProximityClause,
-        distance: ProximityDistance,
-        right: ProximityClause,
-    ) -> Self {
-        Self {
-            field,
-            left,
-            distance,
-            right,
-        }
+    pub fn new(field: Field, clause: ProximityClause) -> Self {
+        Self { field, clause }
     }
 
-    pub fn field(&self) -> Field {
-        self.field
-    }
-
-    pub fn left(&self) -> &ProximityClause {
-        &self.left
-    }
-
-    pub fn right(&self) -> &ProximityClause {
-        &self.right
-    }
-
-    pub fn terms<'a>(
+    fn terms<'a>(
         &'a self,
-        field: Field,
         segment_reader: Option<&'a SegmentReader>,
     ) -> tantivy::Result<impl Iterator<Item = Term> + 'a> {
         Ok(self
-            .left
-            .terms(field, segment_reader, WhichTerms::All)?
-            .chain(self.right.terms(field, segment_reader, WhichTerms::All)?)
-            .map(|t| Term::from_field_text(self.field, t.as_str())))
-    }
-
-    pub fn distance(&self) -> ProximityDistance {
-        self.distance
+            .clause
+            .terms(self.field, segment_reader)?
+            .map(|t| Term::from_field_text(self.field, &t)))
     }
 }
 
@@ -89,8 +63,8 @@ impl Query for ProximityQuery {
             )));
         }
 
-        let terms = self.terms(self.field, None)?.collect::<Vec<_>>();
-        let bm25_weight_opt = match enable_scoring {
+        let terms = self.terms(None)?.collect::<Vec<_>>();
+        let weight_opt = match enable_scoring {
             EnableScoring::Enabled {
                 statistics_provider,
                 ..
@@ -98,8 +72,10 @@ impl Query for ProximityQuery {
             EnableScoring::Disabled { .. } => None,
         };
 
-        let weight = ProximityWeight::new(self.clone(), bm25_weight_opt);
-        Ok(Box::new(weight))
+        Ok(Box::new(ProximityWeight {
+            query: self.clone(),
+            weight_opt,
+        }))
     }
 
     fn query_terms(
@@ -111,11 +87,119 @@ impl Query for ProximityQuery {
         // These terms live on the field this query was built for, the one `weight()` resolves
         // against. Taking the caller's field instead would stream a regex clause over an
         // unrelated dictionary and hand back terms that belong to nobody.
-        let Ok(terms) = self.terms(self.field, Some(segment_reader)) else {
+        let Ok(terms) = self.terms(Some(segment_reader)) else {
             return;
         };
         for term in terms {
             visitor(&term, true)
+        }
+    }
+}
+
+struct ProximityWeight {
+    query: ProximityQuery,
+    weight_opt: Option<Bm25Weight>,
+}
+
+impl ProximityWeight {
+    fn prox_scorer(
+        &self,
+        reader: &SegmentReader,
+        boost: Score,
+    ) -> tantivy::Result<Option<ProximityScorer>> {
+        let field = self.query.field;
+        let weight_opt = self
+            .weight_opt
+            .as_ref()
+            .map(|bm25_weight| bm25_weight.boost_by(boost));
+        let fieldnorm_reader = match weight_opt {
+            Some(_) => reader.scoring_fieldnorm_reader(field)?,
+            None => FieldNormReader::constant(reader.max_doc(), 1),
+        };
+
+        // Without scoring, a document only needs one span.
+        let first_only = weight_opt.is_none();
+        let source = SpanSource::build(field, reader, &self.query.clause, first_only)?;
+        if source.doc() == TERMINATED {
+            return Ok(None);
+        }
+        Ok(Some(ProximityScorer {
+            source,
+            fieldnorm_reader,
+            weight_opt,
+        }))
+    }
+}
+
+impl Weight for ProximityWeight {
+    fn scorer(&self, reader: &SegmentReader, boost: Score) -> tantivy::Result<Box<dyn Scorer>> {
+        Ok(match self.prox_scorer(reader, boost)? {
+            Some(scorer) => Box::new(scorer),
+            None => Box::new(EmptyScorer),
+        })
+    }
+
+    fn explain(&self, reader: &SegmentReader, doc: DocId) -> tantivy::Result<Explanation> {
+        let Some(mut scorer) = self.prox_scorer(reader, 1.0)? else {
+            return Err(does_not_match(doc));
+        };
+        if scorer.doc() > doc || scorer.seek(doc) != doc {
+            return Err(does_not_match(doc));
+        }
+        let fieldnorm_id = scorer.fieldnorm_id();
+        let prox_count = scorer.source.spans().len();
+        let mut explanation = Explanation::new("Proximity Scorer", scorer.score());
+        if let Some(similarity_weight) = self.weight_opt.as_ref() {
+            explanation.add_detail(similarity_weight.explain(fieldnorm_id, prox_count as u32));
+        }
+        Ok(explanation)
+    }
+}
+
+struct ProximityScorer {
+    source: SpanSource,
+    fieldnorm_reader: FieldNormReader,
+    weight_opt: Option<Bm25Weight>,
+}
+
+impl ProximityScorer {
+    fn fieldnorm_id(&self) -> u8 {
+        self.source
+            .fieldnorm_id()
+            .unwrap_or_else(|| self.fieldnorm_reader.fieldnorm_id(self.doc()))
+    }
+}
+
+// TODO: Override `DocSet::cost()` (scaled drive cost + `ProbeCost::POSITIONAL`, matching
+// `PhraseScorer`) and `DocSet::seek_danger()` (so a miss does not walk forward to the next
+// proximity match).
+impl DocSet for ProximityScorer {
+    fn advance(&mut self) -> DocId {
+        self.source.advance()
+    }
+
+    fn seek(&mut self, target: DocId) -> DocId {
+        self.source.seek(target)
+    }
+
+    fn doc(&self) -> DocId {
+        self.source.doc()
+    }
+
+    fn size_hint(&self) -> u32 {
+        self.source.size_hint()
+    }
+}
+
+impl Scorer for ProximityScorer {
+    fn score(&mut self) -> Score {
+        match self.weight_opt.as_ref() {
+            Some(similarity_weight) => {
+                let fieldnorm_id = self.fieldnorm_id();
+                let nmatches = self.source.spans().len() as u32;
+                similarity_weight.score(fieldnorm_id, nmatches)
+            }
+            None => 1.0,
         }
     }
 }

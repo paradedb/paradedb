@@ -1,6 +1,6 @@
 \i common/common_setup.sql
 
--- Test: create bm25 index on unlogged table
+-- Test: create ParadeDB index on unlogged table
 CREATE UNLOGGED TABLE test_unlogged (
     id SERIAL PRIMARY KEY,
     description TEXT

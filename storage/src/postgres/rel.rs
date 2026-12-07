@@ -25,7 +25,7 @@ use crate::index::synonym_index::{
     is_synonym_index_relation, refuse_synonym_rule_columns, register_rule_tokenizer,
     validate_synonym_index,
 };
-use crate::postgres::catalog::OidExt;
+use crate::postgres::catalog::{OidExt, is_paradedb_am_name};
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::options::BM25IndexOptions;
 use crate::postgres::storage::metadata::MetaPage;
@@ -100,14 +100,14 @@ impl AmCache {
 
 #[derive(Debug, Clone)]
 pub enum SchemaError {
-    RelationNotBM25Index,
+    RelationNotParadeDbIndex,
     Other(TantivyError),
 }
 
 impl Display for SchemaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::RelationNotBM25Index => write!(f, "relation is not a ParadeDB index"),
+            Self::RelationNotParadeDbIndex => write!(f, "relation is not a ParadeDB index"),
             Self::Other(e) => write!(f, "{e}"),
         }
     }
@@ -119,6 +119,7 @@ struct PgSearchRelationInner {
     relation: NonNull<pg_sys::RelationData>,
     need_close: bool,
     lockmode: Option<pg_sys::LOCKMODE>,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
     schema: parking_lot::Mutex<Option<Result<SearchIndexSchema, SchemaError>>>,
     options: BM25IndexOptions,
     index_type: OnceLock<IndexType>,
@@ -138,10 +139,16 @@ impl PgSearchRelationInner {
         need_close: bool,
         lockmode: Option<pg_sys::LOCKMODE>,
     ) -> Arc<Self> {
+        let owner = if need_close {
+            crate::postgres::resowner::ResourceOwnerStamp::current()
+        } else {
+            crate::postgres::resowner::ResourceOwnerStamp::untracked()
+        };
         Arc::new(Self {
             relation,
             need_close,
             lockmode,
+            owner,
             schema: parking_lot::Mutex::new(None),
             options: unsafe { BM25IndexOptions::from_relation(relation.as_ptr()) },
             index_type: OnceLock::new(),
@@ -155,25 +162,26 @@ impl PgSearchRelationInner {
 struct RelationCloseOnMainThread {
     relation: usize,
     lockmode: Option<pg_sys::LOCKMODE>,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
 }
 
 crate::impl_safe_drop!(RelationCloseOnMainThread, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            let rel = self.relation as pg_sys::Relation;
-            match self.lockmode {
-                Some(lockmode) => pg_sys::relation_close(rel, lockmode),
-                None => pg_sys::RelationClose(rel),
-            }
+    let rel = self.relation as pg_sys::Relation;
+    let lockmode = self.lockmode;
+    self.owner.run_if_live(|| unsafe {
+        match lockmode {
+            Some(lockmode) => pg_sys::relation_close(rel, lockmode),
+            None => pg_sys::RelationClose(rel),
         }
-    }
+    });
 });
 
 /// Represents an opened Postgres relation to be used by pg_search.
 ///
 /// [`PgSearchRelation`] is atomically reference counted and will close the underlying
 /// [`pg_sys::Relation`] on the Postgres main thread when the last reference is dropped,
-/// accounting for the state of the current transaction.
+/// skipping cleanup once the originating `ResourceOwner` has started release or outside a
+/// live transaction.
 ///
 /// Instances of [`PgSearchRelation`] can be closed as necessary.
 #[derive(Clone)]
@@ -204,6 +212,7 @@ impl Drop for PgSearchRelation {
             crate::postgres::customscan::mpp::drop_on_main_thread(RelationCloseOnMainThread {
                 relation: inner.relation.as_ptr() as usize,
                 lockmode: inner.lockmode,
+                owner: inner.owner,
             });
         }
     }
@@ -540,7 +549,7 @@ impl PgSearchRelation {
     pub fn unique_fields(&self) -> HashSet<String> {
         let heap = self.heap_relation().expect("relation must be an index");
         let unique_attnos = heap.unique_column_attnos();
-        let schema = self.schema().expect("relation must be a bm25 index");
+        let schema = self.schema().expect("relation must be a ParadeDB index");
         let options = self.options();
         options
             .attributes()
@@ -584,7 +593,7 @@ impl PgSearchRelation {
     /// or a failed `REINDEX`). When more than one valid ParadeDB index exists on the relation
     /// (only possible via `CREATE INDEX CONCURRENTLY`, which bypasses the single-ParadeDB-index
     /// check), the highest-OID one is chosen so that the index added most recently wins.
-    pub fn bm25_index(&self) -> Option<PgSearchRelation> {
+    pub fn paradedb_index(&self) -> Option<PgSearchRelation> {
         self.indices(pg_sys::AccessShareLock as _)
             .filter(|index| unsafe {
                 pg_sys::get_index_isvalid(index.oid())
@@ -592,6 +601,23 @@ impl PgSearchRelation {
                     && index.index_type() == IndexType::Search
             })
             .max_by_key(|index| index.oid().to_u32())
+    }
+
+    /// True when this table has an index of a ParadeDB access method, valid or not. It compares
+    /// names, so a utility hook can call it without filling the cache of `OidExt::is_paradedb_am`.
+    pub fn has_paradedb_index(&self) -> bool {
+        self.indices(pg_sys::AccessShareLock as _)
+            .any(|index| unsafe {
+                let name = pg_sys::get_am_name((*index.rd_rel).relam);
+                !name.is_null() && is_paradedb_am_name(std::ffi::CStr::from_ptr(name))
+            })
+    }
+
+    /// True when `ALTER TABLE` refuses this table, by the rule of `CheckTableNotInUse`. The caller
+    /// must hold no other reference to the relation.
+    pub fn is_in_use(&self) -> bool {
+        let expected_refcnt = if self.rd_isnailed { 2 } else { 1 };
+        self.rd_refcnt != expected_refcnt || unsafe { pg_sys::AfterTriggerPendingOnRel(self.oid()) }
     }
 
     /// Raises an ERROR when `heap` already has a ParadeDB index and this index is a second one.
@@ -671,7 +697,7 @@ impl PgSearchRelation {
         let mut guard = arc.schema.lock();
         let schema = guard.get_or_insert_with(|| {
             if !unsafe { (*self.rd_rel).relam.is_paradedb_am() } {
-                return Err(SchemaError::RelationNotBM25Index);
+                return Err(SchemaError::RelationNotParadeDbIndex);
             }
 
             SearchIndexSchema::open(self).map_err(SchemaError::Other)
@@ -803,7 +829,7 @@ fn relation_needs_wal(relation: pg_sys::Relation) -> bool {
                 || ((*relation).rd_createSubid == INVALID_SUB_TRANSACTION_ID
                     && (*relation).rd_firstRelfilenodeSubid == INVALID_SUB_TRANSACTION_ID))
     }
-    #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+    #[cfg(not(feature = "pg15"))]
     unsafe {
         relation_is_permanent(relation)
             && (xlog_is_needed()

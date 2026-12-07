@@ -148,6 +148,7 @@ pub mod planning;
 pub mod predicate;
 pub mod privdat;
 pub mod scan_state;
+mod vector_explain;
 pub mod window_func;
 
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
@@ -171,7 +172,7 @@ pub use ::scan::postgres::customscan::joinscan::{
 
 use self::scan_state::{
     JoinScanState, build_joinscan_logical_plan, build_physical_plan, build_task_context,
-    create_datafusion_session_context, numeric_window_field,
+    create_datafusion_session_context, create_serial_execution_context, numeric_window_field,
 };
 use crate::api::HashSet;
 use crate::api::OrderByFeature;
@@ -1179,13 +1180,14 @@ impl JoinScan {
         state: &mut CustomScanStateWrapper<Self>,
         budget: MppBudget,
         physical: &Arc<dyn ExecutionPlan>,
+        runtime: &PgTokioRuntime,
     ) -> Option<crate::postgres::customscan::mpp::glue::MppLeaderState> {
         Self::ensure_source_manifests(state);
         let all_sources: Vec<SegmentView> = state
             .custom_state()
             .source_manifests
             .iter()
-            .map(|manifest| manifest.segment_view())
+            .map(|manifest| manifest.segment_view_for_parallel_workers())
             .collect();
         let args = ParallelScanArgs {
             all_sources,
@@ -1198,6 +1200,7 @@ impl JoinScan {
                 budget,
                 physical,
                 args,
+                runtime.shutdown_handle(),
             )
         }
     }
@@ -1712,6 +1715,7 @@ impl CustomScan for JoinScan {
                     state.custom_state().runtime.is_some(),
                     explainer,
                 );
+                vector_explain::explain_vector_tables(&plan, explainer);
                 explain_physical_plan(&plan, explainer);
             }
 
@@ -1840,14 +1844,18 @@ impl CustomScan for JoinScan {
                     predicate_lock_read(&heaprel, snapshot);
                     let visibility_checker =
                         VisibilityChecker::with_rel_and_snap(&heaprel, snapshot);
-                    let fetch_slot =
-                        pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsBufferHeapTuple);
+                    let slot_owner = crate::postgres::resowner::ResourceOwnerStamp::current();
+                    let fetch_slot = crate::postgres::utils::make_tuple_table_slot(
+                        heaprel.rd_att,
+                        &pg_sys::TTSOpsBufferHeapTuple,
+                    );
                     state.custom_state_mut().relations.insert(
                         plan_position,
                         scan_state::RelationState {
                             _heaprel: heaprel,
                             visibility_checker,
                             fetch_slot,
+                            slot_owner,
                             ctid_col_idx: None,
                             ffhelper: None,
                         },
@@ -1923,7 +1931,7 @@ impl CustomScan for JoinScan {
                 let plan_ctx = if let Some(budget) = mpp_budget {
                     Self::build_mpp_plan_context(budget, mpp_metrics)
                 } else {
-                    create_datafusion_session_context()
+                    create_serial_execution_context(mpp_metrics.is_enabled())
                 };
                 let t_plan = std::time::Instant::now();
                 let plan = build_plan(&plan_ctx);
@@ -1933,7 +1941,7 @@ impl CustomScan for JoinScan {
                 // workers remain and the `DistributedExec` shape has no mesh to read from, so
                 // replan serially.
                 let (ctx, plan) = if let Some(budget) = mpp_budget {
-                    match Self::launch_mpp(state, budget, &plan) {
+                    match Self::launch_mpp(state, budget, &plan, &runtime) {
                         Some(mut leader) => {
                             let exec_ctx = build_mpp_exec_context(
                                 create_datafusion_session_context(),
@@ -1955,7 +1963,8 @@ impl CustomScan for JoinScan {
                             // instead of retrying worker launch. Merely changing SessionContext
                             // would replan the existing MPP-shaped logical providers without
                             // rewriting their source fields.
-                            let serial_ctx = create_datafusion_session_context();
+                            let serial_ctx =
+                                create_serial_execution_context(mpp_metrics.is_enabled());
                             let fallback_bytes =
                                 Self::rebake_logical_plan(state, LogicalPlanMode::Serial);
                             let logical_plan = deserialize_logical_plan_with_runtime(
@@ -2634,8 +2643,8 @@ impl JoinScan {
             return Err(JoinPathDecline::Quiet);
         }
 
-        // Check if any table has a BM25 index. If none do, quiet decline.
-        if !datafusion_build::has_any_bm25_index(&sources) {
+        // Check if any table has a ParadeDB index. If none do, quiet decline.
+        if !datafusion_build::has_any_paradedb_index(&sources) {
             return Err(JoinPathDecline::Quiet);
         }
 
@@ -2650,7 +2659,7 @@ impl JoinScan {
         };
 
         // All tables in the join must have ParadeDB indexes.
-        if !datafusion_build::all_have_bm25_index(&sources) {
+        if !datafusion_build::all_have_paradedb_index(&sources) {
             return Err(warn(JoinDeclineReason::new(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             )));
@@ -2708,6 +2717,7 @@ impl JoinScan {
                 "JoinScan not used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found",
             )));
         }
+        plan.prune_redundant_transitive_equi_keys();
 
         let has_distinct = !(*parse).distinctClause.is_null();
         let join_keys = plan.join_keys();
@@ -3110,7 +3120,7 @@ impl JoinScan {
                         {
                             (*target_tupdesc).attrs.as_slice(natts)[i].atttypid
                         }
-                        #[cfg(feature = "pg18")]
+                        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
                         {
                             (*pg_sys::TupleDescAttr(target_tupdesc, i as i32)).atttypid
                         }

@@ -10,14 +10,12 @@ workspace = true
 
 [dependencies]
 anyhow = "1.0.102"
-# The segmenter and the dictionaries live in `lindera`; the character and token
-# filter chain we layer on top lives in `lindera-analysis`.
-lindera = { version = "6.2.0", features = [
+lindera = { version = "7.1.0", features = [
+  "analysis",
   "embed-cc-cedict",
   "embed-ipadic",
   "embed-ko-dic",
 ] }
-lindera-analysis = "6.2.0"
 once_cell = "1.21.4"
 serde = "1.0.228"
 serde_json = "1.0.149"
@@ -33,10 +31,10 @@ icu_segmenter = "2.3.0"
 # We use a fork of opencc-jieba-rs to remove the exact-version dependency pins (e.g., include-flate = "=0.3.0")
 # that were introduced for MSRV reasons, which otherwise conflict with our newer dependencies.
 # The fork also bumps jieba-rs to 0.10, matching tantivy-jieba so we compile one jieba chain rather than two.
-opencc-jieba-rs = { git = "https://github.com/paradedb/opencc-jieba-rs", branch = "main" }
+opencc-jieba-rs = { git = "https://github.com/paradedb/opencc-jieba-rs", rev = "83075f7f48fbef12651f386c61a854c3b53be9c0" }
 
 [dev-dependencies]
-rstest = "0.28.0"
+rstest = "0.29.0"
 
 [package.metadata.cargo-machete]
 ignored = ["strum"]

@@ -83,6 +83,8 @@ impl Scorer for ScoreFilterScorer {
     }
 }
 
+// TODO: Override `DocSet::cost()` to forward `self.scorer.cost()` rather than inheriting the
+// default `size_hint()` / `ProbeCost::TERM`.
 impl DocSet for ScoreFilterScorer {
     fn advance(&mut self) -> DocId {
         loop {
@@ -109,9 +111,21 @@ impl DocSet for ScoreFilterScorer {
 
 impl Query for ScoreFilter {
     fn weight(&self, enable_scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
+        // Filtering depends on the inner scorer's score, so re-enable scoring when an outer
+        // wrapper (e.g. `ConstScoreQuery`) disables it while still providing a searcher.
+        let inner_scoring = match enable_scoring {
+            EnableScoring::Enabled { .. } => enable_scoring,
+            EnableScoring::Disabled {
+                searcher_opt: Some(searcher),
+                ..
+            } => EnableScoring::enabled_from_searcher(searcher),
+            EnableScoring::Disabled {
+                searcher_opt: None, ..
+            } => enable_scoring,
+        };
         Ok(Box::new(ScoreFilterWeight {
             bounds: self.bounds.clone(),
-            weight: self.query.weight(enable_scoring)?,
+            weight: self.query.weight(inner_scoring)?,
         }))
     }
 

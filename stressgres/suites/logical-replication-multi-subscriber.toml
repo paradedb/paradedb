@@ -25,7 +25,7 @@ postgresql_conf = "Subscriber"
 
 [server.setup]
 sql = """
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 CREATE TABLE events (id BIGSERIAL PRIMARY KEY, message TEXT NOT NULL);
 CREATE SUBSCRIPTION stressgres_sub_a CONNECTION '@Publisher_CONNSTR@' PUBLICATION stressgres_pub;
 SELECT pg_sleep(5);
@@ -47,7 +47,7 @@ postgresql_conf = "Subscriber"
 
 [server.setup]
 sql = """
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 CREATE TABLE events (id BIGSERIAL PRIMARY KEY, message TEXT NOT NULL);
 CREATE SUBSCRIPTION stressgres_sub_b CONNECTION '@Publisher_CONNSTR@' PUBLICATION stressgres_pub;
 SELECT pg_sleep(5);

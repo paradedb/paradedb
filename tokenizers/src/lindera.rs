@@ -24,17 +24,17 @@
  * By using this file, you agree to comply with the AGPL v3.0 terms.
  *
  */
+use lindera::analysis::character_filter::BoxCharacterFilter;
+use lindera::analysis::character_filter::unicode_normalize::{
+    UnicodeNormalizeCharacterFilter, UnicodeNormalizeKind,
+};
+use lindera::analysis::token_filter::BoxTokenFilter;
+use lindera::analysis::token_filter::japanese_reading_form::JapaneseReadingFormTokenFilter;
+use lindera::analysis::token_filter::korean_reading_form::KoreanReadingFormTokenFilter;
+use lindera::analysis::tokenizer::Tokenizer as LinderaTokenizer;
 use lindera::dictionary::load_dictionary;
 use lindera::mode::Mode;
 use lindera::token::Token as LinderaToken;
-use lindera_analysis::character_filter::BoxCharacterFilter;
-use lindera_analysis::character_filter::unicode_normalize::{
-    UnicodeNormalizeCharacterFilter, UnicodeNormalizeKind,
-};
-use lindera_analysis::token_filter::BoxTokenFilter;
-use lindera_analysis::token_filter::japanese_reading_form::JapaneseReadingFormTokenFilter;
-use lindera_analysis::token_filter::korean_reading_form::KoreanReadingFormTokenFilter;
-use lindera_analysis::tokenizer::Tokenizer as LinderaTokenizer;
 use once_cell::sync::{Lazy, OnceCell};
 use std::sync::Arc;
 use std::vec::IntoIter;

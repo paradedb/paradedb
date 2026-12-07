@@ -17,7 +17,9 @@
 
 use tests::fixtures::querygen::distinctgen::arb_distinct_mode;
 use tests::fixtures::querygen::groupbygen::{SelectItem, arb_group_by};
-use tests::fixtures::querygen::joingen::{JoinType, arb_joins, arb_semi_joins};
+use tests::fixtures::querygen::joingen::{
+    JoinConditionPolicy, JoinType, arb_joins, arb_joins_with, arb_semi_joins,
+};
 use tests::fixtures::querygen::mutationgen::churn_setup;
 use tests::fixtures::querygen::numericgen::arb_numeric_expr;
 use tests::fixtures::querygen::orderbygen::arb_joinscan_order_parts;
@@ -25,8 +27,9 @@ use tests::fixtures::querygen::pagegen::arb_paging_exprs;
 use tests::fixtures::querygen::pdbagggen::{
     arb_pdb_agg_join, arb_pdb_agg_single_table, arb_pdb_agg_window,
 };
-use tests::fixtures::querygen::wheregen::Expr as WhereExpr;
-use tests::fixtures::querygen::wheregen::arb_wheres;
+use tests::fixtures::querygen::wheregen::{
+    Expr as WhereExpr, PositiveWhereShape, arb_positive_wheres, arb_wheres,
+};
 use tests::fixtures::querygen::windowgen::arb_window_targets;
 use tests::fixtures::querygen::{
     Column, IndexExpression, PgGucs, QuerySide, Sides, arb_joins_and_wheres,
@@ -108,7 +111,12 @@ const COLUMNS: &[Column] = &[
         .groupable({
             true
         })
-        .random_generator_sql("rpad(lpad((random() * 2147483647)::integer::text, 10, '0'), 32, '0')::uuid"),
+        .random_generator_sql(
+            "CASE WHEN random() < 0.5 \
+                THEN rpad(lpad(((floor(random() * 25) + 1)::bigint * 80000000)::text, 10, '0'), 32, '0')::uuid \
+                ELSE rpad(lpad((random() * 2147483647)::integer::text, 10, '0'), 32, '0')::uuid \
+            END",
+        ),
     Column::new("name", "TEXT", "'bob'")
         .index_expression(IndexExpression::Literal)
         .random_generator_sql(
@@ -121,7 +129,12 @@ const COLUMNS: &[Column] = &[
             "(ARRAY ['red', 'green', 'blue', 'orange', 'purple', 'pink', 'yellow', NULL]::text[])[(floor(random() * 8) + 1)::int]"
         ),
     Column::new("age", "INTEGER", "'20'")
-        .random_generator_sql("(floor(random() * 100) + 1)"),
+        .random_generator_sql(
+            "CASE WHEN random() < 0.05 \
+                THEN (floor(random() * 50) + 10000)::int \
+                ELSE (floor(random() * 100) + 1)::int \
+            END",
+        ),
     Column::new("op_expr_col", "INTEGER", "'3'")
         .whereable(false)
         .groupable(true)
@@ -797,7 +810,13 @@ async fn generated_paging_large(database: Db) {
     );
 
     let table_name = "users";
-    let setup_sql = generated_queries_setup(&pool, &[(table_name, 100000)], COLUMNS);
+    // The queries read only `name` and `uuid`. The setup sorts the index by `age` and picks
+    // `partition_by` among `id`, `age` and `quantity`.
+    let setup_sql = generated_queries_setup(
+        &pool,
+        &[(table_name, 100000)],
+        &columns_named(vec!["id", "uuid", "name", "age", "quantity"]),
+    );
 
     proptest!(qgen_proptest_config(), |(
         paging_exprs in arb_paging_exprs(table_name, vec![], vec!["uuid"], 100),
@@ -945,7 +964,7 @@ async fn generated_aggregate_join(database: Db, #[case] churn_on: bool) {
     // Text columns for BM25 WHERE clauses
     let text_columns = columns_named(vec!["name"]);
     // Columns for join keys
-    let join_key_columns = columns_named(vec!["id", "age"]);
+    let join_key_columns = columns_named(vec!["id", "age", "uuid"]);
     // Base column names for GROUP BY (must be columnar fast fields)
     let base_grouping_cols: Vec<&str> = COLUMNS
         .iter()
@@ -1489,7 +1508,7 @@ async fn generated_pdb_agg_join(database: Db) {
     let setup_sql = generated_queries_setup(&pool, &tables_and_sizes, COLUMNS);
 
     let where_columns = columns_named(vec!["name", "color"]);
-    let join_key_columns = columns_named(vec!["id", "age"]);
+    let join_key_columns = columns_named(vec!["id", "age", "uuid"]);
 
     proptest!(qgen_proptest_config(), |(
         (join_expr, agg, wheres) in arb_pdb_agg_join(all_tables.clone(), &join_key_columns, &where_columns),
@@ -1703,20 +1722,54 @@ async fn generated_rank_join(database: Db) {
         .map(|(table, _)| table.to_string())
         .collect();
     let setup_sql = generated_queries_setup(&pool, &tables_and_sizes, COLUMNS);
+
     let where_columns = columns_named(vec!["name", "color"]);
     let base_where_columns = columns_named(vec!["name", "color", "age", "quantity"]);
+    let ra_join_key_columns = columns_named(vec!["id", "age", "price", "uuid"]);
     let join_key_columns = columns_named(vec!["id", "age", "name", "price", "big_numeric", "uuid"]);
 
     let join_and_where_strategy = (2..=all_tables.len()).prop_flat_map(move |num_tables| {
         let joined = all_tables[..num_tables].to_vec();
-        let table_wheres: Vec<_> = joined
+        // Bias toward RA-eligible equi-joins and positive search predicates at the case level so
+        // plan assertions fire reliably across 2-way, 3-way, SEMI, disjunctive, score, fast-field,
+        // and vector shapes, while still generating non-equi/mixed joins, non-RA keys, and
+        // negated/null predicates to exercise decline safety.
+        let join_strategy = prop_oneof![
+            3 => arb_joins_with(
+                Just(JoinType::Inner),
+                joined.clone(),
+                &ra_join_key_columns,
+                JoinConditionPolicy::EquiOnly,
+            ),
+            1 => arb_joins(Just(JoinType::Inner), joined.clone(), &join_key_columns),
+        ];
+        let pure_or_wheres: Vec<_> = joined
+            .iter()
+            .map(|t| {
+                arb_positive_wheres(vec![t.clone()], &where_columns, PositiveWhereShape::PureOr)
+                    .boxed()
+            })
+            .collect();
+        let and_or_wheres: Vec<_> = joined
+            .iter()
+            .map(|t| {
+                arb_positive_wheres(vec![t.clone()], &where_columns, PositiveWhereShape::AndOr)
+                    .boxed()
+            })
+            .collect();
+        let general_wheres: Vec<_> = joined
             .iter()
             .map(|t| arb_wheres(vec![t.clone()], &where_columns).boxed())
             .collect();
+        let table_wheres = prop_oneof![
+            2 => pure_or_wheres,
+            1 => and_or_wheres,
+            1 => general_wheres,
+        ];
         let extra_base_where =
             proptest::option::of(arb_wheres(vec![joined[0].clone()], &base_where_columns));
         (
-            arb_joins(Just(JoinType::Inner), joined.clone(), &join_key_columns),
+            join_strategy,
             table_wheres,
             extra_base_where,
             arb_joinscan_order_parts(joined, false),
@@ -1742,7 +1795,6 @@ async fn generated_rank_join(database: Db) {
         project_score_and_subquery in proptest::bool::ANY,
         order_kind in order_kind_strategy,
         extra_vector_tiebreaker in proptest::bool::ANY,
-        multiply_scores in proptest::bool::ANY,
         descending in proptest::bool::ANY,
         limit in 1..=25usize,
         offset in 0..=10usize,
@@ -1842,11 +1894,6 @@ async fn generated_rank_join(database: Db) {
                 (vec_table, parts.join(", "))
             }
             RankJoinOrderKind::FastField | RankJoinOrderKind::Score(_) => {
-                let score_sep = if !use_disjunctive && multiply_scores {
-                    " * "
-                } else {
-                    " + "
-                };
                 let lead_order = if n_scored == 0 {
                     format!("{first_table}.quantity {dir}")
                 } else {
@@ -1854,7 +1901,7 @@ async fn generated_rank_join(database: Db) {
                         .iter()
                         .map(|t| format!("pdb.score({t}.id)"))
                         .collect::<Vec<_>>()
-                        .join(score_sep);
+                        .join(" + ");
                     format!("{combined} {dir}")
                 };
                 order_parts.insert(0, lead_order);
@@ -1912,20 +1959,37 @@ async fn generated_rank_join(database: Db) {
             )
         )?;
 
-        let wheres_eligible = if use_disjunctive {
-            table_wheres
-                .iter()
-                .all(WhereExpr::is_pure_or_indexed_search)
-        } else {
-            table_wheres
-                .iter()
-                .all(WhereExpr::is_positive_indexed_search)
-        };
+        let wheres_eligible = n_scored == 0
+            || if use_disjunctive {
+                table_wheres
+                    .iter()
+                    .all(WhereExpr::is_pure_or_indexed_search)
+            } else {
+                table_wheres
+                    .iter()
+                    .all(WhereExpr::is_positive_indexed_search)
+            };
         let base_where_eligible = match &extra_base_where {
             None => true,
             Some(base_w) if base_where_is_pushdown_filter => base_w.is_pushdown_filter_shape(),
             Some(base_w) => !use_disjunctive && base_w.is_positive_indexed_search(),
         };
+        // Gate 2 (`SCORE_BALANCE_THRESHOLD = 0.20`) requires comparable score contributions across
+        // joined inputs. Keeping every table's effective BM25 `must_sum <= 2` guarantees
+        // `min / max >= 1 / 4 = 0.25 >= 0.20` for 2-way and 3-way additive score joins under any
+        // PostgreSQL join order.
+        let scores_balanced = n_scored < 2
+            || use_disjunctive
+            || table_wheres.iter().enumerate().all(|(i, w)| {
+                let extra = if i == 0 && !base_where_is_pushdown_filter {
+                    extra_base_where
+                        .as_ref()
+                        .map_or(0, WhereExpr::positive_score_clauses)
+                } else {
+                    0
+                };
+                w.positive_score_clauses() + extra <= 2
+            });
 
         // When the filter makes the leading `quantity` a constant, the `ORDER BY` starts with its
         // next key. That key can be one that a rank join does not accept as its first key.
@@ -1940,9 +2004,9 @@ async fn generated_rank_join(database: Db) {
             && !join_clause.contains(".name =")
             && !join_clause.contains(".big_numeric =")
             && base_where_eligible
+            && scores_balanced
             && !lead_order_is_constant
             && (n_scored == 0 || descending)
-            && !gucs.parallel_workers
             && gucs.filter_pushdown
             && wheres_eligible
         {

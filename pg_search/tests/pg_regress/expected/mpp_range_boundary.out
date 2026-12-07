@@ -29,11 +29,11 @@ DECLARE
 BEGIN
     FOR s IN 0..7 LOOP
         INSERT INTO rb_users (display_name, reputation, about_me)
-        SELECT 'user_' || g, 50 + (g % 100), repeat('a', 2000) || g FROM generate_series(s * 1250 + 1, (s + 1) * 1250) g;
+        SELECT 'user_' || g, 50 + (g % 100), repeat('a', 2000) || g FROM generate_series(s * 250 + 1, (s + 1) * 250) g;
         INSERT INTO rb_posts (owner_user_id, title, body)
-        SELECT 1 + (g % 10000), 'error in build ' || g, repeat('b', 2000) || g FROM generate_series(s * 2500 + 1, (s + 1) * 2500) g;
+        SELECT 1 + (g % 2000), 'error in build ' || g, repeat('b', 2000) || g FROM generate_series(s * 500 + 1, (s + 1) * 500) g;
         INSERT INTO rb_comments (post_id, text, score)
-        SELECT 1 + (g % 20000), 'question about stuff ' || repeat('c', 1000) || g, g % 10 FROM generate_series(s * 5000 + 1, (s + 1) * 5000) g;
+        SELECT 1 + (g % 4000), 'question about stuff ' || repeat('c', 1000) || g, g % 10 FROM generate_series(s * 1000 + 1, (s + 1) * 1000) g;
     END LOOP;
 END $$;
 RESET paradedb.global_mutable_segment_rows;

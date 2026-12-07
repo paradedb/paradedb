@@ -1,6 +1,7 @@
 ---
 title: "0.27.0"
 description: "ParadeDB release notes for 0.27.0"
+noindex: true
 ---
 
 See GitHub release: [v0.27.0](https://github.com/paradedb/paradedb/releases/tag/v0.27.0)
@@ -55,7 +56,7 @@ Vector searches fail with `index "<index_name>" has an unsupported vector storag
 
 - Vector indexes default to `replication = 2`: each vector of a quantized IVF field is also assigned to a second cluster chosen to cover queries its first cluster misses. Replication roughly doubles the quantized rows scanned per opened cluster and the index build time, and adds about one quantized row per vector to the index; full-precision rows are not duplicated. It applies to newly clustered segments. Set `replication = 1` to disable the second assignment.
 
-- Match, phrase and query parser queries expand with synonym rules that you keep in a table. Give the rules to `|||`, `&&&`, `###` or `@@@` with a subquery, as in `description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)`. A change to the rules applies on the next query with no reindex. See [Synonyms](/reference/tokenizers/synonyms).
+- Match, phrase and query parser queries expand with synonym rules that you keep in a table. Give the rules to `|||`, `&&&`, `###` or `@@@` with a subquery, as in `description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)`. A change to the rules applies on the next query with no reindex. See [Synonyms](/reference/full-text/synonyms/getting-started).
 
 - `pdb.explain_score(<column>)` explains the BM25 score of a row as `jsonb`, with the idf, the frequency and the field length of each term that the row matches. A synonym group explains as one term and lists the words of the group that the row holds. See [Score Explanation](/reference/full-text/score#score-explanation).
 

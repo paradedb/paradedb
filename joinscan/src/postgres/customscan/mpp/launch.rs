@@ -49,8 +49,7 @@ use pgrx::{check_for_interrupts, pg_sys};
 
 use crate::parallel_worker::builder::ParallelProcessBuilder;
 use crate::parallel_worker::{
-    ParallelProcess, ParallelState, ParallelStateManager, WorkerStyle,
-    generic_parallel_worker_entry_point,
+    ParallelProcess, ParallelState, ParallelStateManager, WorkerStyle, run_parallel_worker,
 };
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::mpp::glue::{
@@ -58,7 +57,7 @@ use crate::postgres::customscan::mpp::glue::{
     debug_parallel_query_is_active, estimate_dsm_size, leader_setup, max_producer_task_count,
     worker_setup,
 };
-use crate::postgres::customscan::mpp::interrupt::PgTokioRuntime;
+use crate::postgres::customscan::mpp::interrupt::{PgTokioRuntime, PgTokioRuntimeShutdownHandle};
 use crate::postgres::customscan::mpp::wakeup::{has_available_wakeup_slots, reserve_wakeup_slots};
 use crate::postgres::customscan::mpp::worker::{MppWorkerInputs, run_mpp_worker};
 use crate::postgres::customscan::parallel::RelParallelWorkers;
@@ -149,10 +148,9 @@ pub unsafe extern "C-unwind" fn mpp_launched_worker(
     seg: *mut pg_sys::dsm_segment,
     toc: *mut pg_sys::shm_toc,
 ) {
-    let (state_manager, _mq_sender) = generic_parallel_worker_entry_point(seg, toc, MPP_MQ_SIZE);
-    run_launched_worker(seg, state_manager);
-    // `_mq_sender` drops here, detaching the completion queue so the leader's `wait_for_finish`
-    // recv loop terminates.
+    run_parallel_worker(seg, toc, MPP_MQ_SIZE, |state_manager, _mq_sender| {
+        run_launched_worker(seg, state_manager);
+    });
 }
 
 /// Shared worker body: wait for the leader's go signal, attach to the SPSC ring mesh, reconstruct
@@ -215,7 +213,7 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 /// 1. `parallel_mode_ok`: the statement, absorbed sources, and pushed-down expressions allow
 ///    parallel mode (`#6157`).
 /// 2. Participant budget: starts from PostgreSQL's global parallel worker GUCs ([`bg_worker_cap`]),
-///    applies per-relation `ALTER TABLE ... SET (parallel_workers = N)` across BM25-indexed
+///    applies per-relation `ALTER TABLE ... SET (parallel_workers = N)` across ParadeDB-indexed
 ///    sources (`Disabled` -> `0`, `Fixed(n)` -> `min(n, global)`, `Unset` -> `global`, taking the
 ///    `max` across sources like PostgreSQL's parallel join paths), and requires at least
 ///    [`LeaderParticipation::min_mpp_bg_workers`] (`>= 2` total participants).
@@ -345,10 +343,15 @@ fn gated_by_min_rows(
 /// `estate` must be either null or point to a valid, mutable `EState` for the duration of this call.
 pub unsafe fn launch_mpp(
     // `es_parallel_workers_to_launch` / `es_parallel_workers_launched` were added in PG18.
-    #[cfg_attr(not(feature = "pg18"), allow(unused_variables))] estate: *mut pg_sys::EState,
+    #[cfg_attr(
+        any(feature = "pg15", feature = "pg16", feature = "pg17"),
+        allow(unused_variables)
+    )]
+    estate: *mut pg_sys::EState,
     budget: MppBudget,
     physical: &std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>,
     args: ParallelScanArgs,
+    runtime_shutdown: PgTokioRuntimeShutdownHandle,
 ) -> Option<MppLeaderState> {
     let mut timing = crate::postgres::customscan::mpp::glue::MppLaunchTiming::default();
 
@@ -398,11 +401,7 @@ pub unsafe fn launch_mpp(
         Ok(Some(s)) => s.as_mut_ptr() as *mut ParallelScanState,
         _ => pgrx::error!("mpp: parallel scan state region missing"),
     };
-    unsafe {
-        (*scan_ptr).create_and_populate(args);
-        (*scan_ptr).inlist_pushdown_mode =
-            crate::scan::execution_plan::plan_inlist_pushdown_mode(physical);
-    };
+    unsafe { (*scan_ptr).create_and_populate(args) };
 
     timing.prepare_us = t_prepare.elapsed().as_micros() as u64;
 
@@ -414,7 +413,7 @@ pub unsafe fn launch_mpp(
         requested_bg.get(),
         budget.leader
     );
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     if !estate.is_null() {
         unsafe { (*estate).es_parallel_workers_to_launch += requested_bg.get() as i32 };
     }
@@ -425,7 +424,7 @@ pub unsafe fn launch_mpp(
     let finish = attach.wait_for_attach()?;
     timing.attach_us = t_attach.elapsed().as_micros() as u64;
     let launched = BgWorkerCount::new(finish.launched_workers() as u32);
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     if !estate.is_null() {
         unsafe { (*estate).es_parallel_workers_launched += launched.get() as i32 };
     }
@@ -501,7 +500,7 @@ pub unsafe fn launch_mpp(
 
     // Registered here (not in `leader_setup`) because this is the first point with both the segment
     // (`finish`) and the leader streams (`leader`) in hand.
-    unsafe { leader.register_streams_on_dsm_detach(finish.dsm_segment()) };
+    unsafe { leader.register_streams_on_dsm_detach(finish.dsm_segment(), runtime_shutdown) };
 
     // Release the workers into ring attach + plan wait.
     go.store(GO_RUN, Ordering::Release);

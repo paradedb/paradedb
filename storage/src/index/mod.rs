@@ -17,28 +17,52 @@
 
 pub use common::index::*;
 
+pub mod ctid_map;
+pub mod directory;
+pub mod kdtree;
 pub mod search;
 pub use search::*;
+pub mod segment_component;
+pub mod stats;
 pub mod synonym_index;
+pub mod writer;
 
-pub mod directory {
-    pub mod utils {
-        pub use crate::postgres::storage::metadata::{load_index_schema, load_index_settings};
-    }
-    pub use utils::*;
-}
 pub use directory::*;
 
 use crate::api::FieldName;
+use crate::index::mvcc::MVCCDirectory;
 use crate::postgres::options::BM25IndexOptions;
 use crate::schema::SearchIndexSchema;
 use anyhow::Result;
 use std::sync::Arc;
 use tantivy::columnar::CodecType;
+use tantivy::directory::error::Incompatibility;
 use tantivy::schema::FieldType;
 use tantivy::vector::VectorQuantizationConfig;
 use tantivy::vector::clustering::SuperKMeansClusterer;
 use tantivy::{Index, IndexSettings};
+
+/// Opens the tantivy index behind `directory` with the index's IVF clusterer installed.
+pub fn open_index(directory: MVCCDirectory) -> tantivy::Result<Index> {
+    let indexrel = directory.indexrel().clone();
+    let mut index = Index::open(directory)?;
+    let memory_limit =
+        (unsafe { pgrx::pg_sys::maintenance_work_mem as usize }).saturating_mul(1024);
+    set_ivf_clusterer(&mut index, indexrel.options(), memory_limit);
+    Ok(index)
+}
+
+/// Whether this build must rebuild the index before it can read the vectors `error` came from.
+pub fn needs_rebuild(error: &tantivy::TantivyError) -> bool {
+    matches!(
+        error,
+        tantivy::TantivyError::IncompatibleIndex(
+            Incompatibility::VectorFormatMismatch { .. }
+                | Incompatibility::CentroidFormatMismatch { .. }
+                | Incompatibility::VectorRouterMismatch { .. },
+        )
+    )
+}
 
 pub fn set_ivf_clusterer(index: &mut Index, options: &BM25IndexOptions, memory_limit: usize) {
     let clusterer = SuperKMeansClusterer::new()

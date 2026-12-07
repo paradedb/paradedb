@@ -255,14 +255,14 @@ pub unsafe fn collect_join_agg_sources(
     let rtis: Vec<pg_sys::Index> = bms_iter(relids).collect();
 
     for rti in rtis {
-        let Some((relid, alias, bm25_index)) = lookup_base_rel_info(root, rti) else {
+        let Some((relid, alias, paradedb_index)) = lookup_base_rel_info(root, rti) else {
             continue;
         };
 
         sources.push(SourceContext {
             heap_rti: rti,
             heaprel: PgSearchRelation::open(relid),
-            indexrel: bm25_index,
+            indexrel: paradedb_index,
             alias: alias.clone(),
         });
     }
@@ -327,6 +327,7 @@ pub unsafe fn extract_join_tree_from_parse(
     }
 
     plan.prune_redundant_const_equi_keys(root);
+    plan.prune_redundant_transitive_equi_keys();
 
     // Fix plan_positions (they default to 0 from JoinSourceCandidate)
     for (position, source) in plan.sources_mut().into_iter().enumerate() {
@@ -563,7 +564,7 @@ unsafe fn build_scan_node(
         }
     };
 
-    let bm25_index = source.indexrel().ok_or_else(|| {
+    let paradedb_index = source.indexrel().ok_or_else(|| {
         format!(
             "table at RTI {} ({}) has no ParadeDB index",
             rti,
@@ -575,7 +576,7 @@ unsafe fn build_scan_node(
     // and `partition_by` so RangePartitioningRule can co-partition equi-joins.
     let mut candidate = JoinSourceCandidate::new(PlannerRootId::from(root), rti)
         .with_heaprelid(source.heaprel.oid())
-        .with_index(bm25_index);
+        .with_index(paradedb_index);
 
     if let Some(ref alias) = source.alias {
         candidate = candidate.with_alias(alias.clone());
@@ -593,13 +594,13 @@ unsafe fn build_scan_node(
         let rel = *rel_array.offset(rti as isize);
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-            if missing_partial_index_predicate(bm25_index.rd_indpred, &baserestrictinfo) {
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
                 return Err("query does not imply the partial index predicate".into());
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
 
             // SECURITY: nothing runs above this scan, so a leaky filter would run before RLS.
-            if has_leaky_heap_filter(root, rel, rti, bm25_index, &classified.search_ri) {
+            if has_leaky_heap_filter(root, rel, rti, paradedb_index, &classified.search_ri) {
                 pgrx::debug1!(
                     "agg-on-join: declining RTI {} ({}); a WHERE predicate must be \
                      evaluated after row-level security policies",
@@ -632,7 +633,7 @@ unsafe fn build_scan_node(
             rti,
             classified.search_ri.as_ptr().cast(),
             RestrictInfoType::BaseRelation,
-            bm25_index,
+            paradedb_index,
             false,
             &mut state,
             true,
@@ -1674,6 +1675,11 @@ fn walk_path_restrictinfo(
         return;
     }
 
+    if let Some(subpath) = unsafe { semijoin_unique_subpath(cx.root, path) } {
+        walk_path_restrictinfo(cx, subpath, behind_transparent_wrapper, info);
+        return;
+    }
+
     let tag = unsafe { (*path).type_ };
     let is_join_path = matches!(
         tag,
@@ -1719,6 +1725,44 @@ fn walk_path_restrictinfo(
         behind_transparent_wrapper,
         info,
     );
+}
+
+/// Skip semijoin RHS deduplication when inventorying join predicates.
+/// Deduplication adds no predicate; the parse tree supplies the semijoin type.
+/// Ordinary DISTINCT and aggregation must remain opaque.
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+unsafe fn semijoin_unique_subpath(
+    _root: *mut pg_sys::PlannerInfo,
+    path: *mut pg_sys::Path,
+) -> Option<*mut pg_sys::Path> {
+    // Before PostgreSQL 19 `UniquePath` exists only for this; DISTINCT uses
+    // `UpperUniquePath`.
+    ((*path).type_ == pg_sys::NodeTag::T_UniquePath)
+        .then(|| (*(path as *mut pg_sys::UniquePath)).subpath)
+}
+
+#[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+unsafe fn semijoin_unique_subpath(
+    root: *mut pg_sys::PlannerInfo,
+    path: *mut pg_sys::Path,
+) -> Option<*mut pg_sys::Path> {
+    let subpath = match (*path).type_ {
+        pg_sys::NodeTag::T_UniquePath => (*(path as *mut pg_sys::UniquePath)).subpath,
+        pg_sys::NodeTag::T_AggPath => (*(path as *mut pg_sys::AggPath)).subpath,
+        _ => return None,
+    };
+    let parent = (*path).parent;
+    if parent.is_null() || pg_sys::bms_num_members((*parent).relids) < 2 {
+        return None;
+    }
+    let join_rel = pg_sys::find_join_rel(root, (*parent).relids);
+    if join_rel.is_null() || (*join_rel).unique_rel.is_null() {
+        return None;
+    }
+    let unique_rel = (*join_rel).unique_rel;
+    // `create_partial_unique_paths` gives the worker relation the final unique
+    // relation's target. DISTINCT and eager aggregation have their own targets.
+    (parent == unique_rel || (*parent).reltarget == (*unique_rel).reltarget).then_some(subpath)
 }
 
 /// Validate that the selected lower path has complete, supported
@@ -2036,13 +2080,13 @@ impl FilterExpr {
 }
 
 /// Validate that at least one table in the join has a ParadeDB index.
-pub fn has_any_bm25_index(sources: &[SourceContext]) -> bool {
+pub fn has_any_paradedb_index(sources: &[SourceContext]) -> bool {
     sources.iter().any(|s| s.indexrel().is_some())
 }
 
 /// Validate that all tables in the join have a ParadeDB index.
 /// Required because DataFusion needs to scan all tables via `PgSearchTableProvider`.
-pub fn all_have_bm25_index(sources: &[SourceContext]) -> bool {
+pub fn all_have_paradedb_index(sources: &[SourceContext]) -> bool {
     sources.iter().all(|s| s.indexrel().is_some())
 }
 
@@ -2484,6 +2528,51 @@ pub(crate) fn nodes_equal_modulo_commutation(a: *mut pg_sys::Node, b: *mut pg_sy
 mod tests {
     use super::FilterExpr;
     use pgrx::pg_test;
+
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+    #[pg_test]
+    fn semijoin_unique_path_relation_identity() {
+        use pgrx::{PgList, pg_sys};
+
+        unsafe {
+            let root = pgrx::makeNode!(pg_sys::PlannerInfo).get();
+            let join_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*join_rel).relids = pg_sys::bms_add_member(pg_sys::bms_make_singleton(1), 2);
+            let mut join_rels = PgList::new();
+            join_rels.push(join_rel);
+            (*root).join_rel_list = join_rels.into_pg();
+
+            let unique_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*unique_rel).relids = (*join_rel).relids;
+            (*unique_rel).reltarget = pgrx::makeNode!(pg_sys::PathTarget).get();
+            (*join_rel).unique_rel = unique_rel;
+
+            let partial_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*partial_rel).relids = (*join_rel).relids;
+            (*partial_rel).reltarget = (*unique_rel).reltarget;
+            let other_rel = pgrx::makeNode!(pg_sys::RelOptInfo).get();
+            (*other_rel).relids = (*join_rel).relids;
+            (*other_rel).reltarget = pgrx::makeNode!(pg_sys::PathTarget).get();
+
+            let subpath = pgrx::makeNode!(pg_sys::Path).get();
+            let agg = pgrx::makeNode!(pg_sys::AggPath).get();
+            (*agg).subpath = subpath;
+            let unique = pgrx::makeNode!(pg_sys::UniquePath).get();
+            (*unique).subpath = subpath;
+            for path in [agg.cast::<pg_sys::Path>(), unique.cast::<pg_sys::Path>()] {
+                for parent in [unique_rel, partial_rel] {
+                    (*path).parent = parent;
+                    assert_eq!(super::semijoin_unique_subpath(root, path), Some(subpath));
+                }
+                (*path).parent = other_rel;
+                assert!(super::semijoin_unique_subpath(root, path).is_none());
+                (*join_rel).unique_rel = std::ptr::null_mut();
+                (*path).parent = partial_rel;
+                assert!(super::semijoin_unique_subpath(root, path).is_none());
+                (*join_rel).unique_rel = unique_rel;
+            }
+        }
+    }
 
     #[pg_test]
     fn numeric_literals_preserve_precision_and_scale() {

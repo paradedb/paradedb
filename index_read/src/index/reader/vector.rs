@@ -18,7 +18,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use pgrx::pg_sys;
-use tantivy::query::Scorer;
+use tantivy::query::UnpositionedScorer;
 use tantivy::vector::{
     AtomicVectorWork, Candidate, ClusterRef, LocatedPath, PostFilterStage, ProbeParams,
     SharedVectorWork, VectorFilterStrategy, VectorRoutingStats, VectorSearchBudget,
@@ -30,6 +30,48 @@ use crate::api::HashMap;
 use crate::gucs;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::mpp::{MainThread, run_on_main_thread};
+
+// --- Filter plan ---
+
+/// How a vector scan applies its filter: planned, or deferred until the reader opens.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum VectorFilterPlan {
+    Planned(VectorFilterStrategy),
+    Deferred,
+}
+
+impl VectorFilterPlan {
+    /// Every name [`VectorFilterPlan::label`] returns.
+    pub const LABELS: [&'static str; 5] = [
+        "Pre (postings)",
+        "Pre (fast fields)",
+        "Post (before quantized scoring)",
+        "Post (after quantized scoring)",
+        "Deferred until execution",
+    ];
+
+    /// The plan's name in EXPLAIN.
+    pub fn label(self) -> &'static str {
+        let index = match self {
+            VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
+                uses_fast_fields: false,
+            }) => 0,
+            VectorFilterPlan::Planned(VectorFilterStrategy::Pre {
+                uses_fast_fields: true,
+            }) => 1,
+            VectorFilterPlan::Planned(VectorFilterStrategy::Post {
+                stage: PostFilterStage::BeforeQuantizedScoring,
+                ..
+            }) => 2,
+            VectorFilterPlan::Planned(VectorFilterStrategy::Post {
+                stage: PostFilterStage::AfterQuantizedScoring,
+                ..
+            }) => 3,
+            VectorFilterPlan::Deferred => 4,
+        };
+        Self::LABELS[index]
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct VectorRoutingResults {
@@ -250,13 +292,15 @@ impl tantivy::query::Weight for VectorFilterWeight {
         &self,
         reader: &SegmentReader,
         boost: Score,
-        candidate_size: u32,
-    ) -> TantivyResult<Box<dyn Scorer>> {
+        candidate_hint: tantivy::query::CandidateHint,
+    ) -> TantivyResult<UnpositionedScorer> {
         if self.visible_docs.contains_key(&reader.segment_id()) {
-            self.scorer(reader, boost)
+            Ok(UnpositionedScorer::from_positioned(
+                self.scorer(reader, boost)?,
+            ))
         } else {
             self.get(reader)
-                .scorer_for_candidates_unpositioned(reader, boost, candidate_size)
+                .scorer_for_candidates_unpositioned(reader, boost, candidate_hint)
         }
     }
 
@@ -338,17 +382,17 @@ mod tests {
              SET paradedb.vector_stats = on;
              SET paradedb.vector_adaptive_probing = off;
              SET paradedb.vector_cluster_max_probe = 100000;
-             CREATE TABLE router_audit (id bigint PRIMARY KEY, body text, embedding vector(3));
+             CREATE TABLE router_audit (id bigint PRIMARY KEY, body text, embedding pdb.vector(3));
              CREATE INDEX router_audit_idx ON router_audit
-             USING paradedb (id, body, embedding vector_l2_ops)
+             USING paradedb (id, body, embedding pdb.vector_l2_ops)
              WITH (target_segment_count = 2, background_layer_sizes = '0');
              INSERT INTO router_audit
              SELECT g, CASE WHEN g % 4 = 0 THEN 'kept' ELSE 'dropped' END,
-                    ARRAY[cos(g)::real, sin(g)::real, (g % 11)::real]::vector
+                    ARRAY[cos(g)::real, sin(g)::real, (g % 11)::real]::pdb.vector
              FROM generate_series(1, 400) g;
              INSERT INTO router_audit
              SELECT g, CASE WHEN g % 4 = 0 THEN 'kept' ELSE 'dropped' END,
-                    ARRAY[cos(g)::real, sin(g)::real, (g % 11)::real]::vector
+                    ARRAY[cos(g)::real, sin(g)::real, (g % 11)::real]::pdb.vector
              FROM generate_series(401, 800) g;
              REINDEX INDEX router_audit_idx;",
         )

@@ -33,10 +33,8 @@ jobs:
     if: ${{ !contains(github.ref, '-rc.') }}
     strategy:
       matrix:
-        # Postgres.app only supports loadable extensions installed in Application Support
-        # starting with PostgreSQL 18. Earlier versions require extensions to be bundled,
-        # which is out of scope for this workflow.
-        pg_version: [18]
+        # Postgres.app supports loadable extensions in Application Support with PG18+.
+        pg_version: [18, 19]
 
     steps:
       # gettext provides envsubst, which sigstore/cosign-installer needs and which
@@ -111,7 +109,7 @@ jobs:
 
       # Pull the upstream Postgres.app build assets (Resources/, Scripts/, distribution.xml)
       # so the produced pkg matches what PostgresApp/Extensions ships for other extensions.
-      # See https://github.com/PostgresApp/Extensions/tree/main/pg18/pg_search.
+      # See the pg_search build files for each PostgreSQL major in https://github.com/PostgresApp/Extensions.
       - name: Fetch Postgres.app Extensions Build Assets
         run: |
           git clone --depth=1 https://github.com/PostgresApp/Extensions.git /tmp/postgresapp-extensions
@@ -216,8 +214,9 @@ jobs:
           BUILD=$(mktemp -d)
           mkdir -p "$BUILD/Resources" "$BUILD/Scripts"
 
-          # Substitute templated values into the upstream Resources and distribution.xml.
-          # Mirrors the sed pipeline in https://github.com/PostgresApp/Extensions/blob/main/pg18/pg_search/build.zsh.
+          # Follow pg<major>/pg_search/build.zsh in PostgresApp/Extensions.
+          # Fill in the extension name and version and the PostgreSQL major
+          # in the installer HTML and distribution.xml.
           for file in "$UPSTREAM"/Resources/*.html "$UPSTREAM"/distribution.xml; do
             base=$(basename "$file")
             case "$file" in
@@ -325,7 +324,7 @@ jobs:
 
       - name: Generate GitHub App Token for PostgresApp Fork
         id: postgresapp-app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -335,8 +334,8 @@ jobs:
       # Open a PR to PostgresApp/PostgresApp updating the pg_search download URL on
       # https://postgresapp.com/extensions/. The page is generated from per-version
       # JSON files at docs/_data/extensions/<pg>/pg_search.json. The PR is raised
-      # from the paradedb/PostgresApp fork; any previous open PR from the bot is
-      # closed first so that only one update is ever pending review upstream.
+      # from the paradedb/PostgresApp fork. Supersede only bot PRs for the same
+      # PostgreSQL major so the two publishing jobs can run in parallel.
       - name: Prepare PostgresApp Update
         id: postgresapp-update
         env:
@@ -358,8 +357,9 @@ jobs:
           BRANCH="update-pg_search-${TAG_VERSION}-pg${PG_MAJOR_VERSION}"
           DOWNLOAD_URL="https://github.com/paradedb/paradedb/releases/download/v${TAG_VERSION}/${PKG_NAME}"
 
-          # Close any existing open PRs from the bot so the new one supersedes them.
-          EXISTING_PRS=$(gh pr list --repo "$UPSTREAM" --author "$BOT_LOGIN" --state open --json number --jq '.[].number' || true)
+          # Supersede bot PRs for this PostgreSQL major only.
+          EXISTING_PRS=$(gh pr list --repo "$UPSTREAM" --author "$BOT_LOGIN" --state open \
+            --json number,headRefName --jq ".[] | select(.headRefName | test(\"^update-pg_search-.*-pg${PG_MAJOR_VERSION}\$\")) | .number")
           for pr in $EXISTING_PRS; do
             echo "Closing superseded PR #$pr in $UPSTREAM"
             gh pr close "$pr" --repo "$UPSTREAM" \
@@ -393,9 +393,12 @@ jobs:
           # preserving the rest of the file (title, description, info_url) and the
           # existing 4-space indentation used upstream.
           JSON_PATH="docs/_data/extensions/${PG_MAJOR_VERSION}/pg_search.json"
+          # Use PG18 metadata as the template for new majors because PG18
+          # was the first Postgres.app version we published pg_search for.
           if [ ! -f "$JSON_PATH" ]; then
-            echo "Expected $JSON_PATH to exist upstream; aborting." >&2
-            exit 1
+            mkdir -p "$(dirname "$JSON_PATH")"
+            cp docs/_data/extensions/18/pg_search.json "$JSON_PATH"
+            git add -N "$JSON_PATH"
           fi
 
           JSON_PATH="$JSON_PATH" \

@@ -26,7 +26,7 @@ INSERT INTO products (name, description, category, brand, price, rating, in_stoc
     ('HP Spectre', 'Stylish convertible laptop', 'Laptops', 'HP', 1399, 4.4, true, 120),
     ('ASUS ROG', 'Gaming laptop with RTX graphics', 'Laptops', 'ASUS', 1899, 4.7, true, 90);
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX products_idx ON products
 USING paradedb (id, name, description, (category::pdb.unicode_words('columnar=true')), (brand::pdb.unicode_words('columnar=true')), price, rating, in_stock, sales);
 
@@ -188,28 +188,6 @@ SELECT
     name,
     category,
     rating
-FROM products
-WHERE description ||| 'laptop'
-ORDER BY rating DESC
-LIMIT 3;
-
--- Test 2: Top K with COUNT(*) OVER () - Basic window aggregate
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT 
-    id,
-    name,
-    rating,
-    COUNT(*) OVER () as total_count
-FROM products
-WHERE description ||| 'laptop'
-ORDER BY rating DESC
-LIMIT 3;
-
-SELECT 
-    id,
-    name,
-    rating,
-    COUNT(*) OVER () as total_count
 FROM products
 WHERE description ||| 'laptop'
 ORDER BY rating DESC

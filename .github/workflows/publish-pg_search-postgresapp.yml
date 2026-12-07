@@ -109,7 +109,7 @@ jobs:
 
       # Pull the upstream Postgres.app build assets (Resources/, Scripts/, distribution.xml)
       # so the produced pkg matches what PostgresApp/Extensions ships for other extensions.
-      # See the pg_search recipe for each major in https://github.com/PostgresApp/Extensions.
+      # See the pg_search build files for each PostgreSQL major in https://github.com/PostgresApp/Extensions.
       - name: Fetch Postgres.app Extensions Build Assets
         run: |
           git clone --depth=1 https://github.com/PostgresApp/Extensions.git /tmp/postgresapp-extensions
@@ -214,8 +214,8 @@ jobs:
           BUILD=$(mktemp -d)
           mkdir -p "$BUILD/Resources" "$BUILD/Scripts"
 
-          # Substitute templated values into the upstream Resources and distribution.xml.
-          # Mirrors the sed pipeline in the upstream pg_search build.zsh.
+          # Like upstream pg_search build.zsh, fill in the extension name and version
+          # and the PostgreSQL major in the installer HTML and distribution.xml.
           for file in "$UPSTREAM"/Resources/*.html "$UPSTREAM"/distribution.xml; do
             base=$(basename "$file")
             case "$file" in

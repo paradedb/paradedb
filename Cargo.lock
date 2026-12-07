@@ -2616,8 +2616,9 @@ checksum = "11c0bd7d22989969a619bae09147b992a6aa7f31dd4f9d9af6345f533744781f"
 
 [[package]]
 name = "decimal-bytes"
-version = "0.6.0"
-source = "git+https://github.com/paradedb/decimal-bytes.git?rev=962f5cf18b51c80a99c4625daadc4f983b101533#962f5cf18b51c80a99c4625daadc4f983b101533"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd61c396c820ae9f522712967e3a2a73bb4bc3bf8f640530e4d19b6614fd994b"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

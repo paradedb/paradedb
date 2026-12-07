@@ -94,6 +94,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # TODO: After the first release with PG19 support, switch to PG19
+        # and update the upgrade starting versions to PG19-compatible releases.
         pg_version: [18]
         prior: ${{ fromJSON(needs.discover-upgrade-starting-points.outputs.prior_matrix) }}
 

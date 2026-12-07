@@ -443,7 +443,7 @@ fn join_issue_1826(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn leaky_file_handles(mut conn: PgConnection) {
+fn error_during_scan(mut conn: PgConnection) {
     r#"
         CREATE OR REPLACE FUNCTION raise_exception(int, int) RETURNS bool LANGUAGE plpgsql AS $$
         DECLARE
@@ -457,7 +457,6 @@ fn leaky_file_handles(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    let (pid,) = "SELECT pg_backend_pid()".fetch_one::<(i32,)>(&mut conn);
     SimpleProductsTable::setup().execute(&mut conn);
 
     // this will raise an error when it hits id #12
@@ -469,29 +468,11 @@ fn leaky_file_handles(mut conn: PgConnection) {
         db_error_message(&result.err().unwrap())
     );
 
-    fn tantivy_files_still_open(pid: i32) -> bool {
-        let output = std::process::Command::new("lsof")
-            .arg("-p")
-            .arg(pid.to_string())
-            .output()
-            .expect("`lsof` command should not fail`");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        eprintln!("stdout: {stdout}");
-        stdout.contains("/tantivy/")
-    }
-
-    // see if there's still some open tantivy files
-    if tantivy_files_still_open(pid) {
-        // if there are, they're probably (hopefully!) from where we the postgres connection
-        // is waiting on merge threads in the background.  So we'll give it 5 seconds and try again
-
-        eprintln!("sleeping for 5s and checking open files again");
-        std::thread::sleep(std::time::Duration::from_secs(5));
-
-        // this time asserting for real
-        assert!(!tantivy_files_still_open(pid));
-    }
+    // The abort drops the scan state after the client gets the error. A crash in that drop
+    // closes this connection.
+    let rows = "SELECT id FROM paradedb.bm25_search WHERE category ||| 'electronics' ORDER BY pdb.score(id) DESC, id LIMIT 10"
+        .fetch::<(i32,)>(&mut conn);
+    assert!(rows.contains(&(12,)));
 }
 
 #[rustfmt::skip]

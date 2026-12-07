@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+A search on the parent of a table inheritance tree, such as `SELECT * FROM parent WHERE id @@@ pdb.all()`, now also finds the matching rows of the child tables, and so does an `UPDATE` or `DELETE` on the parent. `ONLY parent` still reads only the parent. `pdb.snippets` and the `pdb.agg()` window function on such a parent now fail with an error.

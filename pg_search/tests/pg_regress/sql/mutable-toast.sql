@@ -14,6 +14,7 @@ WITH (mutable_segment_rows=2, background_layer_sizes='0', layer_sizes='1kb, 100k
 
 INSERT INTO data_docstore (doc_text)
 VALUES (repeat('BigData_ ', 1000));
+SELECT pg_relation_size(reltoastrelid) > 0 AS toasted FROM pg_class WHERE relname = 'data_docstore';
 
 SELECT id
 FROM data_docstore

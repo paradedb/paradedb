@@ -27,6 +27,7 @@ WITH (mutable_segment_rows=2, background_layer_sizes='0', layer_sizes='1kb, 100k
 -- Large toasted rows that land in mutable segments.
 INSERT INTO data_docstore_query (doc_text)
 SELECT repeat('BigData_ ', 1000) FROM generate_series(1, 6);
+SELECT pg_relation_size(reltoastrelid) > 0 AS toasted FROM pg_class WHERE relname = 'data_docstore_query';
 
 SELECT mutable FROM paradedb.index_info('data_docstore_query_idx') ORDER BY mutable;
 

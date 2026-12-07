@@ -91,6 +91,8 @@ FROM generate_series(50001, 60000) AS g;
 
 RESET paradedb.global_mutable_segment_rows;
 
+SELECT count(*) AS pages_segments FROM paradedb.index_info('mpp_wm_pages_idx');
+
 ANALYZE mpp_wm_files;
 ANALYZE mpp_wm_pages;
 

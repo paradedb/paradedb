@@ -75,6 +75,12 @@ SELECT (g % 200) + 1,
        (g * 17) % 4096
 FROM generate_series(50001, 60000) AS g;
 RESET paradedb.global_mutable_segment_rows;
+SELECT count(*) AS pages_segments FROM paradedb.index_info('mpp_wm_pages_idx');
+ pages_segments 
+----------------
+              6
+(1 row)
+
 ANALYZE mpp_wm_files;
 ANALYZE mpp_wm_pages;
 -- A TopN sort over the full match set can't fit in the minimum pool. The

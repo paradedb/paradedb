@@ -125,7 +125,7 @@ parking_lot = "0.13.0"
 rustix = { version = "1.1.5", features = ["fs"] }
 rustc-hash = "2.1.2"
 serde = { version = "1.0.228", features = ["rc"] }
-serde_json = { version = "1.0.149", features = [
+serde_json = { version = "1.0.157", features = [
   "preserve_order",
   "float_roundtrip",
 ] }

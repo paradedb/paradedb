@@ -123,7 +123,6 @@
                   {
                     "group": "Query Types",
                     "pages": [
-                      "reference/full-text/query-builder",
                       "reference/full-text/match",
                       "reference/full-text/term",
                       {
@@ -140,17 +139,18 @@
                       "reference/full-text/range-term",
                       "reference/full-text/more-like-this",
                       "reference/full-text/query-parser",
-                      "reference/full-text/all"
+                      "reference/full-text/all",
+                      "reference/full-text/query-builder"
                     ]
                   },
                   {
                     "group": "Relevance Tuning",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning",
-                      "reference/full-text/highlight"
+                      "reference/full-text/relevance-tuning"
                     ]
                   },
+                  "reference/full-text/highlight",
                   {
                     "group": "Synonyms",
                     "pages": [

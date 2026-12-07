@@ -33,10 +33,10 @@ INSERT INTO repro_cccf VALUES
 
 INSERT INTO repro_ti VALUES (1), (2), (3);
 
--- BM25 index where company_name is aliased to company_name_words.
+-- ParadeDB index where company_name is aliased to company_name_words.
 -- This causes the DataFusion schema to register the field as
 -- "company_name_words", so the planner must resolve GROUP BY / aggregate
--- arg / aggregate ORDER BY names through the BM25 index too.
+-- arg / aggregate ORDER BY names through the ParadeDB index too.
 CREATE INDEX repro_cccf_idx ON repro_cccf
 USING paradedb (
     company_id,

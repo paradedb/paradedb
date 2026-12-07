@@ -69,7 +69,7 @@ INSERT INTO details (content, metadata) VALUES
 ('test content 2', '{"processed": false}'),
 ('test content 3', NULL);
 
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX ON users USING paradedb (id, org_id, name);
 CREATE INDEX ON tasks USING paradedb (id, user_id, status, priority);
 CREATE INDEX ON task_items USING paradedb (id, task_id, item_type);

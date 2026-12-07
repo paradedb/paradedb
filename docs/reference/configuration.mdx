@@ -49,7 +49,7 @@ These settings control whether ParadeDB proposes custom plans for eligible queri
 
 ## Synonyms
 
-These settings affect the queries that expand with `pdb.expand`. See [Synonyms](/reference/tokenizers/synonyms).
+These settings affect the queries that expand with `pdb.expand`. See [Synonyms](/reference/full-text/synonyms/getting-started#configuration).
 
 | Setting                               | Default | Context | Description                                                                                               |
 | ------------------------------------- | ------- | ------- | --------------------------------------------------------------------------------------------------------- |
@@ -58,7 +58,7 @@ These settings affect the queries that expand with `pdb.expand`. See [Synonyms](
 
 ## Top K
 
-These settings affect queries that combine a ParadeDB predicate with `ORDER BY ... LIMIT`. See [Top K](/reference/full-text/top-k).
+These settings affect queries that combine a ParadeDB predicate with `ORDER BY ... LIMIT`. See [Top K](/reference/filtering-and-sorting/top-k).
 
 | Setting                                | Default  | Context | Description                                                                                                  |
 | -------------------------------------- | -------- | ------- | ------------------------------------------------------------------------------------------------------------ |
@@ -82,15 +82,15 @@ These settings affect `pdb.agg`, `GROUP BY`, and faceted search. See [Aggregate 
 
 ## Vector Search
 
-These settings affect vector queries over `pgvector`'s `vector` type. See [Indexing Vectors](/reference/indexing/indexing-vectors) and [Tuning Recall and Latency](/reference/vector/tuning).
+These settings affect vector queries over `pdb.vector` and pgvector `vector` columns in a ParadeDB index. Most workloads change only `paradedb.vector_cluster_max_probe`. See [Tuning Recall and Latency](/reference/vector/tuning).
 
-| Setting                                 | Default         | Context | Description                                                                                                  |
-| --------------------------------------- | --------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `paradedb.vector_adaptive_probing`      | `on`            | user    | Stops cluster probing when competitive-candidate admission decays, within the same routing and work budgets. |
-| `paradedb.vector_cluster_max_probe`     | `100`           | user    | Global probe budget normalized by filter selectivity (`1`–`1000000`); also controls the router request.      |
-| `paradedb.vector_clustering_threshold`  | `500`           | user    | Segment document-count threshold at which merged vector storage switches from flat to IVF.                   |
-| `paradedb.vector_fixed_probe_cost_rows` | Tantivy default | user    | Fixed per-probe cost used by the IVF probe-budget model; mainly for testing and calibration.                 |
-| `paradedb.vector_stats`                 | `off`           | user    | Adds per-segment vector scan statistics as JSON to `EXPLAIN (ANALYZE, VERBOSE)`; for diagnostics.            |
+| Setting                                 | Default | Context | Description                                                                                                                           |
+| --------------------------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `paradedb.vector_cluster_max_probe`     | `100`   | user    | Probe budget for one query, in units of one average-sized cluster (`1`–`1000000`). Scaled down by the filter's estimated selectivity. |
+| `paradedb.vector_adaptive_probing`      | `on`    | user    | Lets a query stop before its budget is spent once newly opened clusters have stopped contributing results.                            |
+| `paradedb.vector_clustering_threshold`  | `500`   | user    | Row count at which a segment's vector storage switches from flat to clustered. Read when an index is created or rebuilt.              |
+| `paradedb.vector_stats`                 | `off`   | user    | Adds per-segment vector scan statistics as JSON to `EXPLAIN (ANALYZE, VERBOSE)`. For diagnosis.                                       |
+| `paradedb.vector_fixed_probe_cost_rows` | `1.64`  | user    | Work charged for opening one cluster, in rows, in the probe budget (`0.001`–`10000`). A fitted value. For testing.                    |
 
 ## Parallel Execution
 
@@ -156,14 +156,14 @@ Set these options in the index's `WITH` clause. The linked guides explain when c
 
 | Option                       | Default                   | Description                                                                                                                                                                                                         | Reference                                                                           |
 | ---------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `partition_by`               | None                      | Columns used to partition index segments.                                                                                                                                                                           | [Index Partitioning](/reference/indexing/partition-by)                              |
+| `partition_by`               | None, or the vector field | Columns used to partition index segments. An index with a vector field is partitioned by that field unless `partition_by` is set.                                                                                   | [Index Partitioning](/reference/indexing/partition-by)                              |
 | `target_segment_count`       | Automatic                 | Target number of segments during `CREATE INDEX` or `REINDEX`. Overridden by a non-zero `paradedb.global_target_segment_count`.                                                                                      | [Read Throughput](/operate/performance-tuning/reads#adjusting-target-segment-count) |
 | `search_tokenizer`           | Indexed field's tokenizer | Default search-time tokenizer for text and JSON fields.                                                                                                                                                             | [Search Tokenizer](/reference/tokenizers/search-tokenizer)                          |
-| `training_sample_ratio`      | `0.32`                    | Fraction of vectors sampled for training. Defaults to 32%. Set `0` for automatic sampling: 128 training vectors per list, at least 16, limited by `maintenance_work_mem`. Values from `0` through `1` are accepted. | [Vector Index Options](/reference/indexing/indexing-vectors#index-options)          |
-| `target_leaf_size`           | `400`                     | Target indexed vectors per cluster. With automatic sampling this is `n / target_leaf_size` lists.                                                                                                                   | [Vector Index Options](/reference/indexing/indexing-vectors#index-options)          |
-| `quantization`               | `[1,1]`                   | Quantization layer widths shared by all vector fields. Set to `0` to disable quantization.                                                                                                                          | [Vector Index Options](/reference/indexing/indexing-vectors#index-options)          |
-| `vector_router_quantization` | `true`                    | Route through one-bit centroid codes with an exact rerank of the shortlisted centroids; `false` keeps full-precision routing.                                                                                       | [Vector Index Options](/reference/indexing/indexing-vectors#index-options)          |
-| `replication`                | `2`                       | Number of IVF clusters each vector is assigned to; `2` adds a second cluster chosen to cover queries the first misses.                                                                                              | [Vector Index Options](/reference/indexing/indexing-vectors#index-options)          |
+| `training_sample_ratio`      | `0.32`                    | Fraction of vectors sampled for training. Defaults to 32%. Set `0` for automatic sampling: 128 training vectors per list, at least 16, limited by `maintenance_work_mem`. Values from `0` through `1` are accepted. | [Vector Index Options](/reference/indexing/field-types/vector#index-options)        |
+| `target_leaf_size`           | `400`                     | Target indexed vectors per cluster. With automatic sampling this is `n / target_leaf_size` lists.                                                                                                                   | [Vector Index Options](/reference/indexing/field-types/vector#index-options)        |
+| `quantization`               | `[1,1]`                   | Quantization layer widths. `[1,1]` for vectors of 64 or more dimensions, none below that. Set to `0` to disable.                                                                                                    | [Vector Index Options](/reference/indexing/field-types/vector#index-options)        |
+| `vector_router_quantization` | `true`                    | Route through one-bit centroid codes with an exact rerank of the shortlisted centroids; `false` keeps full-precision routing.                                                                                       | [Vector Index Options](/reference/indexing/field-types/vector#index-options)        |
+| `replication`                | `2`                       | Number of IVF clusters each vector is assigned to; `2` adds a second cluster chosen to cover queries the first misses.                                                                                              | [Vector Index Options](/reference/indexing/field-types/vector#index-options)        |
 
 ## Per-Index Write Options
 

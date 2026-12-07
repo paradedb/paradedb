@@ -21,7 +21,7 @@ use sqlx::{AssertSqlSafe, Executor};
 use tests::fixtures::*;
 
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 
 CREATE TABLE mem_a (id bigint PRIMARY KEY, state text);
 CREATE TABLE mem_b (id bigint PRIMARY KEY, aid bigint, u text);

@@ -249,7 +249,7 @@ async fn test_logical_replication() -> Result<()> {
     schema.execute(&mut source_conn);
     schema.execute(&mut target_conn);
 
-    // Create the bm25 index on the description field
+    // Create the ParadeDB index on the description field
     "CREATE INDEX mock_items_bm25_idx ON public.mock_items
     USING paradedb (id, (description::pdb.unicode_words('lowercase=true')));
     "
@@ -420,7 +420,7 @@ async fn test_ephemeral_postgres_with_pg_basebackup() -> Result<()> {
         (ARRAY['delta', 'echo', 'foxtrot'])"
         .execute(&mut source_conn);
 
-    // Create pg_search extension and bm25 index
+    // Create pg_search extension and ParadeDB index
     "CREATE EXTENSION IF NOT EXISTS vector".execute(&mut source_conn);
     "CREATE EXTENSION IF NOT EXISTS pg_search".execute(&mut source_conn);
 
@@ -941,7 +941,7 @@ async fn test_background_merge_commits_without_synchronous_replication_standby()
     );
     let mut conn = primary.connection().await?;
     conn.execute("SET synchronous_commit = off").await?;
-    conn.execute("CREATE EXTENSION pg_search CASCADE").await?;
+    conn.execute("CREATE EXTENSION pg_search").await?;
     conn.execute("CREATE TABLE merge_die (id bigint, body text)")
         .await?;
     // Seal segments during each insert instead of letting this small fixture remain
@@ -1036,7 +1036,7 @@ async fn test_ephemeral_background_merge_releases_merged_segment_pins() -> Resul
         None,
     );
     let mut conn = postgres.connection().await?;
-    conn.execute("CREATE EXTENSION pg_search CASCADE").await?;
+    conn.execute("CREATE EXTENSION pg_search").await?;
     conn.execute("CREATE TABLE merge_pins (id bigint, body text)")
         .await?;
     // Each insert seals its own segment, and nothing merges them until the background layers
@@ -1089,7 +1089,7 @@ async fn test_ephemeral_insert_under_backpressure_launches_background_merger() -
         None,
     );
     let mut conn = postgres.connection().await?;
-    conn.execute("CREATE EXTENSION pg_search CASCADE").await?;
+    conn.execute("CREATE EXTENSION pg_search").await?;
     conn.execute("CREATE TABLE merge_launch (id bigint, body text)")
         .await?;
     conn.execute(
@@ -1154,7 +1154,7 @@ async fn test_ephemeral_mutable_backpressure_preserves_immutable_segments() -> R
     );
     let mut conn = postgres.connection().await?;
     conn.execute(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count=4, mutable_segment_rows=0, background_layer_sizes='0')",
@@ -1229,7 +1229,7 @@ async fn test_ephemeral_immutable_backpressure_with_one_mutable_segment() -> Res
     );
     let mut conn = postgres.connection().await?;
     conn.execute(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count=2, mutable_segment_rows=0, background_layer_sizes='0')",
@@ -1283,7 +1283,7 @@ async fn test_ephemeral_backpressure_merges_each_statement_in_transaction() -> R
     );
     let mut conn = postgres.connection().await?;
     conn.execute(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count=2, mutable_segment_rows=0, background_layer_sizes='0')",
@@ -1351,7 +1351,7 @@ async fn test_ephemeral_small_immutable_backpressure_merges_concurrent_writes() 
     );
     let mut conn = postgres.connection().await?;
     conn.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint PRIMARY KEY, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count={TARGET_SEGMENT_COUNT}, mutable_segment_rows=0,
@@ -1432,7 +1432,7 @@ async fn test_replica_snapshot_conflicts_with_dead_mutable_content() -> Result<(
     let primary = EphemeralPostgres::new(Some(config), None);
     let mut source = primary.connection().await?;
     sqlx::raw_sql(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE test(id bigint PRIMARY KEY,message text);
         INSERT INTO test SELECT id,CASE WHEN id IN (1,2,3,4,8,9,10,11)
           THEN 'beer a' ELSE 'wine a' END FROM generate_series(1,14) id;

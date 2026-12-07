@@ -28,9 +28,12 @@ SET maintenance_work_mem = '2GB';
 ```
 
 <Note>
-  Each worker is required to have at least `15MB` memory. If
-  `maintenance_work_mem` is set too low, an error will be returned.
+  `maintenance_work_mem` is divided among the build processes, and each one is
+  required to have at least `15MB`. If `maintenance_work_mem` is set too low, an
+  error will be returned.
 </Note>
+
+For an index with a vector field, see [Vector Indexes](/operate/performance-tuning/vector-indexes).
 
 ### Deferring Index Creation
 

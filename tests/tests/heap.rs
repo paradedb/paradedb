@@ -139,7 +139,7 @@ async fn visibility_map_shortcuts(database: Db) {
         move || block_on(async { database.connection().await }),
         |_| {},
     );
-    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE".execute(&mut pool.pull());
+    "CREATE EXTENSION IF NOT EXISTS pg_search".execute(&mut pool.pull());
     let default: (String,) =
         "SHOW paradedb.enable_visibility_map_shortcuts".fetch_one(&mut pool.pull());
     assert_eq!(default.0, "on");

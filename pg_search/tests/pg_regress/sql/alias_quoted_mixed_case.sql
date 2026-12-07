@@ -61,7 +61,7 @@ ANALYZE repro_5525_child;
 -- =====================================================================
 -- count("Parent"."id") over a join with quoted mixed-case aliases.
 -- No @@@ operator; the aggregate custom scan intercepts purely because
--- the tables carry BM25 indexes.
+-- the tables carry ParadeDB indexes.
 -- Previously crashed with `No field named "Parent_0".id`.
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)

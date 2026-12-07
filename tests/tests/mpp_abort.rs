@@ -92,7 +92,7 @@ impl ExecutionMode {
 }
 
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 
 CREATE TABLE abort_categories (
     id INT PRIMARY KEY,

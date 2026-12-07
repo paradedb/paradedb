@@ -7,7 +7,7 @@ The runnable ParadeDB Dockerfiles are generated from `Dockerfile.template`. To c
 There are two flavors of files generated:
 
 - `paradedb`: The default ParadeDB Docker image, published to `paradedb/paradedb`. Includes Barman Cloud which is used in our CNPG deployments.
-- `official`: The image for Docker Official Images which will be published to `paradedb` once approved by Docker. Includes only `pg_search` and its required `pgvector` dependency, initialized in `template1`, `paradedb`, and `POSTGRES_DB`.
+- `official`: The image for Docker Official Images which will be published to `paradedb` once approved by Docker. Initializes `pg_search` in `template1`, `paradedb`, and `POSTGRES_DB`.
 
 ## Source Image
 
@@ -26,15 +26,10 @@ postgresql:
   extensions:
     - name: pg_search
       image:
-        reference: paradedb/paradedb-extension:0.25.3-18-trixie
+        reference: paradedb/paradedb-extension:0.27.2-18-trixie
       ld_library_path:
         - system
-    - name: pgvector
-      image:
-        reference: ghcr.io/cloudnative-pg/pgvector:0.8.6-18-trixie
 ```
-
-`pg_search` requires the `vector` extension. The example mounts CloudNativePG's [pgvector extension image](https://github.com/cloudnative-pg/postgres-extensions-containers/tree/main/pgvector); alternatively, `vector` can be provided by the Postgres image itself.
 
 ## Manifests
 

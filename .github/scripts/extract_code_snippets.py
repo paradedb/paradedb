@@ -45,25 +45,26 @@ IGNORED_CODEGROUPS = {
         "Language alternatives; checked as separate SQL fences "
         "by the standalone inventory."
     ),
-    "reference__indexing__indexing-vectors__group-002": (
+    "reference__indexing__field-types__vector__group-003": (
         "Non-executable distance metric fragments; "
         "covered by the runnable vector index examples."
     ),
 }
-EXTERNAL_INDEXES = "reference/filtering/external-indexes.mdx::fence-"
-SYNONYMS = "reference/tokenizers/synonyms.mdx::fence-"
-# The standalone fences that the SQL fence of a CodeGroup needs, on fresh tables.
+EXTERNAL_INDEXES = (
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-"
+)
+SYNONYMS = "reference__full-text__synonyms__"
+SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
+SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
+# SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
 CODEGROUP_SETUP = {
-    "reference__filtering__external-indexes__group-001": [EXTERNAL_INDEXES + "001"],
-    "reference__filtering__external-indexes__group-002": [EXTERNAL_INDEXES + "012"],
-    "reference__tokenizers__synonyms__group-001": [SYNONYMS + "001", SYNONYMS + "005"],
-    "reference__tokenizers__synonyms__group-002": [SYNONYMS + "001", SYNONYMS + "005"],
-    "reference__tokenizers__synonyms__group-003": [SYNONYMS + "004", SYNONYMS + "005"],
-    "reference__tokenizers__synonyms__group-004": [SYNONYMS + "001", SYNONYMS + "005"],
-    "reference__tokenizers__synonyms__group-005": [SYNONYMS + "001", SYNONYMS + "005"],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
+        EXTERNAL_INDEXES + "001"
+    ],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
+        EXTERNAL_INDEXES + "012"
+    ],
 }
-# The rules tables that the ORM fences of the synonyms page read.
-SYNONYM_TABLES = [SYNONYMS + "001", SYNONYMS + "004"]
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"
 OUTPUT_ROOT = SCRIPT_DIR / "verify"
@@ -245,6 +246,16 @@ def write_standalone_snippets(outputs, outside, coverage):
             + "\n"
             + outside[key]["body"]
         )
+        if entry.get("extensions"):
+            body = (
+                "BEGIN;\n"
+                + "".join(
+                    f"CREATE EXTENSION IF NOT EXISTS {extension};\n"
+                    for extension in entry["extensions"]
+                )
+                + body
+                + "\nROLLBACK;\n"
+            )
         # Standalone SQL runs with isolated fixtures, not whatever the previous example left behind.
         prefix = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
         if "CREATE INDEX" not in body:
@@ -260,10 +271,12 @@ def write_standalone_snippets(outputs, outside, coverage):
 
 
 def git(*args):
+    """Read Git output for documentation snippet comparisons."""
     return subprocess.check_output(["git", *args])
 
 
 def snippets_unchanged(base, head):
+    """Compare executable snippets at the merge base and requested head."""
     base = git("merge-base", base, head).decode().strip()
     paths = git("diff", "--no-renames", "--name-only", "-z", base, head).split(b"\0")
     paths = [path for path in paths if path]
@@ -274,12 +287,17 @@ def snippets_unchanged(base, head):
         return False
     with tempfile.TemporaryDirectory() as temp:
         for name, ref in (("base", base), ("head", head)):
-            with tarfile.open(fileobj=io.BytesIO(git("archive", ref, "docs"))) as archive:
+            with tarfile.open(
+                fileobj=io.BytesIO(git("archive", ref, "docs"))
+            ) as archive:
                 archive.extractall(Path(temp) / name, filter="data")
-        return inventory(Path(temp) / "base/docs") == inventory(Path(temp) / "head/docs")
+        return inventory(Path(temp) / "base/docs") == inventory(
+            Path(temp) / "head/docs"
+        )
 
 
 def main():
+    """Compare snippet revisions or validate and extract the current inventory."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", nargs=2, metavar=("BASE", "HEAD"))
     args = parser.parse_args()
@@ -287,10 +305,68 @@ def main():
         try:
             if snippets_unchanged(*args.compare):
                 print("snippets=unchanged")
-        except (OSError, ValueError, tarfile.TarError, subprocess.CalledProcessError) as error:
+        except (
+            OSError,
+            ValueError,
+            tarfile.TarError,
+            subprocess.CalledProcessError,
+        ) as error:
             print(f"Could not compare docs snippets: {error}", file=sys.stderr)
         return 0
     return extract()
+
+
+def prepare_synonym_snippet(name, target, body, sources):
+    """Isolate synonym examples and map their reader-supplied file to a fixture."""
+    if target == "sql":
+        setup = ""
+        if name != SYNONYM_SETUP:
+            setup += sources[SYNONYM_SETUP]
+        if name not in (SYNONYM_SETUP, SYNONYM_INDEX):
+            setup += sources[SYNONYM_INDEX]
+        body = (
+            f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
+            f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n" + setup + body
+        )
+    body = body.replace(
+        "synonyms.txt", (OUTPUT_ROOT / "fixtures/synonyms.txt").as_posix()
+    )
+    if name == SYNONYM_SETUP:
+        # Keep documented model declarations separate from shared fixture models.
+        if target == "drizzle":
+            body = body.replace("const shopSynonyms =", "const docsShopSynonyms =")
+        elif target == "rails":
+            body = body.replace(
+                "class ShopSynonym < ApplicationRecord",
+                "class DocsShopSynonym < ActiveRecord::Base",
+            )
+        elif target == "sqlalchemy":
+            body = body.replace(
+                "from models import Base",
+                "from sqlalchemy.orm import DeclarativeBase\n\n"
+                "class Base(DeclarativeBase):\n    pass",
+            )
+        elif target == "efcore":
+            body = body.replace("class ShopSynonym", "class DocsShopSynonym")
+    if target == "efcore":
+        body = re.sub(r"^using [^\n]+;\n", "", body, flags=re.MULTILINE)
+    return body
+
+
+def write_synonym_fixtures(sources):
+    """Derive rule-table fixtures from the quickstart's executable SQL tabs."""
+    fixtures = OUTPUT_ROOT / "fixtures"
+    shutil.rmtree(fixtures, ignore_errors=True)
+    fixtures.mkdir(parents=True)
+    drop_synonyms = "DROP TABLE IF EXISTS shop_synonyms, synonyms CASCADE;\n"
+    (fixtures / "synonyms-drop.sql").write_text(drop_synonyms)
+    (fixtures / "synonyms-table.sql").write_text(drop_synonyms + sources[SYNONYM_SETUP])
+    (fixtures / "synonyms.sql").write_text(
+        drop_synonyms + sources[SYNONYM_SETUP] + sources[SYNONYM_INDEX]
+    )
+    (fixtures / "synonyms.txt").write_text(
+        "tv, television\n# comment\n\nfoo\\,bar, baz\n"
+    )
 
 
 def extract():
@@ -299,6 +375,12 @@ def extract():
     if not groups:
         raise ValueError("No documentation CodeGroups found")
     coverage = resolve_coverage(outside, json.loads(COVERAGE_PATH.read_text()))
+    sources = {key: fence["body"] for key, fence in outside.items()}
+    sources.update(
+        (name, extract_snippets(group)["sql"])
+        for name, group in groups.items()
+        if name.startswith(SYNONYMS)
+    )
     outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
     for path in outputs.values():
         shutil.rmtree(path, ignore_errors=True)
@@ -314,10 +396,12 @@ def extract():
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
         for target, body in snippets.items():
+            if name.startswith(SYNONYMS):
+                body = prepare_synonym_snippet(name, target, body, sources)
             if target == "sql" and name in CODEGROUP_SETUP:
                 body = (
                     f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-                    + "".join(outside[key]["body"] for key in CODEGROUP_SETUP[name])
+                    + "".join(sources[key] for key in CODEGROUP_SETUP[name])
                     + body
                 )
             if target == "drizzle":
@@ -325,13 +409,7 @@ def extract():
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
     counts["sql"] += write_standalone_snippets(outputs, outside, coverage)
-    fixtures = OUTPUT_ROOT / "fixtures"
-    shutil.rmtree(fixtures, ignore_errors=True)
-    fixtures.mkdir(parents=True)
-    (fixtures / "synonyms.sql").write_text(
-        "DROP TABLE IF EXISTS shop_synonyms, synonyms CASCADE;\n"
-        + "".join(outside[key]["body"] for key in SYNONYM_TABLES)
-    )
+    write_synonym_fixtures(sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:
             raise ValueError(f"No snippets extracted for {target}")

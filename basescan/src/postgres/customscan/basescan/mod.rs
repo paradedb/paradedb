@@ -96,7 +96,7 @@ use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
 use crate::postgres::storage::metadata::MetaPage;
@@ -943,7 +943,7 @@ impl CustomScan for BaseScan {
             }
 
             let rti = builder.args().rti;
-            let (table, bm25_index) = {
+            let (table, paradedb_index) = {
                 let rte = builder.args().rte();
 
                 // we only support plain relation and join rte's
@@ -960,9 +960,9 @@ impl CustomScan for BaseScan {
                 }
 
                 // and that relation must have a `USING paradedb` index
-                let (table, bm25_index) = rel_get_bm25_index(rte.relid)?;
+                let (table, paradedb_index) = rel_get_paradedb_index(rte.relid)?;
 
-                (table, bm25_index)
+                (table, paradedb_index)
             };
 
             let root = builder.args().root;
@@ -984,14 +984,14 @@ impl CustomScan for BaseScan {
             // Predicates implied by the partial index predicate are never evaluated, so they
             // can't leak.
             let filtered_restrict_info =
-                filter_implied_predicates(bm25_index.rd_indpred, &restrict_info);
+                filter_implied_predicates(paradedb_index.rd_indpred, &restrict_info);
 
             // SECURITY: keep leaky clauses out of the scan; they run in `plan.qual` instead.
             let (pushable_restrict_info, mut deferred_plan_quals) = split_leaky_quals(
                 root,
                 rel,
                 rti,
-                &bm25_index,
+                &paradedb_index,
                 ri_type,
                 &filtered_restrict_info,
                 is_select,
@@ -1003,7 +1003,7 @@ impl CustomScan for BaseScan {
                 rti,
                 pushable_restrict_info,
                 ri_type,
-                &bm25_index,
+                &paradedb_index,
                 maybe_needs_const_projections,
                 is_select,
                 &mut deferred_plan_quals,
@@ -1035,7 +1035,7 @@ impl CustomScan for BaseScan {
                 None => return None,
             };
 
-            if missing_partial_index_predicate(bm25_index.rd_indpred, &restrict_info) {
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, &restrict_info) {
                 return None;
             }
 
@@ -1049,7 +1049,7 @@ impl CustomScan for BaseScan {
             // states. Should consider having a separate builder for PrivateData.
             let mut custom_private = PrivateData::default();
 
-            let source_context = SourceContext::new(rti, table, Some(bm25_index), None);
+            let source_context = SourceContext::new(rti, table, Some(paradedb_index), None);
             let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
 
             #[cfg(feature = "pg15")]
@@ -1511,7 +1511,7 @@ impl CustomScan for BaseScan {
                 // Note: root was not available in the planner hook, so we needed to delay this until now.
                 let private_data = builder.custom_private();
                 if let Some(heaprelid) = private_data.heaprelid()
-                    && let Some((_, bm25_index)) = rel_get_bm25_index(heaprelid)
+                    && let Some((_, paradedb_index)) = rel_get_paradedb_index(heaprelid)
                 {
                     let root = builder.args().root;
                     let rti = private_data
@@ -1520,14 +1520,14 @@ impl CustomScan for BaseScan {
 
                     resolve_window_aggregate_filters_at_plan_time(
                         &mut window_aggregates,
-                        &bm25_index,
+                        &paradedb_index,
                         root,
                         rti,
                     );
 
                     // Validate that all fields in window aggregates exist in the index schema
                     // and are supported for aggregate pushdown (not NUMERIC)
-                    if let Ok(schema) = crate::schema::SearchIndexSchema::open(&bm25_index) {
+                    if let Ok(schema) = crate::schema::SearchIndexSchema::open(&paradedb_index) {
                         for window_agg in &window_aggregates {
                             for agg_type in window_agg.targetlist.aggregates() {
                                 if let Err(e) = agg_type.validate_fields(&schema) {

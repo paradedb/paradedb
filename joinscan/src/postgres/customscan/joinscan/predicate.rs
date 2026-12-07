@@ -36,7 +36,7 @@ use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::pullup::{Access, ResTarget};
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
 use crate::postgres::node::NodeExt;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::query::SearchQueryInput;
 use pgrx::{PgList, pg_sys};
 use std::sync::Arc;
@@ -237,7 +237,7 @@ pub unsafe fn extract_single_table_predicate(
     side: &ScanInfo,
     expr: *mut pg_sys::Node,
 ) -> Option<crate::postgres::customscan::joinscan::build::JoinLevelSearchPredicate> {
-    let (_, bm25_idx) = rel_get_bm25_index(side.heaprelid)?;
+    let (_, paradedb_index) = rel_get_paradedb_index(side.heaprelid)?;
 
     let context = PlannerContext::from_planner(root);
     let mut state = QualExtractState::default();
@@ -247,7 +247,7 @@ pub unsafe fn extract_single_table_predicate(
         rti,
         expr,
         RestrictInfoType::BaseRelation,
-        &bm25_idx,
+        &paradedb_index,
         false,
         &mut state,
         false,

@@ -29,7 +29,7 @@ use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan, RelPathlistHookArgs};
 use crate::postgres::node::{MutateControl, NodeExt, WalkControl};
 use crate::postgres::planner_warnings::{clear_planner_warnings, emit_planner_warnings};
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
 use crate::postgres::utils::pg_search_extension_installed;
 use once_cell::sync::Lazy;
@@ -288,7 +288,7 @@ unsafe fn can_handle_where_clause(parse: *mut pg_sys::Query) -> bool {
             continue;
         }
 
-        let Some((_, bm25_index)) = rel_get_bm25_index(relid) else {
+        let Some((_, paradedb_index)) = rel_get_paradedb_index(relid) else {
             continue;
         };
 
@@ -304,7 +304,7 @@ unsafe fn can_handle_where_clause(parse: *mut pg_sys::Query) -> bool {
                 rti,
                 node,
                 RestrictInfoType::BaseRelation,
-                &bm25_index,
+                &paradedb_index,
                 false,
                 &mut state,
                 true,

@@ -20,7 +20,7 @@ use crate::api::operator::{
     ReturnedNodePointer, ReturnedNodePointerSupport, estimate_selectivity, find_var_relation,
     record_field,
 };
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::query::SearchQueryInput;
 use crate::{PARAMETERIZED_SELECTIVITY, UNKNOWN_SELECTIVITY, nodecast};
 use pgrx::{FromDatum, Internal, PgList, PgRelation, pg_extern, pg_sys};
@@ -131,7 +131,7 @@ pub(super) fn query_input_selectivity(
         pg_sys::NodeTag::T_Const => {
             let const_ = unsafe { &*rhs.cast::<pg_sys::Const>() };
             let (heaprelid, _, _) = unsafe { find_var_relation(var, planner_info) };
-            let Some((_, indexrel)) = rel_get_bm25_index(heaprelid) else {
+            let Some((_, indexrel)) = rel_get_paradedb_index(heaprelid) else {
                 return UNKNOWN_SELECTIVITY;
             };
             let Some(search_query_input) =

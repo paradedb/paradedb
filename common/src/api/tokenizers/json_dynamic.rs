@@ -30,30 +30,30 @@
 //! `/regex/` that must match the whole name or path. Rules keep their order: the first rule
 //! matching a leaf wins, and leaves matching no rule have their type inferred from the value.
 
-use crate::api::tokenizers::tokenizer_from_expression;
-use crate::api::tokenizers::typmod::{ParsedTypmod, Property};
-use crate::schema::{JsonDynamicLeaf, JsonDynamicRule};
-use tantivy::schema::JsonPathPattern;
+use crate::api::tokenizers::typmod::{
+    ChineseCompatibleTypmod, EdgeNgramTypmod, GenericTypmod, JiebaTypmod, LinderaTypmod,
+    NgramTypmod, ParsedTypmod, Property, RegexTypmod, TypmodRules, TypmodSchema,
+    UnicodeWordsTypmod,
+};
+use crate::api::tokenizers::{apply_expression_params, search_field_config, tokenizer_from_name};
+use crate::schema::{JsonDynamicLeaf, JsonDynamicRule, SearchFieldConfig};
+use tantivy::schema::{JsonObjectOptions, JsonPathPattern};
 use tokenizers::SearchTokenizer;
 
 /// The parsed options of a `pdb.json_dynamic` cast.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonDynamicSpec {
     pub rules: Vec<JsonDynamicRule>,
-    /// Tokenizer for string leaves whose type is inferred.
-    pub tokenizer: SearchTokenizer,
-    pub columnar: bool,
+    pub config: SearchFieldConfig,
 }
 
 /// Parses the options of a `pdb.json_dynamic` cast, in order.
 pub fn parse_json_dynamic(parsed: &ParsedTypmod) -> Result<JsonDynamicSpec, String> {
     let mut spec = JsonDynamicSpec {
         rules: Vec::new(),
-        tokenizer: SearchTokenizer::default(),
-        // Ranges, exists and aggregates on JSON paths need fast fields, and typed paths are
-        // mostly there to be ranged and aggregated over.
-        columnar: true,
+        config: SearchFieldConfig::default_json(),
     };
+    let mut columnar = None;
     for prop in parsed.iter() {
         let raw = raw_option(prop);
         if raw.starts_with("match(") || raw.starts_with("match_path(") {
@@ -73,14 +73,12 @@ pub fn parse_json_dynamic(parsed: &ParsedTypmod) -> Result<JsonDynamicSpec, Stri
                     .ok_or_else(|| format!("`{key}` needs a value, e.g. `{key}=literal`"))?;
                 match key {
                     "tokenizer" => {
-                        spec.tokenizer = parse_tokenizer(&value).ok_or_else(|| {
-                            format!("unknown tokenizer for `tokenizer`: `{value}`")
-                        })?;
+                        spec.config = parse_tokenizer_config(&value)?;
                     }
                     "columnar" => {
-                        spec.columnar = prop.as_bool().ok_or_else(|| {
+                        columnar = Some(prop.as_bool().ok_or_else(|| {
                             format!("`columnar` must be true or false, got `{value}`")
-                        })?;
+                        })?);
                     }
                     // Read by the generic alias handling of tokenizer casts.
                     _ => {}
@@ -101,6 +99,11 @@ pub fn parse_json_dynamic(parsed: &ParsedTypmod) -> Result<JsonDynamicSpec, Stri
                 ));
             }
         }
+    }
+    if let Some(columnar) = columnar
+        && let SearchFieldConfig::Json { fast, .. } = &mut spec.config
+    {
+        *fast = columnar;
     }
     Ok(spec)
 }
@@ -147,7 +150,7 @@ fn parse_rule(raw: &str) -> Result<JsonDynamicRule, String> {
         (_, false) => JsonPathPattern::path_match(pattern),
         (_, true) => JsonPathPattern::path_regex(pattern),
     };
-    let leaf = parse_leaf(raw, leaf)?;
+    let leaf = parse_leaf(leaf)?;
     Ok(JsonDynamicRule { pattern, leaf })
 }
 
@@ -162,31 +165,82 @@ fn raw_option(prop: &Property) -> String {
     }
 }
 
-fn parse_leaf(key: &str, value: &str) -> Result<JsonDynamicLeaf, String> {
+fn parse_leaf(value: &str) -> Result<JsonDynamicLeaf, String> {
     Ok(match value {
         "i64" => JsonDynamicLeaf::I64,
         "u64" => JsonDynamicLeaf::U64,
         "f64" => JsonDynamicLeaf::F64,
         "bool" => JsonDynamicLeaf::Bool,
         "date" => JsonDynamicLeaf::Date,
-        other => JsonDynamicLeaf::Text {
-            tokenizer: parse_tokenizer(other).ok_or_else(|| {
-                format!(
-                    "unknown type or tokenizer for `{key}`: `{other}`; expected i64, u64, f64, \
-                     bool, date, or a tokenizer such as literal, default or \
-                     simple(stemmer=english)"
-                )
-            })?,
-        },
+        other => {
+            let config = parse_tokenizer_config(other)?;
+            let (_, params) = tokenizer_parts(other)?;
+            if params.get("columnar").is_some() {
+                return Err("set `columnar` on `pdb.json_dynamic`, not inside a match rule".into());
+            }
+            let tokenizer = config
+                .tokenizer()
+                .expect("a JSON field has a tokenizer")
+                .clone();
+            let options = JsonObjectOptions::from(config);
+            JsonDynamicLeaf::Text {
+                tokenizer,
+                indexing: options.get_text_indexing_options().unwrap().clone(),
+            }
+        }
     })
 }
 
-/// A tokenizer expression; `default` is ParadeDB's default text tokenizer.
-fn parse_tokenizer(expr: &str) -> Option<SearchTokenizer> {
-    match expr {
-        "default" => Some(SearchTokenizer::default()),
-        other => tokenizer_from_expression(other),
+fn tokenizer_parts(expr: &str) -> Result<(&str, ParsedTypmod), String> {
+    match expr.split_once('(') {
+        Some((name, inner)) => {
+            let inner = inner
+                .strip_suffix(')')
+                .ok_or_else(|| format!("missing closing `)` in tokenizer `{expr}`"))?;
+            let params: Vec<String> = inner
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            Ok((
+                name,
+                ParsedTypmod::try_from(params).map_err(|e| e.to_string())?,
+            ))
+        }
+        None => Ok((expr, ParsedTypmod::new())),
     }
+}
+
+fn parse_tokenizer_config(expr: &str) -> Result<SearchFieldConfig, String> {
+    let (name, parsed) = tokenizer_parts(expr)?;
+    let mut tokenizer = if name == "default" {
+        SearchTokenizer::default()
+    } else {
+        tokenizer_from_name(name).ok_or_else(|| format!("unknown type or tokenizer: `{name}`"))?
+    };
+    let rules = match &tokenizer {
+        SearchTokenizer::Ngram { .. } => NgramTypmod::rules(),
+        SearchTokenizer::EdgeNgram { .. } => EdgeNgramTypmod::rules(),
+        SearchTokenizer::RegexTokenizer { .. } => RegexTypmod::rules(),
+        SearchTokenizer::Lindera { .. } => LinderaTypmod::rules(),
+        SearchTokenizer::Jieba { .. } => JiebaTypmod::rules(),
+        SearchTokenizer::ChineseCompatible { .. } => ChineseCompatibleTypmod::rules(),
+        SearchTokenizer::UnicodeWords { .. } => UnicodeWordsTypmod::rules(),
+        _ => GenericTypmod::rules(),
+    };
+    TypmodSchema::new(rules)
+        .validate(&parsed)
+        .map_err(|e| e.to_string())?;
+    for key in ["alias", "pnorms"] {
+        if parsed.get(key).is_some() {
+            return Err(format!(
+                "`{key}` is not supported inside a JSON tokenizer expression"
+            ));
+        }
+    }
+    apply_expression_params(&mut tokenizer, &parsed);
+    Ok(search_field_config(tokenizer, &parsed, true))
 }
 
 /// The value of a `key=value` option as written. The typmod parser types values that look like
@@ -205,6 +259,7 @@ fn property_value(prop: &Property) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tantivy::schema::IndexRecordOption;
 
     fn parse(options: &[&str]) -> Result<JsonDynamicSpec, String> {
         let parsed =
@@ -250,10 +305,10 @@ mod tests {
     #[test]
     fn test_regex_with_equals_and_parens() {
         assert_eq!(
-            patterns(&["match(/a=(b|c)/)=i64", "match_path(/x)=y/)=i64"]),
+            patterns(&["match(/a=(b|c)/)=i64", r"match_path(/x\)=y/)=i64"]),
             vec![
                 JsonPathPattern::leaf_regex("a=(b|c)"),
-                JsonPathPattern::path_regex("x)=y"),
+                JsonPathPattern::path_regex(r"x\)=y"),
             ]
         );
     }
@@ -261,8 +316,73 @@ mod tests {
     #[test]
     fn test_settings() {
         let spec = parse(&["match(*_int)=i64", "columnar=false", "alias=a"]).unwrap();
-        assert!(!spec.columnar);
+        assert!(matches!(
+            spec.config,
+            SearchFieldConfig::Json { fast: false, .. }
+        ));
         assert_eq!(spec.rules.len(), 1);
+    }
+
+    #[test]
+    fn test_default_matches_plain_json() {
+        assert_eq!(
+            parse(&[]).unwrap().config,
+            SearchFieldConfig::default_json()
+        );
+    }
+
+    #[test]
+    fn test_rule_indexing_options_reach_tantivy() {
+        let spec = parse(&[
+            "match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false,fieldnorms=false)",
+            "match_path(user.code)=literal",
+        ])
+        .unwrap();
+        let mut config = spec.config;
+        if let SearchFieldConfig::Json { dynamic_rules, .. } = &mut config {
+            *dynamic_rules = spec.rules;
+        }
+        let options = JsonObjectOptions::from(config);
+        let restored = serde_json::from_value(serde_json::to_value(&options).unwrap()).unwrap();
+        assert_eq!(options, restored);
+        let options: JsonObjectOptions = restored;
+        let mapping = options.get_dynamic_mapping().unwrap();
+        let indexing = mapping
+            .resolve_leaf_type("body")
+            .unwrap()
+            .text_indexing()
+            .unwrap();
+        assert_eq!(indexing.bm25_params().b(), 1.0);
+        assert_eq!(indexing.bm25_params().k1(), 2.0);
+        assert!(!indexing.bitmap_postings());
+        assert!(!indexing.fieldnorms());
+        assert_ne!(indexing.tokenizer(), "simple");
+        let indexing = mapping.rules()[1].leaf_type().text_indexing().unwrap();
+        assert_eq!(indexing.index_option(), IndexRecordOption::Basic);
+        assert!(!indexing.fieldnorms());
+        assert!(indexing.bitmap_postings());
+    }
+
+    #[test]
+    fn test_fallback_tokenizer_options_and_columnar_override() {
+        for options in [
+            [
+                "tokenizer=simple(b=1,k1=2,bitmap_postings=false)",
+                "columnar=true",
+            ],
+            [
+                "columnar=true",
+                "tokenizer=simple(b=1,k1=2,bitmap_postings=false)",
+            ],
+        ] {
+            let spec = parse(&options).unwrap();
+            let options = JsonObjectOptions::from(spec.config);
+            assert!(options.is_fast());
+            let indexing = options.get_text_indexing_options().unwrap();
+            assert_eq!(indexing.bm25_params().b(), 1.0);
+            assert_eq!(indexing.bm25_params().k1(), 2.0);
+            assert!(!indexing.bitmap_postings());
+        }
     }
 
     #[test]
@@ -279,6 +399,14 @@ mod tests {
             &["match(*_x)=decimal"],
             &["fallback=auto"],
             &["columnar=maybe"],
+            &["match(x)=simple(b=2)"],
+            &["match(x)=simple(k1=-1)"],
+            &["match(x)=simple(bitmap_postings=maybe)"],
+            &["match(x)=simple(unknown=true)"],
+            &["match(x)=simple(b=1"],
+            &["match(x)=simple(columnar=true)"],
+            &["match(x)=simple(alias=x)"],
+            &["match(x)=simple(pnorms=true)"],
         ] {
             assert!(parse(options).is_err(), "{options:?} should be rejected");
         }

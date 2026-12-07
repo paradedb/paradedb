@@ -113,6 +113,8 @@ pub mod linked_items;
 pub mod merge;
 pub mod metadata;
 pub mod mutable_cache;
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+pub mod read_stream;
 #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
 mod recent_buffer;
 pub mod utils;

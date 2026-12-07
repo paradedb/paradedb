@@ -31,7 +31,9 @@ use crate::index::ctid_map::BlockToDocIdMap;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::buffer::{BorrowedBuffer, BufferManager, PinnedBuffer};
+use crate::postgres::storage::buffer::{BorrowedBuffer, Buffer, BufferManager, PinnedBuffer};
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+use crate::postgres::storage::read_stream::BlockReadStream;
 use crate::postgres::utils;
 use crate::scan::deferred_encode::DeferredCtid;
 use parking_lot::Mutex;
@@ -47,37 +49,13 @@ pub use storage::postgres::heap::*;
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
-/// Heap blocks at most this far apart share one prefetch request. Reading the few blocks between
+/// Heap blocks at most this far apart share one read request. Reading the few blocks between
 /// them costs less than a separate request, and the volume's IOPS limit counts requests.
 const PREFETCH_MAX_GAP: BlockNumber = 4;
 
 /// The most blocks one prefetch request covers. This is the default `io_combine_limit`.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
 const PREFETCH_MAX_BLOCKS: BlockNumber = 16;
-
-/// Prefetches `blocks`, which are sorted and fewer than [`PREFETCH_MAX_BLOCKS`] apart, with one
-/// request from the first to the last.
-#[cfg(not(any(feature = "pg15", feature = "pg16")))]
-unsafe fn prefetch_range(
-    heaprel: pg_sys::Relation,
-    forknum: pg_sys::ForkNumber::Type,
-    blocks: &[BlockNumber],
-) {
-    unsafe {
-        let first = blocks[0];
-        let result = pg_sys::PrefetchBuffer(heaprel, forknum, first);
-        // A first block in shared buffers means the range was likely read recently, so the
-        // rest of it is not worth a system call.
-        if result.initiated_io && blocks.len() > 1 {
-            let last = blocks[blocks.len() - 1];
-            pg_sys::smgrprefetch(
-                pg_sys::RelationGetSmgr(heaprel),
-                forknum,
-                first + 1,
-                (last - first) as std::ffi::c_int,
-            );
-        }
-    }
-}
 
 /// Prefetches `blocks` only when it is one block. Advice for a block of a range leaves it in the
 /// page cache, and the kernel then reads the rest of the range as random reads.
@@ -92,21 +70,83 @@ unsafe fn prefetch_range(
     }
 }
 
-/// The look-ahead of a Postgres 18 read stream. One request covers up to
-/// [`PREFETCH_MAX_BLOCKS`] blocks, so a look-ahead of `io_concurrency` blocks would keep fewer
-/// requests in flight than `io_concurrency`.
-#[cfg(not(any(feature = "pg15", feature = "pg16")))]
-fn prefetch_distance(io_concurrency: usize) -> usize {
-    match io_concurrency {
-        0 => 0,
-        n => (n + 1) * PREFETCH_MAX_BLOCKS as usize,
-    }
-}
-
 /// The look-ahead of a bitmap heap scan on these versions, which advise one block per request.
 #[cfg(any(feature = "pg15", feature = "pg16"))]
 fn prefetch_distance(io_concurrency: usize) -> usize {
     io_concurrency
+}
+
+/// Reads the heap blocks that a batch check lists, in order, with the reads of the next blocks
+/// already in flight.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+struct HeapBlockReader<'a>(BlockReadStream<'a>);
+
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+impl<'a> HeapBlockReader<'a> {
+    fn new(heaprel: &'a PgSearchRelation, blocks: &'a [BlockNumber]) -> Self {
+        Self(BlockReadStream::new(heaprel, blocks, PREFETCH_MAX_GAP))
+    }
+
+    fn next(&mut self, _bman: &BufferManager) -> Buffer {
+        self.0
+            .next_buffer()
+            .expect("the read stream returns every listed heap block")
+    }
+}
+
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+struct HeapBlockReader<'a> {
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &'a [BlockNumber],
+    distance: usize,
+    prefetched: usize,
+    next: usize,
+}
+
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+impl<'a> HeapBlockReader<'a> {
+    fn new(heaprel: &'a PgSearchRelation, blocks: &'a [BlockNumber]) -> Self {
+        let io_concurrency =
+            unsafe { pg_sys::get_tablespace_io_concurrency((*heaprel.rd_rel).reltablespace) };
+        Self {
+            heaprel: heaprel.as_ptr(),
+            forknum: heaprel.fork_number(),
+            blocks,
+            distance: prefetch_distance(io_concurrency.max(0) as usize),
+            prefetched: 0,
+            next: 0,
+        }
+    }
+
+    fn next(&mut self, bman: &BufferManager) -> Buffer {
+        let reading = self.next;
+        let end = self.blocks.len().min(reading + 1 + self.distance);
+        while self.prefetched < end {
+            let first = self.blocks[self.prefetched];
+            let mut next = self.prefetched + 1;
+            while let Some(&block) = self.blocks.get(next)
+                && block <= self.blocks[next - 1].saturating_add(PREFETCH_MAX_GAP)
+                && block < first.saturating_add(PREFETCH_MAX_BLOCKS)
+            {
+                next += 1;
+            }
+            // The kernel already reads ahead in a range that the reads have reached, and
+            // advice there only splits its requests.
+            if self.prefetched > reading {
+                unsafe {
+                    prefetch_range(
+                        self.heaprel,
+                        self.forknum,
+                        &self.blocks[self.prefetched..next],
+                    )
+                };
+            }
+            self.prefetched = next;
+        }
+        self.next += 1;
+        bman.get_buffer(self.blocks[reading])
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -246,10 +286,6 @@ pub struct VisibilityChecker {
     /// calls since consecutive checks tend to hit the same block.
     cached_heap_block: BlockNumber,
     cached_heap_pin: Option<PinnedBuffer>,
-
-    /// How many heap blocks a batch check prefetches ahead of the block it reads, from the
-    /// tablespace's `effective_io_concurrency`.
-    prefetch_distance: usize,
 
     pub heap_tuple_check_count: usize,
     pub invisible_tuple_count: usize,
@@ -443,10 +479,6 @@ impl VisibilityChecker {
                 nblocks,
                 cached_heap_block: pg_sys::InvalidBlockNumber,
                 cached_heap_pin: None,
-                prefetch_distance: prefetch_distance(
-                    pg_sys::get_tablespace_io_concurrency((*heaprel.rd_rel).reltablespace).max(0)
-                        as usize,
-                ),
                 heap_tuple_check_count: 0,
                 invisible_tuple_count: 0,
                 check_visibility: true,
@@ -1307,31 +1339,10 @@ impl VisibilityChecker {
                 heap_blocks.push(blockno);
             }
         }
-        let heaprel = self.heaprel.as_ptr();
-        let forknum = self.heaprel.fork_number();
-        let distance = self.prefetch_distance;
-        let mut prefetched = 0;
-        let mut prefetch_ahead_of = |reading: usize| {
-            let end = heap_blocks.len().min(reading + 1 + distance);
-            while prefetched < end {
-                let first = heap_blocks[prefetched];
-                let mut next = prefetched + 1;
-                while let Some(&block) = heap_blocks.get(next)
-                    && block <= heap_blocks[next - 1].saturating_add(PREFETCH_MAX_GAP)
-                    && block < first.saturating_add(PREFETCH_MAX_BLOCKS)
-                {
-                    next += 1;
-                }
-                // The kernel already reads ahead in a range that the reads have reached, and
-                // advice there only splits its requests.
-                if prefetched > reading {
-                    unsafe { prefetch_range(heaprel, forknum, &heap_blocks[prefetched..next]) };
-                }
-                prefetched = next;
-            }
-        };
+        let heaprel = self.heaprel.clone();
+        let mut reader = HeapBlockReader::new(&heaprel, &heap_blocks);
 
-        let mut current_buffer: Option<crate::postgres::storage::buffer::Buffer> = None;
+        let mut current_buffer: Option<Buffer> = None;
         let mut current_block = pg_sys::InvalidBlockNumber;
         let mut next_read = 0;
 
@@ -1341,9 +1352,10 @@ impl VisibilityChecker {
             // hold its lock across the run
             if blockno != current_block && heap_blocks.get(next_read) == Some(&blockno) {
                 drop(current_buffer.take());
-                prefetch_ahead_of(next_read);
+                let buffer = reader.next(&self.bman);
+                debug_assert_eq!(unsafe { pg_sys::BufferGetBlockNumber(*buffer) }, blockno);
                 next_read += 1;
-                current_buffer = Some(self.bman.get_buffer(blockno));
+                current_buffer = Some(buffer);
                 current_block = blockno;
             }
             let locked_buffer = current_buffer

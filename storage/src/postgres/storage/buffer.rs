@@ -284,6 +284,15 @@ impl Buffer {
         }
     }
 
+    /// Share-locks a buffer that this backend has pinned. The returned `Buffer` releases that pin
+    /// when it drops.
+    #[cfg(not(any(feature = "pg15", feature = "pg16")))]
+    pub(super) unsafe fn share_lock_pinned(pg_buffer: pg_sys::Buffer) -> Self {
+        pg_sys::LockBuffer(pg_buffer, pg_sys::BUFFER_LOCK_SHARE as _);
+        block_tracker::track!(Read, pg_sys::BufferGetBlockNumber(pg_buffer));
+        Self::new(pg_buffer)
+    }
+
     pub fn page(&self) -> Page<'_> {
         let pg_page = unsafe { pgrx::BufferGetPage!(self.pg_buffer).get() };
         Page {

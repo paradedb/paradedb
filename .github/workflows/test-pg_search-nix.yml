@@ -10,6 +10,8 @@ on:
       - "nix/**"
       - "flake.lock"
       - "flake.nix"
+      - "**/Cargo.toml"
+      - "Cargo.lock"
       - "rust-toolchain.toml"
   workflow_dispatch:
 
@@ -22,10 +24,8 @@ permissions:
 
 jobs:
   nix-build:
-    name: Build pg_search with Nix
+    name: Build pg_search with Nix (PG19)
     runs-on: ubuntu-latest
-    env:
-      PG_MAJOR_VERSION: "18"
 
     steps:
       - name: Checkout Git Repository
@@ -37,4 +37,4 @@ jobs:
         uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
 
       - name: Build pg_search with Nix
-        run: nix build --print-build-logs --no-link ".#pg_search-pg${PG_MAJOR_VERSION}"
+        run: nix build --print-build-logs --no-link .#pg_search-pg19

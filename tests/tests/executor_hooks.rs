@@ -84,8 +84,6 @@ fn issue2187_executor_hooks(mut conn: PgConnection) {
         $$;
 
 
-        -- The bug needs the UPDATEs that the batch loop below nests in the DO block, not the
-        -- row count.
         INSERT INTO test_table (is_processed)
         SELECT FALSE
         FROM generate_series(1, 10000);

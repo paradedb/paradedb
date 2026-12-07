@@ -35,7 +35,9 @@ use crate::api::tokenizers::typmod::{
     NgramTypmod, ParsedTypmod, Property, RegexTypmod, TypmodRules, TypmodSchema,
     UnicodeWordsTypmod,
 };
-use crate::api::tokenizers::{apply_expression_params, search_field_config, tokenizer_from_name};
+use crate::api::tokenizers::{
+    apply_expression_params, parse_tokenizer_expression, search_field_config, tokenizer_from_name,
+};
 use crate::schema::{JsonDynamicLeaf, JsonDynamicRule, SearchFieldConfig};
 use tantivy::schema::{JsonObjectOptions, JsonPathPattern};
 use tokenizers::SearchTokenizer;
@@ -73,7 +75,8 @@ pub fn parse_json_dynamic(parsed: &ParsedTypmod) -> Result<JsonDynamicSpec, Stri
                     .ok_or_else(|| format!("`{key}` needs a value, e.g. `{key}=literal`"))?;
                 match key {
                     "tokenizer" => {
-                        spec.config = parse_tokenizer_config(&value)?;
+                        let (name, params) = parse_tokenizer_expression(&value)?;
+                        spec.config = tokenizer_config(name, &params)?;
                     }
                     "columnar" => {
                         columnar = Some(prop.as_bool().ok_or_else(|| {
@@ -173,11 +176,11 @@ fn parse_leaf(value: &str) -> Result<JsonDynamicLeaf, String> {
         "bool" => JsonDynamicLeaf::Bool,
         "date" => JsonDynamicLeaf::Date,
         other => {
-            let config = parse_tokenizer_config(other)?;
-            let (_, params) = tokenizer_parts(other)?;
+            let (name, params) = parse_tokenizer_expression(other)?;
             if params.get("columnar").is_some() {
                 return Err("set `columnar` on `pdb.json_dynamic`, not inside a match rule".into());
             }
+            let config = tokenizer_config(name, &params)?;
             let tokenizer = config
                 .tokenizer()
                 .expect("a JSON field has a tokenizer")
@@ -191,29 +194,7 @@ fn parse_leaf(value: &str) -> Result<JsonDynamicLeaf, String> {
     })
 }
 
-fn tokenizer_parts(expr: &str) -> Result<(&str, ParsedTypmod), String> {
-    match expr.split_once('(') {
-        Some((name, inner)) => {
-            let inner = inner
-                .strip_suffix(')')
-                .ok_or_else(|| format!("missing closing `)` in tokenizer `{expr}`"))?;
-            let params: Vec<String> = inner
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            Ok((
-                name,
-                ParsedTypmod::try_from(params).map_err(|e| e.to_string())?,
-            ))
-        }
-        None => Ok((expr, ParsedTypmod::new())),
-    }
-}
-
-fn parse_tokenizer_config(expr: &str) -> Result<SearchFieldConfig, String> {
-    let (name, parsed) = tokenizer_parts(expr)?;
+fn tokenizer_config(name: &str, parsed: &ParsedTypmod) -> Result<SearchFieldConfig, String> {
     let mut tokenizer = if name == "default" {
         SearchTokenizer::default()
     } else {
@@ -230,7 +211,7 @@ fn parse_tokenizer_config(expr: &str) -> Result<SearchFieldConfig, String> {
         _ => GenericTypmod::rules(),
     };
     TypmodSchema::new(rules)
-        .validate(&parsed)
+        .validate(parsed)
         .map_err(|e| e.to_string())?;
     for key in ["alias", "pnorms"] {
         if parsed.get(key).is_some() {
@@ -239,8 +220,8 @@ fn parse_tokenizer_config(expr: &str) -> Result<SearchFieldConfig, String> {
             ));
         }
     }
-    apply_expression_params(&mut tokenizer, &parsed);
-    Ok(search_field_config(tokenizer, &parsed, true))
+    apply_expression_params(&mut tokenizer, parsed);
+    Ok(search_field_config(tokenizer, parsed, true))
 }
 
 /// The value of a `key=value` option as written. The typmod parser types values that look like

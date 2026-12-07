@@ -169,7 +169,7 @@ SELECT * FROM filtered_scan_plan(
 
 -- Unfiltered queries always route.
 SELECT * FROM filtered_scan_path(
-    'SELECT id FROM filtered_scan_items WHERE id @@@ pdb.all() '
+    'SELECT id FROM filtered_scan_items '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
  access_path | located_matches | positive_cap 
@@ -178,7 +178,7 @@ SELECT * FROM filtered_scan_path(
 (1 row)
 
 SELECT * FROM filtered_scan_plan(
-    'SELECT id FROM filtered_scan_items WHERE id @@@ pdb.all() '
+    'SELECT id FROM filtered_scan_items '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
  exact_stats_reported | plan_mix_reported | every_cluster_planned_once 

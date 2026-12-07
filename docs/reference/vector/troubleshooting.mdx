@@ -13,8 +13,7 @@ A query that uses the vector index has `Exec Method: TopKScanExecState` in its `
 
 | What you see                                                                                                    | Cause                                                                                                                       | Fix                                                                                                                             |
 | --------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| No `Custom Scan`, no warning.                                                                                   | The `WHERE` clause has no ParadeDB search operator.                                                                         | Add `id @@@ pdb.all()`, or write a filter with a ParadeDB operator such as `===`.                                               |
-| `Custom Scan` under a `Sort`, no warning.                                                                       | The query has no `LIMIT`.                                                                                                   | Add a `LIMIT`.                                                                                                                  |
+| `Sort`, no warning.                                                                                             | The query has no `LIMIT`.                                                                                                   | Add a `LIMIT`.                                                                                                                  |
 | `ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_l2_ops opclass (L2)` | The distance operator does not match the index's metric.                                                                    | Use the operator for the index's metric, or drop the index and create it with the operator class you want.                      |
 | `ORDER BY columns cannot be pushed down to the index`                                                           | The query vector is a subquery or a joined column, or the distance is taken on an expression instead of the indexed column. | Pass the query vector as a literal or parameter. See [The Query Vector](/reference/vector/querying#the-query-vector).           |
 | `only partial prefix of ORDER BY can be pushed down`                                                            | A tiebreaker column is not in the index or is not sortable.                                                                 | Add the column to the index. Text tiebreakers need the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal). |
@@ -29,7 +28,7 @@ To make these warnings fail a query in development and CI:
 SET paradedb.planner_warnings = 'error';
 ```
 
-The first two rows of the table raise no warning under any setting, so check new queries with `EXPLAIN`.
+A query without a `LIMIT` raises no warning under any setting, so check new queries with `EXPLAIN`.
 
 ## A Query Is Slow
 

@@ -319,10 +319,14 @@ impl BaseScan {
         ri_type: RestrictInfoType,
         indexrel: &PgSearchRelation,
         uses_score_or_snippet: bool,
+        has_vector_orderby: bool,
         attempt_pushdown: bool,
         deferred_plan_quals: &mut Vec<String>,
     ) -> Option<Qual> {
-        let mut state = QualExtractState::default();
+        let mut state = QualExtractState {
+            uses_our_operator: has_vector_orderby,
+            ..Default::default()
+        };
         let context = PlannerContext::from_planner(root);
 
         let mut quals = extract_quals(
@@ -335,6 +339,9 @@ impl BaseScan {
             &mut state,
             attempt_pushdown,
         );
+        if has_vector_orderby && restrict_info.is_empty() {
+            quals = Some(Qual::All);
+        }
 
         // If full extraction failed (e.g., baserestrictinfo contains SubPlan from
         // RLS policies alongside our @@@ operator), try partial extraction: extract
@@ -347,7 +354,10 @@ impl BaseScan {
         // is unification possible?
         if quals.is_none() {
             let mut partial_quals = Vec::new();
-            let mut partial_state = QualExtractState::default();
+            let mut partial_state = QualExtractState {
+                uses_our_operator: has_vector_orderby,
+                ..Default::default()
+            };
             let mut all_skipped_are_subplans = true;
             for ri in restrict_info.iter_ptr() {
                 if let Some(qual) = extract_quals(
@@ -485,7 +495,7 @@ impl BaseScan {
 
         // Finally, decide whether we can actually use the extracted quals.
         // We allow custom scan if:
-        // 1. The query uses one of our operators -- i.e. `@@@`. Plain PostgreSQL
+        // 1. The query uses a search operator or indexed vector ordering. Plain PostgreSQL
         //    operators we can lower into a Tantivy predicate (such as
         //    `path <@ 'Top.Science'::ltree`) do NOT count here: they get pushed
         //    down once the scan is chosen, but they don't justify the scan on
@@ -933,15 +943,6 @@ impl CustomScan for BaseScan {
                     builder.args().rti,
                 );
 
-            if matches!(ri_type, RestrictInfoType::None)
-                && !has_window_aggs
-                && !whole_where_folded_away
-            {
-                // this relation has no restrictions (WHERE clause predicates) and no window aggregates,
-                // so there's no need for us to do anything
-                return None;
-            }
-
             let rti = builder.args().rti;
             // A plain table or materialized view, as for Join Scan and Aggregate Scan. This
             // declines an inheritance parent: its index holds only its own rows, and Postgres
@@ -952,6 +953,42 @@ impl CustomScan for BaseScan {
             let (table, paradedb_index) = rel_get_paradedb_index(relid)?;
 
             let root = builder.args().root;
+            let source_context = SourceContext::new(rti, table, Some(paradedb_index), None);
+            let paradedb_index = source_context.indexrel().unwrap();
+            let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
+            let raw_limit_offset = LimitOffset::from_root(root);
+            let has_vector_orderby = raw_limit_offset.is_some()
+                && topk_pathkey_info
+                    .pathkeys()
+                    .and_then(|orders| orders.first())
+                    .is_some_and(|order| {
+                        matches!(order, OrderByStyle::VectorDistance { .. })
+                            && order.direction().is_asc()
+                    });
+
+            if matches!(ri_type, RestrictInfoType::None)
+                && !has_window_aggs
+                && !whole_where_folded_away
+                && !has_vector_orderby
+            {
+                if let (
+                    Some(limit_offset),
+                    PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
+                        field_metric,
+                        op_metric,
+                    }),
+                ) = (&raw_limit_offset, &topk_pathkey_info)
+                {
+                    warn_vector_metric_mismatch(
+                        limit_offset,
+                        *field_metric,
+                        *op_metric,
+                        "PostgreSQL",
+                        source_context.heaprel.name(),
+                    );
+                }
+                return None;
+            }
 
             // quick look at the target list to see if we might need to do our const projections
             let target_list = (*(*builder.args().root).parse).targetList;
@@ -977,7 +1014,7 @@ impl CustomScan for BaseScan {
                 root,
                 rel,
                 rti,
-                &paradedb_index,
+                paradedb_index,
                 ri_type,
                 &filtered_restrict_info,
                 is_select,
@@ -989,8 +1026,9 @@ impl CustomScan for BaseScan {
                 rti,
                 pushable_restrict_info,
                 ri_type,
-                &paradedb_index,
+                paradedb_index,
                 maybe_needs_const_projections,
+                has_vector_orderby,
                 is_select,
                 &mut deferred_plan_quals,
             );
@@ -1035,9 +1073,6 @@ impl CustomScan for BaseScan {
             // states. Should consider having a separate builder for PrivateData.
             let mut custom_private = PrivateData::default();
 
-            let source_context = SourceContext::new(rti, table, Some(paradedb_index), None);
-            let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
-
             #[cfg(feature = "pg15")]
             let baserels = (*builder.args().root).all_baserels;
             #[cfg(not(feature = "pg15"))]
@@ -1065,7 +1100,6 @@ impl CustomScan for BaseScan {
             //     expression is NOT covered by this override — see #5573.
             // `is_limit_pushdown_safe` then gates on topology + predicates +
             // unsafe SRFs.
-            let raw_limit_offset = LimitOffset::from_root(builder.args().root);
             let limit_offset = raw_limit_offset.filter(|lo| {
                 let pg_says_pushable = (*builder.args().root).limit_tuples > -1.0;
                 let unnest_override = classify_target_list_srf(builder.args().root).is_safe();
@@ -2533,6 +2567,39 @@ unsafe fn window_funcs_are_position_only(parse: *mut pg_sys::Query) -> bool {
     })
 }
 
+fn warn_vector_metric_mismatch(
+    limit_offset: &LimitOffset,
+    field_metric: VectorMetric,
+    op_metric: VectorMetric,
+    method_name: &str,
+    table_name: &str,
+) {
+    if gucs::planner_warnings() == gucs::PlannerWarnings::Off {
+        return;
+    }
+
+    BaseScan::add_planner_warning(
+        format!(
+            "Query has LIMIT {} but is not using Top K scan (using {} instead). \
+             Reason: ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
+             the {} opclass ({:?}). \
+             This may cause poor performance on large datasets. \
+             Remedies: Either change the ORDER BY operator to {} (matching the index opclass), \
+             or rebuild the index with the {} opclass on the vector column.. \
+             To disable this warning: SET paradedb.planner_warnings = 'off'",
+            limit_offset.limit,
+            method_name,
+            op_metric.operator(),
+            op_metric,
+            field_metric.opclass_name(),
+            field_metric,
+            field_metric.operator(),
+            op_metric.opclass_name(),
+        ),
+        table_name,
+    );
+}
+
 ///
 /// Validates whether a query that should use Top K scan is actually using it.
 ///
@@ -2605,22 +2672,16 @@ fn validate_topk_expectation(
         PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
             field_metric,
             op_metric,
-        }) => (
-            format!(
-                "ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
-                 the {} opclass ({:?})",
-                op_metric.operator(),
-                op_metric,
-                field_metric.opclass_name(),
-                field_metric,
-            ),
-            format!(
-                "Either change the ORDER BY operator to {} (matching the index opclass), \
-                 or rebuild the index with the {} opclass on the vector column.",
-                field_metric.operator(),
-                op_metric.opclass_name(),
-            ),
-        ),
+        }) => {
+            warn_vector_metric_mismatch(
+                privdata.limit_offset().as_ref().unwrap(),
+                *field_metric,
+                *op_metric,
+                method_name,
+                table_name,
+            );
+            return;
+        }
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
             "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
                 .to_string(),

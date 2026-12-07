@@ -286,7 +286,7 @@ jobs:
         working-directory: benchmarker/datasets/_ci_config
         run: |
           set -euo pipefail
-          # Older pg_search revisions still require vector.
+          # Older pg_search revisions may still require pgvector.
           docker compose exec -T paradedb \
             psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
             -c "DROP EXTENSION IF EXISTS pg_search CASCADE; CREATE EXTENSION pg_search CASCADE;"

@@ -461,10 +461,6 @@ impl CustomScanState for JoinScanState {
 /// to run once the session's rules have settled, since a join DataFusion turns into a semi
 /// join on a later pass would otherwise find the extension node in its way, and the
 /// visibility rule has to see the ctid columns before that. New callers go through here.
-fn pdb_agg_null_only_hook() -> crate::scan::deferred_aggregate_rule::NullOnlyArgHook {
-    Arc::new(crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices)
-}
-
 pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
     let (state, plan) = df.into_parts();
     let plan = state.optimize(&plan)?;
@@ -479,6 +475,10 @@ pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
         return Ok(planted);
     }
     state.optimizer().optimize(planted, &state, |_, _| {})
+}
+
+fn pdb_agg_null_only_hook() -> crate::scan::deferred_aggregate_rule::NullOnlyArgHook {
+    Arc::new(crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices)
 }
 
 static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionState> =

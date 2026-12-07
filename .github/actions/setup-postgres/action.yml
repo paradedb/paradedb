@@ -22,7 +22,7 @@ inputs:
     description: "PostgreSQL major version to install (e.g. 19)"
     required: true
   install_pgvector:
-    description: "Install pgvector for compatibility tests or legacy upgrades"
+    description: "Install pgvector for compatibility tests or legacy upgrade tests"
     required: false
     default: "false"
   extra_packages:

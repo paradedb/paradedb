@@ -9,9 +9,9 @@ There are two flavors of files generated:
 - `paradedb`: The default ParadeDB Docker image, published to `paradedb/paradedb`. Includes Barman Cloud which is used in our CNPG deployments.
 - `official`: The image for Docker Official Images which will be published to `paradedb` once approved by Docker. Initializes `pg_search` in `template1`, `paradedb`, and `POSTGRES_DB`.
 
-Fresh databases initialize pgvector only when the packaged `pg_search` release
-requires it. The runnable images still ship the pgvector package so existing
-databases can load it and new databases can opt in with `CREATE EXTENSION vector`.
+The default image ships pgvector and initializes it only when the packaged
+`pg_search` release requires it. To opt in, run `CREATE EXTENSION vector`.
+The official image does not include pgvector.
 
 ## Source Image
 

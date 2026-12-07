@@ -69,10 +69,8 @@ jobs:
           fi
           echo "Resolved latest tag=$LATEST_TAG pgrx=$LATEST_PGRX"
 
-          # v0.25.0 is the first stable release with vector indexes and also
-          # preserves legacy tokenizer coverage. Dedup if it is the latest tag.
           MATRIX=$(jq -nc --arg p "$LATEST_TAG" --arg pgrx "$LATEST_PGRX" '[
-            { "pg_search_version": "v0.25.0", "pgrx_version": "0.19.0" },
+            { "pg_search_version": "v0.26.0", "pgrx_version": "0.19.2" },
             { "pg_search_version": $p, "pgrx_version": $pgrx }
           ] | unique_by(.pg_search_version)')
           MATRIX=$(jq -c '.[]' <<<"$MATRIX" | while read -r entry; do

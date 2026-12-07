@@ -28,7 +28,7 @@ runs:
         for case_dir in "${GITHUB_ACTION_PATH}"/*; do
           [ -d "$case_dir" ] || continue
           # These fixtures require pre-0.26 tokenizer behavior or vector storage.
-          # Keep them on the pinned older rows; newer releases cannot build them.
+          # Skip these fixtures for starting releases that cannot build them.
           case "$(basename "$case_dir")" in
             regex_tokenizers|key_field_tokenizers|vector_storage)
               if [ "$(printf '%s\n%s\n' '0.26.0' "$PRIOR" | sort -V | head -n 1)" = '0.26.0' ]; then

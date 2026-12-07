@@ -43,19 +43,19 @@ id
 -- Check V1 literals and builders.
 SELECT '{"all":null}'::paradedb.searchqueryinput;
 WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API
-HINT:  Use pdb query builders or the V2 search operators. V2 has no equivalent for arbitrary searchqueryinput JSON. To request V2 support, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).
 searchqueryinput
 "all"
 (1 row)
 SELECT '{"all":null}'::jsonb::paradedb.searchqueryinput;
 WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API
-HINT:  Use pdb query builders or the V2 search operators. V2 has no equivalent for arbitrary searchqueryinput JSON. To request V2 support, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).
 searchqueryinput
 "all"
 (1 row)
 SELECT paradedb.searchqueryinput_in('"all"');
 WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API
-HINT:  Use pdb query builders or the V2 search operators. V2 has no equivalent for arbitrary searchqueryinput JSON. To request V2 support, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).
 searchqueryinput_in
 "all"
 (1 row)

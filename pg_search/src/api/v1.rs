@@ -52,8 +52,8 @@ const V2_FEATURE_REQUEST: &str = "To request V2 support, open a GitHub issue wit
 
 const LEGACY_QUERY_TYPE: &str = "paradedb.searchqueryinput";
 const LEGACY_QUERY_HINT: MigrationHint = MigrationHint {
-    text: "Use pdb query builders or the V2 search operators. V2 has no equivalent for arbitrary searchqueryinput JSON.",
-    link: FeatureRequestLink::Include,
+    text: "Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).",
+    link: FeatureRequestLink::Omit,
 };
 
 fn migration_hint(name: &str) -> Option<MigrationHint> {

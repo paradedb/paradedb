@@ -27,7 +27,7 @@ use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, pg_guard, pg_sys};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, c_void};
 
-macro_rules! with_feature_request {
+macro_rules! with_v2_feature_request {
     ($hint:literal $(,)?) => {
         concat!(
             $hint,
@@ -38,7 +38,7 @@ macro_rules! with_feature_request {
 }
 
 const LEGACY_QUERY_TYPE: &str = "paradedb.searchqueryinput";
-const LEGACY_QUERY_HINT: &str = with_feature_request!(
+const LEGACY_QUERY_HINT: &str = with_v2_feature_request!(
     "Use pdb query builders or the V2 search operators. V2 has no equivalent for arbitrary searchqueryinput JSON.",
 );
 
@@ -50,16 +50,16 @@ fn migration_hint(name: &str) -> Option<&'static str> {
         "parse_with_field" => {
             "Use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode)."
         }
-        "boolean" => with_feature_request!(
+        "boolean" => with_v2_feature_request!(
             "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, count true predicates with CASE expressions. V2 has no direct equivalent for optional clauses that contribute only to scoring.",
         ),
-        "boost" => with_feature_request!(
+        "boost" => with_v2_feature_request!(
             "Cast an individual search operand to pdb.boost(factor). Boosting an arbitrary compound search predicate has no direct V2 equivalent.",
         ),
-        "const_score" => with_feature_request!(
+        "const_score" => with_v2_feature_request!(
             "Cast an individual search operand to pdb.const(score). Assigning one constant score to an arbitrary compound search predicate has no direct V2 equivalent.",
         ),
-        "disjunction_max" => with_feature_request!(
+        "disjunction_max" => with_v2_feature_request!(
             "V2 has no equivalent for DisMax scoring or its tie_breaker. SQL OR can match the same rows with different scores.",
         ),
         "exists" => "Use field @@@ pdb.exists().",
@@ -89,7 +89,7 @@ fn migration_hint(name: &str) -> Option<&'static str> {
         "regex" => "Use field @@@ pdb.regex(pattern).",
         "regex_phrase" => "Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).",
         "term" => "Use field @@@ pdb.term(value), or use field === value for text tokens.",
-        "term_set" => with_feature_request!(
+        "term_set" => with_v2_feature_request!(
             "Use field @@@ pdb.term_set(values) for a single field. For terms spanning multiple fields, combine per-field predicates with SQL OR. This can change scores.",
         ),
         "term_with_operator" => {
@@ -101,7 +101,7 @@ fn migration_hint(name: &str) -> Option<&'static str> {
         "to_search_query_input" => {
             "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query."
         }
-        "with_index" => with_feature_request!(
+        "with_index" => with_v2_feature_request!(
             "Apply the V2 predicate to the indexed table or column so ParadeDB can resolve the index. V2 has no explicit index override.",
         ),
         "score" => "Use pdb.score(...) with the same arguments.",
@@ -110,19 +110,19 @@ fn migration_hint(name: &str) -> Option<&'static str> {
         }
         "snippets" => "Use pdb.snippets(...) with the same arguments.",
         "snippet_positions" => "Use pdb.snippet_positions(...) with the same arguments.",
-        "aggregate" => with_feature_request!(
+        "aggregate" => with_v2_feature_request!(
             "Use SELECT pdb.agg(aggregation::jsonb) FROM table_name WHERE search_predicate. V2 has no standalone index aggregate function with per-call resource limits.",
         ),
-        "field" => with_feature_request!(
+        "field" => with_v2_feature_request!(
             "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct V2 equivalent.",
         ),
-        "tokenizer" => with_feature_request!(
+        "tokenizer" => with_v2_feature_request!(
             "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a query-time override, cast the search text or pass tokenizer JSON directly to pdb.match. Tokenizer casts do not support custom stopword lists.",
         ),
-        "tokenize" => with_feature_request!(
+        "tokenize" => with_v2_feature_request!(
             "Use input_text::pdb.simple::text[] with the corresponding tokenizer and options. Tokenizer casts return tokens without their original positions.",
         ),
-        "tokenizers" => with_feature_request!(
+        "tokenizers" => with_v2_feature_request!(
             "V2 has no dedicated SQL function to list tokenizer names. See https://www.paradedb.com/docs/reference/tokenizers/overview for available tokenizer casts.",
         ),
         "jsonb_to_searchqueryinput" | "searchqueryinput_in" => LEGACY_QUERY_HINT,
@@ -315,11 +315,11 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, &'sta
                 ),
                 b"text_fields" => (
                     "text_fields",
-                    with_feature_request!("Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Custom stopword lists and arbitrary record modes have no direct V2 equivalent."),
+                    with_v2_feature_request!("Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Custom stopword lists and arbitrary record modes have no direct V2 equivalent."),
                 ),
                 b"json_fields" => (
                     "json_fields",
-                    with_feature_request!("Index the JSON column directly or use a tokenizer cast. V2 has no setting for expand_dots=false."),
+                    with_v2_feature_request!("Index the JSON column directly or use a tokenizer cast. V2 has no setting for expand_dots=false."),
                 ),
                 b"numeric_fields" => ("numeric_fields", SCALAR_OPTIONS_HINT),
                 b"boolean_fields" => ("boolean_fields", SCALAR_OPTIONS_HINT),
@@ -334,7 +334,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, &'sta
         .collect()
 }
 
-const SCALAR_OPTIONS_HINT: &str = with_feature_request!(
+const SCALAR_OPTIONS_HINT: &str = with_v2_feature_request!(
     "List the columns directly in CREATE INDEX. ParadeDB infers their types and applies the default index settings. V2 does not provide all legacy per-field storage settings.",
 );
 

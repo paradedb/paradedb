@@ -476,103 +476,10 @@ pub fn optimize_logical_plan(df: DataFrame) -> Result<LogicalPlan> {
     state.optimizer().optimize(planted, &state, |_, _| {})
 }
 
-<<<<<<< HEAD:pg_search/src/postgres/customscan/joinscan/scan_state.rs
-=======
 fn pdb_agg_null_only_hook() -> crate::scan::deferred_aggregate_rule::NullOnlyArgHook {
     Arc::new(crate::postgres::customscan::datafusion::pdb_agg_udaf::pdb_agg_null_only_arg_indices)
 }
 
-static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionState> =
-    std::sync::LazyLock::new(|| {
-        use super::visibility_filter::VisibilityFilterOptimizerRule;
-        use crate::scan::propagate_empty_unnest_rule::PropagateEmptyUnnestRule;
-        use crate::scan::visibility_ctid_resolver_rule::VisibilityCtidResolverRule;
-
-        let mut builder = SessionStateBuilder::new().with_default_features();
-
-        builder
-            .aggregate_functions()
-            .get_or_insert_with(Vec::new)
-            .extend(crate::postgres::customscan::datafusion::all_pg_search_udafs());
-        builder
-            .scalar_functions()
-            .get_or_insert_with(Vec::new)
-            .extend(crate::postgres::customscan::datafusion::all_pg_search_udfs());
-
-        let mut optimizer_rules = datafusion::optimizer::optimizer::Optimizer::default().rules;
-        let propagate_empty_pos = optimizer_rules
-            .iter()
-            .position(|r| r.name() == "propagate_empty_relation")
-            .expect("propagate_empty_relation optimizer rule not found");
-        optimizer_rules[propagate_empty_pos] = Arc::new(PropagateEmptyUnnestRule);
-
-        let pos = optimizer_rules
-            .iter()
-            .position(|r| r.name() == "optimize_projections")
-            .expect("optimize_projections optimizer rule not found");
-        // TODO(https://github.com/apache/datafusion/issues/25642): Run an initial pass of
-        // `OptimizeProjections` before `VisibilityFilterOptimizerRule` so that joins below
-        // barriers have unused columns projected out before `VisibilityFilterNode` is inserted (working around
-        // DataFusion dropping `projection_beneficial` across extension nodes).
-        // The second pass of `OptimizeProjections` (at `pos + 2`) then prunes any unused `ctid_*` columns
-        // above `VisibilityFilterNode`.
-        optimizer_rules.insert(
-            pos,
-            Arc::new(datafusion::optimizer::optimize_projections::OptimizeProjections::new()),
-        );
-        optimizer_rules.insert(pos + 1, Arc::new(VisibilityFilterOptimizerRule::new()));
-        optimizer_rules.push(Arc::new(
-            super::range_partitioning_rule::RangePartitioningRule::new(),
-        ));
-        builder = builder.with_optimizer_rules(optimizer_rules);
-
-        builder = builder.with_query_planner(Arc::new(PgSearchQueryPlanner));
-
-        let mut physical_rules =
-            datafusion::physical_optimizer::optimizer::PhysicalOptimizer::default().rules;
-        let co_partitioned_rule =
-            Arc::new(super::range_partitioning_rule::RangeCoPartitionedJoinRule);
-        let rank_join_rule = Arc::new(crate::scan::rank_join_rule::RankJoinRule::new());
-        let pos = physical_rules
-            .iter()
-            .position(|r| r.name() == "EnsureRequirements")
-            .expect("EnsureRequirements physical optimizer rule not found");
-        physical_rules.insert(pos, co_partitioned_rule);
-        physical_rules.insert(pos + 1, rank_join_rule);
-        builder = builder.with_physical_optimizer_rules(physical_rules);
-
-        let null_only_hook = pdb_agg_null_only_hook();
-        // Placement reads the final join sides and modes, so it follows the co-partitioning
-        // flip; the resolver rule follows it because placement rebuilds the fetch nodes.
-        builder
-            .with_physical_optimizer_rule(Arc::new(
-                crate::scan::deferred_placement_rule::DeferredPlacementRule::new(Some(Arc::clone(
-                    &null_only_hook,
-                ))),
-            ))
-            .with_physical_optimizer_rule(Arc::new(
-                crate::scan::deferred_aggregate_rule::DeferredAggregateRule::new(Some(
-                    null_only_hook,
-                )),
-            ))
-            .with_physical_optimizer_rule(Arc::new(VisibilityCtidResolverRule))
-            .with_physical_optimizer_rule(Arc::new(
-                crate::scan::segmented_topk_rule::SegmentedTopKRule,
-            ))
-            .with_physical_optimizer_rule(Arc::new(FilterPushdown::new_post_optimization()))
-            .with_physical_optimizer_rule(Arc::new(
-                crate::scan::filter_passthrough_exec::UnwrapFilterPassthroughRule,
-            ))
-            .build()
-    });
-
-/// Pre-initializes [`BASE_SESSION_STATE`] in `postmaster` during `_PG_init` so forked backends
-/// inherit the built function registries and optimizer rule lists via copy-on-write.
-pub fn init_base_session_state() {
-    std::sync::LazyLock::force(&BASE_SESSION_STATE);
-}
-
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):joinscan/src/postgres/customscan/joinscan/scan_state.rs
 /// Build the shared core of a DataFusion [`SessionStateBuilder`] with:
 /// - Visibility filtering (logical + physical)
 /// - `PgSearchQueryPlanner`
@@ -648,14 +555,17 @@ pub fn build_base_session(mut config: SessionConfig) -> SessionStateBuilder {
     physical_rules.insert(pos + 1, rank_join_rule);
     builder = builder.with_physical_optimizer_rules(physical_rules);
 
+    let null_only_hook = pdb_agg_null_only_hook();
     // Placement reads the final join sides and modes, so it follows the co-partitioning
     // flip; the resolver rule follows it because placement rebuilds the fetch nodes.
     builder
         .with_physical_optimizer_rule(Arc::new(
-            crate::scan::deferred_placement_rule::DeferredPlacementRule,
+            crate::scan::deferred_placement_rule::DeferredPlacementRule::new(Some(Arc::clone(
+                &null_only_hook,
+            ))),
         ))
         .with_physical_optimizer_rule(Arc::new(
-            crate::scan::deferred_aggregate_rule::DeferredAggregateRule,
+            crate::scan::deferred_aggregate_rule::DeferredAggregateRule::new(Some(null_only_hook)),
         ))
         .with_physical_optimizer_rule(Arc::new(VisibilityCtidResolverRule))
 }

@@ -20,15 +20,10 @@ use std::fmt::{self, Debug};
 use std::sync::Arc;
 
 use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, FieldCardinality};
-<<<<<<< HEAD:pg_search/src/scan/late_materialization.rs
-use crate::scan::deferred_lookup::{PhysicalDeferredField, decoded_data_type};
-=======
-use crate::postgres::customscan::datafusion::carry_value::CARRY_VALUE_NAME;
 use crate::scan::deferred_aggregate_rule::{
     LiftableAggCall, NullOnlyArgHook, classify_liftable_agg_call,
 };
 use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField, decoded_data_type};
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/late_materialization.rs
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::table_provider::pg_search_provider_from_scan;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;

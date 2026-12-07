@@ -158,13 +158,8 @@ impl SegmentedTopKExec {
     /// identity-stamped proto expression so that decoding through the fragment's
     /// deduplicating proto converter re-shares one instance with the same filter shipped
     /// by the scan below (see #5766), keeping the worker's top-k threshold wired to its
-<<<<<<< HEAD:pg_search/src/scan/segmented_topk_exec.rs
-    /// scan's `PreFilter`. `decoders`/`properties` are derived.
-    pub(crate) fn encode_for_dispatch(
-=======
     /// scan's `PreFilter`.
-    pub fn encode_for_dispatch(
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/segmented_topk_exec.rs
+    pub(crate) fn encode_for_dispatch(
         &self,
         proto_converter: &dyn datafusion_proto::physical_plan::PhysicalProtoConverterExtension,
     ) -> Result<Vec<u8>> {
@@ -403,17 +398,7 @@ impl ExecutionPlan for SegmentedTopKExec {
         let prefix_len = first_deferred_sort.unwrap_or(self.sort_exprs.len());
         let segmented_topk = SegmentedTopK::new(deferred_sort_cols, prefix_len);
 
-<<<<<<< HEAD:pg_search/src/scan/segmented_topk_exec.rs
-        let mat_row_converter = Self::create_mat_row_converter(
-            &self.sort_exprs,
-            &self.deferred_columns,
-            &self.ffhelper,
-            &input_schema,
-        )?;
         let mut state = SegmentedTopKState {
-=======
-        let mut state = crate::postgres::customscan::mpp::MainThread::new(SegmentedTopKState {
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/segmented_topk_exec.rs
             sort_exprs: self.sort_exprs.clone(),
             deferred_columns: self.deferred_columns.clone(),
             deferred_at_sort_pos,
@@ -426,51 +411,17 @@ impl ExecutionPlan for SegmentedTopKExec {
             rows_input,
             rows_output,
             segments_seen,
-<<<<<<< HEAD:pg_search/src/scan/segmented_topk_exec.rs
-            pass_through_scratch: Vec::new(),
-            row_to_seg_scratch: Vec::new(),
-            sort_arrays_scratch: Vec::with_capacity(self.sort_exprs.len()),
         };
-=======
-        });
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/segmented_topk_exec.rs
 
         let stream_gen = async_stream::try_stream! {
             use futures::StreamExt;
             while let Some(batch_res) = input_stream.next().await {
                 let batch = batch_res?;
-<<<<<<< HEAD:pg_search/src/scan/segmented_topk_exec.rs
-                state.rows_input.add(batch.num_rows());
-
-                // Store the batch BEFORE collecting. Cloning a RecordBatch only bumps the
-                // column Arcs.
-                let batch_idx = state.batches.len();
-                state.batches.push(batch);
-                let batch = state.batches[batch_idx].clone();
-                state.collect_batch(&batch, batch_idx)?;
-                state.maybe_compact()?;
-            }
-
-            // All input consumed — perform final sort + limit and emit exactly K rows.
-            let final_batch = state.emit_final_topk()?;
-=======
-                crate::postgres::customscan::mpp::try_run_on_main_thread(|token| -> Result<()> {
-                    state.get_mut(token).collect_batch(batch)
-                })?;
+                state.collect_batch(batch)?;
             }
 
             // All input consumed: decode surviving sort keys, perform final sort + limit.
-            let final_batch = crate::postgres::customscan::mpp::try_run_on_main_thread(
-                |token| -> Result<Option<RecordBatch>> {
-                    let state = state.get_mut(token);
-                    let batch = state.emit_final_topk()?;
-                    if let Some(ref b) = batch {
-                        state.rows_output.add(b.num_rows());
-                    }
-                    Ok(batch)
-                },
-            )?;
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/segmented_topk_exec.rs
+            let final_batch = state.emit_final_topk()?;
             if let Some(batch) = final_batch {
                 state.rows_output.add(batch.num_rows());
                 yield batch;

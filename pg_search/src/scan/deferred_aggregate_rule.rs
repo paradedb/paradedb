@@ -82,13 +82,9 @@ use std::sync::Arc;
 use arrow_schema::SchemaRef;
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::{Result, ScalarValue, internal_err};
-<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
-use datafusion::physical_expr::expressions::{Column, lit};
-=======
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::aggregate::{AggregateExprBuilder, AggregateFunctionExpr};
 use datafusion::physical_expr::expressions::{Column, Literal, lit};
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::aggregates::{AggregateExec, AggregateMode, PhysicalGroupBy};
@@ -96,13 +92,9 @@ use datafusion::physical_plan::{ChildrenPropertiesMode, ExecutionPlan, ReplaceCh
 
 use crate::api::{HashMap, HashSet};
 use crate::index::fast_fields_helper::{FFType, FieldCardinality};
-<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
-=======
-use crate::postgres::customscan::datafusion::carry_value::CARRY_VALUE_NAME;
 use crate::postgres::customscan::datafusion::topk_agg::{
     TOPK_AS_AGG_NAME, topk_k_is_bounded, topk_payload_len,
 };
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
 use crate::scan::deferred_encode::{deferred_data_type, is_deferred_field};
 use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField};
 use crate::scan::deferred_placement_rule::same_columns;
@@ -237,14 +229,6 @@ fn rewrite(
 /// - bounded non-distinct `topk_as_agg` payload and ordering columns (with all deferred
 ///   ordering columns of a `topk_as_agg` coming from a single scan `heap_rti`).
 ///
-<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
-/// A key that reaches the decode as doc addresses is an error, not a column to skip: the
-/// placement resolves every deferred column below its decode point, so a missing fetch
-/// means an earlier rule broke that.
-pub(crate) fn ordinal_group_keys(
-    agg: &AggregateExec,
-    decode: &TantivyDecodeExec,
-=======
 /// A scalar column that reaches the decode as doc addresses is an error, not a column to
 /// skip: placement resolves every scalar deferred column below its decode point, so a
 /// missing fetch means an earlier rule broke that.
@@ -252,7 +236,6 @@ pub fn liftable_aggregate_columns(
     agg: &AggregateExec,
     decode: &TantivyDecodeExec,
     null_only_hook: Option<&NullOnlyArgHook>,
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
 ) -> Result<Vec<usize>> {
     if !matches!(agg.mode(), AggregateMode::Single | AggregateMode::Partial)
         || agg.limit_options().is_some()
@@ -486,26 +469,6 @@ fn collect_scans<'a>(
     }
 }
 
-<<<<<<< HEAD:pg_search/src/scan/deferred_aggregate_rule.rs
-/// Splits `agg` into a partial aggregate on ordinals, the decode of its groups, and the
-/// final aggregate on strings. A `Partial` aggregate already has its final above, so it
-/// only gets the decode lifted over it.
-fn two_phase(agg: &AggregateExec) -> Result<Option<Arc<dyn ExecutionPlan>>> {
-=======
-/// True if the only reader of input column `idx` is a `pdb_carry_value`, which carries a
-/// group-key-dependent column to the output: its packed term passes through, and the
-/// decode runs above the aggregate (see `carry_value`).
-fn only_carried(agg: &AggregateExec, idx: usize) -> bool {
-    let reads =
-        |expr: &Arc<dyn PhysicalExpr>| collect_columns(expr).iter().any(|c| c.index() == idx);
-    !agg.group_expr().expr().iter().any(|(e, _)| reads(e))
-        && !agg.filter_expr().iter().flatten().any(reads)
-        && agg
-            .aggr_expr()
-            .iter()
-            .all(|a| a.fun().name() == CARRY_VALUE_NAME || !a.expressions().iter().any(reads))
-}
-
 fn rebuild_aggr_for_schema(
     aggr: &Arc<AggregateFunctionExpr>,
     below_schema: &SchemaRef,
@@ -558,7 +521,6 @@ fn two_phase(
     agg: &AggregateExec,
     null_only_hook: Option<&NullOnlyArgHook>,
 ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
->>>>>>> b771ec5 (perf: Defer decoding of strings used in counts. (#7796)):scan/src/scan/deferred_aggregate_rule.rs
     let Some(decode) = agg.input().downcast_ref::<TantivyDecodeExec>() else {
         // A deferred column reaches an aggregate only through the decode the logical rule
         // anchors directly under it, so an ordinal arriving any other way means an earlier

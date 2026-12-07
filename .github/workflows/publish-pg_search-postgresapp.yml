@@ -36,7 +36,7 @@ jobs:
         # Postgres.app only supports loadable extensions installed in Application Support
         # starting with PostgreSQL 18. Earlier versions require extensions to be bundled,
         # which is out of scope for this workflow.
-        pg_version: [18]
+        pg_version: [18, 19]
 
     steps:
       # gettext provides envsubst, which sigstore/cosign-installer needs and which
@@ -111,7 +111,7 @@ jobs:
 
       # Pull the upstream Postgres.app build assets (Resources/, Scripts/, distribution.xml)
       # so the produced pkg matches what PostgresApp/Extensions ships for other extensions.
-      # See https://github.com/PostgresApp/Extensions/tree/main/pg18/pg_search.
+      # See the pg_search recipe for each major in https://github.com/PostgresApp/Extensions.
       - name: Fetch Postgres.app Extensions Build Assets
         run: |
           git clone --depth=1 https://github.com/PostgresApp/Extensions.git /tmp/postgresapp-extensions
@@ -217,7 +217,7 @@ jobs:
           mkdir -p "$BUILD/Resources" "$BUILD/Scripts"
 
           # Substitute templated values into the upstream Resources and distribution.xml.
-          # Mirrors the sed pipeline in https://github.com/PostgresApp/Extensions/blob/main/pg18/pg_search/build.zsh.
+          # Mirrors the sed pipeline in the upstream pg_search build.zsh.
           for file in "$UPSTREAM"/Resources/*.html "$UPSTREAM"/distribution.xml; do
             base=$(basename "$file")
             case "$file" in
@@ -335,8 +335,8 @@ jobs:
       # Open a PR to PostgresApp/PostgresApp updating the pg_search download URL on
       # https://postgresapp.com/extensions/. The page is generated from per-version
       # JSON files at docs/_data/extensions/<pg>/pg_search.json. The PR is raised
-      # from the paradedb/PostgresApp fork; any previous open PR from the bot is
-      # closed first so that only one update is ever pending review upstream.
+      # from the paradedb/PostgresApp fork. Supersede only bot PRs for the same
+      # PostgreSQL major so the two publishing jobs can run in parallel.
       - name: Prepare PostgresApp Update
         id: postgresapp-update
         env:
@@ -358,8 +358,9 @@ jobs:
           BRANCH="update-pg_search-${TAG_VERSION}-pg${PG_MAJOR_VERSION}"
           DOWNLOAD_URL="https://github.com/paradedb/paradedb/releases/download/v${TAG_VERSION}/${PKG_NAME}"
 
-          # Close any existing open PRs from the bot so the new one supersedes them.
-          EXISTING_PRS=$(gh pr list --repo "$UPSTREAM" --author "$BOT_LOGIN" --state open --json number --jq '.[].number' || true)
+          # Supersede bot PRs for this PostgreSQL major only.
+          EXISTING_PRS=$(gh pr list --repo "$UPSTREAM" --author "$BOT_LOGIN" --state open \
+            --json number,headRefName --jq ".[] | select(.headRefName | test(\"^update-pg_search-.*-pg${PG_MAJOR_VERSION}\$\")) | .number")
           for pr in $EXISTING_PRS; do
             echo "Closing superseded PR #$pr in $UPSTREAM"
             gh pr close "$pr" --repo "$UPSTREAM" \
@@ -393,9 +394,11 @@ jobs:
           # preserving the rest of the file (title, description, info_url) and the
           # existing 4-space indentation used upstream.
           JSON_PATH="docs/_data/extensions/${PG_MAJOR_VERSION}/pg_search.json"
+          # The first release for a new major reuses the PG18 extension metadata.
           if [ ! -f "$JSON_PATH" ]; then
-            echo "Expected $JSON_PATH to exist upstream; aborting." >&2
-            exit 1
+            mkdir -p "$(dirname "$JSON_PATH")"
+            cp docs/_data/extensions/18/pg_search.json "$JSON_PATH"
+            git add -N "$JSON_PATH"
           fi
 
           JSON_PATH="$JSON_PATH" \

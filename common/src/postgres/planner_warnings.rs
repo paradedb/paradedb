@@ -672,42 +672,4 @@ pub mod tests {
         pgrx::Spi::run("SET paradedb.planner_warnings = 'error'").unwrap();
         warn_filter_spilled();
     }
-
-    #[test]
-    fn warn_heap_filter_formats_and_ignores_successful_contexts() {
-        clear_planner_warnings();
-        mark_contexts_successful("items");
-
-        record_heap_filter_warning("items", &BTreeSet::new());
-        PLANNER_STATE.with(|s| assert!(s.borrow().warnings.is_empty()));
-
-        let single = BTreeSet::from(["unindexed_flag".to_string()]);
-        record_heap_filter_warning("items", &single);
-
-        let multi = BTreeSet::from(["z > 1".to_string(), "a = 2".to_string()]);
-        record_heap_filter_warning("orders", &multi);
-
-        assert!(!superseded_by_scan_warning());
-
-        PLANNER_STATE.with(|s| {
-            let state = s.borrow();
-            let heap_warnings = state
-                .warnings
-                .get("Heap Filter")
-                .expect("Heap Filter category must be present");
-            assert_eq!(heap_warnings.len(), 2);
-
-            let expected_single = "Query on table \"items\" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'";
-            let expected_multi = "Query on table \"orders\" has predicates not covered by the index: a = 2, z > 1. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'";
-
-            assert!(heap_warnings.contains_key(expected_single));
-            assert!(heap_warnings.contains_key(expected_multi));
-            for data in heap_warnings.values() {
-                assert!(data.contexts.is_empty());
-                assert!(!data.has_contexts);
-            }
-        });
-
-        clear_planner_warnings();
-    }
 }

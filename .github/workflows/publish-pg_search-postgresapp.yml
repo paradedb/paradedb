@@ -214,8 +214,9 @@ jobs:
           BUILD=$(mktemp -d)
           mkdir -p "$BUILD/Resources" "$BUILD/Scripts"
 
-          # Like upstream pg_search build.zsh, fill in the extension name and version
-          # and the PostgreSQL major in the installer HTML and distribution.xml.
+          # Follow pg<major>/pg_search/build.zsh in PostgresApp/Extensions.
+          # Fill in the extension name and version and the PostgreSQL major
+          # in the installer HTML and distribution.xml.
           for file in "$UPSTREAM"/Resources/*.html "$UPSTREAM"/distribution.xml; do
             base=$(basename "$file")
             case "$file" in

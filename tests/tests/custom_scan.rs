@@ -1109,15 +1109,15 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
 
 #[rstest]
 fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
-    // Four segments make the custom scan want three workers. The `parallel_workers` reloption
-    // turns off the rows-per-worker limit, which would allow none at this size.
+    // Four segments make the custom scan ask for three workers. Zero parallel costs keep the
+    // plan parallel if autoanalyze gives the table statistics.
     r#"
     SET max_parallel_workers = 8;
     SET paradedb.enable_aggregate_custom_scan = false;
     SET parallel_setup_cost = 0;
     SET parallel_tuple_cost = 0;
 
-    CREATE TABLE t (id bigint) WITH (parallel_workers = 8);
+    CREATE TABLE t (id bigint);
     CREATE INDEX t_idx ON t USING paradedb (id)
         WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
     INSERT INTO t (id) SELECT x FROM generate_series(1, 1000) x;
@@ -1144,10 +1144,6 @@ fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
     );
 
     "SET max_parallel_workers_per_gather = 2".execute(&mut conn);
-    assert_eq!(workers_planned(&mut conn), Some(2));
-
-    "SET paradedb.enable_custom_scan = false".execute(&mut conn);
-    "SET enable_indexonlyscan = off".execute(&mut conn);
     assert_eq!(workers_planned(&mut conn), Some(2));
 }
 

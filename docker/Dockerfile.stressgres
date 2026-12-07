@@ -51,7 +51,7 @@ RUN cargo fetch --manifest-path /home/app/Cargo.toml && \
 # vulnerabilities.
 FROM cgr.dev/chainguard/wolfi-base@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS runtime
 
-# Keep psql and flock for Antithesis. Install the native client through apk so
+# Keep psql and flock for DST. Install the native client through apk so
 # its version and dependencies are included in the runtime package inventory.
 # The suite setup uses GNU sed's -z option and coreutils supplies sleep infinity.
 # Resolve packages from the current Wolfi repository to pick up security fixes.

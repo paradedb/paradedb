@@ -167,6 +167,27 @@ impl SearchQueryInput {
         });
     }
 
+    /// Warn once when any query `visit` yields has a heap filter the index does not cover.
+    ///
+    /// Heap filters belong to the [`SearchQueryInput`], so base, join, and aggregate
+    /// scans pass every query they will run. `visit` must not store the query reference:
+    /// some callers hand out references to temporary `Arc`s. `table_name` runs only when
+    /// a warning is recorded.
+    pub fn warn_uncovered_heap_filters(
+        table_name: impl FnOnce() -> String,
+        visit: impl FnOnce(&mut dyn FnMut(&SearchQueryInput)),
+    ) {
+        let mut filters = std::collections::BTreeSet::new();
+        visit(&mut |query| {
+            query.collect_uncovered_heap_filters_into(&mut filters);
+        });
+        if filters.is_empty() {
+            return;
+        }
+        let table_name = table_name();
+        crate::postgres::planner_warnings::warn_heap_filter(&table_name, &filters);
+    }
+
     pub fn has_score_filter(&self) -> bool {
         let mut found = false;
         self.visit_ref(&mut |sqi| {

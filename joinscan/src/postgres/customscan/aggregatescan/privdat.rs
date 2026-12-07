@@ -172,6 +172,20 @@ impl FilterExpr {
         });
     }
 
+    /// `(plan_position, query)` for every [`FilterExpr::SearchTag`] in this tree.
+    pub fn collect_tagged_queries<'a>(&'a self, out: &mut Vec<(usize, &'a SearchQueryInput)>) {
+        let _ = self.apply(|node| {
+            if let FilterExpr::SearchTag {
+                plan_position,
+                predicate,
+            } = node
+            {
+                out.push((*plan_position, predicate.query.as_ref()));
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+    }
+
     /// Visit the query of every [`FilterExpr::SearchTag`] in this tree.
     ///
     /// The scan carries its own copy of each query as a tagged query, and the

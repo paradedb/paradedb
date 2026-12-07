@@ -27,7 +27,6 @@ REINDEX INDEX training_ratio_idx;
 SELECT count(*) AS indexed_rows
 FROM (
     SELECT id FROM training_ratio_options
-    WHERE id @@@ pdb.all()
     ORDER BY vec <-> '[1,2,3]'
     LIMIT 256
 ) matches;

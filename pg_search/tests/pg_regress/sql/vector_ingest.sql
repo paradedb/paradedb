@@ -27,6 +27,6 @@ INSERT INTO nonfinite_vec VALUES (2, ARRAY['Infinity'::float4, 0, 0]::vector);
 -- proving the rejections above happened before pg_search rather than inside a
 -- broken index.
 INSERT INTO nonfinite_vec VALUES (3, '[1, 0, 0]'), (4, '[0.5, 0.5, 0]');
-SELECT id FROM nonfinite_vec WHERE id @@@ pdb.all() ORDER BY vec <=> '[1, 0, 0]' LIMIT 2;
+SELECT id FROM nonfinite_vec ORDER BY vec <=> '[1, 0, 0]' LIMIT 2;
 
 DROP TABLE nonfinite_vec;

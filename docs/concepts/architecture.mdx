@@ -61,8 +61,6 @@ SELECT * FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
-ParadeDB’s custom query execution paths are only triggered when at least one of ParadeDB's operators is present in the query. Otherwise, it is executed entirely by native Postgres.
-
 ### Custom Scan
 
 When a supported query uses a ParadeDB operator and a matching ParadeDB index is present, ParadeDB can execute it using a [custom scan](https://www.postgresql.org/docs/current/custom-scan.html).

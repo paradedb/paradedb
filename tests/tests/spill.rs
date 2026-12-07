@@ -59,6 +59,9 @@ impl SpillShape {
     /// whereas 3-worker MPP partitions the 3 immutable segments evenly across three
     /// workers (~9.3k groups per worker). The MPP budget forces spilling without
     /// depending on concurrent partitions overlapping their memory use.
+    ///
+    /// The cases run on one fixture, and each case adds a segment of about 300 updated
+    /// rows to these three.
     fn work_mem(self, mode: ExecutionMode) -> &'static str {
         match (mode, self) {
             (ExecutionMode::Serial, Self::MultiType) => "16MB",
@@ -376,9 +379,9 @@ fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode:
 
     // 1. With `paradedb.spill_to_disk = off` (default), exceeding `work_mem` must fail cleanly.
     "SET paradedb.spill_to_disk TO off;".execute(conn);
-    let err = bm25_query
-        .fetch_dynamic_result(conn)
-        .expect_err("expected query to fail on work_mem overflow with spill_to_disk=off");
+    let Err(err) = bm25_query.fetch_dynamic_result(conn) else {
+        panic!("expected {mode:?} {shape:?} to fail on work_mem overflow with spill_to_disk=off");
+    };
     let err_text = err.to_string();
     assert!(
         err_text.contains("raise work_mem")
@@ -428,7 +431,7 @@ fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode:
     let candidate_rows = fetch_sorted_rows(conn, bm25_query);
     assert!(
         candidate_rows.len() > 25_000,
-        "expected >25k groups after filtering and MVCC churn, got {}",
+        "expected >25k groups after filtering and MVCC churn for {mode:?} {shape:?}, got {}",
         candidate_rows.len()
     );
 
@@ -449,10 +452,10 @@ fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode:
 
 #[rstest]
 fn datafusion_spill_to_disk(database: Db) {
-    // The cases only read the fixture, so they share one build of it. Each case runs in a new
-    // session, so no setting or memory reservation carries over from the previous one.
+    // All six cases use one build of the fixture. Each case runs in a new session, so no
+    // setting or memory reservation is left from the case before it.
     let mut conn = block_on(database.connection());
-    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;".execute(&mut conn);
+    "CREATE EXTENSION IF NOT EXISTS pg_search;".execute(&mut conn);
     setup_spill_tables(&mut conn);
     block_on(conn.close()).expect("close the setup connection");
 

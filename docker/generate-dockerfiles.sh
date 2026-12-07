@@ -21,7 +21,7 @@ if [[ $# -lt 1 || $# -gt 2 ]]; then
 fi
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-all_versions=(15 16 17 18)
+all_versions=(15 16 17 18 19)
 PG_SEARCH_VERSION="${1}"
 
 # Optionally select PostgreSQL majors as a space-separated list. Defaults to all supported majors.

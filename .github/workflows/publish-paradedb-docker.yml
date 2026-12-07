@@ -5,7 +5,7 @@
 # been published to GitHub Releases. The selected branch or tag provides the Dockerfiles
 # and workflow code. The images use the release packages instead of building pg_search from source.
 # Stable and beta releases default to runnable images for all supported PostgreSQL versions.
-# Stable releases also publish the mountable extension image for PostgreSQL 18.
+# Stable releases also publish mountable extension images for PostgreSQL 18+.
 #
 # Once the runnable Docker images are published, notify ORM wrapper repositories via
 # repository_dispatch so they can run compatibility checks against the new version.
@@ -25,9 +25,9 @@ on:
         required: true
         default: ""
       pg_version:
-        description: "The PostgreSQL major version(s) to build ParadeDB for, as a JSON array (e.g. [18] or [15, 16, 17, 18]). Defaults to all supported majors. Extension images always use PostgreSQL 18."
+        description: "The PostgreSQL major version(s) to build ParadeDB for, as a JSON array (e.g. [19] or [15, 16, 17, 18, 19]). Defaults to all supported majors. Extension images use selected majors 18 and newer."
         required: false
-        default: "[15, 16, 17, 18]"
+        default: "[15, 16, 17, 18, 19]"
       images:
         description: "Which images to publish. Choose runnable database images, mountable extension images, or both. Beta (-rc.) releases skip extension images."
         required: false
@@ -54,6 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       pg_versions: ${{ steps.dockerfiles.outputs.pg_versions }}
+      extension_image_pg_versions: ${{ steps.dockerfiles.outputs.extension_image_pg_versions }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       release_branch: ${{ steps.version.outputs.release_branch }}
@@ -132,12 +133,13 @@ jobs:
       - name: Generate Dockerfiles
         id: dockerfiles
         env:
-          PG_VERSIONS: ${{ inputs.pg_version || '[15, 16, 17, 18]' }}
+          PG_VERSIONS: ${{ inputs.pg_version || '[15, 16, 17, 18, 19]' }}
           STEP_VERSION_VERSION: ${{ steps.version.outputs.version }}
         run: |
           PG_MAJORS=$(jq -r 'map(tostring) | join(" ")' <<< "$PG_VERSIONS")
           docker/generate-dockerfiles.sh "${STEP_VERSION_VERSION}" "$PG_MAJORS"
           echo "pg_versions=$PG_VERSIONS" >> "$GITHUB_OUTPUT"
+          echo "extension_image_pg_versions=$(jq -c 'map(select(. >= 18))' <<< "$PG_VERSIONS")" >> "$GITHUB_OUTPUT"
 
       # RC Dockerfiles are needed by downstream jobs, but must not create a repository branch.
       - name: Upload RC Dockerfiles
@@ -340,13 +342,13 @@ jobs:
     needs:
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
+    if: ${{ needs.generate-dockerfiles.outputs.extension_image_pg_versions != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
     strategy:
       matrix:
         # Mounted extension images require PostgreSQL 18+ because
         # extension_control_path was introduced in PG 18. Older PG majors cannot
         # see a mounted /share/extension directory.
-        pg_version: [18]
+        pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.extension_image_pg_versions) }}
     env:
       image_name: paradedb/${{ github.event.repository.name }}-extension
       image_os: trixie

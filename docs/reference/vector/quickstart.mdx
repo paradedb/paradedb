@@ -84,20 +84,16 @@ const queryEmbedding = source.embedding;
 await db
   .select({ id: mockItems.id, description: mockItems.description })
   .from(mockItems)
-  .where(search.all(mockItems.id))
   .orderBy(search.cosineDistance(mockItems.embedding, queryEmbedding))
   .limit(5);
 ```
 
 ```python Django
-from paradedb import All, ParadeDB
 from paradedb.vector import CosineDistance
 
 query_embedding = MockItem.objects.get(id=3).embedding
 
-MockItem.objects.filter(
-    id=ParadeDB(All())
-).order_by(
+MockItem.objects.order_by(
     CosineDistance('embedding', query_embedding)
 ).values('id', 'description')[:5]
 ```
@@ -105,7 +101,7 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 with Session(engine) as session:
     query_embedding = session.scalar(
@@ -114,7 +110,6 @@ with Session(engine) as session:
 
     stmt = (
         select(MockItem.id, MockItem.description)
-        .where(search.all(MockItem.id))
         .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
         .limit(5)
     )
@@ -137,7 +132,7 @@ var queryEmbedding = await dbContext
     .SingleAsync();
 
 await dbContext
-    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
@@ -204,7 +199,7 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 with Session(engine) as session:
     query_embedding = session.scalar(

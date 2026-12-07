@@ -42,7 +42,7 @@ use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 use superkmeans::common::Y_BATCH_SIZE;
 use superkmeans::distance::l2_squared;
-use superkmeans::{SuperKMeans, SuperKMeansConfig};
+use superkmeans::{Parallelism, SuperKMeans, SuperKMeansConfig, Vectors};
 use tantivy::schema::{Field, FieldType, Schema, VectorOptions};
 
 use crate::api::FieldName;
@@ -272,12 +272,11 @@ impl VectorPartitioning {
         let count = target.min(distinct.len());
         drop(distinct);
         let centroids = if count > 1 {
-            let mut clusterer = SuperKMeans::with_config(
-                count,
+            let clusterer = SuperKMeans::with_config(
                 dimensions,
                 SuperKMeansConfig {
                     seed: SAMPLE_SEED as u64,
-                    n_threads: 1,
+                    parallelism: Parallelism::Sequential,
                     angular: metric.is_angular(),
                     use_blas_only: true,
                     data_already_rotated: true,
@@ -286,7 +285,10 @@ impl VectorPartitioning {
                     ..Default::default()
                 },
             );
-            clusterer.train_owned(data, rows)
+            clusterer
+                .train(&mut Vectors::new(data, dimensions), count)
+                .expect("in-memory vector partition training is infallible")
+                .centroids
         } else {
             Vec::new()
         };

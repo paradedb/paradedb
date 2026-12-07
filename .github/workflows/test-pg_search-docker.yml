@@ -99,6 +99,7 @@ jobs:
 
           versions=$(jq -er '.[]' <<< "$PG_VERSIONS")
           for pg_version in $versions; do
+            # Extension images are only supported on PG18+.
             if (( pg_version < 18 )); then
               continue
             fi

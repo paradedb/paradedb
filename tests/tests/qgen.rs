@@ -810,8 +810,8 @@ async fn generated_paging_large(database: Db) {
     );
 
     let table_name = "users";
-    // The bug needs the row count, not the columns. The index sorts by `age`, and `quantity`
-    // is the only nullable partition key.
+    // The queries read only `name` and `uuid`. The setup sorts the index by `age` and picks
+    // `partition_by` among `id`, `age` and `quantity`.
     let setup_sql = generated_queries_setup(
         &pool,
         &[(table_name, 100000)],

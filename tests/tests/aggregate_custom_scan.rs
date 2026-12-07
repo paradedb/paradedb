@@ -583,13 +583,13 @@ fn test_ordered_aggregate_is_not_a_group_key(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn test_no_bm25_index(mut conn: PgConnection) {
+fn test_no_paradedb_index(mut conn: PgConnection) {
     "CALL paradedb.create_paradedb_test_table(table_name => 'no_bm25', schema_name => 'paradedb');"
         .execute(&mut conn);
 
     "SET paradedb.enable_aggregate_custom_scan TO on;".execute(&mut conn);
 
-    // Do not use the aggregate custom scan on non-bm25 indexed tables.
+    // Tables without a ParadeDB index cannot use the aggregate custom scan.
     assert_uses_custom_scan(&mut conn, false, "SELECT COUNT(*) FROM paradedb.no_bm25");
 }
 

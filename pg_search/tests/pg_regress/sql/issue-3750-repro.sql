@@ -17,7 +17,7 @@ CREATE TABLE places (
     country_code TEXT
 );
 
--- Create the BM25 index as specified in the issue
+-- Create the ParadeDB index as specified in the issue
 CREATE INDEX places_parade_idx ON places USING paradedb (id, name, country_code);
 
 -- Insert test data that matches the issue's scenario

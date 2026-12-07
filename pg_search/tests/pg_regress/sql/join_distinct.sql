@@ -83,7 +83,7 @@ VALUES (201, 'Wireless Mouse', 'Ergonomic wireless mouse with Bluetooth connecti
        (209, 'Wireless Charger', 'Fast wireless charging pad for smartphones', 151, 301, 34.99),
        (210, 'USB Hub', 'Multi-port USB hub for data transfer connectivity', 152, 302, 24.99);
 
--- Create BM25 indexes with fast fields on join keys and ORDER BY columns
+-- Create ParadeDB indexes with fast fields on join keys and ORDER BY columns
 -- All columns that appear in DISTINCT target lists must be fast fields
 CREATE INDEX dist_products_bm25_idx ON dist_products
     USING paradedb (id, (name::pdb.unicode_words('columnar=true')), description, supplier_id, category_id, price);
@@ -756,7 +756,7 @@ SET paradedb.enable_aggregate_custom_scan = on;
 
 -- =============================================================================
 -- TEST 21: JOIN + DISTINCT without search operator — declines gracefully to native PG
--- Queries joining BM25-indexed tables without ParadeDB search operators must NOT
+-- Queries joining ParadeDB-indexed tables without ParadeDB search operators must NOT
 -- be intercepted by JoinScan or AggregateScan unless enable_custom_scan_without_operator is on.
 -- All columns (join keys, distinct targets, and category_id filter) are fast fields
 -- to ensure no other gate (e.g. non-fast-field) causes the decline.

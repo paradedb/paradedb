@@ -213,7 +213,7 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 /// 1. `parallel_mode_ok`: the statement, absorbed sources, and pushed-down expressions allow
 ///    parallel mode (`#6157`).
 /// 2. Participant budget: starts from PostgreSQL's global parallel worker GUCs ([`bg_worker_cap`]),
-///    applies per-relation `ALTER TABLE ... SET (parallel_workers = N)` across BM25-indexed
+///    applies per-relation `ALTER TABLE ... SET (parallel_workers = N)` across ParadeDB-indexed
 ///    sources (`Disabled` -> `0`, `Fixed(n)` -> `min(n, global)`, `Unset` -> `global`, taking the
 ///    `max` across sources like PostgreSQL's parallel join paths), and requires at least
 ///    [`LeaderParticipation::min_mpp_bg_workers`] (`>= 2` total participants).

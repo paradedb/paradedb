@@ -53,7 +53,7 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
 use crate::postgres::var::strip_identity_wrappers;
 use crate::query::SearchQueryInput;
@@ -163,11 +163,11 @@ pub(super) unsafe fn collect_join_sources_base_rel(
     // otherwise the Semi/Anti/LeftMark wrapping has nothing useful to wrap.
     let mut classified = ClassifiedBaseRestrictInfo::empty();
 
-    if let Some((_, bm25_index)) = rel_get_bm25_index(relid) {
-        side_info = side_info.with_index(&bm25_index);
+    if let Some((_, paradedb_index)) = rel_get_paradedb_index(relid) {
+        side_info = side_info.with_index(&paradedb_index);
 
         let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-        if missing_partial_index_predicate(bm25_index.rd_indpred, &baserestrictinfo) {
+        if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
             return None;
         }
 
@@ -175,7 +175,7 @@ pub(super) unsafe fn collect_join_sources_base_rel(
 
         // SECURITY: lifted SubPlans (e.g. an RLS policy) become joins above this scan, so a
         // leaky filter in it would run first.
-        if has_leaky_heap_filter(root, rel, rti, &bm25_index, &classified.search_ri) {
+        if has_leaky_heap_filter(root, rel, rti, &paradedb_index, &classified.search_ri) {
             return None;
         }
 
@@ -190,7 +190,7 @@ pub(super) unsafe fn collect_join_sources_base_rel(
                 rti,
                 classified.search_ri.as_ptr().cast(),
                 crate::postgres::customscan::builders::custom_path::RestrictInfoType::BaseRelation,
-                &bm25_index,
+                &paradedb_index,
                 false,
                 &mut state,
                 true,

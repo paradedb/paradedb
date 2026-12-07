@@ -45,6 +45,6 @@ INSERT INTO filter_agg_test (id, title, description, category, brand, status, pr
 (19, 'Soccer Ball', 'soccer ball professional', 'sports', 'PlayTime', 'sold', 39.99, 4, false, 200),
 (20, 'Golf Clubs', 'golf club set premium', 'sports', 'GolfPro', 'available', 899.99, 5, true, 100);
 
--- Create BM25 index with fast fields for all aggregation scenarios
+-- Create ParadeDB index with fast fields for all aggregation scenarios
 CREATE INDEX filter_agg_idx ON filter_agg_test
 USING paradedb (id, title, description, (category::pdb.unicode_words('columnar=true')), (brand::pdb.unicode_words('columnar=true')), (status::pdb.unicode_words('columnar=true')), price, rating, in_stock, views);

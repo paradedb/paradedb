@@ -2636,8 +2636,8 @@ impl JoinScan {
             return Err(JoinPathDecline::Quiet);
         }
 
-        // Check if any table has a BM25 index. If none do, quiet decline.
-        if !datafusion_build::has_any_bm25_index(&sources) {
+        // Check if any table has a ParadeDB index. If none do, quiet decline.
+        if !datafusion_build::has_any_paradedb_index(&sources) {
             return Err(JoinPathDecline::Quiet);
         }
 
@@ -2652,7 +2652,7 @@ impl JoinScan {
         };
 
         // All tables in the join must have ParadeDB indexes.
-        if !datafusion_build::all_have_bm25_index(&sources) {
+        if !datafusion_build::all_have_paradedb_index(&sources) {
             return Err(warn(JoinDeclineReason::new(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             )));

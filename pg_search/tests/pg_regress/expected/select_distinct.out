@@ -1,4 +1,4 @@
--- Tests for SELECT DISTINCT pushdown into the BM25 index.
+-- Tests for SELECT DISTINCT pushdown into the ParadeDB index.
 --
 -- Plain SELECT DISTINCT on a fast field maps to a GROUP BY without
 -- aggregates. The AggregateScan hook fires at UPPERREL_DISTINCT in

@@ -325,14 +325,14 @@ fn uuid(mut conn: PgConnection) {
     INSERT INTO uuid_table (random_uuid, some_text) VALUES ('40bc9216-66d0-4ae8-87ee-ddb02e3e1b33', 'some text');
     INSERT INTO uuid_table (random_uuid, some_text) VALUES ('02f9789d-4963-47d5-a189-d9c114f5cba4', 'some text');
 
-    CREATE INDEX uuid_table_bm25_index ON uuid_table
+    CREATE INDEX uuid_table_paradedb_idx ON uuid_table
     USING paradedb (id, some_text);
 
-    DROP INDEX uuid_table_bm25_index CASCADE;"#
+    DROP INDEX uuid_table_paradedb_idx CASCADE;"#
         .execute(&mut conn);
 
     r#"
-    CREATE INDEX uuid_table_bm25_index ON uuid_table
+    CREATE INDEX uuid_table_paradedb_idx ON uuid_table
     USING paradedb (id, some_text, random_uuid)
     "#
     .execute(&mut conn);
@@ -1140,7 +1140,7 @@ fn json_array_term(mut conn: PgConnection) {
     INSERT INTO colors (colors_json, colors_jsonb) VALUES
         ('["red", "green", "blue"]'::JSON, '["red", "green", "blue"]'::JSONB),
         ('["red", "orange"]'::JSON, '["red", "orange"]'::JSONB);
-    CREATE INDEX colors_bm25_index ON colors
+    CREATE INDEX colors_paradedb_idx ON colors
     USING paradedb (id, colors_json, colors_jsonb);
     "#
     .execute(&mut conn);
@@ -1203,7 +1203,7 @@ fn multiple_tokenizers_with_alias(mut conn: PgConnection) {
     ('LED Desk Lamp', 'Adjustable lighting with multiple color temperatures');"
         .execute(&mut conn);
 
-    // Create the BM25 index
+    // Create the ParadeDB index
     r#"CREATE INDEX products_index ON products
     USING paradedb (id, (name::pdb.simple), (description::pdb.simple), (name::pdb.simple('stemmer=english', 'alias=name_stem')), (description::pdb.simple('stemmer=english', 'alias=description_stem')));"#
     .execute(&mut conn);
@@ -1327,7 +1327,7 @@ fn multiple_tokenizers_same_field_in_query(mut conn: PgConnection) {
     ('External SSD', 'Super fast read/write speeds. Compact and portable design.');"
     .execute(&mut conn);
 
-    // Create the BM25 index with multiple tokenizers
+    // Create the ParadeDB index with multiple tokenizers
     r#"CREATE INDEX product_reviews_index ON product_reviews
     USING paradedb (id, (product_name::pdb.simple), (review_text::pdb.simple), (product_name::pdb.ngram(3, 3, 'prefix_only=false', 'alias=product_name_ngram')), (review_text::pdb.simple('stemmer=english', 'alias=review_text_stem')));"#
     .execute(&mut conn);
@@ -1378,7 +1378,7 @@ fn more_like_this_with_alias(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    // Create the BM25 index with aliased fields
+    // Create the ParadeDB index with aliased fields
     r#"
     CREATE INDEX test_more_like_this_alias_index ON test_more_like_this_alias
     USING paradedb (id, flavour, description, (flavour::pdb.simple('alias=taste')), (description::pdb.simple('alias=details')));

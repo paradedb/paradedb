@@ -151,7 +151,7 @@ impl Session {
     /// fixture, not a subject: its DML runs on plain Postgres paths, whatever the previous case
     /// left the custom-scan GUCs at, and `SET LOCAL` keeps the fixture's own settings off the
     /// pooled session. Row picks hand out `random()` in scan order, so they stay off index-only
-    /// scans, which read the bm25 index in segment order, and off parallel plans, whose row order
+    /// scans, which read the ParadeDB index in segment order, and off parallel plans, whose row order
     /// varies from run to run. Either would pick other rows on replay.
     fn local_statements(&self) -> Vec<String> {
         let mut statements = vec![

@@ -26,7 +26,7 @@ INSERT INTO json_test_single (metadata, data) VALUES
     ('{"category": "clothing", "brand": "Adidas", "price": 79}', '{"size": "L", "stock": 25}'),
     ('{"category": "clothing", "brand": "Nike", "price": 99}', '{"size": "S", "stock": 30}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_single ON json_test_single
 USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')), (data::pdb.unicode_words('columnar=true')));
 
@@ -63,7 +63,7 @@ INSERT INTO json_test_multiple (metadata) VALUES
     ('{"category": "clothing", "brand": "Nike"}'),
     ('{"category": "clothing", "brand": "Nike"}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_multiple ON json_test_multiple
 USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')));
 
@@ -106,7 +106,7 @@ INSERT INTO json_test_aggregates (metadata) VALUES
     ('{"brand": "Nike", "price": 89}'),
     ('{"brand": "Nike", "price": 99}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_aggregates ON json_test_aggregates
 USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')));
 
@@ -226,7 +226,7 @@ INSERT INTO json_test_nulls (metadata) VALUES
     ('{}'),                       -- Empty JSON
     ('{"category": "clothing"}'); -- Missing brand
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_nulls ON json_test_nulls
 USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')));
 
@@ -263,7 +263,7 @@ INSERT INTO ledger_transactions (metadata_json, amount) VALUES
     ('{"reservation_id": "res_003", "user_id": "user_789"}', 180.00),
     ('{"reservation_id": "res_002", "user_id": "user_456"}', 95.00);
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_ledger_json ON ledger_transactions
 USING paradedb (id, (metadata_json::pdb.unicode_words('columnar=true')), amount);
 
@@ -302,7 +302,7 @@ INSERT INTO json_test_deep (config) VALUES
     ('{"user": {"profile": {"settings": {"theme": "auto", "region": "us-east"}}}}'),
     ('{"user": {"profile": {"settings": {"theme": "light", "region": "us-east"}}}}');
 
--- Create BM25 index with nested JSON fields
+-- Create ParadeDB index with nested JSON fields
 CREATE INDEX idx_json_deep ON json_test_deep
 USING paradedb (id, (config::pdb.unicode_words('columnar=true')));
 
@@ -356,7 +356,7 @@ INSERT INTO json_test_mixed (data) VALUES
     ('{"type": "event", "event": {"name": "logout", "timestamp": "2024-01-01", "source": {"app": "mobile", "version": "2.0"}}}'),
     ('{"type": "event", "event": {"name": "login", "timestamp": "2024-01-02", "source": {"app": "web", "version": "1.1"}}}');
 
--- Create BM25 index 
+-- Create ParadeDB index
 CREATE INDEX idx_json_mixed ON json_test_mixed
 USING paradedb (id, (data::pdb.unicode_words('columnar=true')));
 
@@ -431,7 +431,7 @@ INSERT INTO json_test_operators (payload) VALUES
     ('{"metadata": {"tags": ["urgent", "billing"], "priority": "low", "assignee": {"name": "Carol", "team": "support"}}, "team": "support"}'),
     ('{"metadata": {"tags": ["feature", "api"], "priority": "medium", "assignee": {"name": "Bob", "team": "engineering"}}, "team": "engineering"}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_operators ON json_test_operators
 USING paradedb (id, (payload::pdb.unicode_words('columnar=true')));
 
@@ -507,7 +507,7 @@ INSERT INTO json_test_complex (document) VALUES
     ('{"source": {"system": "support", "version": "3.0"}, "tags": ["internal"], "metrics": {"score": 60, "category": "C"}}'),
     ('{"source": {"system": "crm", "version": "2.1"}, "tags": ["customer"], "metrics": {"score": 80, "category": "B"}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_complex ON json_test_complex
 USING paradedb (id, (document::pdb.unicode_words('columnar=true')));
 
@@ -577,7 +577,7 @@ INSERT INTO json_test_reconstruction (config) VALUES
     ('{"api": {"version": "v2", "endpoints": {"users": "/api/v2/users", "products": "/api/v2/products"}}, "database": {"host": "db3", "port": 5432}}'),
     ('{"api": {"version": "v1", "endpoints": {"users": "/api/v1/users", "orders": "/api/v1/orders"}}, "database": {"host": "db1", "port": 5432}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_reconstruction ON json_test_reconstruction
 USING paradedb (id, (config::pdb.unicode_words('columnar=true')));
 
@@ -668,7 +668,7 @@ INSERT INTO json_test_multi_subfields (user_profile, order_details) VALUES
     ('{"name": "Grace", "department": "Marketing", "role": "Senior", "location": "LA"}', '{"product": "tablet", "category": "electronics", "quantity": 1, "price": 500}'),
     ('{"name": "Henry", "department": "Engineering", "role": "Manager", "location": "SF"}', '{"product": "desk", "category": "furniture", "quantity": 2, "price": 300}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_multi_subfields ON json_test_multi_subfields
 USING paradedb (id, (user_profile::pdb.unicode_words('columnar=true')), (order_details::pdb.unicode_words('columnar=true')));
 
@@ -797,7 +797,7 @@ INSERT INTO json_test_special (content) VALUES
     ('{"user-info": {"first_name": "Bob", "last-name": "Jones", "email@domain": "work"}}'),
     ('{"user-info": {"first_name": "Alice", "last-name": "Brown", "email@domain": "work"}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_special ON json_test_special
 USING paradedb (id, (content::pdb.unicode_words('columnar=true')));
 

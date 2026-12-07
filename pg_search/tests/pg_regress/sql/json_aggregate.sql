@@ -28,7 +28,7 @@ INSERT INTO json_agg_test (metadata, data) VALUES
     ('{"category": "home", "brand": "Ikea", "price": 199}', '{"material": "wood", "stock": 8}'),
     ('{"category": "home", "brand": "HomeDepot", "price": 299}', '{"material": "metal", "stock": 12}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_agg ON json_agg_test
 USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')), (data::pdb.unicode_words('columnar=true')));
 
@@ -288,7 +288,7 @@ INSERT INTO json_deep_agg (nested_data) VALUES
     ('{"level1": {"level2": {"alt_level3": {"level4": {"value": "target3", "score": 70}}}}}'),
     ('{"level1": {"different": {"level3": {"level4": {"value": "target1", "score": 80}}}}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_deep_agg ON json_deep_agg
 USING paradedb (id, (nested_data::pdb.unicode_words('columnar=true')));
 
@@ -338,7 +338,7 @@ INSERT INTO json_mixed_agg (doc) VALUES
     ('{"type": "transaction", "payment": {"method": "credit", "amount": 99.99, "merchant": {"category": "retail", "name": "Store A"}}}'),
     ('{"type": "transaction", "payment": {"method": "debit", "amount": 25.50, "merchant": {"category": "food", "name": "Restaurant B"}}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_mixed_agg ON json_mixed_agg
 USING paradedb (id, (doc::pdb.unicode_words('columnar=true')));
 
@@ -418,7 +418,7 @@ INSERT INTO json_array_agg (data) VALUES
     ('{"tags": ["bug", "urgent", "frontend"], "metadata": {"source": "jira", "priority": "high"}}'),
     ('{"tags": ["documentation"], "metadata": {"source": "confluence", "priority": "low"}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_array_agg ON json_array_agg
 USING paradedb (id, (data::pdb.unicode_words('columnar=true')));
 

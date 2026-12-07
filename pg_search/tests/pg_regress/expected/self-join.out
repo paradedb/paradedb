@@ -23,7 +23,7 @@ INSERT INTO test_items (description) VALUES
     ('polar bear'),
     ('teddy'),
     ('bear toy');
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX test_items_idx ON test_items USING paradedb (id, description);
 -- Test 1: Simple self-join with AND condition and score on both sides
 -- a.description ||| 'bear' AND b.description ||| 'teddy bear'

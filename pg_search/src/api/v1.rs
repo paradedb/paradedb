@@ -130,7 +130,7 @@ fn migration_hint(name: &str) -> Option<&'static str> {
     })
 }
 
-fn report(mode: PlannerWarnings, feature: &str, hint: &str) {
+fn report_v1_deprecation(mode: PlannerWarnings, feature: &str, hint: &str) {
     let level = match mode {
         PlannerWarnings::Off => return,
         PlannerWarnings::Error if explain_mode() != ExplainMode::PlanOnly => PgLogLevel::ERROR,
@@ -297,7 +297,7 @@ pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oi
     };
     walk_query(query, &mut calls);
     for (name, hint) in calls.found {
-        report(mode, &name, hint);
+        report_v1_deprecation(mode, &name, hint);
     }
 }
 
@@ -390,10 +390,10 @@ unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
             return;
         }
         if am == c"bm25" {
-            report(mode, "USING bm25", "Use USING paradedb.");
+            report_v1_deprecation(mode, "USING bm25", "Use USING paradedb.");
         }
         for (name, hint) in legacy_options(index.options) {
-            report(mode, name, hint);
+            report_v1_deprecation(mode, name, hint);
         }
     } else if let Some(alter) = nodecast!(AlterTableStmt, node)
         && (*alter).objtype == pg_sys::ObjectType::OBJECT_INDEX
@@ -405,7 +405,7 @@ unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
             .collect::<Vec<_>>();
         if !options.is_empty() && is_paradedb_am(alter_index_am((*alter).relation)) {
             for (name, hint) in options {
-                report(mode, name, hint);
+                report_v1_deprecation(mode, name, hint);
             }
         }
     }

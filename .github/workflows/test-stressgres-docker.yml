@@ -63,6 +63,7 @@ jobs:
             -t paradedb/stressgres:${{ github.sha }} \
             .
 
+      # Ensure the Stressgres image keeps the tools required by our DST framework.
       - name: Check Stressgres and DST runtime tools
         run: |
           docker run --rm paradedb/stressgres:${{ github.sha }} bash -ec '

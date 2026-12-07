@@ -490,3 +490,802 @@ a.nav-tabs-item span[class*="h-4"] {
     margin: 0 auto;
   }
 }
+
+/* Interactive figures in the vector search guide (snippets/vector-*.jsx). */
+.vector-figure {
+  --vf-bg: #ffffff;
+  --vf-fg: #1e293b;
+  --vf-border: #dfe3eb;
+  --vf-body: #334155;
+  --vf-muted: #606d82;
+  --vf-accent: #4f46e5;
+  --vf-stage: #f9fafc;
+  --vf-hit: #ea580c;
+  --vf-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  container-type: inline-size;
+  margin: 2rem 0;
+  border: 1px solid var(--vf-border);
+  background: var(--vf-bg);
+  color: var(--vf-fg);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.dark .vector-figure {
+  --vf-bg: #17171e;
+  --vf-fg: #ececf3;
+  --vf-border: #30303c;
+  --vf-body: #cfcfdc;
+  --vf-muted: #a6a6b9;
+  --vf-accent: #818cf8;
+  --vf-stage: #101015;
+  --vf-hit: #fb923c;
+}
+.vector-figure * {
+  box-sizing: border-box;
+}
+.vector-figure button {
+  font-family: inherit;
+}
+.vector-figure p,
+.vector-figure ul,
+.vector-figure pre {
+  margin: 0;
+}
+.vector-figure .vf-caption {
+  margin: 0;
+  padding: 10px 20px;
+  border-top: 1px solid var(--vf-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--vf-muted);
+}
+.vector-figure .vf-note code {
+  font-weight: 500;
+  font-size: 0.86em;
+  font-family: var(--vf-mono);
+  color: var(--vf-fg);
+}
+.vector-figure .vf-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--vf-border);
+  background: transparent;
+  color: var(--vf-body);
+  font-weight: 500;
+  font-size: 13px;
+  line-height: 1;
+  font-family: inherit;
+  cursor: pointer;
+}
+.vector-figure .vf-btn:hover {
+  color: var(--vf-fg);
+  border-color: var(--vf-muted);
+}
+.vector-figure .vf-btn:focus-visible,
+.vector-figure .vf-bars button:focus-visible,
+.vector-figure .vf-chips button:focus-visible,
+.vector-figure .vf-sql button:focus-visible,
+.vector-figure .vf-needs button:focus-visible {
+  outline: 2px solid var(--vf-accent);
+  outline-offset: 2px;
+}
+
+/* A field beside its panel while both fit; below that the panel goes underneath. */
+.vector-figure .vf-split {
+  display: grid;
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+  background: var(--vf-stage);
+}
+.vector-figure .vf-stage {
+  position: relative;
+  background: var(--vf-stage);
+  aspect-ratio: 1/1;
+  min-width: 0;
+}
+.vector-figure .vf-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: crosshair;
+}
+.vector-figure .vf-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px;
+  border-left: 1px solid var(--vf-border);
+  background: var(--vf-bg);
+  min-width: 0;
+}
+.vector-figure .vf-stats {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.vector-figure .vf-stat {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-weight: 500;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--vf-muted);
+}
+.vector-figure .vf-stat b {
+  font-weight: 500;
+  font-size: 15px;
+  font-family: var(--vf-mono);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--vf-fg);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vector-figure .vf-stat b.vf-hit {
+  color: var(--vf-hit);
+}
+.vector-figure .vf-ctl {
+  display: grid;
+  gap: 8px;
+}
+.vector-figure .vf-ctl-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-weight: 500;
+  font-size: 14px;
+}
+.vector-figure .vf-ctl-head output {
+  font-weight: 500;
+  font-size: 13px;
+  font-family: var(--vf-mono);
+  color: var(--vf-accent);
+  font-variant-numeric: tabular-nums;
+}
+.vector-figure input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--vf-accent);
+}
+.vector-figure .vf-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vf-muted);
+}
+.vector-figure .vf-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 64px;
+}
+.vector-figure .vf-bars button {
+  flex: 1;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: flex-end;
+  cursor: pointer;
+}
+.vector-figure .vf-bars i {
+  display: block;
+  width: 100%;
+  min-height: 2px;
+  background: var(--vf-muted);
+  opacity: 0.38;
+}
+.vector-figure .vf-bars button:hover i {
+  opacity: 0.7;
+}
+.vector-figure .vf-bars button.vf-on i {
+  background: var(--vf-hit);
+  opacity: 1;
+}
+.vector-figure .vf-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.vector-figure .vf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12.5px;
+  color: var(--vf-body);
+}
+.vector-figure .vf-legend li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.vector-figure .vf-legend i {
+  width: 9px;
+  height: 9px;
+  flex: none;
+}
+.vector-figure .vf-legend .vf-q {
+  border: 2px solid var(--vf-fg);
+}
+.vector-figure .vf-legend .vf-hitmark {
+  background: var(--vf-hit);
+}
+.vector-figure .vf-legend .vf-miss {
+  border: 1.5px solid var(--vf-hit);
+}
+.vector-figure .vf-legend .vf-read {
+  background: var(--vf-accent);
+  opacity: 0.3;
+  border: 1px solid var(--vf-accent);
+}
+.vector-figure .vf-legend .vf-match {
+  background: var(--vf-accent);
+}
+.vector-figure .vf-legend .vf-other {
+  background: var(--vf-muted);
+  opacity: 0.5;
+}
+
+/* Two fields that share one query. */
+.vector-figure .vf-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--vf-border);
+  font-size: 14px;
+}
+.vector-figure .vf-toolbar .vf-label {
+  font-weight: 500;
+}
+.vector-figure .vf-chips {
+  display: flex;
+  gap: 6px;
+}
+.vector-figure .vf-chips button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--vf-border);
+  background: transparent;
+  color: var(--vf-body);
+  font-weight: 500;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  cursor: pointer;
+}
+.vector-figure .vf-chips button[aria-pressed="true"] {
+  background: var(--vf-accent);
+  border-color: var(--vf-accent);
+  color: var(--vf-bg);
+}
+.vector-figure .vf-toolbar .vf-spacer {
+  flex: 1;
+}
+.vector-figure .vf-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.vector-figure .vf-side + .vf-side {
+  border-left: 1px solid var(--vf-border);
+}
+.vector-figure .vf-side-title {
+  margin: 0;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--vf-border);
+  font-size: 14px;
+  font-weight: 500;
+}
+.vector-figure .vf-side-title span {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  color: var(--vf-muted);
+}
+/* The outcome under a field: a slot for each row the query asked for, the count returned, and a line saying why. The
+   note keeps the height of its longest state. */
+.vector-figure .vf-side .vf-result {
+  padding: 14px 20px 16px;
+  border-top: 1px solid var(--vf-border);
+}
+/* The LIMIT a side runs with, above its outcome: a slider where it can be raised and a bar on the same scale where it
+   is fixed. */
+.vector-figure .vf-side .vf-fetch {
+  display: grid;
+  gap: 8px;
+  padding: 14px 20px 0;
+  border-top: 1px solid var(--vf-border);
+}
+.vector-figure .vf-fetch + .vf-result {
+  border-top: 0;
+}
+.vector-figure .vf-fetch input[type="range"],
+.vector-figure .vf-meter {
+  height: 16px;
+}
+.vector-figure .vf-meter {
+  display: flex;
+  align-items: center;
+  background: linear-gradient(var(--vf-border), var(--vf-border)) center / 100%
+    4px no-repeat;
+}
+.vector-figure .vf-meter i {
+  height: 4px;
+  background: var(--vf-accent);
+}
+.vector-figure .vf-slots {
+  display: flex;
+  gap: 3px;
+}
+.vector-figure .vf-slots i {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--vf-border);
+}
+.vector-figure .vf-slots .vf-slot-held {
+  border-color: var(--vf-fg);
+  background: var(--vf-fg);
+}
+.vector-figure .vf-slots .vf-slot-hit {
+  border-color: var(--vf-hit);
+  background: var(--vf-hit);
+}
+.vector-figure .vf-slots .vf-slot-drop,
+.vector-figure .vf-legend .vf-dropped {
+  border: 1px solid var(--vf-muted);
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 0.7px),
+    var(--vf-muted) calc(50% - 0.7px),
+    var(--vf-muted) calc(50% + 0.7px),
+    transparent calc(50% + 0.7px)
+  );
+}
+.vector-figure .vf-result-count {
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: var(--vf-body);
+  white-space: nowrap;
+}
+.vector-figure .vf-result-count b {
+  margin-right: 3px;
+  font-weight: 600;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--vf-fg);
+  font-variant-numeric: tabular-nums;
+}
+.vector-figure .vf-result-count b.vf-hit {
+  color: var(--vf-hit);
+}
+.vector-figure .vf-result-note {
+  margin: 10px 0 0;
+  min-height: 4.5em;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vf-muted);
+}
+.vector-figure .vf-result-note b {
+  font-weight: 600;
+  color: var(--vf-fg);
+}
+.vector-figure .vf-foot-legend {
+  padding: 12px 20px;
+  border-top: 1px solid var(--vf-border);
+}
+
+/* A measured curve: two panels over one budget axis, with the reading under the pointer in a tooltip. */
+.vector-figure .vf-chart {
+  position: relative;
+  padding: 8px 12px 4px;
+  background: var(--vf-stage);
+}
+.vector-figure .vf-chart svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+.vector-figure .vf-chart .vf-grid {
+  stroke: var(--vf-border);
+  stroke-width: 1;
+}
+.vector-figure .vf-chart .vf-tick {
+  fill: var(--vf-muted);
+  font-weight: 400;
+  font-size: 11px;
+  font-family: var(--vf-mono);
+}
+.vector-figure .vf-chart .vf-title {
+  fill: var(--vf-body);
+  font-weight: 500;
+  font-size: 12px;
+  font-family: inherit;
+}
+.vector-figure .vf-chart .vf-line {
+  fill: none;
+  stroke: var(--vf-accent);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.vector-figure .vf-chart .vf-dot {
+  fill: var(--vf-accent);
+}
+.vector-figure .vf-chart .vf-mark {
+  fill: var(--vf-accent);
+  stroke: var(--vf-stage);
+  stroke-width: 2;
+}
+.vector-figure .vf-chart .vf-mark.vf-default {
+  fill: var(--vf-stage);
+  stroke: var(--vf-hit);
+  stroke-width: 2.5;
+}
+.vector-figure .vf-chart .vf-callout {
+  fill: var(--vf-fg);
+  font-weight: 500;
+  font-size: 12px;
+  font-family: inherit;
+}
+.vector-figure .vf-chart .vf-cross {
+  stroke: var(--vf-muted);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.vector-figure .vf-chart .vf-focus {
+  fill: var(--vf-stage);
+  stroke: var(--vf-fg);
+  stroke-width: 2;
+}
+.vector-figure .vf-chart .vf-hit-area {
+  fill: transparent;
+  cursor: crosshair;
+}
+.vector-figure .vf-tip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  min-width: 150px;
+  padding: 8px 10px;
+  border: 1px solid var(--vf-border);
+  background: var(--vf-bg);
+  font-weight: 400;
+  font-size: 12px;
+  line-height: 1.6;
+  font-family: var(--vf-mono);
+  color: var(--vf-body);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.vector-figure .vf-tip b {
+  display: block;
+  color: var(--vf-fg);
+  font-weight: 500;
+}
+.vector-figure .vf-tip span {
+  float: right;
+  margin-left: 16px;
+  color: var(--vf-fg);
+  font-variant-numeric: tabular-nums;
+}
+.vector-figure .vf-data {
+  border-top: 1px solid var(--vf-border);
+  font-size: 13px;
+}
+.vector-figure .vf-data summary {
+  padding: 10px 20px;
+  color: var(--vf-body);
+  cursor: pointer;
+}
+.vector-figure .vf-data table {
+  width: 100%;
+  border-collapse: collapse;
+  font-weight: 400;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  font-variant-numeric: tabular-nums;
+}
+.vector-figure .vf-data th,
+.vector-figure .vf-data td {
+  padding: 4px 20px;
+  text-align: right;
+  border-top: 1px solid var(--vf-border);
+}
+.vector-figure .vf-data th {
+  color: var(--vf-muted);
+  font-weight: 500;
+}
+
+/* The query on the left, what EXPLAIN shows for it on the right. */
+.vector-figure .vf-sql {
+  margin: 0;
+  padding: 18px 20px;
+  font-weight: 400;
+  font-size: 13.5px;
+  line-height: 1.9;
+  font-family: var(--vf-mono);
+  font-variant-ligatures: none;
+  overflow-x: auto;
+  white-space: pre;
+}
+.vector-figure .vf-sql .vf-kw {
+  color: var(--vf-muted);
+}
+.vector-figure .vf-sql button {
+  display: inline-block;
+  vertical-align: top;
+  padding: 1px 5px;
+  margin: 2px 0;
+  border: 1px solid var(--vf-accent);
+  background: transparent;
+  color: var(--vf-fg);
+  font: inherit;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre;
+  cursor: pointer;
+}
+.vector-figure .vf-sql button.vf-lead {
+  margin-left: -6px;
+}
+.vector-figure .vf-sql button:hover {
+  background: color-mix(in srgb, var(--vf-accent) 14%, transparent);
+}
+.vector-figure .vf-sql button.vf-off {
+  border-color: var(--vf-hit);
+  color: var(--vf-hit);
+}
+.vector-figure .vf-sql button.vf-off.vf-gone {
+  text-decoration: line-through;
+}
+.vector-figure .vf-index-note {
+  margin: 0;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--vf-border);
+  font-weight: 400;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  color: var(--vf-muted);
+}
+.vector-figure .vf-shape {
+  display: grid;
+  grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);
+}
+.vector-figure .vf-shape .vf-panel {
+  grid-column: 1 / -1;
+  border-left: 0;
+  border-top: 1px solid var(--vf-border);
+}
+.vector-figure .vf-needs {
+  display: grid;
+  gap: 6px;
+  align-content: center;
+  margin: 0;
+  padding: 18px 20px;
+  border-left: 1px solid var(--vf-border);
+  list-style: none;
+}
+.vector-figure .vf-needs button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--vf-border);
+  background: transparent;
+  color: var(--vf-body);
+  font-weight: 400;
+  font-size: 13.5px;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.vector-figure .vf-needs button:hover {
+  border-color: var(--vf-muted);
+}
+.vector-figure .vf-needs .vf-mark {
+  width: 16px;
+  flex: none;
+  font-weight: 500;
+  font-size: 13px;
+  font-family: var(--vf-mono);
+  color: var(--vf-accent);
+  text-align: center;
+}
+.vector-figure .vf-needs button.vf-off {
+  border-color: var(--vf-hit);
+  color: var(--vf-fg);
+}
+.vector-figure .vf-needs button.vf-off .vf-mark {
+  color: var(--vf-hit);
+}
+.vector-figure .vf-verdict {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.vector-figure .vf-verdict .vf-term {
+  padding: 3px 9px;
+  background: var(--vf-accent);
+  color: var(--vf-bg);
+  font-weight: 500;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.vector-figure .vf-verdict.vf-bad .vf-term {
+  background: var(--vf-hit);
+}
+.vector-figure .vf-verdict span {
+  font-weight: 500;
+}
+.vector-figure .vf-plan {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--vf-border);
+  background: var(--vf-stage);
+  font-weight: 400;
+  font-size: 12.5px;
+  line-height: 1.7;
+  font-family: var(--vf-mono);
+  font-variant-ligatures: none;
+  white-space: pre;
+  overflow-x: auto;
+}
+.vector-figure .vf-plan .vf-key {
+  color: var(--vf-accent);
+}
+.vector-figure .vf-plan.vf-bad .vf-key {
+  color: var(--vf-hit);
+}
+.vector-figure .vf-warning {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--vf-hit);
+  font-weight: 400;
+  font-size: 12.5px;
+  line-height: 1.6;
+  font-family: var(--vf-mono);
+  color: var(--vf-body);
+  overflow-wrap: anywhere;
+}
+.vector-figure .vf-warning b {
+  font-weight: 500;
+  color: var(--vf-hit);
+}
+.vector-figure .vf-swap {
+  animation: vf-swap 0.28s ease-out;
+}
+.vector-figure .vf-still {
+  align-self: center;
+}
+.vector-figure .vf-still canvas {
+  touch-action: auto;
+  cursor: default;
+}
+/* The step text, the counts and the note each keep the height of their longest state, so the figure does not resize
+   between steps. */
+.vector-figure .vf-step {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  min-height: 11em;
+}
+.vector-figure .vf-step + .vf-stats {
+  align-content: start;
+  min-height: 84px;
+}
+.vector-figure .vf-step-count {
+  color: var(--vf-accent);
+  font-weight: 500;
+  font-size: 12px;
+  font-family: var(--vf-mono);
+  letter-spacing: 0.14em;
+}
+.vector-figure .vf-step-name {
+  color: var(--vf-fg);
+  font-weight: 500;
+  font-size: 16px;
+}
+.vector-figure .vf-step-text {
+  color: var(--vf-body);
+}
+.vector-figure .vf-step-note {
+  min-height: 3.2em;
+}
+@keyframes vf-swap {
+  from {
+    opacity: 0.25;
+    transform: translateY(4px);
+  }
+}
+@container (max-width:620px) {
+  .vector-figure .vf-split,
+  .vector-figure .vf-pair,
+  .vector-figure .vf-shape {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vector-figure .vf-needs {
+    border-left: 0;
+    border-top: 1px solid var(--vf-border);
+  }
+  .vector-figure .vf-panel {
+    border-left: 0;
+    border-top: 1px solid var(--vf-border);
+  }
+  .vector-figure .vf-side + .vf-side {
+    border-left: 0;
+    border-top: 1px solid var(--vf-border);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vector-figure .vf-swap {
+    animation: none;
+  }
+}
+
+/* Space held for a figure before it is drawn. A figure is drawn in the browser, so the page wraps each one in a
+   div[data-vector-figure] and the empty ::before box holds its height until then. The heights were measured from the
+   figures at widths from 300px to 900px and are lower bounds, so no gap opens under a figure. Percentages are of the
+   wrapper's width. */
+[data-vector-figure] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
+  margin: 2rem 0;
+}
+[data-vector-figure]::before {
+  content: "";
+  grid-area: 1 / 1;
+  pointer-events: none;
+}
+[data-vector-figure] > .vector-figure {
+  grid-area: 1 / 1;
+  margin: 0;
+}
+[data-vector-figure="steps"]::before {
+  padding-top: max(516px, calc(55% + 98px));
+}
+[data-vector-figure="probe"]::before {
+  padding-top: max(517px, calc(55% + 41px));
+}
+[data-vector-figure="curve"]::before {
+  padding-top: 592px;
+}
+[data-vector-figure="filter"]::before {
+  padding-top: calc(50% + 408px);
+}
+[data-vector-figure="shape"]::before {
+  padding-top: 454px;
+}
+/* Below this width a figure stacks its parts, as in the rule above. */
+@container (max-width:620px) {
+  [data-vector-figure="steps"]::before {
+    padding-top: calc(100% + 490px);
+  }
+  [data-vector-figure="probe"]::before {
+    padding-top: calc(100% + 472px);
+  }
+  [data-vector-figure="filter"]::before {
+    padding-top: calc(200% + 696px);
+  }
+  [data-vector-figure="shape"]::before {
+    padding-top: 640px;
+  }
+}

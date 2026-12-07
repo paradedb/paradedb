@@ -282,8 +282,9 @@ pub enum RankJoinDeclineReason {
     /// Cross-table `OR` join has a single-sided score `ORDER BY` that omits `pdb.score(...)`
     /// from one or more joined sides.
     DisjunctiveSingleSidedScoreSort,
-    /// Cross-table `OR` join has a score `ORDER BY` (e.g. a pure product `s_l * s_r`) that
-    /// does not remain positive when only one side matches.
+    /// Cross-table `OR` join has a score `ORDER BY` (e.g. a positive constant offset
+    /// `s_l + s_r + 1`) that fails disjunctive positivity
+    /// (`f(s_l, s_r) > 0 <=> s_l > 0 || s_r > 0`).
     DisjunctiveCombinerNotPositive,
     /// Join operator or join type is not supported by `RankJoinExec`.
     UnsupportedJoinType(JoinType),
@@ -340,7 +341,7 @@ impl std::fmt::Display for RankJoinDeclineReason {
             ),
             Self::DisjunctiveCombinerNotPositive => write!(
                 f,
-                "ORDER BY score expression must be positive when only one branch of a cross-table OR matches"
+                "ORDER BY score expression on a cross-table OR join must be positive if and only if at least one branch matches"
             ),
             Self::UnsupportedJoinType(join_type) => {
                 write!(f, "{join_type} join is not supported by RankJoinExec")
@@ -1245,12 +1246,16 @@ fn apply_sa_initial_window(
     replace_children_if_necessary(plan, new_children)
 }
 
-fn collect_decode_tiebreaker_fields(
+/// Collects the deferred `decode` fields referenced by any sort key in `ordering` so
+/// `make_fields_eager` can decode them at the leaf scan. This includes the primary sort key, which
+/// is deferred when it is a string or bytes column (see `resolve_scan_sort_key_order_by`):
+/// a deferred column emits per-segment term ordinals, which are not comparable across segments.
+fn collect_decode_sort_fields(
     decode: &TantivyDecodeExec,
     ordering: &LexOrdering,
     out: &mut Vec<PhysicalDeferredField>,
 ) {
-    for sort_expr in ordering.iter().skip(1) {
+    for sort_expr in ordering.iter() {
         for col in collect_columns(&sort_expr.expr) {
             if let Some(field) = decode
                 .deferred_fields()
@@ -1293,7 +1298,7 @@ fn try_rewrite_scored_branch(
             eager_fields,
         )?;
         if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
-            collect_decode_tiebreaker_fields(decode, required_ordering, eager_fields);
+            collect_decode_sort_fields(decode, required_ordering, eager_fields);
         }
         let rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
         return Ok((rebuilt, stats));
@@ -1346,9 +1351,11 @@ fn try_rewrite_scored_branch(
     // Tagless disjunctive (`ScanMode::Disjunctive`) joins require `combiner` to satisfy
     // disjunctive positivity (`f(s_l, s_r) > 0 <=> s_l > 0 || s_r > 0`), rejecting both
     // single-sided (`NRJN`) combiners (which remain on `ScanMode::Tagged` with the join's
-    // tag filter intact) and pure score products `s_l * s_r` or positive constant offsets
-    // (where a single-side match `(s_l > 0, 0)` would collapse to `0.0` or an unmatched
-    // `(0, 0)` pair would evaluate to `> 0.0`).
+    // tag filter intact) and positive constant offsets (where an unmatched `(0, 0)` pair
+    // would evaluate to `> 0.0`).
+    // TODO: Support additive constant offsets (e.g. `s_l + s_r + c`) on tagless disjunctive
+    // joins rather than declining (e.g. by tracking each child's zero-match baseline score or
+    // stripping order-preserving additive constants from the combiner).
     if has_disjunctive_scans && !decomposed.combiner.preserves_disjunctive_positivity() {
         return Err(if !uses_left || !uses_right {
             RankJoinDeclineReason::DisjunctiveSingleSidedScoreSort.into()
@@ -2142,7 +2149,7 @@ fn try_rewrite_lazy_sort_probe_join(
             return Ok(None);
         };
         if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
-            collect_decode_tiebreaker_fields(decode, required_ordering, eager_fields);
+            collect_decode_sort_fields(decode, required_ordering, eager_fields);
         }
         if node.is::<CoalescePartitionsExec>()
             && new_child.output_partitioning().partition_count() == 1
@@ -2157,8 +2164,11 @@ fn try_rewrite_lazy_sort_probe_join(
         if required_ordering.len() > crate::index::reader::index::MAX_TOPK_FEATURES {
             return Ok(None);
         }
+        // Unlike `RankJoinExec`, the leaf sorts a string / bytes primary key natively, so fall back
+        // to any key sortable at position `0`.
         let Some(primary_ob) =
             resolve_scan_order_by(scan, &required_ordering[0], FieldSortPolicy::Allowed)
+                .or_else(|| resolve_scan_sort_key_order_by(scan, &required_ordering[0], 0))
         else {
             return Ok(None);
         };
@@ -2360,7 +2370,9 @@ fn resolve_scan_order_by(
     } else if field_sort_policy == FieldSortPolicy::Allowed
         && scan.is_sortable_fast_field(col.index())
     {
-        // TODO: Support `is_raw_sortable()` string and bytes fast fields as the primary sort key:
+        // TODO: Support `is_raw_sortable()` string and bytes fast fields as the primary sort key
+        // in `RankJoinExec` (`try_rewrite_lazy_sort_probe_join` already does, via
+        // `resolve_scan_sort_key_order_by`):
         // <https://github.com/paradedb/paradedb/issues/7244>.
         OrderByFeature::Field {
             name: FieldName::from(field_name.clone()),
@@ -2386,12 +2398,12 @@ fn resolve_leaf_order_bys(
     let mut order_bys = Vec::with_capacity(required_ordering.len());
     order_bys.push(primary_ob);
     for (idx, sort_expr) in required_ordering.iter().enumerate().skip(1) {
-        order_bys.push(resolve_scan_tiebreaker_order_by(scan, sort_expr, idx)?);
+        order_bys.push(resolve_scan_sort_key_order_by(scan, sort_expr, idx)?);
     }
     Some(order_bys)
 }
 
-fn resolve_scan_tiebreaker_order_by(
+fn resolve_scan_sort_key_order_by(
     scan: &PgSearchScanPlan,
     required_sort: &PhysicalSortExpr,
     position: usize,
@@ -2404,7 +2416,7 @@ fn resolve_scan_tiebreaker_order_by(
             return None;
         }
         OrderByFeature::Score { rti: 0 }
-    } else if scan.is_sortable_tiebreaker_field(col.index(), position) {
+    } else if scan.is_sortable_at_position(col.index(), position) {
         OrderByFeature::Field {
             name: FieldName::from(field_name.clone()),
             rti: 0,
@@ -2488,18 +2500,9 @@ fn map_ordering_through_passthrough(
     if node.is::<TantivyDecodeExec>() || node.is::<TantivyFetchExec>() {
         let out_schema = node.schema();
         let in_schema = node.children()[0].schema();
-        let valid = ordering.iter().enumerate().all(|(idx, sort_expr)| {
+        let valid = ordering.iter().all(|sort_expr| {
             collect_columns(&sort_expr.expr).iter().all(|col| {
-                let in_bounds = col.index() < out_schema.fields().len()
-                    && col.index() < in_schema.fields().len();
-                // Primary score expression (`idx == 0`) cannot reference a deferred
-                // column whose DataType changes across `TantivyDecodeExec`. Secondary
-                // tiebreakers (`idx > 0`) may reference deferred columns, which will
-                // be converted to eager delivery if the join rewrite succeeds.
-                in_bounds
-                    && (idx > 0
-                        || out_schema.field(col.index()).data_type()
-                            == in_schema.field(col.index()).data_type())
+                col.index() < out_schema.fields().len() && col.index() < in_schema.fields().len()
             })
         });
         return Ok(valid.then(|| ordering.clone()));
@@ -2605,30 +2608,6 @@ fn unwrap_float_cast(expr: &Arc<dyn PhysicalExpr>) -> Option<(&Arc<dyn PhysicalE
     None
 }
 
-/// Checks whether `expr` (over `join_schema`) is guaranteed to evaluate to a non-negative
-/// number (`>= 0`), as required for monotonic multiplication `a * b`.
-fn is_expr_non_negative(expr: &Arc<dyn PhysicalExpr>) -> bool {
-    if let Some(col) = expr.downcast_ref::<Column>() {
-        // BM25 scores (`pdb.score(...)`) are always >= 0.
-        return ScoreColumn::is_score_column(col.name());
-    }
-    if let Some((inner, _)) = unwrap_float_cast(expr) {
-        return is_expr_non_negative(inner);
-    }
-    if let Some(c) = eval_constant_expr(expr) {
-        return c >= 0.0;
-    }
-    if let Some(bin) = expr.downcast_ref::<BinaryExpr>() {
-        return match bin.op() {
-            Operator::Plus | Operator::Multiply => {
-                is_expr_non_negative(bin.left()) && is_expr_non_negative(bin.right())
-            }
-            _ => false,
-        };
-    }
-    false
-}
-
 /// Shifts column indices in a `RightOnly` expression down by `left_len` so the resulting
 /// `PhysicalExpr` is valid against `right_schema`.
 fn shift_right_expr(
@@ -2646,6 +2625,52 @@ fn zero_sort_expr(options: SortOptions) -> PhysicalSortExpr {
         expr: Arc::new(Literal::new(ScalarValue::Float64(Some(0.0)))),
         options,
     }
+}
+
+/// Flattens an `Operator::Plus` chain into its constituent operands, propagating a widening
+/// `CAST(... AS Float64)` down into child operands when it wraps a `+` so regrouped terms keep
+/// uniform Arrow types.
+fn flatten_plus_chain(
+    expr: &Arc<dyn PhysicalExpr>,
+    target_cast: Option<&DataType>,
+    out: &mut Vec<Arc<dyn PhysicalExpr>>,
+) {
+    if let Some((inner, cast_type)) = unwrap_float_cast(expr)
+        && matches!(cast_type, DataType::Float64)
+        && inner
+            .downcast_ref::<BinaryExpr>()
+            .is_some_and(|b| *b.op() == Operator::Plus)
+    {
+        flatten_plus_chain(inner, Some(&DataType::Float64), out);
+        return;
+    }
+
+    if let Some(bin) = expr.downcast_ref::<BinaryExpr>()
+        && *bin.op() == Operator::Plus
+    {
+        flatten_plus_chain(bin.left(), target_cast, out);
+        flatten_plus_chain(bin.right(), target_cast, out);
+        return;
+    }
+
+    let term = match target_cast {
+        Some(dt)
+            if !expr
+                .downcast_ref::<CastExpr>()
+                .is_some_and(|c| c.cast_type() == dt) =>
+        {
+            Arc::new(CastExpr::new(Arc::clone(expr), dt.clone(), None)) as Arc<dyn PhysicalExpr>
+        }
+        _ => Arc::clone(expr),
+    };
+    out.push(term);
+}
+
+fn fold_plus(terms: Vec<Arc<dyn PhysicalExpr>>) -> Arc<dyn PhysicalExpr> {
+    terms
+        .into_iter()
+        .reduce(|acc, term| Arc::new(BinaryExpr::new(acc, Operator::Plus, term)))
+        .expect("fold_plus requires at least one term")
 }
 
 /// Analyzes `sort_expr` over `join_schema` and decomposes it into
@@ -2697,10 +2722,72 @@ fn analyze_join_score_expr(
             Some(combiner)
         }
 
+        /// Attempts to regroup a `+` chain whose terms span both join inputs in a different order
+        /// than the join tree (for example, `((score(u) + score(p)) + score(o))` over
+        /// `(p INNER o) INNER u` regroups to `left = score(p) + score(o)`, `right = score(u)`).
+        ///
+        /// Non-negativity of individual terms is enforced when single terms are validated by
+        /// `self.analyze` and when multi-term groups are decomposed recursively on child joins.
+        fn analyze_regrouped_sum(&mut self, expr: &Arc<dyn PhysicalExpr>) -> Option<ScoreCombiner> {
+            let mut terms = Vec::new();
+            flatten_plus_chain(expr, None, &mut terms);
+            if terms.len() < 3 {
+                return None;
+            }
+
+            let mut const_sum = 0.0;
+            let mut left_terms = Vec::new();
+            let mut right_terms = Vec::new();
+            for term in terms {
+                match classify_expr_side(&term, self.left_len) {
+                    ExprSide::Constant => {
+                        let c = eval_constant_expr(&term)?;
+                        if c < 0.0 {
+                            return None;
+                        }
+                        const_sum += c;
+                    }
+                    ExprSide::LeftOnly => left_terms.push(term),
+                    ExprSide::RightOnly => right_terms.push(term),
+                    ExprSide::Both => return None,
+                }
+            }
+
+            if !const_sum.is_finite()
+                || left_terms.is_empty()
+                || right_terms.is_empty()
+                || (left_terms.len() < 2 && right_terms.len() < 2)
+            {
+                return None;
+            }
+
+            let left_comb = if left_terms.len() == 1 {
+                self.analyze(&left_terms[0])?
+            } else {
+                self.record_leaf(ExprSide::LeftOnly, &fold_plus(left_terms))?
+            };
+            let right_comb = if right_terms.len() == 1 {
+                self.analyze(&right_terms[0])?
+            } else {
+                self.record_leaf(ExprSide::RightOnly, &fold_plus(right_terms))?
+            };
+
+            let mut comb = ScoreCombiner::Add(Box::new(left_comb), Box::new(right_comb));
+            if const_sum > 0.0 {
+                comb = ScoreCombiner::Add(
+                    Box::new(comb),
+                    Box::new(ScoreCombiner::Constant(const_sum)),
+                );
+            }
+            Some(comb)
+        }
+
         fn analyze(&mut self, expr: &Arc<dyn PhysicalExpr>) -> Option<ScoreCombiner> {
             let side = classify_expr_side(expr, self.left_len);
             if side == ExprSide::Constant {
-                return eval_constant_expr(expr).map(ScoreCombiner::Constant);
+                return eval_constant_expr(expr)
+                    .filter(|&c| c >= 0.0)
+                    .map(ScoreCombiner::Constant);
             }
 
             // Unwrap numeric casts (`CAST(score AS FLOAT8)` / `FLOAT4`) so leaf columns
@@ -2732,43 +2819,48 @@ fn analyze_join_score_expr(
                     return self.record_leaf(l_side, expr);
                 }
 
-                return match bin.op() {
-                    Operator::Plus => {
-                        let l = self.analyze(bin.left())?;
-                        let r = self.analyze(bin.right())?;
-                        Some(ScoreCombiner::Add(Box::new(l), Box::new(r)))
-                    }
+                let saved_left = self.left_sort.clone();
+                let saved_right = self.right_sort.clone();
+                let direct = match bin.op() {
+                    Operator::Plus => self.analyze(bin.left()).and_then(|l| {
+                        self.analyze(bin.right())
+                            .map(|r| ScoreCombiner::Add(Box::new(l), Box::new(r)))
+                    }),
                     Operator::Multiply => {
+                        // Constant boost factor `c * expr` or `expr * c` with `c > 0`.
                         if let Some(c) = eval_constant_expr(bin.left()) {
-                            if c <= 0.0 {
-                                return None;
-                            }
-                            let r = self.analyze(bin.right())?;
-                            return Some(ScoreCombiner::Mul(
-                                Box::new(ScoreCombiner::Constant(c)),
-                                Box::new(r),
-                            ));
+                            (c > 0.0).then_some(c).and_then(|c| {
+                                self.analyze(bin.right()).map(|r| {
+                                    ScoreCombiner::Mul(
+                                        Box::new(ScoreCombiner::Constant(c)),
+                                        Box::new(r),
+                                    )
+                                })
+                            })
+                        } else if let Some(c) = eval_constant_expr(bin.right()) {
+                            (c > 0.0).then_some(c).and_then(|c| {
+                                self.analyze(bin.left()).map(|l| {
+                                    ScoreCombiner::Mul(
+                                        Box::new(l),
+                                        Box::new(ScoreCombiner::Constant(c)),
+                                    )
+                                })
+                            })
+                        } else {
+                            None
                         }
-                        if let Some(c) = eval_constant_expr(bin.right()) {
-                            if c <= 0.0 {
-                                return None;
-                            }
-                            let l = self.analyze(bin.left())?;
-                            return Some(ScoreCombiner::Mul(
-                                Box::new(l),
-                                Box::new(ScoreCombiner::Constant(c)),
-                            ));
-                        }
-                        // Non-constant multiplication `a * b` is monotonic when both operands are >= 0.
-                        if is_expr_non_negative(bin.left()) && is_expr_non_negative(bin.right()) {
-                            let l = self.analyze(bin.left())?;
-                            let r = self.analyze(bin.right())?;
-                            return Some(ScoreCombiner::Mul(Box::new(l), Box::new(r)));
-                        }
-                        None
                     }
                     _ => None,
                 };
+                if direct.is_some() {
+                    return direct;
+                }
+                if *bin.op() == Operator::Plus {
+                    self.left_sort = saved_left;
+                    self.right_sort = saved_right;
+                    return self.analyze_regrouped_sum(expr);
+                }
+                return None;
             }
 
             None

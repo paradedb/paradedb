@@ -68,7 +68,7 @@ const TARGET_TIMESTAMP_LOWER_BOUNDS: [PrimitiveDateTime; 2] =
     [datetime!(2019-01-01 0:00), datetime!(2019-01-10 0:00)];
 const TARGET_TIMESTAMP_UPPER_BOUNDS: [PrimitiveDateTime; 1] = [datetime!(2019-01-10 0:00)];
 const QUERY_TIMESTAMP_LOWER_BOUNDS: [PrimitiveDateTime; 7] = [
-    datetime!(2018-12-31 23:59:59),
+    datetime!(2018-12-01 0:00:00),
     datetime!(2018-12-31 23:59:59),
     datetime!(2019-01-01 0:00:00),
     datetime!(2019-01-01 0:00:01),
@@ -77,7 +77,7 @@ const QUERY_TIMESTAMP_LOWER_BOUNDS: [PrimitiveDateTime; 7] = [
     datetime!(2019-01-10 0:00:01),
 ];
 const QUERY_TIMESTAMP_UPPER_BOUNDS: [PrimitiveDateTime; 8] = [
-    datetime!(2018-12-31 23:59:59),
+    datetime!(2018-12-01 0:00:00),
     datetime!(2018-12-31 23:59:59),
     datetime!(2019-01-01 0:00:00),
     datetime!(2019-01-01 0:00:01),

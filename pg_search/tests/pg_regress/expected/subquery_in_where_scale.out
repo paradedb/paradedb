@@ -12,7 +12,7 @@ CREATE TABLE test_metadata_scale (
     name TEXT PRIMARY KEY,
     value TEXT
 );
--- Create BM25 index on pages
+-- Create ParadeDB index on pages
 CREATE INDEX test_pages_scale_idx ON test_pages_scale
 USING paradedb ((id::pdb.literal), content);
 -- Insert larger dataset (10,000 rows to simulate scale)
@@ -37,7 +37,7 @@ LIMIT 100;
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: test_pages_scale.id, test_pages_scale.content
-   InitPlan 1
+   InitPlan expr_1
      ->  Seq Scan on public.test_metadata_scale
            Output: test_metadata_scale.value
            Filter: (test_metadata_scale.name = 'pages-row-id-max'::text)
@@ -185,7 +185,7 @@ LIMIT 100;
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: test_pages_scale.id, test_pages_scale.content
-   InitPlan 1
+   InitPlan expr_1
      ->  Seq Scan on public.test_metadata_scale
            Output: test_metadata_scale.value
            Filter: (test_metadata_scale.name = 'pages-row-id-max'::text)

@@ -491,7 +491,7 @@ LIMIT 5;
      :           PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
--- 6b: Multiplicative score expression -> plans RankJoinExec
+-- 6b: Non-constant multiplicative score expression -> declines to HashJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
@@ -499,8 +499,9 @@ JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25'
 ORDER BY pdb.score(u.id) * pdb.score(p.id) DESC
 LIMIT 5;
-                                                                                                       QUERY PLAN                                                                                                       
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+WARNING:  RankJoinExec not used: ORDER BY expression is not a monotonic descending combination of pdb.score() columns. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                QUERY PLAN                                                                                                
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: u INNER p
    Join Cond: u.id = p.user_id
@@ -508,13 +509,13 @@ LIMIT 5;
    Order By: pdb.score(u) * pdb.score(p) desc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, NULL as col_2, pdb.score(u)@0 * pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
-     :   GlobalLimitExec: skip=0, fetch=5
+     :   SortExec: TopK(fetch=5), expr=[pdb.score(u)@0 * pdb.score(p)@3 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 * pdb.score(p)@3 DESC], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, user_id@2)], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4]
      :         CooperativeExec
-     :           PgSearchScan: table=u, segments=2, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=u, segments=2, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 -- 6c: Gate 1 rejection (constant-score pdb.all() leg in two-sided score sum) -> HashJoinExec

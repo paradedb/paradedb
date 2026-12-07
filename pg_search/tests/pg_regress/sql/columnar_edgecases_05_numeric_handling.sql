@@ -36,7 +36,7 @@ SELECT
     (i % 10000)::numeric(10,2)
 FROM generate_series(1, 100) AS i;
 
--- Create BM25 index with fast fields
+-- Create ParadeDB index with fast fields
 DROP INDEX IF EXISTS benchmark_data_idx CASCADE;
 CREATE INDEX benchmark_data_idx ON benchmark_data 
 USING paradedb (id, (string_field1::pdb.literal), (string_field2::pdb.literal), numeric_field1, numeric_field2, numeric_field3);

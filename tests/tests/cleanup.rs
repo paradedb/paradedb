@@ -23,7 +23,7 @@ use tests::fixtures::*;
 fn verify_index(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
     let (count,) =
-        "SELECT count(*) FROM pdb.verify_index('paradedb.bm25_search_bm25_index') WHERE NOT passed"
+        "SELECT count(*) FROM pdb.verify_index('paradedb.bm25_search_paradedb_idx') WHERE NOT passed"
             .fetch_one::<(i64,)>(&mut conn);
     assert_eq!(count, 0);
 }

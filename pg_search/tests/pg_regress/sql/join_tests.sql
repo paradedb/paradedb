@@ -125,7 +125,7 @@ INSERT INTO bridge_table (author_id, book_id, relationship_type, strength) VALUE
 (4, 4, 'primary', 7), (5, 5, 'primary', 6), (6, 7, 'primary', 9),
 (1, 6, 'secondary', 5), (6, 8, 'primary', 8);
 
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX authors_bm25_idx ON authors USING paradedb (id, name, bio, country);
 CREATE INDEX books_bm25_idx ON books USING paradedb (id, title, content);
 CREATE INDEX reviews_bm25_idx ON reviews USING paradedb (id, content);

@@ -45,7 +45,7 @@ jobs:
       run:
         shell: bash -eo pipefail {0}
     env:
-      pg_version: 18
+      pg_version: 19
 
     steps:
       - name: Checkout Git Repository

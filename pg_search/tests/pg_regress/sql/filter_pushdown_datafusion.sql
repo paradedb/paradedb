@@ -57,7 +57,7 @@ INSERT INTO suppliers (id, name, description, country, rating) VALUES
 (4, 'GadgetWorld', 'Consumer electronics retailer', 'China', 3),
 (5, 'PowerTech', 'Power and charging solutions', 'USA', 4);
 
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX products_bm25_idx ON products USING paradedb (id, name, description, supplier_id, price, stock);
 
 CREATE INDEX suppliers_bm25_idx ON suppliers USING paradedb (id, name, description, country, rating);

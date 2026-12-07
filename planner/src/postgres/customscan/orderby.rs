@@ -32,6 +32,7 @@
 use crate::api::{FieldName, QueryVector};
 use crate::index::reader::index::MAX_TOPK_FEATURES;
 use crate::nodecast;
+use crate::postgres::customscan::aggregatescan::join_targetlist::unwrap_to_var;
 use crate::postgres::customscan::builders::custom_path::OrderByStyle;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
 use crate::postgres::customscan::node::CustomScanNodeExt;
@@ -39,11 +40,12 @@ use crate::postgres::customscan::score_funcoids;
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::var::{
     VarContext, fieldname_from_var, find_one_fieldname, find_one_var, strip_identity_wrappers,
 };
 use crate::schema::{SearchField, SearchFieldType, SearchIndexSchema};
+use crate::vector::PgVector;
 use crate::vector::metric::VectorMetric;
 use pgrx::{FromDatum, PgList, pg_sys};
 
@@ -250,21 +252,13 @@ pub unsafe fn analyze_sort_expression(
     None
 }
 
-/// Try to interpret `node` as a reference to an indexed vector
-/// column. Accepts only a direct `T_Var` whose schema entry resolves
-/// to `SearchFieldType::Vector` — pgvector convention. The metric
-/// travels via the index attribute's opclass (see
-/// `VectorMetric::from_index_attr`); the column type itself
-/// is just plain `vector`, so there is no cast wrapper to unwrap.
+/// Resolve an indexed vector column through binary-compatible type relabels.
 unsafe fn resolve_vector_expr(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
 ) -> Option<(*mut pg_sys::Var, VectorMetric)> {
-    if node.is_null() || unsafe { (*node).type_ } != pg_sys::NodeTag::T_Var {
-        return None;
-    }
-    let var = node as *mut pg_sys::Var;
+    let var = unwrap_to_var(node)?;
     let (relid, attno) = context.var_relation(var);
     if relid != source.heaprel.oid() {
         return None;
@@ -300,10 +294,7 @@ pub unsafe fn extract_vector_distance(
     let left = args.get_ptr(0)?;
     let right = args.get_ptr(1)?;
 
-    // One side must be a direct Var on the indexed vector column; the
-    // other carries the query vector. The metric travels via the index
-    // attribute's opclass (pgvector convention), not via a cast on the
-    // column, so there's no wrapper expression to unwrap here.
+    // Binary-compatible vector casts preserve both the indexed values and metric.
     let (var_node, field_metric, value_node) =
         if let Some((var, metric)) = resolve_vector_expr(left, context, source) {
             (var, metric, right)
@@ -328,7 +319,7 @@ pub unsafe fn extract_vector_distance(
             return None;
         }
         let datum = (*const_node).constvalue;
-        let query_vector = unsafe { crate::vector::PgVector::from_datum(datum, false) }
+        let query_vector = unsafe { PgVector::from_datum(datum, false) }
             .expect("vector ORDER BY constant should not be NULL")
             .0;
         return Some((
@@ -686,25 +677,25 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
             }
 
             // Check if has BM25
-            let (_, bm25_index) = match rel_get_bm25_index(relid) {
+            let (_, paradedb_index) = match rel_get_paradedb_index(relid) {
                 Some(res) => res,
                 None => return false,
             };
 
             // A partitioned table is read by one scan per partition, so no single scan
             // sees its whole Top K, and its index has no storage to read a schema from.
-            if is_partitioned_index(bm25_index.oid()) {
+            if is_partitioned_index(paradedb_index.oid()) {
                 return false;
             }
 
-            if SearchIndexSchema::open(&bm25_index).is_err() {
+            if SearchIndexSchema::open(&paradedb_index).is_err() {
                 return false;
             }
 
             target_relation_context = Some(SourceContext::new(
                 varno,
                 PgSearchRelation::open(relid),
-                Some(bm25_index),
+                Some(paradedb_index),
                 None,
             ));
         }

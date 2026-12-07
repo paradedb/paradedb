@@ -1,4 +1,4 @@
--- Test IS NULL predicate pushdown to BM25 index
+-- Test IS NULL predicate pushdown to ParadeDB index
 -- This tests that IS NULL on indexed fields is properly pushed to Tantivy
 -- (similar to how IS NOT NULL creates PushdownIsNotNull)
 CREATE EXTENSION IF NOT EXISTS pg_search;

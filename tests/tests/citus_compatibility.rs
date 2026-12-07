@@ -86,7 +86,7 @@ fn citus_distributed_tables_with_subquery_limit(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    // Create BM25 indexes (triggers pg_search planner hook)
+    // Create ParadeDB indexes (triggers pg_search planner hook)
     r#"
     CREATE INDEX products_idx ON products 
     USING paradedb (id, name, description, category);
@@ -280,10 +280,10 @@ fn citus_without_search_operators(mut conn: PgConnection) {
     "DROP TABLE simple_table CASCADE".execute(&mut conn);
 }
 
-/// Test BM25 indexes created AFTER distributing tables (true sharded BM25 indexes)
+/// Test ParadeDB indexes created AFTER distributing tables (true sharded ParadeDB indexes)
 /// This is the real-world scenario where you distribute first, then add search capability
 #[rstest]
-fn citus_sharded_bm25_indexes(mut conn: PgConnection) {
+fn citus_sharded_paradedb_indexes(mut conn: PgConnection) {
     // Check if Citus is in shared_preload_libraries
     let preload_libs: Vec<(String,)> = "SHOW shared_preload_libraries".fetch(&mut conn);
     let preload_str = &preload_libs[0].0;
@@ -317,17 +317,17 @@ fn citus_sharded_bm25_indexes(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    // Distribute the table BEFORE creating BM25 index
+    // Distribute the table BEFORE creating ParadeDB index
     "SELECT create_distributed_table('articles', 'author_id')".execute(&mut conn);
 
-    // Now create BM25 index on the distributed table (true sharded BM25 index)
+    // Now create ParadeDB index on the distributed table (true sharded ParadeDB index)
     r#"
     CREATE INDEX articles_search_idx ON articles 
     USING paradedb (id, title, body);
     "#
     .execute(&mut conn);
 
-    // Test that search works on the sharded BM25 index
+    // Test that search works on the sharded ParadeDB index
     let rows: Vec<(i32, String)> = r#"
         SELECT id, title FROM articles
         WHERE (body ||| 'PostgreSQL' OR body ||| 'sharding')
@@ -345,7 +345,7 @@ fn citus_sharded_bm25_indexes(mut conn: PgConnection) {
         ]
     );
 
-    // Verify EXPLAIN plan shows ParadeDB Base Scan on sharded BM25 index
+    // Verify EXPLAIN plan shows ParadeDB Base Scan on sharded ParadeDB index
     let (plan,): (Value,) = r#"
         EXPLAIN (VERBOSE, FORMAT JSON)
         SELECT id, title FROM articles
@@ -362,7 +362,7 @@ fn citus_sharded_bm25_indexes(mut conn: PgConnection) {
     let plan_str = format!("{:?}", plan);
     assert!(
         plan_str.contains("ParadeDB Base Scan") || plan_str.contains("Custom Scan"),
-        "EXPLAIN plan should contain ParadeDB Custom Scan for sharded BM25 index"
+        "EXPLAIN plan should contain ParadeDB Custom Scan for sharded ParadeDB index"
     );
     assert!(
         plan_str.contains("Citus") || plan_str.contains("distributed"),
@@ -464,7 +464,7 @@ fn citus_catalog_queries_compatibility(mut conn: PgConnection) {
         "Should have at least pg_search extension installed"
     );
 
-    // Create a regular table with BM25 index (not columnar, as Citus columnar doesn't support BM25)
+    // Create a regular table with ParadeDB index (not columnar, as Citus columnar doesn't support ParadeDB indexes)
     // This tests that catalog queries work when both extensions are installed
     r#"
     CREATE TABLE events (
@@ -485,7 +485,7 @@ fn citus_catalog_queries_compatibility(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    // Create BM25 index on regular table
+    // Create ParadeDB index on regular table
     r#"
     CREATE INDEX events_search_idx ON events 
     USING paradedb (event_id, event_type, event_data);

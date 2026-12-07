@@ -319,7 +319,7 @@ ORDER BY p.category;
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
            :     CooperativeExec
-           :       PgSearchScan: table=s, segments=1, eager=[supplier_name], dynamic_filters=1, visibility=eager, query="all"
+           :       PgSearchScan: table=s, segments=1, fetch=[supplier_name], dynamic_filters=1, visibility=eager, query="all"
 (17 rows)
 
 SELECT p.category, COUNT(*), COUNT(r.rating), COUNT(s.supplier_name)

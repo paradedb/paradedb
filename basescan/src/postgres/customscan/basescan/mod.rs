@@ -96,7 +96,7 @@ use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
 use crate::postgres::storage::metadata::MetaPage;
@@ -944,31 +944,17 @@ impl CustomScan for BaseScan {
                 );
 
             let rti = builder.args().rti;
-            let (table, bm25_index) = {
-                let rte = builder.args().rte();
+            // A plain table or materialized view, as for Join Scan and Aggregate Scan. This
+            // declines an inheritance parent: its index holds only its own rows, and Postgres
+            // scans each table of the inheritance tree on its own instead.
+            let relid = range_table::get_plain_relation_relid(builder.args().rte)?;
 
-                // we only support plain relation and join rte's
-                if rte.rtekind != pg_sys::RTEKind::RTE_RELATION
-                    && rte.rtekind != pg_sys::RTEKind::RTE_JOIN
-                {
-                    return None;
-                }
-
-                // and we only work on plain relations
-                let relkind = pg_sys::get_rel_relkind(rte.relid) as u8;
-                if relkind != pg_sys::RELKIND_RELATION && relkind != pg_sys::RELKIND_MATVIEW {
-                    return None;
-                }
-
-                // and that relation must have a `USING paradedb` index
-                let (table, bm25_index) = rel_get_bm25_index(rte.relid)?;
-
-                (table, bm25_index)
-            };
+            // The relation must also have a `USING paradedb` index.
+            let (table, paradedb_index) = rel_get_paradedb_index(relid)?;
 
             let root = builder.args().root;
-            let source_context = SourceContext::new(rti, table, Some(bm25_index), None);
-            let bm25_index = source_context.indexrel().unwrap();
+            let source_context = SourceContext::new(rti, table, Some(paradedb_index), None);
+            let paradedb_index = source_context.indexrel().unwrap();
             let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
             let raw_limit_offset = LimitOffset::from_root(root);
             let has_vector_orderby = raw_limit_offset.is_some()
@@ -1021,14 +1007,14 @@ impl CustomScan for BaseScan {
             // Predicates implied by the partial index predicate are never evaluated, so they
             // can't leak.
             let filtered_restrict_info =
-                filter_implied_predicates(bm25_index.rd_indpred, &restrict_info);
+                filter_implied_predicates(paradedb_index.rd_indpred, &restrict_info);
 
             // SECURITY: keep leaky clauses out of the scan; they run in `plan.qual` instead.
             let (pushable_restrict_info, mut deferred_plan_quals) = split_leaky_quals(
                 root,
                 rel,
                 rti,
-                bm25_index,
+                paradedb_index,
                 ri_type,
                 &filtered_restrict_info,
                 is_select,
@@ -1040,7 +1026,7 @@ impl CustomScan for BaseScan {
                 rti,
                 pushable_restrict_info,
                 ri_type,
-                bm25_index,
+                paradedb_index,
                 maybe_needs_const_projections,
                 has_vector_orderby,
                 is_select,
@@ -1073,7 +1059,7 @@ impl CustomScan for BaseScan {
                 None => return None,
             };
 
-            if missing_partial_index_predicate(bm25_index.rd_indpred, &restrict_info) {
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, &restrict_info) {
                 return None;
             }
 
@@ -1545,7 +1531,7 @@ impl CustomScan for BaseScan {
                 // Note: root was not available in the planner hook, so we needed to delay this until now.
                 let private_data = builder.custom_private();
                 if let Some(heaprelid) = private_data.heaprelid()
-                    && let Some((_, bm25_index)) = rel_get_bm25_index(heaprelid)
+                    && let Some((_, paradedb_index)) = rel_get_paradedb_index(heaprelid)
                 {
                     let root = builder.args().root;
                     let rti = private_data
@@ -1554,14 +1540,14 @@ impl CustomScan for BaseScan {
 
                     resolve_window_aggregate_filters_at_plan_time(
                         &mut window_aggregates,
-                        &bm25_index,
+                        &paradedb_index,
                         root,
                         rti,
                     );
 
                     // Validate that all fields in window aggregates exist in the index schema
                     // and are supported for aggregate pushdown (not NUMERIC)
-                    if let Ok(schema) = crate::schema::SearchIndexSchema::open(&bm25_index) {
+                    if let Ok(schema) = crate::schema::SearchIndexSchema::open(&paradedb_index) {
                         for window_agg in &window_aggregates {
                             for agg_type in window_agg.targetlist.aggregates() {
                                 if let Err(e) = agg_type.validate_fields(&schema) {
@@ -1615,6 +1601,16 @@ impl CustomScan for BaseScan {
 
                     // track a triplet of (varno, varattno, attname) as 3 individual
                     // entries in the `attname_lookup` List
+                    attname_lookup.insert((rti as Varno, (*var).varattno), attname);
+                }
+            }
+
+            // The scan's own target list holds the calls that PostgreSQL places in this scan,
+            // such as the PlaceHolderVar of an inheritance parent, translated to this table.
+            for te in tlist.iter_ptr() {
+                for (_, var, attname) in
+                    pullout_funcexprs(te.cast(), &funcoids, rti, builder.args().root)
+                {
                     attname_lookup.insert((rti as Varno, (*var).varattno), attname);
                 }
             }

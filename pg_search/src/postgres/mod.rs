@@ -27,7 +27,7 @@ pub use index_write::postgres::{
 };
 pub use planner::postgres::{
     ParallelScanState, ScanStrategy, access, catalog, composite, cost, datetime, heap, index, node,
-    options, parallel, pdb_owned_value, pgstat, planner_warnings, rel, rel_get_bm25_index,
+    options, parallel, pdb_owned_value, pgstat, planner_warnings, rel, rel_get_paradedb_index,
     resowner, search_operator_relations, storage, types, utils, validate, var,
 };
 

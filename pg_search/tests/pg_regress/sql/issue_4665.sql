@@ -64,7 +64,7 @@ SET plan_cache_mode = force_custom_plan;
 PREPARE issue_4665_custom(text) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT 10;
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -82,7 +82,7 @@ SET plan_cache_mode = force_generic_plan;
 PREPARE issue_4665_generic(text) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT 10;
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -100,7 +100,7 @@ SET plan_cache_mode = force_custom_plan;
 PREPARE issue_4665_custom_plim(text, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT $2;
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -115,7 +115,7 @@ SET plan_cache_mode = force_generic_plan;
 PREPARE issue_4665_generic_plim(text, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT $2;
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -135,7 +135,7 @@ SET plan_cache_mode = force_custom_plan;
 PREPARE issue_4665_off_custom(text, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT 3 OFFSET $2;
 
 EXECUTE issue_4665_off_custom('technology', 7);
@@ -147,7 +147,7 @@ SET plan_cache_mode = force_generic_plan;
 PREPARE issue_4665_off_generic(text, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT 3 OFFSET $2;
 
 EXECUTE issue_4665_off_generic('technology', 7);
@@ -162,7 +162,7 @@ SET plan_cache_mode = force_custom_plan;
 PREPARE issue_4665_both_custom(text, int, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT $2 OFFSET $3;
 
 EXECUTE issue_4665_both_custom('technology', 3, 7);
@@ -174,7 +174,7 @@ SET plan_cache_mode = force_generic_plan;
 PREPARE issue_4665_both_generic(text, int, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT $2 OFFSET $3;
 
 EXECUTE issue_4665_both_generic('technology', 3, 7);
@@ -191,7 +191,7 @@ SET plan_cache_mode = force_custom_plan;
 PREPARE issue_4665_plimcoff_custom(text, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT $2 OFFSET 7;
 
 EXECUTE issue_4665_plimcoff_custom('technology', 3);
@@ -203,7 +203,7 @@ SET plan_cache_mode = force_generic_plan;
 PREPARE issue_4665_plimcoff_generic(text, int) AS
 SELECT id FROM issue_4665_test
 WHERE content ||| $1
-ORDER BY pdb.score(id) DESC
+ORDER BY pdb.score(id) DESC, id
 LIMIT $2 OFFSET 7;
 
 EXECUTE issue_4665_plimcoff_generic('technology', 3);

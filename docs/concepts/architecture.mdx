@@ -36,7 +36,7 @@ row-oriented layout. Non-text, non-JSON fields are stored in columnar storage by
 
 ### Vector Index
 
-When a `vector` column is indexed with a vector operator class, ParadeDB stores it in ParadeDB-built vector index structures alongside text and columnar fields. This lets vector retrieval compose with full-text predicates, filters, ranking, and aggregations inside the same ParadeDB index. See [Indexing Vectors](/reference/indexing/indexing-vectors) for setup details.
+When a `vector` column is indexed with a vector operator class, ParadeDB stores it in ParadeDB-built vector index structures alongside text and columnar fields. This lets vector retrieval compose with full-text predicates, filters, ranking, and aggregations inside the same ParadeDB index. See [Indexing Vectors](/reference/indexing/field-types/vector) for setup details.
 
 ### LSM Tree
 
@@ -86,7 +86,7 @@ As a rule of thumb: if `EXPLAIN` shows a custom scan (or, in rare cases, a Parad
 
 ### Parallelization
 
-For queries that need to read large amounts of data, such as [Top K](/reference/full-text/top-k) or aggregate queries, ParadeDB custom scans can use additional Postgres workers to execute the query
+For queries that need to read large amounts of data, such as [Top K](/reference/filtering-and-sorting/top-k) or aggregate queries, ParadeDB custom scans can use additional Postgres workers to execute the query
 in parallel. To see if a query was parallelized, run `EXPLAIN ANALYZE`:
 
 ```sql

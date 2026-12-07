@@ -787,25 +787,101 @@ a.nav-tabs-item span[class*="h-4"] {
   font-size: 14px;
   font-weight: 500;
 }
-.vector-figure .vf-side .vf-hud {
-  margin: 0;
-  padding: 10px 20px;
-  border-top: 1px solid var(--vf-border);
-  min-height: 3.4em;
-  font-weight: 500;
+.vector-figure .vf-side-title span {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
   font-size: 12px;
-  line-height: 1.6;
   font-family: var(--vf-mono);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--vf-muted);
 }
-.vector-figure .vf-side .vf-hud b {
-  color: var(--vf-fg);
-  font-weight: 500;
+/* The outcome under a field: a slot for each row the query asked for, the count returned, and a line saying why. The
+   note keeps the height of its longest state. */
+.vector-figure .vf-side .vf-result {
+  padding: 14px 20px 16px;
+  border-top: 1px solid var(--vf-border);
 }
-.vector-figure .vf-side .vf-hud b.vf-hit {
+/* The LIMIT a side runs with, above its outcome: a slider where it can be raised and a bar on the same scale where it
+   is fixed. */
+.vector-figure .vf-side .vf-fetch {
+  display: grid;
+  gap: 8px;
+  padding: 14px 20px 0;
+  border-top: 1px solid var(--vf-border);
+}
+.vector-figure .vf-fetch + .vf-result {
+  border-top: 0;
+}
+.vector-figure .vf-fetch input[type="range"],
+.vector-figure .vf-meter {
+  height: 16px;
+}
+.vector-figure .vf-meter {
+  display: flex;
+  align-items: center;
+  background: linear-gradient(var(--vf-border), var(--vf-border)) center / 100%
+    4px no-repeat;
+}
+.vector-figure .vf-meter i {
+  height: 4px;
+  background: var(--vf-accent);
+}
+.vector-figure .vf-slots {
+  display: flex;
+  gap: 3px;
+}
+.vector-figure .vf-slots i {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--vf-border);
+}
+.vector-figure .vf-slots .vf-slot-held {
+  border-color: var(--vf-fg);
+  background: var(--vf-fg);
+}
+.vector-figure .vf-slots .vf-slot-hit {
+  border-color: var(--vf-hit);
+  background: var(--vf-hit);
+}
+.vector-figure .vf-slots .vf-slot-drop,
+.vector-figure .vf-legend .vf-dropped {
+  border: 1px solid var(--vf-muted);
+  background: linear-gradient(
+    to top right,
+    transparent calc(50% - 0.7px),
+    var(--vf-muted) calc(50% - 0.7px),
+    var(--vf-muted) calc(50% + 0.7px),
+    transparent calc(50% + 0.7px)
+  );
+}
+.vector-figure .vf-result-count {
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: var(--vf-body);
+  white-space: nowrap;
+}
+.vector-figure .vf-result-count b {
+  margin-right: 3px;
+  font-weight: 600;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--vf-fg);
+  font-variant-numeric: tabular-nums;
+}
+.vector-figure .vf-result-count b.vf-hit {
   color: var(--vf-hit);
+}
+.vector-figure .vf-result-note {
+  margin: 10px 0 0;
+  min-height: 4.5em;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--vf-muted);
+}
+.vector-figure .vf-result-note b {
+  font-weight: 600;
+  color: var(--vf-fg);
 }
 .vector-figure .vf-foot-legend {
   padding: 12px 20px;
@@ -1193,7 +1269,7 @@ a.nav-tabs-item span[class*="h-4"] {
   padding-top: 592px;
 }
 [data-vector-figure="filter"]::before {
-  padding-top: calc(50% + 224px);
+  padding-top: calc(50% + 408px);
 }
 [data-vector-figure="shape"]::before {
   padding-top: 454px;
@@ -1207,7 +1283,7 @@ a.nav-tabs-item span[class*="h-4"] {
     padding-top: calc(100% + 472px);
   }
   [data-vector-figure="filter"]::before {
-    padding-top: calc(200% + 330px);
+    padding-top: calc(200% + 696px);
   }
   [data-vector-figure="shape"]::before {
     padding-top: 640px;

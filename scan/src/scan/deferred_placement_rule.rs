@@ -25,13 +25,13 @@
 //!   doc order. It stays deferred while the rows reach the decode point in that order and no
 //!   join multiplies them. Otherwise the scan resolves the ordinals itself, in doc order.
 //! - The decode (term ordinal to string) is worth deferring only while fewer rows reach the
-//!   decode point than the scan emits. A limit bounds them, and so does an aggregate that
-//!   groups on the column, since it reduces them to one per group before the decode (see
-//!   `DeferredAggregateRule`). Two shapes take the decode back into the scan, where the
-//!   column leaves as a string and no ordinal is carried at all: a join that multiplies the
-//!   rows with nothing above to bound them, and an aggregate that declines the ordinal
-//!   grouping with nothing on the way that drops a row, which would otherwise decode the
-//!   scan's own rows over again one node later.
+//!   decode point than the scan emits. A limit bounds them, and so does an aggregate whose
+//!   column `DeferredAggregateRule` can lift (plain group keys, bounded `topk_as_agg`
+//!   columns, or null-only counts such as `COUNT(col)` and `pdb_agg(value_count)`). Two
+//!   shapes take the decode back into the scan, where the column leaves as a string and no
+//!   ordinal is carried at all: a join that multiplies the rows with nothing above to bound
+//!   them, and an aggregate that declines lifting the column with nothing on the way that
+//!   drops a row, which would otherwise decode the scan's own rows over again one node later.
 //!
 //! Row multiplication is read from the join keys, not from cardinality estimates: a source's
 //! rows fan out through an equi-join when the other side's join key is not known to be
@@ -84,7 +84,7 @@ use crate::gucs::{self, DeferredPlacement};
 use crate::index::fast_fields_helper::{FFIndex, FieldCardinality};
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
 use crate::postgres::rel::PgSearchRelation;
-use crate::scan::deferred_aggregate_rule::ordinal_group_keys;
+use crate::scan::deferred_aggregate_rule::{NullOnlyArgHook, liftable_aggregate_columns};
 use crate::scan::deferred_lookup::PhysicalDeferredField;
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
@@ -94,8 +94,23 @@ use crate::scan::segmented_topk_rule::deferred_sort_keys;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 
-#[derive(Debug)]
-pub struct DeferredPlacementRule;
+#[derive(Clone, Default)]
+pub struct DeferredPlacementRule {
+    null_only_hook: Option<NullOnlyArgHook>,
+}
+
+impl std::fmt::Debug for DeferredPlacementRule {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeferredPlacementRule")
+            .finish_non_exhaustive()
+    }
+}
+
+impl DeferredPlacementRule {
+    pub fn new(null_only_hook: Option<NullOnlyArgHook>) -> Self {
+        Self { null_only_hook }
+    }
+}
 
 impl PhysicalOptimizerRule for DeferredPlacementRule {
     fn name(&self) -> &str {
@@ -114,6 +129,7 @@ impl PhysicalOptimizerRule for DeferredPlacementRule {
         let mut ctx = Context {
             fetch_auto: gucs::defer_column_fetch() == DeferredPlacement::Auto,
             decode_auto: gucs::defer_string_decode() == DeferredPlacement::Auto,
+            null_only_hook: self.null_only_hook.clone(),
             unique_fields: HashMap::default(),
             decisions: HashMap::default(),
         };
@@ -169,9 +185,9 @@ enum Bound {
     /// A Top-K sort, which consumes every row itself. It bounds a decode only when the
     /// `SegmentedTopKRule` will take the sort over and prune before the decode.
     TopK(LexOrdering),
-    /// An aggregate. It bounds the decode of a column it groups on, since
-    /// `DeferredAggregateRule` then groups the ordinals first and decodes one row per
-    /// group.
+    /// An aggregate. It bounds (or eliminates) the decode of any column
+    /// `DeferredAggregateRule` can lift (plain group keys, bounded `topk_as_agg` columns,
+    /// or null-only counts).
     Aggregate(Arc<dyn ExecutionPlan>),
 }
 
@@ -228,6 +244,7 @@ impl Decision {
 struct Context {
     fetch_auto: bool,
     decode_auto: bool,
+    null_only_hook: Option<NullOnlyArgHook>,
     /// Per index, since every join key asks the same question of the same scan.
     unique_fields: HashMap<u32, HashSet<String>>,
     /// Per column of per scan, since each one has its own consumer and its own path, so its
@@ -256,8 +273,10 @@ impl Context {
 /// whatever the path did to the row count.
 fn collect_decisions(node: &Arc<dyn ExecutionPlan>, bound: Bound, ctx: &mut Context) -> Result<()> {
     if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
-        let grouped = match &bound {
-            Bound::Aggregate(agg) => grouped_columns(agg, node, decode)?,
+        let lifted = match &bound {
+            Bound::Aggregate(agg) => {
+                liftable_columns(agg, node, decode, ctx.null_only_hook.as_ref())?
+            }
             _ => HashSet::default(),
         };
         // A limit and a Top-K bound every column below them, so only an aggregate reads one
@@ -272,7 +291,7 @@ fn collect_decisions(node: &Arc<dyn ExecutionPlan>, bound: Bound, ctx: &mut Cont
                     Consumer::Open
                 }
             }
-            Bound::Aggregate(_) if grouped.contains(&column) => Consumer::Bounds,
+            Bound::Aggregate(_) if lifted.contains(&column) => Consumer::Bounds,
             Bound::Aggregate(_) => Consumer::DecodesAll,
         };
         let wanted: Vec<u32> = decode
@@ -337,13 +356,15 @@ fn collect_decisions(node: &Arc<dyn ExecutionPlan>, bound: Bound, ctx: &mut Cont
     Ok(())
 }
 
-/// The columns at this decode point whose ordinals `agg` groups on, so the aggregate cuts
-/// them to one row per group before any of them is decoded. The aggregate must sit directly
-/// on the decode, or its column indexes mean something else.
-fn grouped_columns(
+/// The columns at this decode point that `DeferredAggregateRule` will lift past `agg`
+/// (group keys, bounded `topk_as_agg` columns, or null-only counts), so the aggregate
+/// bounds or eliminates their decode. The aggregate must sit directly on the decode, or
+/// its column indexes mean something else.
+fn liftable_columns(
     agg: &Arc<dyn ExecutionPlan>,
     decode_node: &Arc<dyn ExecutionPlan>,
     decode: &TantivyDecodeExec,
+    null_only_hook: Option<&NullOnlyArgHook>,
 ) -> Result<HashSet<usize>> {
     let Some(agg) = agg.downcast_ref::<AggregateExec>() else {
         return internal_err!(
@@ -351,30 +372,29 @@ fn grouped_columns(
             agg.name()
         );
     };
-    // The group expressions index the aggregate's own input. With a node between the two, a
+    // The expressions index the aggregate's own input. With a node between the two, a
     // projection that reads the strings say, they name that node's columns, and what the
-    // aggregate groups on is no longer an ordinal of this decode.
+    // aggregate sees is no longer an ordinal of this decode.
     if !Arc::ptr_eq(agg.input(), decode_node) {
         return Ok(HashSet::default());
     }
-    Ok(ordinal_group_keys(agg, decode)?.into_iter().collect())
+    Ok(liftable_aggregate_columns(agg, decode, null_only_hook)?
+        .into_iter()
+        .collect())
 }
 
 /// Whether `SegmentedTopKRule` will take a Top-K sort with this order over from `decode`:
 /// at least one sort key is a deferred column of the decode, none is a list, and every such
-/// key comes from one index. Shares that rule's key resolution, so the two agree on a
-/// self-join and on a list.
+/// key comes from one scan (`heap_rti`). Shares that rule's key resolution, so the two agree
+/// on a self-join and on a list.
 fn segmented_topk_takes(order: &LexOrdering, decode: &TantivyDecodeExec) -> bool {
     if !gucs::enable_segmented_topk() {
         return false;
     }
     let input_schema = decode.children()[0].schema();
     deferred_sort_keys(order, decode, &input_schema).is_some_and(|keys| {
-        let indexes: HashSet<u32> = keys
-            .iter()
-            .map(|(_, field)| field.canonical.indexrelid)
-            .collect();
-        indexes.len() == 1
+        let scans: HashSet<u32> = keys.iter().map(|(_, field)| field.heap_rti).collect();
+        scans.len() == 1
     })
 }
 
@@ -806,6 +826,7 @@ mod tests {
     use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper};
     use crate::query::SearchQueryInput;
     use crate::scan::deferred_encode::deferred_field;
+    use crate::scan::deferred_lookup::DecodeTarget;
     use crate::scan::late_materialization::DeferredField;
     use arrow_schema::{DataType, Field, Schema};
     use datafusion::physical_expr::PhysicalSortExpr;
@@ -816,6 +837,7 @@ mod tests {
         Context {
             fetch_auto,
             decode_auto,
+            null_only_hook: None,
             unique_fields: HashMap::default(),
             decisions: HashMap::default(),
         }
@@ -1161,6 +1183,7 @@ mod tests {
                     .enumerate()
                     .map(|(i, (name, cardinality))| PhysicalDeferredField {
                         col_idx: i + 1,
+                        target: DecodeTarget::Column,
                         display_name: (*name).into(),
                         is_bytes: false,
                         cardinality: *cardinality,
@@ -1282,6 +1305,7 @@ mod tests {
                 projection,
                 vec![PhysicalDeferredField {
                     col_idx: 0,
+                    target: DecodeTarget::Column,
                     display_name: "title".into(),
                     is_bytes: false,
                     cardinality: FieldCardinality::Scalar,

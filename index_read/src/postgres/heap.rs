@@ -94,7 +94,8 @@ unsafe fn prefetch_range(
 
 /// The look-ahead of a Postgres 18 read stream. One request covers up to
 /// [`PREFETCH_MAX_BLOCKS`] blocks, so a look-ahead of `io_concurrency` blocks would keep fewer
-/// requests in flight than `io_concurrency`.
+/// requests in flight than `io_concurrency`. Unlike a stream, nothing limits the requests in
+/// flight, so even `io_concurrency = 1` keeps up to 32 isolated blocks in flight.
 #[cfg(not(any(feature = "pg15", feature = "pg16")))]
 fn prefetch_distance(io_concurrency: usize) -> usize {
     match io_concurrency {

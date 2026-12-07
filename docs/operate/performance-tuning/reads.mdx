@@ -68,7 +68,7 @@ ParadeDB relies on Postgres' [visibility map](https://www.postgresql.org/docs/cu
 
 When a table experiences writes (`INSERT`, `UPDATE`, or `DELETE`), Postgres clears the all-visible bit in the visibility map for every modified 8 KB heap page until `VACUUM` runs. Because the visibility map tracks pages rather than individual rows, updating even a small percentage of rows scattered across a large table can mark the majority of its heap pages as not all-visible long before Postgres' default `autovacuum_vacuum_scale_factor` (`0.2`, or 20% of table rows) triggers a `VACUUM`. Similarly, newly inserted pages after a bulk load are not marked all-visible until `VACUUM` runs.
 
-ParadeDB reads each heap page that is not all-visible to check its rows, and prefetches these pages ahead of the reads. `effective_io_concurrency` sets how far ahead, and `0` turns the prefetch off. Postgres 17 and earlier default this setting to `1`. Raising it, for example to the Postgres 18 default of `16`, speeds up these reads when the pages are not cached.
+ParadeDB reads each heap page that is not all-visible to check its rows, and prefetches these pages ahead of the reads. `effective_io_concurrency` sets how far ahead, and `0` turns the prefetch off. Postgres 17 and earlier default this setting to `1`. On Postgres 15 and 16, raising it, for example to the Postgres 18 default of `16`, speeds up these reads when the pages are not cached. On Postgres 17, ParadeDB looks further ahead for the same value, so raising it helps only on storage with high IOPS and throughput limits.
 
 ### Diagnosing Visibility Map Staleness
 

@@ -134,8 +134,8 @@ FROM pagc_products p JOIN pagc_orders o ON p.id = o.product_id
 WHERE p.description ||| 'item'
 GROUP BY p.maker
 ORDER BY p.maker;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                        QUERY PLAN                                                                                                                                         
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Output: p.maker, (count(*)), (sum(p.price)), (count(p.category))
    Sort Key: p.maker
@@ -151,7 +151,7 @@ ORDER BY p.maker;
            :     AggregateExec: mode=Partial, gby=[brand@0 as brand], aggr=[count(1) as agg_0, numeric64_sum(p_0.price, 2) as agg_1, count(p_0.category) as agg_2]
            :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@3, product_id@0)], projection=[brand@0, price@1, category@2]
            :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, fetch=[brand], eager=[category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :           PgSearchScan: table=p, segments=1, fetch=[brand, category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :         CooperativeExec
            :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (18 rows)
@@ -173,8 +173,8 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT pdb.agg('{"terms": {"field": "brand", "order": {"_key": "asc"}}, "aggs": {"total": {"sum": {"field": "price"}}, "categories": {"value_count": {"field": "category"}}}}')
 FROM pagc_products p JOIN pagc_orders o ON p.id = o.product_id
 WHERE p.description ||| 'item';
-                                                                                                                                          QUERY PLAN                                                                                                                                           
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                      QUERY PLAN                                                                                                                                       
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: (pdb.agg('{"aggs": {"total": {"sum": {"field": "price"}}, "categories": {"value_count": {"field": "category"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
    Backend: DataFusion
@@ -187,7 +187,7 @@ WHERE p.description ||| 'item';
      :       AggregateExec: mode=Partial, gby=[(NULL as __pdb_k0), (brand@1 as __pdb_k0)], aggr=[count(1) as __pdb_m0, count(p_0.category) as __pdb_m1, count(p_0.price) as __pdb_m2, numeric64_sum(p_0.price, 2) as __pdb_m3]
      :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, product_id@0)], projection=[price@1, brand@2, category@3]
      :           CooperativeExec
-     :             PgSearchScan: table=p, segments=1, fetch=[brand], eager=[category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :             PgSearchScan: table=p, segments=1, fetch=[brand, category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
      :             PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)

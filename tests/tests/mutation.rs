@@ -65,16 +65,24 @@ fn setup(conn: &mut PgConnection, mutable_segment_rows: usize) {
 }
 
 #[rstest]
+#[case::immutable_only(0)]
+#[case::one_mutable_row(1)]
+#[case::ten_mutable_rows(10)]
 #[tokio::test]
-async fn mutable_segment_correctness(database: Db) {
+async fn mutable_segment_correctness(database: Db, #[case] mutable_segment_rows: usize) {
     let pool = MutexObjectPool::<PgConnection>::new(
         move || block_on(async { database.connection().await }),
         |_| {},
     );
 
-    proptest!(|(
+    // The three cases together run at least the default number of proptest cases.
+    let default_config = ProptestConfig::default();
+    let config = ProptestConfig {
+        cases: default_config.cases.div_ceil(3),
+        ..default_config
+    };
+    proptest!(config, |(
         actions in proptest::collection::vec(any::<Action>(), 1..32),
-        mutable_segment_rows in prop_oneof![Just(0), Just(1), Just(10)],
     )| {
         let mut conn = pool.pull();
         setup(&mut conn, mutable_segment_rows);

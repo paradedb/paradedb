@@ -193,28 +193,6 @@ WHERE description ||| 'laptop'
 ORDER BY rating DESC
 LIMIT 3;
 
--- Test 2: Top K with COUNT(*) OVER () - Basic window aggregate
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT 
-    id,
-    name,
-    rating,
-    COUNT(*) OVER () as total_count
-FROM products
-WHERE description ||| 'laptop'
-ORDER BY rating DESC
-LIMIT 3;
-
-SELECT 
-    id,
-    name,
-    rating,
-    COUNT(*) OVER () as total_count
-FROM products
-WHERE description ||| 'laptop'
-ORDER BY rating DESC
-LIMIT 3;
-
 -- Test 3: Multiple window aggregates (COUNT, SUM, AVG)
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT 

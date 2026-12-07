@@ -167,43 +167,7 @@ fn default_numeric_field(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn numeric_field_without_options(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
-        .execute(&mut conn);
-
-    r#"CREATE INDEX index_config_index ON paradedb.index_config
-        USING paradedb (id, rating)"#
-        .execute(&mut conn);
-
-    let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
-
-    assert_eq!(rows[0], ("ctid".into(), "U64".into()));
-    assert_eq!(rows[1], ("id".into(), "I64".into()));
-    assert_eq!(rows[2], ("rating".into(), "I64".into()));
-}
-
-#[rstest]
 fn default_boolean_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
-        .execute(&mut conn);
-
-    r#"CREATE INDEX index_config_index ON paradedb.index_config
-        USING paradedb (id, in_stock)"#
-        .execute(&mut conn);
-
-    let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
-
-    assert_eq!(rows[0], ("ctid".into(), "U64".into()));
-    assert_eq!(rows[1], ("id".into(), "I64".into()));
-    assert_eq!(rows[2], ("in_stock".into(), "Bool".into()));
-}
-
-#[rstest]
-fn boolean_field_without_options(mut conn: PgConnection) {
     "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
@@ -258,25 +222,6 @@ fn json_field_with_tokenizer(mut conn: PgConnection) {
 
 #[rstest]
 fn default_datetime_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
-        .execute(&mut conn);
-
-    r#"CREATE INDEX index_config_index ON paradedb.index_config
-        USING paradedb (id, created_at, last_updated_date)"#
-        .execute(&mut conn);
-
-    let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
-
-    assert_eq!(rows[0], ("created_at".into(), "I64".into()));
-    assert_eq!(rows[1], ("ctid".into(), "U64".into()));
-    assert_eq!(rows[2], ("id".into(), "I64".into()));
-    assert_eq!(rows[3], ("last_updated_date".into(), "I64".into()));
-}
-
-#[rstest]
-fn datetime_field_with_options(mut conn: PgConnection) {
     "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 

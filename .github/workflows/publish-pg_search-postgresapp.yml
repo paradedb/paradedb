@@ -33,9 +33,7 @@ jobs:
     if: ${{ !contains(github.ref, '-rc.') }}
     strategy:
       matrix:
-        # Postgres.app only supports loadable extensions installed in Application Support
-        # starting with PostgreSQL 18. Earlier versions require extensions to be bundled,
-        # which is out of scope for this workflow.
+        # Postgres.app supports loadable extensions in Application Support with PG18+.
         pg_version: [18, 19]
 
     steps:

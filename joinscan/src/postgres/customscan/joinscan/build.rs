@@ -880,29 +880,6 @@ impl JoinLevelExpr {
         }
     }
 
-    fn collect_single_table_queries<'a>(
-        &'a self,
-        plan_position: usize,
-        out: &mut Vec<&'a SearchQueryInput>,
-    ) {
-        match self {
-            Self::SingleTablePredicate {
-                plan_position: position,
-                predicate,
-            } if *position == plan_position => out.push(predicate.query.as_ref()),
-            Self::And(children) | Self::Or(children) => {
-                for child in children {
-                    child.collect_single_table_queries(plan_position, out);
-                }
-            }
-            Self::Not(inner) => inner.collect_single_table_queries(plan_position, out),
-            Self::SingleTablePredicate { .. }
-            | Self::MultiTablePredicate { .. }
-            | Self::MarkOrNull { .. }
-            | Self::PgExpression { .. } => {}
-        }
-    }
-
     pub fn collect_multi_table_predicates<'a>(
         &'a self,
         acc: &mut Vec<&'a MultiTablePredicateInfo>,
@@ -1984,63 +1961,6 @@ impl RelNode {
             RelNode::Unnest(u) => u.input.visit_queries(f),
         }
     }
-
-    /// Warn for uncovered heap filters on this tree's queries.
-    ///
-    /// Scan queries and single-table join filters are grouped by source.
-    /// `extra` carries other queries that name a source by `plan_position`,
-    /// such as aggregate `FILTER` and `HAVING` search tags.
-    pub fn warn_heap_filters<'a>(
-        &self,
-        extra: impl IntoIterator<Item = (usize, &'a SearchQueryInput)>,
-    ) {
-        let extra: Vec<(usize, &SearchQueryInput)> = extra.into_iter().collect();
-        for source in self.sources() {
-            let plan_position = source.plan_position;
-            let heaprelid = source.scan_info.heaprelid;
-            SearchQueryInput::warn_uncovered_heap_filters(
-                || PgSearchRelation::open(heaprelid).name().to_string(),
-                |collect| {
-                    for query in source.scan_info.mode.queries() {
-                        collect(query);
-                    }
-                    let mut single_table = Vec::new();
-                    self.collect_single_table_queries(plan_position, &mut single_table);
-                    for query in single_table {
-                        collect(query);
-                    }
-                    for (position, query) in &extra {
-                        if *position == plan_position {
-                            collect(query);
-                        }
-                    }
-                },
-            );
-        }
-    }
-
-    fn collect_single_table_queries<'a>(
-        &'a self,
-        plan_position: usize,
-        out: &mut Vec<&'a SearchQueryInput>,
-    ) {
-        let _ = self.apply(|node| {
-            match node {
-                RelNode::Join(join) => {
-                    if let Some(filter) = join.filter.as_ref() {
-                        filter.collect_single_table_queries(plan_position, out);
-                    }
-                }
-                RelNode::Filter(filter) => {
-                    filter
-                        .predicate
-                        .collect_single_table_queries(plan_position, out);
-                }
-                RelNode::Scan(_) | RelNode::Unnest(_) => {}
-            }
-            Ok(TreeNodeRecursion::Continue)
-        });
-    }
 }
 
 /// Finds an output-visible equivalent for `(pruned_rti, pruned_attno)` by
@@ -2286,16 +2206,6 @@ impl JoinCSClause {
                 filter.visit_queries(f);
             }
         }
-    }
-
-    pub fn warn_heap_filters(&self) {
-        let mut extra = Vec::new();
-        for window_agg in self.window_aggs.iter() {
-            if let Some(filter) = window_agg.filter.as_ref() {
-                filter.collect_tagged_queries(&mut extra);
-            }
-        }
-        self.plan.warn_heap_filters(extra);
     }
 
     /// Collect all raw `Expr*` nodes reachable from this `JoinCSClause` (`plan` queries,

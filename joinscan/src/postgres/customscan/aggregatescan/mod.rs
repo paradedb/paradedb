@@ -792,6 +792,33 @@ impl CustomScan for AggregateScan {
         }
     }
 
+    fn visit_plan_queries(
+        private_data: &Self::PrivateData,
+        visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
+    ) {
+        match private_data {
+            PrivateData::Tantivy {
+                indexrelid,
+                aggregate_clause,
+                ..
+            } => {
+                let index_rel = PgSearchRelation::open(*indexrelid);
+                let heaprelid = index_rel
+                    .heap_relation()
+                    .map(|relation| relation.oid())
+                    .unwrap_or(*indexrelid);
+                aggregate_clause.visit_queries(&mut |query| visit(heaprelid, query));
+            }
+            PrivateData::DataFusion { plan, .. } => {
+                for source in plan.sources() {
+                    for query in source.scan_info.mode.queries() {
+                        visit(source.scan_info.heaprelid, query);
+                    }
+                }
+            }
+        }
+    }
+
     fn plan_custom_path(mut builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan {
         unsafe { bitmap_intersection::keep_bitmap_child_plan(&mut builder) };
 
@@ -808,52 +835,21 @@ impl CustomScan for AggregateScan {
         }
         let shape = match builder.custom_private() {
             PrivateData::Tantivy {
-                indexrelid,
                 heap_rti,
                 aggregate_clause,
                 ..
-            } => {
-                let index_oid = *indexrelid;
-                crate::query::SearchQueryInput::warn_uncovered_heap_filters(
-                    || {
-                        let index_rel = PgSearchRelation::open(index_oid);
-                        index_rel
-                            .heap_relation()
-                            .map(|relation| relation.name().to_string())
-                            .unwrap_or_else(|| index_rel.name().to_string())
-                    },
-                    |collect| {
-                        aggregate_clause.visit_queries(&mut |query| collect(query));
-                    },
-                );
-                PlanShape::Tantivy {
-                    heap_rti: *heap_rti,
-                    replace_aggrefs: aggregate_clause.planner_should_replace_aggrefs(),
-                }
-            }
+            } => PlanShape::Tantivy {
+                heap_rti: *heap_rti,
+                replace_aggrefs: aggregate_clause.planner_should_replace_aggrefs(),
+            },
             PrivateData::DataFusion {
-                plan,
-                targetlist,
-                having_filter,
                 multi_table_clause_count,
                 parallel_mode_ok,
                 ..
-            } => {
-                let mut extra = Vec::new();
-                for aggregate in &targetlist.aggregates {
-                    if let Some(filter) = aggregate.filter.as_ref() {
-                        filter.collect_tagged_queries(&mut extra);
-                    }
-                }
-                if let Some(having) = having_filter.as_ref() {
-                    having.collect_tagged_queries(&mut extra);
-                }
-                plan.warn_heap_filters(extra);
-                PlanShape::DataFusion {
-                    clause_count: *multi_table_clause_count,
-                    parallel_mode_ok: *parallel_mode_ok,
-                }
-            }
+            } => PlanShape::DataFusion {
+                clause_count: *multi_table_clause_count,
+                parallel_mode_ok: *parallel_mode_ok,
+            },
         };
 
         match shape {

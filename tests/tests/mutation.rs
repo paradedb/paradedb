@@ -75,10 +75,10 @@ async fn mutable_segment_correctness(database: Db, #[case] mutable_segment_rows:
         |_| {},
     );
 
-    // The three cases run in parallel and together run the default number of proptest cases.
+    // The three cases together run at least the default number of proptest cases.
     let default_config = ProptestConfig::default();
     let config = ProptestConfig {
-        cases: default_config.cases / 3,
+        cases: default_config.cases.div_ceil(3),
         ..default_config
     };
     proptest!(config, |(

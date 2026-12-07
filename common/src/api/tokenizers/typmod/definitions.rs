@@ -87,7 +87,7 @@ pub struct UnicodeWordsTypmod {
     pub filters: SearchTokenizerFilters,
 }
 
-trait TypmodRules {
+pub(crate) trait TypmodRules {
     fn rules() -> Vec<PropertyRule>;
 
     fn parsed(typmod: i32) -> typmod::Result<ParsedTypmod> {

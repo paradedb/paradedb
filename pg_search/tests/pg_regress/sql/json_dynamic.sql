@@ -20,7 +20,7 @@ INSERT INTO jd VALUES
 
 CREATE INDEX jd_idx ON jd USING paradedb (id, (attrs::pdb.json_dynamic(
     'match(*_int)=i64', 'match(*_date)=date', 'match(*_str)=literal',
-    'match(*_txt)=simple(stemmer=english)')));
+    'match(*_txt)=simple(stemmer=english)', 'columnar=true')));
 
 --
 -- *_int: i64, whatever the JSON type; values that aren't integers are not indexed.
@@ -95,7 +95,7 @@ INSERT INTO jd2 VALUES
     (2, '{"id": "2", "user": {"id": 11, "name": "Bob", "api_key": "k-2"}, "metrics": {"cpu": 1.5}}');
 CREATE INDEX jd2_idx ON jd2 USING paradedb (id, (attrs::pdb.json_dynamic(
     'match_path(user.id)=u64', 'match_path(/metrics\..*/)=f64',
-    'match(/.*_(id|key)/)=literal', 'match(id)=i64')));
+    'match(/.*_(id|key)/)=literal', 'match(id)=i64', 'columnar=true')));
 -- match_path(user.id): only that path
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') === '10' ORDER BY id;
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('[10,11]'::int4range) ORDER BY id;
@@ -116,11 +116,25 @@ DROP TABLE jd2;
 -- match_path is anchored at the root, so `match_path(id)` doesn't reach `user.id`.
 CREATE TABLE jd3 (id int, attrs jsonb);
 INSERT INTO jd3 VALUES (1, '{"id": "5", "user": {"id": "6"}}');
-CREATE INDEX jd3_idx ON jd3 USING paradedb (id, (attrs::pdb.json_dynamic('match_path(id)=i64')));
+CREATE INDEX jd3_idx ON jd3 USING paradedb (id, (attrs::pdb.json_dynamic('match_path(id)=i64', 'columnar=true')));
 SELECT id FROM jd3 WHERE (attrs -> 'id') @@@ pdb.range('[5,5]'::int4range) ORDER BY id;
 SELECT id FROM jd3 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('[6,6]'::int4range) ORDER BY id;
 SELECT id FROM jd3 WHERE (attrs -> 'user' -> 'id') === '6' ORDER BY id;
 DROP TABLE jd3;
+
+CREATE TABLE jd_options (id int, attrs jsonb);
+INSERT INTO jd_options VALUES
+    (1, '{"body": "search search search", "plain": "search search search"}'),
+    (2, '{"body": "search engine", "plain": "search engine"}'),
+    (3, '{"body": "database query", "plain": "database query"}');
+CREATE INDEX jd_options_idx ON jd_options USING paradedb (id, (attrs::pdb.json_dynamic(
+    'match(body)=simple(k1=0,b=1,bitmap_postings=false)')));
+SELECT name, fast FROM paradedb.schema('jd_options_idx') WHERE name = 'attrs';
+SELECT id, round(pdb.score(id)::numeric, 4) AS score FROM jd_options
+WHERE (attrs -> 'body') ||| 'search' ORDER BY pdb.score(id) DESC, id;
+SELECT id, round(pdb.score(id)::numeric, 4) AS score FROM jd_options
+WHERE (attrs -> 'plain') ||| 'search' ORDER BY pdb.score(id) DESC, id;
+DROP TABLE jd_options;
 
 --
 -- Option validation.
@@ -134,6 +148,10 @@ CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match()=i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(*_x=i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_path(/a(/)=i64')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(b=2)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(bitmap_postings=maybe)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(unknown=true)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(columnar=true)')));
 CREATE TABLE jd_text (id int, t text);
 CREATE INDEX jd_bad ON jd_text USING paradedb (id, (t::pdb.json_dynamic('match(*_x)=i64')));
 DROP TABLE jd_text;

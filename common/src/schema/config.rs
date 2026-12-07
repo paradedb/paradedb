@@ -21,8 +21,8 @@ use serde_json::json;
 use std::fmt::{Display, Formatter};
 use tantivy::Bm25Params;
 use tantivy::schema::{
-    BytesOptions, DateOptions, DateTimePrecision, FacetOptions, IpAddrOptions, JsonObjectOptions,
-    JsonPathPattern, NumericOptions, TextFieldIndexing, TextOptions,
+    BytesOptions, DateOptions, DateTimePrecision, FacetOptions, IpAddrOptions, JsonLeafType,
+    JsonObjectOptions, JsonPathPattern, NumericOptions, TextFieldIndexing, TextOptions,
 };
 use tokenizers::{SearchNormalizer, SearchTokenizer};
 
@@ -33,6 +33,7 @@ pub enum JsonDynamicLeaf {
     /// A string, indexed with its own tokenizer.
     Text {
         tokenizer: SearchTokenizer,
+        indexing: TextFieldIndexing,
     },
     I64,
     U64,
@@ -45,33 +46,26 @@ pub enum JsonDynamicLeaf {
 
 impl JsonDynamicLeaf {
     /// The tantivy leaf type the rule is written to the schema as.
-    fn to_tantivy(&self) -> tantivy::schema::JsonLeafType {
-        use tantivy::schema::JsonLeafType as T;
+    fn to_tantivy(&self) -> JsonLeafType {
         match self {
-            JsonDynamicLeaf::Text { tokenizer } => {
-                let record = if is_single_token_tokenizer(tokenizer) {
-                    tantivy::schema::IndexRecordOption::Basic
-                } else {
-                    tantivy::schema::IndexRecordOption::WithFreqsAndPositions
-                };
-                T::Str {
-                    indexing: TextFieldIndexing::default()
-                        .set_tokenizer(&tokenizer.name())
-                        .set_index_option(record),
-                    fast_tokenizer: tokenizer.normalizer().map(|n| n.name().to_string()),
-                }
-            }
-            JsonDynamicLeaf::I64 | JsonDynamicLeaf::Date => T::I64,
-            JsonDynamicLeaf::U64 => T::U64,
-            JsonDynamicLeaf::F64 => T::F64,
-            JsonDynamicLeaf::Bool => T::Bool,
+            JsonDynamicLeaf::Text {
+                tokenizer,
+                indexing,
+            } => JsonLeafType::Str {
+                indexing: indexing.clone(),
+                fast_tokenizer: tokenizer.normalizer().map(|n| n.name().to_string()),
+            },
+            JsonDynamicLeaf::I64 | JsonDynamicLeaf::Date => JsonLeafType::I64,
+            JsonDynamicLeaf::U64 => JsonLeafType::U64,
+            JsonDynamicLeaf::F64 => JsonLeafType::F64,
+            JsonDynamicLeaf::Bool => JsonLeafType::Bool,
         }
     }
 
     /// The tokenizer of a text leaf.
     pub fn tokenizer(&self) -> Option<&SearchTokenizer> {
         match self {
-            JsonDynamicLeaf::Text { tokenizer } => Some(tokenizer),
+            JsonDynamicLeaf::Text { tokenizer, .. } => Some(tokenizer),
             _ => None,
         }
     }

@@ -16,9 +16,11 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use crate::api::tokenizers::typmod::ParsedTypmod;
 use crate::postgres::catalog::{
     is_citext_oid, lookup_type_category, lookup_type_name, lookup_typoid,
 };
+use crate::schema::{IndexRecordOption, SearchFieldConfig, is_single_token_tokenizer};
 use once_cell::sync::Lazy;
 use pgrx::callconv::{Arg, ArgAbi, BoxRet, FcInfo};
 use pgrx::pgrx_sql_entity_graph::metadata::{
@@ -183,8 +185,6 @@ impl DatumWithType {
         (underlying, Some(contents.typoid))
     }
 }
-
-use crate::schema::{IndexRecordOption, SearchFieldConfig};
 
 pub use crate::api::tokenizers::typmod::{
     AliasTypmod, ChineseCompatibleTypmod, EdgeNgramTypmod, GenericTypmod, JiebaTypmod,
@@ -469,9 +469,20 @@ pub fn search_field_config_from_type(
 
     apply_typmod(&mut tokenizer, typmod);
 
-    let normalizer = tokenizer.normalizer().unwrap_or_default();
-
     let parsed_typmod = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
+    Some(search_field_config(
+        tokenizer,
+        &parsed_typmod,
+        inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID,
+    ))
+}
+
+fn search_field_config(
+    tokenizer: SearchTokenizer,
+    parsed_typmod: &ParsedTypmod,
+    is_json: bool,
+) -> SearchFieldConfig {
+    let normalizer = tokenizer.normalizer().unwrap_or_default();
 
     let parsed_fieldnorms = parsed_typmod.get("fieldnorms").and_then(|p| p.as_bool());
     let pnorms = parsed_typmod
@@ -488,8 +499,7 @@ pub fn search_field_config_from_type(
     // otherwise the user needs to explicitly set it to true
     let columnar_explicit = parsed_typmod.get("columnar").and_then(|p| p.as_bool());
 
-    let (fast, fieldnorms, record) = if type_name == "literal" || type_name == "literal_normalized"
-    {
+    let (fast, fieldnorms, record) = if is_single_token_tokenizer(&tokenizer) {
         // literal and literal_normalized default to fast=true (columnar=true)
         let fast = columnar_explicit.unwrap_or(true);
 
@@ -515,9 +525,9 @@ pub fn search_field_config_from_type(
     let k1 = parsed_typmod.get("k1").and_then(|p| p.as_f32());
     let b = parsed_typmod.get("b").and_then(|p| p.as_f32());
 
-    if inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID {
+    if is_json {
         assert!(!pnorms, "pnorms=true is only supported for text fields");
-        Some(SearchFieldConfig::Json {
+        SearchFieldConfig::Json {
             indexed: true,
             fast,
             fieldnorms,
@@ -531,9 +541,9 @@ pub fn search_field_config_from_type(
             k1,
             b,
             dynamic_rules: Vec::new(),
-        })
+        }
     } else {
-        Some(SearchFieldConfig::Text {
+        SearchFieldConfig::Text {
             indexed: true,
             fast,
             fieldnorms,
@@ -546,7 +556,7 @@ pub fn search_field_config_from_type(
             column: None,
             k1,
             b,
-        })
+        }
     }
 }
 
@@ -558,22 +568,11 @@ fn json_dynamic_field_config(typmod: Typmod, inner_typoid: pg_sys::Oid) -> Searc
     );
     let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
     let spec = json_dynamic::parse_json_dynamic(&parsed).unwrap_or_else(|e| panic!("{e}"));
-    let normalizer = spec.tokenizer.normalizer().unwrap_or_default();
-    SearchFieldConfig::Json {
-        indexed: true,
-        fast: spec.columnar,
-        fieldnorms: true,
-        bitmap_postings: true,
-        tokenizer: spec.tokenizer,
-        search_tokenizer: None,
-        record: IndexRecordOption::WithFreqsAndPositions,
-        normalizer,
-        column: None,
-        expand_dots: true,
-        k1: None,
-        b: None,
-        dynamic_rules: spec.rules,
+    let mut config = spec.config;
+    if let SearchFieldConfig::Json { dynamic_rules, .. } = &mut config {
+        *dynamic_rules = spec.rules;
     }
+    config
 }
 
 pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {

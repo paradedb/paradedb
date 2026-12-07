@@ -252,7 +252,8 @@ USING paradedb (id, (attrs::pdb.json_dynamic(
   'match(/.*_strs?/)=literal',
   'match(*_txt)=simple(stemmer=english)',
   'match_path(user.*.id)=u64',
-  'match_path(/metrics\..*/)=f64'
+  'match_path(/metrics\..*/)=f64',
+  'columnar=true'
 )));
 ```
 
@@ -261,16 +262,22 @@ the integer `30` and `start_date` as a timestamp. `code_str` is indexed as one e
 
 Each option is either a rule or a setting:
 
-| Option                         | Meaning                                                                                                               |
-| ------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `match(<pattern>)=<type>`      | A rule. Values whose key name matches `<pattern>`, at any depth, are indexed as `<type>`.                             |
-| `match_path(<pattern>)=<type>` | A rule. Values whose full dotted path, such as `user.address.city`, matches `<pattern>` are indexed as `<type>`.      |
-| `tokenizer=<name>`             | The tokenizer for strings whose type is inferred. Defaults to `unicode_words`, like a plain JSON column.              |
-| `columnar=<bool>`              | Whether sub-fields are also stored as columns, which range queries, `exists` and aggregates need. Defaults to `true`. |
-| `alias=<name>`                 | The field name to use in queries, as for other tokenizer casts.                                                       |
+| Option                         | Meaning                                                                                                                                          |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `match(<pattern>)=<type>`      | A rule. Values whose key name matches `<pattern>`, at any depth, are indexed as `<type>`.                                                        |
+| `match_path(<pattern>)=<type>` | A rule. Values whose full dotted path, such as `user.address.city`, matches `<pattern>` are indexed as `<type>`.                                 |
+| `tokenizer=<name>`             | The tokenizer for strings whose type is inferred. Defaults to `unicode_words`, like a plain JSON column.                                         |
+| `columnar=<bool>`              | Whether sub-fields are also stored as columns, which range queries, `exists` and aggregates need. Defaults to `false`, like a plain JSON column. |
+| `alias=<name>`                 | The field name to use in queries, as for other tokenizer casts.                                                                                  |
 
 Rules are checked in order and the first match wins. Values that match no rule have their type inferred from the value, like a
-plain JSON column.
+plain JSON column. The fallback uses the same defaults as an ordinary JSON column, including disabled columnar storage.
+Set `columnar=true` when using range queries, `exists`, or aggregates.
+
+Tokenizer expressions in rules retain their indexing settings, for example
+`match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false)`.
+The same options can configure the fallback through `tokenizer=simple(b=1)`.
+`columnar` applies to the entire JSON column and must be set outside a rule. Invalid or unsupported nested options are rejected.
 
 A `<type>` is one of the following:
 

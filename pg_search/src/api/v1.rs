@@ -27,114 +27,102 @@ use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, pg_guard, pg_sys};
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, c_void};
 
-#[derive(Clone, Copy)]
-enum MigrationHint {
-    Replacement(&'static str),
-    Gap(&'static str),
+macro_rules! with_feature_request {
+    ($hint:literal $(,)?) => {
+        concat!(
+            $hint,
+            " To request V2 support, open a GitHub issue with your SQL and index definition at ",
+            "https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml"
+        )
+    };
 }
 
-use MigrationHint::{Gap, Replacement};
-
-const SUPPORT_ISSUE_URL: &str =
-    "https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml";
 const LEGACY_QUERY_TYPE: &str = "paradedb.searchqueryinput";
-const LEGACY_QUERY_HINT: MigrationHint = Gap(
+const LEGACY_QUERY_HINT: &str = with_feature_request!(
     "Use pdb query builders or the V2 search operators. V2 has no equivalent for arbitrary searchqueryinput JSON.",
 );
 
-fn replacement(name: &str) -> Option<MigrationHint> {
+fn migration_hint(name: &str) -> Option<&'static str> {
     Some(match name {
-        "all" => Replacement(
-            "Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.",
-        ),
-        "empty" => Replacement("Use table_alias @@@ pdb.empty()."),
-        "parse" => {
-            Replacement("Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).")
+        "all" => "Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.",
+        "empty" => "Use table_alias @@@ pdb.empty().",
+        "parse" => "Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).",
+        "parse_with_field" => {
+            "Use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode)."
         }
-        "parse_with_field" => Replacement(
-            "Use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).",
-        ),
-        "boolean" => Gap(
+        "boolean" => with_feature_request!(
             "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, count true predicates with CASE expressions. V2 has no direct equivalent for optional clauses that contribute only to scoring.",
         ),
-        "boost" => Gap(
+        "boost" => with_feature_request!(
             "Cast an individual search operand to pdb.boost(factor). Boosting an arbitrary compound search predicate has no direct V2 equivalent.",
         ),
-        "const_score" => Gap(
+        "const_score" => with_feature_request!(
             "Cast an individual search operand to pdb.const(score). Assigning one constant score to an arbitrary compound search predicate has no direct V2 equivalent.",
         ),
-        "disjunction_max" => Gap(
+        "disjunction_max" => with_feature_request!(
             "V2 has no equivalent for DisMax scoring or its tie_breaker. SQL OR can match the same rows with different scores.",
         ),
-        "exists" => Replacement("Use field @@@ pdb.exists()."),
-        "fuzzy_term" => Replacement(
-            "Use field @@@ pdb.fuzzy_term(value, distance, transposition_cost_one, prefix).",
-        ),
-        "match" => Replacement(
-            "Use field @@@ pdb.match(value, ...) with the same options, or use field ||| value for the default match.",
-        ),
-        "match_conjunction" => Replacement("Use field &&& value."),
-        "match_disjunction" => Replacement("Use field ||| value."),
-        "phrase" => Replacement(
-            "Use field @@@ pdb.phrase(phrases, slop), or use field ### phrase for the default phrase match.",
-        ),
-        "phrase_array" => {
-            Replacement("Use field ### tokens or field @@@ pdb.phrase_array(tokens).")
+        "exists" => "Use field @@@ pdb.exists().",
+        "fuzzy_term" => {
+            "Use field @@@ pdb.fuzzy_term(value, distance, transposition_cost_one, prefix)."
         }
-        "phrase_prefix" => Replacement("Use field @@@ pdb.phrase_prefix(phrases, max_expansion)."),
-        "proximity" => Replacement(
-            "Use field @@@ pdb.proximity(...), or use field @@@ (left_term ## distance ## right_term).",
-        ),
-        "proximity_in_order" => Replacement(
-            "Use field @@@ pdb.proximity_in_order(...), or use field @@@ (left_term ##> distance ##> right_term).",
-        ),
-        "range" => Replacement("Use field @@@ pdb.range(range)."),
-        "range_term" => Replacement(
-            "Use field @@@ pdb.range_term(value) or field @@@ pdb.range_term(range, relation).",
-        ),
-        "regex" => Replacement("Use field @@@ pdb.regex(pattern)."),
-        "regex_phrase" => {
-            Replacement("Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).")
+        "match" => {
+            "Use field @@@ pdb.match(value, ...) with the same options, or use field ||| value for the default match."
         }
-        "term" => {
-            Replacement("Use field @@@ pdb.term(value), or use field === value for text tokens.")
+        "match_conjunction" => "Use field &&& value.",
+        "match_disjunction" => "Use field ||| value.",
+        "phrase" => {
+            "Use field @@@ pdb.phrase(phrases, slop), or use field ### phrase for the default phrase match."
         }
-        "term_set" => Gap(
+        "phrase_array" => "Use field ### tokens or field @@@ pdb.phrase_array(tokens).",
+        "phrase_prefix" => "Use field @@@ pdb.phrase_prefix(phrases, max_expansion).",
+        "proximity" => {
+            "Use field @@@ pdb.proximity(...), or use field @@@ (left_term ## distance ## right_term)."
+        }
+        "proximity_in_order" => {
+            "Use field @@@ pdb.proximity_in_order(...), or use field @@@ (left_term ##> distance ##> right_term)."
+        }
+        "range" => "Use field @@@ pdb.range(range).",
+        "range_term" => {
+            "Use field @@@ pdb.range_term(value) or field @@@ pdb.range_term(range, relation)."
+        }
+        "regex" => "Use field @@@ pdb.regex(pattern).",
+        "regex_phrase" => "Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).",
+        "term" => "Use field @@@ pdb.term(value), or use field === value for text tokens.",
+        "term_set" => with_feature_request!(
             "Use field @@@ pdb.term_set(values) for a single field. For terms spanning multiple fields, combine per-field predicates with SQL OR. This can change scores.",
         ),
-        "term_with_operator" => Replacement(
-            "Use SQL operators for column-value comparisons. To match an indexed text token, use field @@@ pdb.term(value).",
-        ),
-        "terms_with_operator" => Replacement(
-            "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in an array, use field @@@ pdb.term_set(values).",
-        ),
-        "to_search_query_input" => Replacement(
-            "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query.",
-        ),
-        "with_index" => Gap(
+        "term_with_operator" => {
+            "Use SQL operators for column-value comparisons. To match an indexed text token, use field @@@ pdb.term(value)."
+        }
+        "terms_with_operator" => {
+            "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in an array, use field @@@ pdb.term_set(values)."
+        }
+        "to_search_query_input" => {
+            "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query."
+        }
+        "with_index" => with_feature_request!(
             "Apply the V2 predicate to the indexed table or column so ParadeDB can resolve the index. V2 has no explicit index override.",
         ),
-        "score" => Replacement("Use pdb.score(...) with the same arguments."),
-        "snippet" => Replacement(
-            "Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).",
-        ),
-        "snippets" => Replacement("Use pdb.snippets(...) with the same arguments."),
-        "snippet_positions" => {
-            Replacement("Use pdb.snippet_positions(...) with the same arguments.")
+        "score" => "Use pdb.score(...) with the same arguments.",
+        "snippet" => {
+            "Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...)."
         }
-        "aggregate" => Gap(
+        "snippets" => "Use pdb.snippets(...) with the same arguments.",
+        "snippet_positions" => "Use pdb.snippet_positions(...) with the same arguments.",
+        "aggregate" => with_feature_request!(
             "Use SELECT pdb.agg(aggregation::jsonb) FROM table_name WHERE search_predicate. V2 has no standalone index aggregate function with per-call resource limits.",
         ),
-        "field" => Gap(
+        "field" => with_feature_request!(
             "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct V2 equivalent.",
         ),
-        "tokenizer" => Gap(
+        "tokenizer" => with_feature_request!(
             "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a query-time override, cast the search text or pass tokenizer JSON directly to pdb.match. Tokenizer casts do not support custom stopword lists.",
         ),
-        "tokenize" => Gap(
+        "tokenize" => with_feature_request!(
             "Use input_text::pdb.simple::text[] with the corresponding tokenizer and options. Tokenizer casts return tokens without their original positions.",
         ),
-        "tokenizers" => Gap(
+        "tokenizers" => with_feature_request!(
             "V2 has no dedicated SQL function to list tokenizer names. See https://www.paradedb.com/docs/reference/tokenizers/overview for available tokenizer casts.",
         ),
         "jsonb_to_searchqueryinput" | "searchqueryinput_in" => LEGACY_QUERY_HINT,
@@ -142,17 +130,11 @@ fn replacement(name: &str) -> Option<MigrationHint> {
     })
 }
 
-fn report(mode: PlannerWarnings, feature: &str, hint: MigrationHint) {
+fn report(mode: PlannerWarnings, feature: &str, hint: &str) {
     let level = match mode {
         PlannerWarnings::Off => return,
         PlannerWarnings::Error if explain_mode() != ExplainMode::PlanOnly => PgLogLevel::ERROR,
         _ => PgLogLevel::WARNING,
-    };
-    let hint = match hint {
-        Replacement(message) => message.to_owned(),
-        Gap(message) => format!(
-            "{message} To request V2 support, open a GitHub issue with your SQL and index definition at {SUPPORT_ISSUE_URL}"
-        ),
     };
     let message = match feature {
         "key_field" => "key_field is deprecated and no longer has any effect.".to_owned(),
@@ -172,7 +154,7 @@ struct QueryCalls {
     namespace: pg_sys::Oid,
     query_types: Option<[pg_sys::Oid; 2]>,
     seen_functions: HashSet<pg_sys::Oid>,
-    found: BTreeMap<String, MigrationHint>,
+    found: BTreeMap<String, &'static str>,
 }
 
 impl QueryCalls {
@@ -190,7 +172,7 @@ impl QueryCalls {
         }
         let name_str = CStr::from_ptr(name).to_str().ok();
         if let Some((name, hint)) =
-            name_str.and_then(|name| replacement(name).map(|hint| (name, hint)))
+            name_str.and_then(|name| migration_hint(name).map(|hint| (name, hint)))
             && pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid) == self.extension
         {
             let feature = match name {
@@ -319,7 +301,7 @@ pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oi
     }
 }
 
-unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, MigrationHint)> {
+unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, &'static str)> {
     PgList::<pg_sys::DefElem>::from_pg(options)
         .iter_ptr()
         .filter_map(|option| {
@@ -329,22 +311,22 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
             Some(match CStr::from_ptr((*option).defname).to_bytes() {
                 b"key_field" => (
                     "key_field",
-                    Replacement("Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required."),
+                    "Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.",
                 ),
                 b"text_fields" => (
                     "text_fields",
-                    Gap("Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Custom stopword lists and arbitrary record modes have no direct V2 equivalent."),
+                    with_feature_request!("Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Custom stopword lists and arbitrary record modes have no direct V2 equivalent."),
                 ),
                 b"json_fields" => (
                     "json_fields",
-                    Gap("Index the JSON column directly or use a tokenizer cast. V2 has no setting for expand_dots=false."),
+                    with_feature_request!("Index the JSON column directly or use a tokenizer cast. V2 has no setting for expand_dots=false."),
                 ),
                 b"numeric_fields" => ("numeric_fields", SCALAR_OPTIONS_HINT),
                 b"boolean_fields" => ("boolean_fields", SCALAR_OPTIONS_HINT),
                 b"range_fields" => ("range_fields", SCALAR_OPTIONS_HINT),
                 b"datetime_fields" => (
                     "datetime_fields",
-                    Replacement("Remove datetime_fields and list timestamp and date columns directly in CREATE INDEX."),
+                    "Remove datetime_fields and list timestamp and date columns directly in CREATE INDEX.",
                 ),
                 _ => return None,
             })
@@ -352,7 +334,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
         .collect()
 }
 
-const SCALAR_OPTIONS_HINT: MigrationHint = Gap(
+const SCALAR_OPTIONS_HINT: &str = with_feature_request!(
     "List the columns directly in CREATE INDEX. ParadeDB infers their types and applies the default index settings. V2 does not provide all legacy per-field storage settings.",
 );
 
@@ -408,7 +390,7 @@ unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
             return;
         }
         if am == c"bm25" {
-            report(mode, "USING bm25", Replacement("Use USING paradedb."));
+            report(mode, "USING bm25", "Use USING paradedb.");
         }
         for (name, hint) in legacy_options(index.options) {
             report(mode, name, hint);

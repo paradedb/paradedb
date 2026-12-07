@@ -2,7 +2,7 @@
 -- Issue #4850: JoinScan — ORDER BY unaliased expression when a sibling
 -- aliased entry claims the same attno.
 -- =====================================================================
--- When a BM25 index has two entries for the same column — one aliased,
+-- When a ParadeDB index has two entries for the same column — one aliased,
 -- one as an unaliased expression — JoinScan's ORDER BY projection must
 -- not be short-circuited by the aliased sibling's attno. Verify that
 -- the query succeeds and that it goes through the ParadeDB Join Scan.

@@ -535,8 +535,8 @@ CREATE INDEX asa_adv_left_idx ON asa_adv_left
 USING paradedb (id, fk, (label::pdb.literal_normalized));
 CREATE INDEX asa_adv_right_idx ON asa_adv_right
 USING paradedb (id, (body::pdb.unicode_words('columnar=true')));
--- BM25 index on the third table so the IN sublink in 7c reaches the
--- agg-on-join lift logic instead of declining earlier on "no BM25 index".
+-- ParadeDB index on the third table so the IN sublink in 7c reaches the
+-- agg-on-join lift logic instead of declining earlier on "no ParadeDB index".
 CREATE INDEX asa_adv_third_idx ON asa_adv_third
 USING paradedb (id);
 -- 7a: NOT EXISTS with volatile correlation (`random()*0` blocks pull-up).

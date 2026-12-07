@@ -404,7 +404,7 @@ impl JoinSourceCandidate {
         self
     }
 
-    pub fn has_bm25_index(&self) -> bool {
+    pub fn has_paradedb_index(&self) -> bool {
         self.indexrelid.is_some()
     }
 
@@ -431,7 +431,7 @@ impl JoinSourceCandidate {
     /// an upper bound - looser estimate but avoids evaluating Param-bearing
     /// expressions during planning (would segfault on unbound PARAM_EXEC).
     pub fn estimate_rows(&mut self) {
-        if !self.has_bm25_index() {
+        if !self.has_paradedb_index() {
             return;
         }
 
@@ -2732,11 +2732,11 @@ pub unsafe fn try_extract_lateral_unnest_from_rte(
         return None;
     }
 
-    let (source_relid, alias, bm25_index) = lookup_base_rel_info(root, source_rti.0)?;
+    let (source_relid, alias, paradedb_index) = lookup_base_rel_info(root, source_rti.0)?;
     let context = SourceContext::new(
         source_rti.0,
         PgSearchRelation::open(source_relid),
-        bm25_index,
+        paradedb_index,
         alias,
     );
     let resolved = context.resolve_fast_field(ResTarget::Attno(source_attno), Access::List)?;

@@ -21,7 +21,7 @@ INSERT INTO products (name, description, category, brand, price, rating, in_stoc
     ('ThinkPad X1', 'Business laptop with great keyboard', 'Laptops', 'Lenovo', 1599, 4.5, true, 180),
     ('HP Spectre', 'Stylish convertible laptop', 'Laptops', 'HP', 1399, 4.4, true, 120),
     ('ASUS ROG', 'Gaming laptop with RTX graphics', 'Laptops', 'ASUS', 1899, 4.7, true, 90);
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX products_idx ON products
 USING paradedb (id, name, description, (category::pdb.unicode_words('columnar=true')), (brand::pdb.unicode_words('columnar=true')), price, rating, in_stock, sales);
 -- =============================================================================

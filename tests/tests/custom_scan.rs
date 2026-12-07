@@ -849,7 +849,7 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
         deleted_at TIMESTAMP
     );
 
-    -- Create ParadeDB BM25 index
+    -- Create ParadeDB index
     DROP INDEX IF EXISTS company_name_search_idx;
     CREATE INDEX company_name_search_idx ON company
     USING paradedb (id, name);

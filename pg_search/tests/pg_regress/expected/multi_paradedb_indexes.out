@@ -1,6 +1,6 @@
 -- A relation may only have a single `USING paradedb` index, but the check is
 -- bypassed when CREATE INDEX CONCURRENTLY is used (for the build-new/swap/drop-old
--- workflow). When two ParadeDB indexes coexist `rel_get_bm25_index` should pick the
+-- workflow). When two ParadeDB indexes coexist `rel_get_paradedb_index` should pick the
 -- highest-OID ParadeDB index, so a query referencing a field that only exists in the
 -- newer index still resolves correctly.
 CREATE EXTENSION IF NOT EXISTS pg_search;

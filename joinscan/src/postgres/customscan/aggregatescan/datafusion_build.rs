@@ -255,14 +255,14 @@ pub unsafe fn collect_join_agg_sources(
     let rtis: Vec<pg_sys::Index> = bms_iter(relids).collect();
 
     for rti in rtis {
-        let Some((relid, alias, bm25_index)) = lookup_base_rel_info(root, rti) else {
+        let Some((relid, alias, paradedb_index)) = lookup_base_rel_info(root, rti) else {
             continue;
         };
 
         sources.push(SourceContext {
             heap_rti: rti,
             heaprel: PgSearchRelation::open(relid),
-            indexrel: bm25_index,
+            indexrel: paradedb_index,
             alias: alias.clone(),
         });
     }
@@ -564,7 +564,7 @@ unsafe fn build_scan_node(
         }
     };
 
-    let bm25_index = source.indexrel().ok_or_else(|| {
+    let paradedb_index = source.indexrel().ok_or_else(|| {
         format!(
             "table at RTI {} ({}) has no ParadeDB index",
             rti,
@@ -576,7 +576,7 @@ unsafe fn build_scan_node(
     // and `partition_by` so RangePartitioningRule can co-partition equi-joins.
     let mut candidate = JoinSourceCandidate::new(PlannerRootId::from(root), rti)
         .with_heaprelid(source.heaprel.oid())
-        .with_index(bm25_index);
+        .with_index(paradedb_index);
 
     if let Some(ref alias) = source.alias {
         candidate = candidate.with_alias(alias.clone());
@@ -594,13 +594,13 @@ unsafe fn build_scan_node(
         let rel = *rel_array.offset(rti as isize);
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-            if missing_partial_index_predicate(bm25_index.rd_indpred, &baserestrictinfo) {
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
                 return Err("query does not imply the partial index predicate".into());
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
 
             // SECURITY: nothing runs above this scan, so a leaky filter would run before RLS.
-            if has_leaky_heap_filter(root, rel, rti, bm25_index, &classified.search_ri) {
+            if has_leaky_heap_filter(root, rel, rti, paradedb_index, &classified.search_ri) {
                 pgrx::debug1!(
                     "agg-on-join: declining RTI {} ({}); a WHERE predicate must be \
                      evaluated after row-level security policies",
@@ -633,7 +633,7 @@ unsafe fn build_scan_node(
             rti,
             classified.search_ri.as_ptr().cast(),
             RestrictInfoType::BaseRelation,
-            bm25_index,
+            paradedb_index,
             false,
             &mut state,
             true,
@@ -2080,13 +2080,13 @@ impl FilterExpr {
 }
 
 /// Validate that at least one table in the join has a ParadeDB index.
-pub fn has_any_bm25_index(sources: &[SourceContext]) -> bool {
+pub fn has_any_paradedb_index(sources: &[SourceContext]) -> bool {
     sources.iter().any(|s| s.indexrel().is_some())
 }
 
 /// Validate that all tables in the join have a ParadeDB index.
 /// Required because DataFusion needs to scan all tables via `PgSearchTableProvider`.
-pub fn all_have_bm25_index(sources: &[SourceContext]) -> bool {
+pub fn all_have_paradedb_index(sources: &[SourceContext]) -> bool {
     sources.iter().all(|s| s.indexrel().is_some())
 }
 

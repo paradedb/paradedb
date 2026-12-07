@@ -133,7 +133,7 @@ jobs:
         with:
           pg_version: ${{ matrix.pg_version }}
           initialize_pgrx: "false"
-          install_pgvector: "true"
+          install_pgvector: "true" # Required by the v0.26.0 upgrade baseline.
 
       - name: Install llvm-tools-preview
         run: rustup component add llvm-tools-preview

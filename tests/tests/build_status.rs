@@ -30,11 +30,11 @@ use tests::fixtures::*;
 const SIZES: [i64; 3] = [200_000, 800_000, 3_200_000];
 
 async fn setup(conn: &mut PgConnection) {
-    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;")
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_search;")
         .execute(&mut *conn)
         .await
         .expect("create extension");
-    sqlx::query("CREATE TABLE build_status (id BIGINT, emb vector(64));")
+    sqlx::query("CREATE TABLE build_status (id BIGINT, emb pdb.vector(64));")
         .execute(&mut *conn)
         .await
         .expect("create table");
@@ -51,7 +51,7 @@ async fn add_rows(conn: &mut PgConnection, first: i64, last: i64) {
     sqlx::query(
         r#"
         INSERT INTO build_status
-        SELECT i, (SELECT array_agg(random()::real) FROM generate_series(1, 64) d WHERE d > i * 0)::vector(64)
+        SELECT i, (SELECT array_agg(random()::real) FROM generate_series(1, 64) d WHERE d > i * 0)::pdb.vector(64)
         FROM generate_series($1::bigint, $2::bigint) i;
         "#,
     )

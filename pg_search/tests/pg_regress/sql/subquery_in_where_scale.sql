@@ -16,7 +16,7 @@ CREATE TABLE test_metadata_scale (
     value TEXT
 );
 
--- Create BM25 index on pages
+-- Create ParadeDB index on pages
 CREATE INDEX test_pages_scale_idx ON test_pages_scale
 USING paradedb ((id::pdb.literal), content);
 

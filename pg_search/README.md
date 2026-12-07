@@ -47,18 +47,6 @@ cargo pgrx init
 
 `cargo pgrx init` builds every supported Postgres version this project targets (currently 15–19) into `~/.pgrx/<version>/pgrx-install/` and points future `cargo pgrx` commands at it — no system Postgres required. To target only a single version, pass e.g. `cargo pgrx init --pg18 download`.
 
-### pgvector
-
-`pg_search` uses `pgvector`'s types to index vector fields alongside text and other fields in ParadeDB indexes, so `pgvector` must be available before `pg_search` can be created. To build it against the pgrx-managed Postgres install (replace `18.6` with the version under `~/.pgrx/`):
-
-```bash
-git clone --branch v0.8.6 https://github.com/pgvector/pgvector.git
-cd pgvector/
-
-PG_CONFIG=~/.pgrx/18.6/pgrx-install/bin/pg_config make
-PG_CONFIG=~/.pgrx/18.6/pgrx-install/bin/pg_config make install
-```
-
 ## Running the Extension
 
 `pg_search` must be loaded via `shared_preload_libraries`. Before running for the first time, add it to the pgrx-managed `postgresql.conf` (replace `18` with your target version):
@@ -73,11 +61,10 @@ Then start an interactive Postgres session with the extension built and loaded:
 cargo pgrx run
 ```
 
-Inside Postgres, create the extension (`CASCADE` also creates `pgvector`, which
-`pg_search` requires):
+Inside Postgres, create the extension:
 
 ```sql
-CREATE EXTENSION pg_search CASCADE;
+CREATE EXTENSION pg_search;
 ```
 
 ## Modifying the Extension
@@ -94,7 +81,7 @@ After making changes to the extension code:
 
    ```sql
    DROP EXTENSION pg_search;
-   CREATE EXTENSION pg_search CASCADE;
+   CREATE EXTENSION pg_search;
    ```
 
 3. **Schema Migrations:** If your changes introduce or modify extension SQL objects (functions, types, opclasses, etc.), you must provide an unreleased migration fragment in `pg_search/sql/unreleased/<PR_NUMBER>.<desc>.sql`. See [`CONTRIBUTING.md`](../CONTRIBUTING.md#pull-request-workflow) for details.

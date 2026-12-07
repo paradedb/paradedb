@@ -204,6 +204,12 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/benchmark-compose" benchmark-artifacts
+        image_major=$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)
+        restored_major=$(docker run --rm --entrypoint cat -v "$PARADEDB_DATA_DIR:/restored:ro" "$PARADEDB_IMAGE" /restored/PG_VERSION)
+        if [ "$restored_major" != "$image_major" ]; then
+          echo "::error::Restored cluster is PostgreSQL $restored_major, but $PARADEDB_IMAGE uses PostgreSQL $image_major" >&2
+          exit 1
+        fi
         if [ -n "$COMPOSE_FILE_INPUT" ]; then
           COMPOSE_FILE="$(realpath "$COMPOSE_FILE_INPUT")"
         else

@@ -13,16 +13,14 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/test-pg_search-docker.yml"
-      - "docker/Dockerfile.paradedb-1[5-8]"
-      - "docker/Dockerfile.official-1[5-8]"
+      - "docker/Dockerfile.paradedb-*"
+      - "docker/Dockerfile.official-*"
       - "docker/Dockerfile.template"
       - "docker/generate-dockerfiles.sh"
       - "docker/Dockerfile.extension"
       - "docker/bootstrap.sh"
       - "docker/bootstrap_official.sh"
       - "docker/.dockerignore"
-      - "docker/Dockerfile.paradedb-1[5-8].dockerignore"
-      - "docker/Dockerfile.official-1[5-8].dockerignore"
       - "docker/Dockerfile.extension.dockerignore"
   workflow_dispatch:
     inputs:
@@ -37,9 +35,8 @@ on:
         type: string
       pg_versions:
         description: "JSON array of PostgreSQL majors generated for this release."
-        required: false
+        required: true
         type: string
-        default: "[15,16,17,18]"
       dockerfiles_artifact:
         description: "Generated Dockerfiles artifact from the calling workflow."
         required: false
@@ -64,13 +61,14 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       images: ${{ steps.scope.outputs.images }}
-      extension: ${{ steps.scope.outputs.extension }}
+      extension_versions: ${{ steps.scope.outputs.extension_versions }}
     steps:
       - name: Checkout Git Repository
-        if: github.event_name == 'pull_request' && inputs.ref == ''
+        if: inputs.pg_versions == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
 
       - name: Select Images to Test
@@ -79,25 +77,41 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REF_INPUT: ${{ inputs.ref }}
-          PG_VERSIONS: ${{ inputs.pg_versions || '[15,16,17,18]' }}
+          PG_VERSIONS: ${{ inputs.pg_versions }}
         run: |
           images=()
-          extension=true
+          extension_versions=()
+          if [[ -z "$PG_VERSIONS" ]]; then
+            dockerfiles=(docker/Dockerfile.paradedb-* docker/Dockerfile.official-*)
+            PG_VERSIONS=$(printf '%s\n' "${dockerfiles[@]}" | \
+              sed -nE 's@^docker/Dockerfile\.(paradedb|official)-([0-9]+)$@\2@p' | jq -sc 'unique')
+          fi
           if [[ "$GITHUB_EVENT_NAME" == pull_request && -z "$REF_INPUT" ]]; then
             diff_range="$BASE_SHA...$HEAD_SHA"
             shared=$(git diff --no-renames --name-only "$diff_range" -- \
               .github/workflows/test-pg_search-docker.yml docker/.dockerignore)
             generated=$(git diff --no-renames --name-only "$diff_range" -- \
               docker/Dockerfile.template docker/generate-dockerfiles.sh)
-            # The published extension image uses the release pinned by the ParadeDB PG18 Dockerfile.
+            # The published extension image uses the release pinned by the ParadeDB Dockerfile.
             extension_changes=$(git diff --no-renames --name-only "$diff_range" -- \
-              docker/Dockerfile.extension docker/Dockerfile.extension.dockerignore docker/Dockerfile.paradedb-18)
-            if [[ -z "$shared" && -z "$extension_changes" ]]; then
-              extension=false
-            fi
+              docker/Dockerfile.extension docker/Dockerfile.extension.dockerignore)
           fi
 
-          versions=$(jq -r '.[]' <<< "$PG_VERSIONS")
+          versions=$(jq -er '.[]' <<< "$PG_VERSIONS")
+          for pg_version in $versions; do
+            # Extension images are only supported on PG18+.
+            if (( pg_version < 18 )); then
+              continue
+            fi
+            if [[ -n "${diff_range:-}" && -z "$shared" && -z "$generated" && -z "$extension_changes" ]]; then
+              changed=$(git diff --no-renames --name-only "$diff_range" -- \
+                "docker/Dockerfile.paradedb-$pg_version")
+              if [[ -z "$changed" ]]; then
+                continue
+              fi
+            fi
+            extension_versions+=("$pg_version")
+          done
           for flavor in paradedb official; do
             bootstrap=docker/bootstrap.sh
             if [[ "$flavor" == official ]]; then
@@ -118,8 +132,9 @@ jobs:
           done
 
           images_json=$(jq -cn --args '$ARGS.positional | map(split(":") | {flavor: .[0], pg_version: .[1]})' "${images[@]}")
+          extension_json=$(jq -cn --args '$ARGS.positional | map(tonumber)' "${extension_versions[@]}")
           echo "images=$images_json" >> "$GITHUB_OUTPUT"
-          echo "extension=$extension" >> "$GITHUB_OUTPUT"
+          echo "extension_versions=$extension_json" >> "$GITHUB_OUTPUT"
 
   test-paradedb:
     needs: image-changes
@@ -509,18 +524,18 @@ jobs:
           docker run --name temp-inspect-paradedb --entrypoint /bin/bash paradedb-ci -c "ls -la /var/lib/postgresql"
           docker rm temp-inspect-paradedb
 
-  # Smoke-test that the non-runnable, FROM-scratch extension-image payload builds
-  # for PostgreSQL 18 on each arch.
+  # Smoke-test the non-runnable extension image for PostgreSQL 18+ on each arch.
+  # The image uses FROM scratch and contains only the extension payload.
   # This image is only built at release time in publish-paradedb-docker.yml, so
   # without this job a break in the .deb layout or the COPY paths would not surface
   # until a publish fails. Building per arch natively keeps it consistent with the
   # runnable-image job above.
   test-extension-image:
     needs: image-changes
-    if: needs.image-changes.outputs.extension == 'true'
+    if: needs.image-changes.outputs.extension_versions != '[]'
     env:
-      PG_VERSION: "18"
-    name: Test Extension Image Build (${{ matrix.arch }})
+      PG_VERSION: ${{ matrix.pg_version }}
+    name: Test PG${{ matrix.pg_version }} Extension Image Build (${{ matrix.arch }})
     # See https://runs-on.com/configuration/job-labels/ — runs in us-east-1.
     runs-on:
       - runs-on=${{ github.run_id }}
@@ -535,6 +550,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        pg_version: ${{ fromJSON(needs.image-changes.outputs.extension_versions) }}
         arch:
           - amd64
           - arm64
@@ -627,8 +643,8 @@ jobs:
             --build-arg PG_VERSION_MAJOR=${{ env.PG_VERSION }} \
             --build-arg PG_SEARCH_VERSION="${STEP_RELEASE_GATE_VERSION}" \
             --build-arg ${{ matrix.deb_sha_arg }}="${STEP_CHECKSUM_SHA256}" \
-            --cache-from type=gha,scope=paradedb-extension-${{ matrix.arch }} \
-            --cache-to type=gha,mode=max,scope=paradedb-extension-${{ matrix.arch }} \
+            --cache-from type=gha,scope=paradedb-extension-pg${{ matrix.pg_version }}-${{ matrix.arch }} \
+            --cache-to type=gha,mode=max,scope=paradedb-extension-pg${{ matrix.pg_version }}-${{ matrix.arch }} \
             --output type=local,dest=/tmp/extension-payload \
             docker
 

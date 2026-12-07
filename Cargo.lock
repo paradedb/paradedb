@@ -5231,7 +5231,7 @@ dependencies = [
 [[package]]
 name = "ownedbytes"
 version = "0.9.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "stable_deref_trait",
 ]
@@ -6042,7 +6042,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "log",
  "multimap",
  "once_cell",
@@ -6062,7 +6062,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6075,7 +6075,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6822,10 +6822,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",
@@ -7464,7 +7465,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 [[package]]
 name = "tantivy"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7524,7 +7525,7 @@ dependencies = [
 [[package]]
 name = "tantivy-bitpacker"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "bitpacking",
 ]
@@ -7532,7 +7533,7 @@ dependencies = [
 [[package]]
 name = "tantivy-columnar"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "downcast-rs",
  "fastdivide",
@@ -7548,7 +7549,7 @@ dependencies = [
 [[package]]
 name = "tantivy-common"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -7582,7 +7583,7 @@ dependencies = [
 [[package]]
 name = "tantivy-quant"
 version = "0.1.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7591,7 +7592,7 @@ dependencies = [
 [[package]]
 name = "tantivy-query-grammar"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "fnv",
  "nom 7.1.3",
@@ -7603,7 +7604,7 @@ dependencies = [
 [[package]]
 name = "tantivy-sstable"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "futures-util",
  "itertools 0.14.0",
@@ -7616,7 +7617,7 @@ dependencies = [
 [[package]]
 name = "tantivy-stacker"
 version = "0.27.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "fixedbitset",
  "murmurhash32",
@@ -7652,7 +7653,7 @@ dependencies = [
 [[package]]
 name = "tantivy-tokenizer-api"
 version = "0.7.0"
-source = "git+https://github.com/mhov/tantivy.git?branch=json-dynamic-paradedb#5e8bd895d506a2e9be27b931d22388968b97c956"
+source = "git+https://github.com/paradedb/tantivy.git?rev=cecf5e99169b4a73821270846e3b15147fbaf01d#cecf5e99169b4a73821270846e3b15147fbaf01d"
 dependencies = [
  "serde",
 ]

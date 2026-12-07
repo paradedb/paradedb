@@ -8,7 +8,7 @@ CREATE TABLE issue_3827_t (
     id SERIAL PRIMARY KEY,
     txt TEXT,
     n INT,
-    not_indexed INT  -- column NOT in the bm25 index
+    not_indexed INT  -- column NOT in the ParadeDB index
 );
 
 INSERT INTO issue_3827_t (txt, n, not_indexed) VALUES

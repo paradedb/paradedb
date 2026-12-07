@@ -1,5 +1,5 @@
 -- Test case for demonstrating the issue where BM25 scores return null 
--- when not all predicates are indexed in the BM25 index
+-- when not all predicates are indexed in the ParadeDB index
 -- This is a simpler reproduction case than join scenarios
 
 -- Load the pg_search extension
@@ -42,8 +42,8 @@ INSERT INTO products (name, description, price, category_id, category_name, in_s
 ('Budget Tablet', 'Affordable tablet for basic needs', 199.99, 1, 'Garbage', false, 3.5, NULL);
 
 
--- Create BM25 index that only includes some columns (name, description)
--- Note: price, category_id, category_name, in_stock, rating, tags are NOT in the BM25 index
+-- Create ParadeDB index that only includes some columns (name, description)
+-- Note: price, category_id, category_name, in_stock, rating, tags are NOT in the ParadeDB index
 CREATE INDEX products_bm25_idx ON products USING paradedb (
     id,
     name,

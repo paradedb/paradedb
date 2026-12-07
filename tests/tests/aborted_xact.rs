@@ -97,7 +97,7 @@ async fn cleanup_lock_wait_cancelled_then_retried(database: Db) -> anyhow::Resul
     reader
         .execute(
             r#"
-            CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+            CREATE EXTENSION IF NOT EXISTS pg_search;
             DROP TABLE IF EXISTS cleanup_wait;
             CREATE TABLE cleanup_wait (id INT PRIMARY KEY, body TEXT);
             INSERT INTO cleanup_wait SELECT g, 'hello world' FROM generate_series(1, 5000) g;
@@ -148,7 +148,7 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
     let mut vacuum = database.connection().await;
     let mut late_reader = database.connection().await;
     observer.execute(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE; \
+        "CREATE EXTENSION IF NOT EXISTS pg_search; \
          CREATE TABLE cleanup_admission (id int PRIMARY KEY, body text) WITH (autovacuum_enabled=false); \
          INSERT INTO cleanup_admission SELECT g, 'hello world' FROM generate_series(1,5000) g; \
          CREATE INDEX cleanup_admission_idx ON cleanup_admission USING paradedb (id,body); \

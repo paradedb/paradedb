@@ -95,7 +95,7 @@ pgrx-tests = "=0.20.1"
 
 # Keep the Git revisions for `tantivy`, `tantivy-common`, and the crates.io
 # patches in sync.
-tantivy = { git = "https://github.com/mhov/tantivy.git", package = "tantivy", branch = "json-dynamic-paradedb", features = [
+tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", rev = "cecf5e99169b4a73821270846e3b15147fbaf01d", features = [
   "columnar-zstd-compression",
   "lz4-compression",
   "paradedb",
@@ -104,7 +104,7 @@ tantivy = { git = "https://github.com/mhov/tantivy.git", package = "tantivy", br
   "stemmer",
   "stopwords",
 ], default-features = false }
-tantivy-common = { git = "https://github.com/mhov/tantivy.git", package = "tantivy-common", branch = "json-dynamic-paradedb" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "cecf5e99169b4a73821270846e3b15147fbaf01d" }
 tantivy-jieba = "0.21.0"
 
 async-trait = "0.1.92"
@@ -125,7 +125,7 @@ parking_lot = "0.13.0"
 rustix = { version = "1.1.5", features = ["fs"] }
 rustc-hash = "2.1.2"
 serde = { version = "1.0.228", features = ["rc"] }
-serde_json = { version = "1.0.149", features = [
+serde_json = { version = "1.0.157", features = [
   "preserve_order",
   "float_roundtrip",
 ] }
@@ -190,8 +190,8 @@ rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]
-tantivy-common = { git = "https://github.com/mhov/tantivy.git", package = "tantivy-common", branch = "json-dynamic-paradedb" }
-tantivy-tokenizer-api = { git = "https://github.com/mhov/tantivy.git", package = "tantivy-tokenizer-api", branch = "json-dynamic-paradedb" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "cecf5e99169b4a73821270846e3b15147fbaf01d" }
+tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", rev = "cecf5e99169b4a73821270846e3b15147fbaf01d" }
 
 [workspace.lints.cargo]
 missing_lints_inheritance = "deny"

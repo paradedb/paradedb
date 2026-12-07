@@ -78,9 +78,9 @@ mod tests {
 
     /// Vector rows with integer coordinates; `n` picks the row.
     const FIXTURE_VECTOR: &str = "CREATE FUNCTION explain_vector(d integer, n integer)
-         RETURNS vector LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
+         RETURNS pdb.vector LANGUAGE SQL IMMUTABLE PARALLEL SAFE AS $$
              SELECT ('[' || string_agg((((n * 31 + i * 17) % 101) - 50)::text, ','
-                     ORDER BY i) || ']')::vector
+                     ORDER BY i) || ']')::pdb.vector
              FROM generate_series(1, d) i
          $$;";
 
@@ -92,9 +92,9 @@ mod tests {
         Spi::run(
             "SET max_parallel_workers_per_gather = 0;
              SET paradedb.vector_clustering_threshold = 64;
-             CREATE TABLE explain_items (id integer PRIMARY KEY, category integer, vec vector(768));
+             CREATE TABLE explain_items (id integer PRIMARY KEY, category integer, vec pdb.vector(768));
              CREATE INDEX explain_items_idx ON explain_items
-             USING paradedb (id, category, vec vector_l2_ops)
+             USING paradedb (id, category, vec pdb.vector_l2_ops)
              WITH (target_leaf_size = 5, training_sample_ratio = 1.0, target_segment_count = 1,
                    mutable_segment_rows = 0, layer_sizes = '400kb', background_layer_sizes = '0');
              INSERT INTO explain_items
@@ -166,9 +166,9 @@ mod tests {
         Spi::run(
             "SET max_parallel_workers_per_gather = 0;
              SET paradedb.vector_clustering_threshold = 100000;
-             CREATE TABLE explain_flat (id integer PRIMARY KEY, category integer, vec vector(128));
+             CREATE TABLE explain_flat (id integer PRIMARY KEY, category integer, vec pdb.vector(128));
              CREATE INDEX explain_flat_idx ON explain_flat
-             USING paradedb (id, category, vec vector_l2_ops)
+             USING paradedb (id, category, vec pdb.vector_l2_ops)
              WITH (mutable_segment_rows = 0);
              INSERT INTO explain_flat
              SELECT g, g % 50, explain_vector(128, g) FROM generate_series(1, 200) g;",

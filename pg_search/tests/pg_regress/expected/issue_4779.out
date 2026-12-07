@@ -64,7 +64,7 @@ ORDER BY m.id DESC LIMIT 10;
 -------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (m SEMI a) SEMI b
-   Join Cond: b.main_id = m.id, m.id = b.main_id, a.main_id = m.id
+   Join Cond: b.main_id = m.id, a.main_id = m.id
    Limit: 10
    Order By: m.id desc
    DataFusion Physical Plan: 
@@ -171,7 +171,7 @@ ORDER BY m.id DESC LIMIT 10;
 -------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (m SEMI a) SEMI b
-   Join Cond: b.main_id = m.id, m.id = b.main_id, a.main_id = m.id
+   Join Cond: b.main_id = m.id, a.main_id = m.id
    Limit: 10
    Order By: m.id desc
    DataFusion Physical Plan: 

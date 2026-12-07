@@ -9,7 +9,7 @@
 --   2. An aliased column referenced only in FILTER (not in GROUP BY or
 --      aggregate arguments).
 
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_columnar_exec = on;
 SET paradedb.enable_join_custom_scan = on;

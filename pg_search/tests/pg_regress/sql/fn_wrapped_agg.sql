@@ -14,7 +14,7 @@ CREATE TABLE fn_wrapped_agg_logs (
     timestamp TIMESTAMP DEFAULT NOW()
 );
 
--- Create a BM25 index with fast fields for aggregation
+-- Create a ParadeDB index with fast fields for aggregation
 CREATE INDEX fn_wrapped_agg_logs_idx ON fn_wrapped_agg_logs
 USING paradedb (log_id, description, (category::pdb.unicode_words('columnar=true')));
 

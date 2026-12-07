@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-//! Predicate locking for reads that go straight to a bm25 index.
+//! Predicate locking for reads that go straight to a ParadeDB index.
 //!
 //! The bm25 access method sets no `ampredlocks`, so a plain index scan over it gets a
 //! relation-level SIREAD lock from `index_beginscan`, and a sequential scan gets one from
@@ -26,7 +26,7 @@ use pgrx::pg_sys;
 
 use crate::postgres::rel::PgSearchRelation;
 
-/// Takes the SIREAD lock for a read of `heaprel` through its bm25 index.
+/// Takes the SIREAD lock for a read of `heaprel` through its ParadeDB index.
 ///
 /// SSI can only see a read/write dependency if the read leaves a lock behind. Without one, two
 /// `SERIALIZABLE` transactions can each count the rows that match a search, then each insert a

@@ -5,7 +5,7 @@ SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
 DROP TABLE IF EXISTS products CASCADE;
--- Setup: table and BM25 index matching the ES migration docs examples
+-- Setup: table and ParadeDB index matching the ES migration docs examples
 CREATE TABLE products (
   id SERIAL PRIMARY KEY,
   description TEXT,

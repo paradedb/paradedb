@@ -1,7 +1,7 @@
 ---
-title: Indexing JSON
+title: JSON
 description: Add JSON and JSONB types to the index
-canonical: https://www.paradedb.com/docs/reference/indexing/indexing-json
+canonical: https://www.paradedb.com/docs/reference/indexing/field-types/json
 ---
 
 When indexing JSON, ParadeDB automatically indexes all sub-fields of the JSON object. The type of each sub-field is also inferred automatically.
@@ -261,25 +261,25 @@ the integer `30` and `start_date` as a timestamp. `code_str` is indexed as one e
 
 Each option is either a rule or a setting:
 
-| Option                          | Meaning                                                                                                          |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `match(<pattern>)=<type>`       | A rule. Values whose key name matches `<pattern>`, at any depth, are indexed as `<type>`.                        |
-| `match_path(<pattern>)=<type>`  | A rule. Values whose full dotted path, such as `user.address.city`, matches `<pattern>` are indexed as `<type>`. |
-| `tokenizer=<name>`              | The tokenizer for strings whose type is inferred. Defaults to `unicode_words`, like a plain JSON column.         |
-| `columnar=<bool>`               | Whether sub-fields are also stored as columns, which range queries, `exists` and aggregates need. Defaults to `true`. |
-| `alias=<name>`                  | The field name to use in queries, as for other tokenizer casts.                                                  |
+| Option                         | Meaning                                                                                                               |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `match(<pattern>)=<type>`      | A rule. Values whose key name matches `<pattern>`, at any depth, are indexed as `<type>`.                             |
+| `match_path(<pattern>)=<type>` | A rule. Values whose full dotted path, such as `user.address.city`, matches `<pattern>` are indexed as `<type>`.      |
+| `tokenizer=<name>`             | The tokenizer for strings whose type is inferred. Defaults to `unicode_words`, like a plain JSON column.              |
+| `columnar=<bool>`              | Whether sub-fields are also stored as columns, which range queries, `exists` and aggregates need. Defaults to `true`. |
+| `alias=<name>`                 | The field name to use in queries, as for other tokenizer casts.                                                       |
 
 Rules are checked in order and the first match wins. Values that match no rule have their type inferred from the value, like a
 plain JSON column.
 
 A `<type>` is one of the following:
 
-| Type                 | Indexed as                                                                                                                    |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `i64`, `u64`, `f64`  | 64-bit integers or floats. Numeric strings such as `"30"` are parsed.                                                         |
-| `bool`               | Booleans. The strings `true` and `false` are parsed.                                                                          |
-| `date`               | Timestamps. Strings are parsed the way Postgres parses `timestamptz`. A value without an offset uses the session `TimeZone`.  |
-| a tokenizer          | Text, tokenized with that tokenizer, e.g. `literal`, `default`, `simple(stemmer=english)`. Numbers and booleans become text.  |
+| Type                | Indexed as                                                                                                                   |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `i64`, `u64`, `f64` | 64-bit integers or floats. Numeric strings such as `"30"` are parsed.                                                        |
+| `bool`              | Booleans. The strings `true` and `false` are parsed.                                                                         |
+| `date`              | Timestamps. Strings are parsed the way Postgres parses `timestamptz`. A value without an offset uses the session `TimeZone`. |
+| a tokenizer         | Text, tokenized with that tokenizer, e.g. `literal`, `default`, `simple(stemmer=english)`. Numbers and booleans become text. |
 
 A `<pattern>` is either simple or a regular expression between slashes, and must match the whole key name or path:
 
@@ -291,10 +291,10 @@ A `<pattern>` is either simple or a regular expression between slashes, and must
   dot is written `\.`.
 
 A value that can't be converted to its path's type, such as `"abc"` on an `i64` path, is left out of the index. Queries convert
-their values the same way, so `paradedb.term('attrs.count_int', '30')` and `pdb.parse('attrs.start_date:[2024-01-01T00:00:00Z TO *]')`
+their values the same way, so `(attrs -> 'count_int') === '30'` and `pdb.parse('attrs.start_date:[2024-01-01T00:00:00Z TO *]')`
 both work.
 
 <Note>
-  Highlighting and synonym expansion use the column's tokenizer rather than a rule's tokenizer. Changing the rules requires
-  rebuilding the index.
+  Highlighting and synonym expansion use the column's tokenizer rather than a
+  rule's tokenizer. Changing the rules requires rebuilding the index.
 </Note>

@@ -44,7 +44,7 @@ VALUES ($1, $2, $3);
 
 A vector search is an `ORDER BY` on the distance with a `LIMIT`. ParadeDB can use the vector index without a search predicate.
 
-Pass your application's query embedding as a parameter. For this example, fetch the embedding for `Sleek running shoes` and use it as the query vector:
+In an application, the query vector comes from your embedding model and is passed in as a parameter. This guide uses the embedding stored for one row, `Sleek running shoes`, as the query vector:
 
 ```sql
 SELECT embedding FROM mock_items WHERE id = 3;

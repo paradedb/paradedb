@@ -112,10 +112,8 @@ runs:
           echo "::error::Invalid PG_MAJOR '$major' in image $PARADEDB_IMAGE" >&2
           exit 1
         fi
-        prefix="/snapshots/pg${major}"
-        if [ "$major" = 18 ]; then prefix=/snapshots; fi
         echo "major=$major" >> "$GITHUB_OUTPUT"
-        echo "snapshot_prefix=$prefix" >> "$GITHUB_OUTPUT"
+        echo "snapshot_prefix=/snapshots/pg${major}" >> "$GITHUB_OUTPUT"
 
     - name: Set Up Benchmark Toolchain
       if: inputs.snapshot_format == 'pgbackrest'

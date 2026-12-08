@@ -4,7 +4,7 @@
 
 Benchmark CI runs in three stages:
 
-1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled datasets from S3 and publishes reusable heaps. PG18 heaps use `snapshots/{dataset}/v1/{size}/` and PG19 heaps use `snapshots/pg19/{dataset}/v1/{size}/`. Native jobs publish pgBackRest backups. Stack Exchange and Wikipedia publish `zst/heap.tar.zst`.
+1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled datasets from S3 and publishes reusable heaps. Heap paths include the PostgreSQL major at `snapshots/pg{major}/{dataset}/v1/{size}/`. Native jobs publish pgBackRest backups. Stack Exchange and Wikipedia publish `zst/heap.tar.zst`.
 2. **Benchmark runs** (nightly on `main`, PR labels, or manual `workflow_dispatch`):
    - Query suite: `.github/workflows/benchmark-pg_search-queries.yml` (Stack Overflow `100k`, `1m`, `20m`).
    - Vector suites (pdbench for recall calibration, k6 for latency and throughput):

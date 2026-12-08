@@ -4,10 +4,8 @@
 #
 # Run manually on main. Stack Overflow, Cohere and MS MARCO read sampled data from
 # datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in s3://paradedb-benchmark.
-# Native heaps use snapshots/{dataset}/v1/{size}/pg_backrest/ on PG18 and
-# snapshots/pg19/{dataset}/v1/{size}/pg_backrest/ on PG19.
-# Stack Exchange and Wikipedia use snapshots/{dataset}/v1/{size}/zst/heap.tar.zst
-# on PG18. Select a released PG19 image to generate heaps under snapshots/pg19/.
+# Native heaps use snapshots/pg{major}/{dataset}/v1/{size}/pg_backrest/.
+# Stack Exchange and Wikipedia use snapshots/pg{major}/{dataset}/v1/{size}/zst/heap.tar.zst.
 
 name: Generate Benchmark Snapshots
 
@@ -313,9 +311,7 @@ jobs:
             echo "::error::Invalid PG_MAJOR '$major' in image $PARADEDB_IMAGE" >&2
             exit 1
           fi
-          prefix="snapshots/pg${major}"
-          if [ "$major" = 18 ]; then prefix=snapshots; fi
-          echo "SNAPSHOT_KEY=${prefix}/${DATASET}/v1/${SNAPSHOT_SIZE}/zst/heap.tar.zst" >> "$GITHUB_ENV"
+          echo "SNAPSHOT_KEY=snapshots/pg${major}/${DATASET}/v1/${SNAPSHOT_SIZE}/zst/heap.tar.zst" >> "$GITHUB_ENV"
 
           export COMPOSE_FILE="$PWD/${source_dataset}/docker-compose.yml"
 

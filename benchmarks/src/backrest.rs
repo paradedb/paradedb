@@ -858,11 +858,7 @@ fn restore_from_config(
 }
 
 fn heap_repo_path(repo: &BackrestRepoArgs) -> String {
-    // PG18 heaps were published before snapshot prefixes included the major.
-    let default_prefix = match repo.pg_major.as_str() {
-        "18" => "/snapshots".to_string(),
-        major => format!("/snapshots/pg{major}"),
-    };
+    let default_prefix = format!("/snapshots/pg{}", repo.pg_major);
     let prefix = repo
         .repo_path_prefix
         .as_deref()
@@ -1203,7 +1199,7 @@ mod tests {
                 "100k",
                 "--pg-major",
                 "18",
-                "/snapshots/stackoverflow/v1/100k/pg_backrest",
+                "/snapshots/pg18/stackoverflow/v1/100k/pg_backrest",
             ),
             (
                 "stackoverflow",
@@ -1217,7 +1213,7 @@ mod tests {
                 "10m",
                 "--pg-major",
                 "18",
-                "/snapshots/cohere/v1/10m/pg_backrest",
+                "/snapshots/pg18/cohere/v1/10m/pg_backrest",
             ),
             (
                 "cohere",

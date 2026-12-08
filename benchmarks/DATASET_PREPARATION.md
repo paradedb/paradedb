@@ -5,7 +5,7 @@ This document covers how to onboard a new non-synthetic dataset (or re-sample an
 ## User vs CI Responsibilities
 
 - **User (one-time per dataset or sample refresh)**: upload source Parquet files to S3, add the dataset config and SQL files under `benchmarks/datasets/{dataset-name}/`, run `sample` (and `convert` if the dataset loads from CSV), and register the dataset/sizes in `.github/workflows/generate-benchmark-snapshots.yml`.
-- **CI (`.github/workflows/generate-benchmark-snapshots.yml`)**: loads each sampled dataset into a `c8gd.metal-24xl` cluster (`load-heap`) and publishes a reusable pgBackRest heap snapshot (`snapshot-heap`) under `snapshots/pg19/` for Stack Overflow (PG19) or `snapshots/` for Cohere and MS MARCO (PG18).
+- **CI (`.github/workflows/generate-benchmark-snapshots.yml`)**: loads each sampled dataset into a `c8gd.metal-24xl` cluster (`load-heap`) and publishes a reusable pgBackRest heap snapshot (`snapshot-heap`) under `snapshots/pg19/` for Stack Overflow (PG19) or `snapshots/pg18/` for Cohere and MS MARCO (PG18).
 - **CI (benchmark workflows)**: automatically build, cache, and restore indexed snapshots under `s3://paradedb-benchmark/index-cache/v1/...` on top of those heap snapshots whenever index-affecting inputs change. You never need to build or upload index snapshots manually.
 
 Unless otherwise noted, run local commands from the `benchmarks/` directory.
@@ -141,7 +141,7 @@ s3://paradedb-benchmark/
 ├── datasets/{dataset-name}/v1/
 │   ├── source/parquet/{table}/
 │   └── sampled/{size}/{parquet|csv}/{table}/
-├── snapshots/[pg19/]{dataset-name}/v1/
+├── snapshots/pg{major}/{dataset-name}/v1/
 │   └── {size}/pg_backrest/
 └── index-cache/v1/
     └── {dataset-name}/{size}/{index}/pg{major}-{arch}/{fingerprint}/

@@ -43,10 +43,10 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         postgresql-16-pgvector=0.8.7-2.pgdg13+1 \
-        postgresql-16-cron=1.6.8-1.pgdg13+2 \
-        postgresql-16-pg-ivm=1.17-1.pgdg13+2 \
-        postgresql-16-postgis-$POSTGIS_VERSION_MAJOR=3.6.4+dfsg-2.pgdg13+1 \
-        postgresql-16-postgis-$POSTGIS_VERSION_MAJOR-scripts=3.6.4+dfsg-2.pgdg13+1; \
+        postgresql-16-cron=1.6.8-2.pgdg13+1 \
+        postgresql-16-pg-ivm=1.17-2.pgdg13+1 \
+        postgresql-16-postgis-$POSTGIS_VERSION_MAJOR=3.7.0+dfsg-3.pgdg13+1 \
+        postgresql-16-postgis-$POSTGIS_VERSION_MAJOR-scripts=3.7.0+dfsg-3.pgdg13+1; \
     apt-get dist-clean
 
 # The postgresql.conf.sample file is used as a template for the postgresql.conf file, which

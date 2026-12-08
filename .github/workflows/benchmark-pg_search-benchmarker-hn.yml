@@ -159,7 +159,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Match the PG18 build of our pinned VectorChord revision.
+          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
           ref: ${{ env.BENCHMARK_REF }}
           dataset: hackernews/vector
           size: ${{ env.HN_SIZE }}/39152428323-1

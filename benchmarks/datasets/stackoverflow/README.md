@@ -21,8 +21,12 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 
 ## Vector Queries
 
-- `vector_join_comments_posts_hybrid_rrf`: the hybrid search query of a RAG application, with posts as documents and comments as chunks.
-- `vector_top_k`: the vector scan of that query alone, with no join and no filter.
+- `join_hybrid_comments_posts_low_selectivity`: the hybrid search query of a RAG application, with posts as documents and comments as chunks.
+- `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter, for which `RankJoinRule` picks a different join strategy.
+- `join_hybrid_comments_posts_low_selectivity_uuid` and `join_hybrid_comments_posts_high_selectivity_uuid`: those two queries with UUID keys.
+- `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
+
+A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank fusion.
 
 Each query has a `README.md` that says why it is in the set. It says which workload the query models, and which code path no other query measures. A new query needs the same.
 

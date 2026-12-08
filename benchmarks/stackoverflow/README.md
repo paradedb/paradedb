@@ -40,7 +40,7 @@ The selectivity of a filter does not say how hard a filtered vector query is, an
 
 A filter that is independent of the query vector has a factor of `LIMIT` divided by its selectivity. A larger factor means that the rows that pass are far from the query vector.
 
-This query measures both numbers for the semantic side of `vector_join_comments_posts_hybrid_rrf/narrow.sql`, with exact scans:
+This query measures both numbers for the semantic side of `join_hybrid_comments_posts_high_selectivity`, with exact scans:
 
 ```sql
 SET paradedb.enable_custom_scan TO off;
@@ -62,4 +62,4 @@ SELECT
                  FROM comments c JOIN stackoverflow_posts p ON p.id = c.post_id)) AS independent_over_fetch;
 ```
 
-Record both numbers in the `README.md` of the query. Two variants of one filter are worth keeping only when their over-fetch factors differ.
+Record both numbers in the `README.md` of the query. Two queries with the same shape and different filters are worth keeping only when their over-fetch factors differ.

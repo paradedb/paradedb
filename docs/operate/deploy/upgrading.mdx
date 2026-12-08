@@ -73,17 +73,29 @@ Use your existing release name and namespace if they differ from `paradedb`.
 </Tab>
 <Tab title="Docker">
 
-To upgrade the ParadeDB Docker image while preserving your data volume:
+To upgrade ParadeDB while preserving your data volume, use an image tag that
+matches the PostgreSQL major version already running. Check it with
+`SHOW server_version;` before stopping the container.
 
-1. Stop the ParadeDB Docker image via `docker stop paradedb`.
+<Warning>
+The `0.28.0` and `latest` tags use PostgreSQL 19. Do not start PostgreSQL 19
+against a PostgreSQL 18 data volume. Moving to a new PostgreSQL major version
+requires a [PostgreSQL major upgrade](https://www.postgresql.org/docs/current/upgrading.html),
+separate from updating the ParadeDB extension.
+</Warning>
 
-2. Run the following command to pull a specific version of the Docker image. You can find the full list of available tags on [Docker Hub](https://hub.docker.com/r/paradedb/paradedb/tags).
+1. Pull the image for your current PostgreSQL major. For PostgreSQL 18:
 
 ```bash
-docker pull paradedb/paradedb:0.28.0
+docker pull paradedb/paradedb:0.28.0-pg18
 ```
 
-3. Start the new ParadeDB Docker image via `docker run paradedb`.
+   For other PostgreSQL majors, choose the matching `-pg<major>` tag on
+   [Docker Hub](https://hub.docker.com/r/paradedb/paradedb/tags).
+
+2. Stop the existing container with `docker stop paradedb`.
+3. Recreate the container using the exact tag you pulled, the same settings,
+   and the existing data volume mounted at the same path.
 
 </Tab>
 <Tab title="Self-Hosted PostgreSQL">

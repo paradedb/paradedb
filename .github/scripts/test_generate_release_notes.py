@@ -1,6 +1,69 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from generate_release_notes import credit_original_authors
+from generate_release_notes import credit_original_authors, main
+
+
+class ReleaseNotesBaselineTests(unittest.TestCase):
+    def generate(self, tag, pages, *args):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "notes.md"
+            argv = [
+                "generate_release_notes.py",
+                "--repository",
+                "org/repo",
+                "--tag",
+                tag,
+                "--target-commitish",
+                "abc123",
+                "--output",
+                str(output),
+                *args,
+            ]
+            with (
+                patch("sys.argv", argv),
+                patch("generate_release_notes.api") as api,
+            ):
+                api.side_effect = (
+                    [pages, {"body": "Release notes"}]
+                    if pages is not None else [{"body": "Release notes"}]
+                )
+                main()
+                return api.call_args_list
+
+    def test_selects_highest_published_stable_version_below_target(self):
+        def release(tag, *, draft=False, prerelease=False):
+            return {"tag_name": tag, "draft": draft, "prerelease": prerelease}
+
+        pages = [
+            [release("v0.26.99"), release("v0.29.0"), release("v0.28.0")],
+            [
+                release("v0.27.12", draft=True),
+                release("v0.27.11", prerelease=True),
+                release("v0.27.10"),
+                release("v0.27.9"),
+                release("v0.28.0-rc.1"),
+            ],
+        ]
+        calls = self.generate("v0.28.0", pages)
+        self.assertEqual(calls[0].kwargs, {"paginate": True})
+        self.assertEqual(calls[1].args[1]["previous_tag_name"], "v0.27.10")
+
+    def test_first_stable_release_leaves_baseline_unset(self):
+        calls = self.generate("v0.1.0", [[]])
+        self.assertNotIn("previous_tag_name", calls[-1].args[1])
+
+    def test_release_candidate_keeps_github_default(self):
+        calls = self.generate("v0.28.0-rc.1", None)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("previous_tag_name", calls[0].args[1])
+
+    def test_explicit_baseline_skips_release_lookup(self):
+        calls = self.generate("v0.28.0", None, "--previous-tag", "v0.27.0")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args[1]["previous_tag_name"], "v0.27.0")
 
 
 class ReleaseNotesTests(unittest.TestCase):

@@ -10,8 +10,7 @@ import { VectorQueryShape } from "/snippets/vector-query-shape.jsx";
 
 <Note>
   We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements. If you have an existing pgvector column, see [Compatibility with pgvector
-  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
+  improvements.
 </Note>
 
 Vector search returns the rows whose embeddings are closest to a query vector. In ParadeDB, this is an `ORDER BY <distance> ... LIMIT k` query over a vector column in the ParadeDB index.

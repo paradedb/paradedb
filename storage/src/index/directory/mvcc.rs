@@ -442,13 +442,6 @@ struct NewFile {
     total_bytes: Arc<AtomicUsize>,
     checkpoint: SharedCheckpoint,
 }
-
-fn path_segment_id(path: &Path) -> Option<SegmentId> {
-    let file_name = path.file_name()?.to_str()?;
-    let uuid_string = &file_name[..file_name.find('.').unwrap_or(file_name.len())];
-    SegmentId::from_uuid_string(uuid_string).ok()
-}
-
 /// Tantivy Directory trait implementation over block storage
 /// This Directory implementation respects Postgres MVCC visibility rules
 /// and should back all Tantivy Indexes used in insert and scan operations
@@ -626,7 +619,7 @@ impl MVCCDirectory {
         self.readers
             .lock()
             .keys()
-            .filter(|path| path_segment_id(path) == Some(*segment_id))
+            .filter(|path| path.segment_id() == Some(*segment_id))
             .count()
     }
 
@@ -819,7 +812,9 @@ impl MVCCDirectory {
         }
         if !dropped_mutable_ids.is_empty() {
             readers.retain(|path, _| {
-                !path_segment_id(path).is_some_and(|id| dropped_mutable_ids.contains(&id))
+                !path
+                    .segment_id()
+                    .is_some_and(|id| dropped_mutable_ids.contains(&id))
             });
         }
 
@@ -842,7 +837,9 @@ impl MVCCDirectory {
         }
         if !evicted_ids.is_empty() {
             readers.retain(|path, _| {
-                !path_segment_id(path).is_some_and(|id| evicted_ids.contains(&id))
+                !path
+                    .segment_id()
+                    .is_some_and(|id| evicted_ids.contains(&id))
             });
         }
     }

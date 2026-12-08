@@ -44,44 +44,6 @@ use tantivy::indexer::MergeCandidate;
 
 const BACKPRESSURE_MULTIPLIER: usize = 4;
 
-fn is_validate_phase(phase: i64) -> bool {
-    phase == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_IDXSCAN as i64
-        || phase == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_SORT as i64
-        || phase == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN as i64
-}
-
-unsafe fn is_index_validating(index: &PgSearchRelation) -> bool {
-    if !index.is_ready() || !index.is_live() {
-        return false;
-    }
-    pg_sys::pgstat_clear_backend_activity_snapshot();
-    let index_oid = u32::from(index.oid()) as i64;
-    let index_oid_param = u32::from(pg_sys::PROGRESS_CREATEIDX_INDEX_OID) as usize;
-    let phase_param = pg_sys::PROGRESS_CREATEIDX_PHASE as usize;
-    for backend in 1..=pg_sys::pgstat_fetch_stat_numbackends() {
-        #[cfg(feature = "pg15")]
-        let status = pg_sys::pgstat_fetch_stat_beentry(backend);
-        #[cfg(not(feature = "pg15"))]
-        let status = {
-            let entry = pg_sys::pgstat_get_local_beentry_by_index(backend);
-            if entry.is_null() {
-                continue;
-            }
-            &raw mut (*entry).backendStatus
-        };
-        if !status.is_null()
-            && (*status).st_databaseid == pg_sys::MyDatabaseId
-            && (*status).st_progress_command
-                == pg_sys::ProgressCommandType::PROGRESS_COMMAND_CREATE_INDEX
-            && (*status).st_progress_param[index_oid_param] == index_oid
-            && is_validate_phase((*status).st_progress_param[phase_param])
-        {
-            return true;
-        }
-    }
-    false
-}
-
 thread_local! {
     static WARNED_VECTOR_INDEXES: RefCell<HashSet<pg_sys::Oid>> = RefCell::new(HashSet::default());
 }
@@ -379,7 +341,7 @@ fn backpressure(
 /// Returns true only for an empty background selection with no temporary exclusions.
 pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::Result<bool> {
     let validating = !index.is_valid();
-    if validating && !is_index_validating(index) {
+    if validating && !index.is_validating() {
         return Ok(false);
     }
 
@@ -554,7 +516,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
         }
         let index = index.unwrap();
         let validating = !index.is_valid();
-        if validating && !is_index_validating(&index) {
+        if validating && !index.is_validating() {
             return;
         }
         // we allow up to 2 mergers per index: one for "small" layers and one for "large" layers
@@ -1511,7 +1473,7 @@ mod tests {
         {
             let index = PgSearchRelation::open(index_oid);
             assert!(index.is_valid());
-            assert!(!is_index_validating(&index));
+            assert!(!index.is_validating());
         }
 
         Spi::run(&format!(
@@ -1524,7 +1486,7 @@ mod tests {
         {
             let index = PgSearchRelation::open(index_oid);
             assert!(!index.is_valid());
-            assert!(!is_index_validating(&index));
+            assert!(!index.is_validating());
         }
 
         let oid_param = u32::from(pg_sys::PROGRESS_CREATEIDX_INDEX_OID) as i32;
@@ -1542,7 +1504,7 @@ mod tests {
             ] {
                 pg_sys::pgstat_progress_update_param(phase_param, phase as i64);
                 let index = PgSearchRelation::open(index_oid);
-                assert!(is_index_validating(&index));
+                assert!(index.is_validating());
             }
 
             pg_sys::pgstat_progress_update_param(
@@ -1550,7 +1512,7 @@ mod tests {
                 pg_sys::PROGRESS_CREATEIDX_PHASE_WAIT_3 as i64,
             );
             let index = PgSearchRelation::open(index_oid);
-            assert!(!is_index_validating(&index));
+            assert!(!index.is_validating());
 
             pg_sys::pgstat_progress_update_param(
                 phase_param,
@@ -1564,7 +1526,7 @@ mod tests {
             .unwrap();
             pg_sys::CommandCounterIncrement();
             let index = PgSearchRelation::open(index_oid);
-            assert!(!is_index_validating(&index));
+            assert!(!index.is_validating());
         }))
         .finally(|| {
             pg_sys::pgstat_progress_end_command();

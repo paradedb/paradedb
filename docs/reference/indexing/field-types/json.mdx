@@ -245,6 +245,12 @@ column to `pdb.json_dynamic` with rules that match sub-fields by key name or by 
 tokenizer, of every value it matches, for keys that exist now or appear later. New keys need no index changes.
 
 ```sql
+CREATE TABLE events (id bigint PRIMARY KEY, attrs jsonb);
+INSERT INTO events VALUES (
+  1,
+  '{"count_int": "30", "start_date": "2025-01-01 00:00:00+00", "code_str": "AB-12"}'
+);
+
 CREATE INDEX search_idx ON events
 USING paradedb (id, (attrs::pdb.json_dynamic(
   'match(*_int)=i64',

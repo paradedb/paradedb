@@ -3268,7 +3268,7 @@ mod tests {
         }
     }
 
-    #[test]
+    #[pg_test]
     fn value_to_term_rejects_u64_beyond_i64_field() {
         use super::value_to_term;
         use tantivy::schema::{Field, FieldType, NumericOptions};

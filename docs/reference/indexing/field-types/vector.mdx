@@ -184,17 +184,13 @@ embedding: { metric: :ip }      # inner product
 ## Compatibility with `pgvector` Types
 
 <Note>
-  Starting in `0.28.0`, `pgvector` is optional. ParadeDB does not recommend
-  using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
-  scale](https://www.paradedb.com/blog/filter-aware-vector-search).
+  Starting in `0.28.0`, `pgvector` is optional. You can keep existing
+  pgvector `vector(N)` columns and index them with ParadeDB. Use
+  `pdb.vector(N)` for new columns if you want to avoid the pgvector extension.
 </Note>
 
-If `pgvector` is installed, you can keep existing `vector(N)` columns and
-index them with ParadeDB. For new columns, use `pdb.vector(N)` to store vectors
-without the pgvector extension.
-
-<Tabs>
-<Tab title="SQL">
+ParadeDB does not recommend using `pgvector`'s `hnsw` or `ivf` indexes
+because they [do not scale](https://www.paradedb.com/blog/filter-aware-vector-search).
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -205,125 +201,6 @@ INSERT INTO pgvector_items VALUES (1, '[1, 2, 3]');
 CREATE INDEX pgvector_items_search ON pgvector_items
 USING paradedb (id, embedding vector_cosine_ops);
 ```
-
-</Tab>
-<Tab title="Drizzle">
-
-In your schema, use `indexing.pgvector` for the existing column. Use
-`indexing.vector` for a native ParadeDB column.
-
-```ts
-import { bigint, pgTable } from "drizzle-orm/pg-core";
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-export const pgvectorItems = pgTable(
-  "pgvector_items",
-  {
-    id: bigint("id", { mode: "bigint" }).primaryKey(),
-    embedding: indexing.pgvector("embedding", { dimensions: 3 }),
-  },
-  (table) => [
-    indexing
-      .paradedbIndex("pgvector_items_search")
-      .on(table.id, indexing.vectorField(table.embedding, "cosine")),
-  ],
-);
-```
-
-</Tab>
-<Tab title="Django">
-
-In your model, use `PgVectorField` for the existing column. Use `VectorField`
-for a native ParadeDB column.
-
-```python
-from django.db import models
-from paradedb.indexes import ParadeDBIndex
-from paradedb.vector import PgVectorField
-
-
-class PgvectorItem(models.Model):
-    id = models.BigIntegerField(primary_key=True)
-    embedding = PgVectorField(dimensions=3, null=True)
-
-    class Meta:
-        db_table = "pgvector_items"
-        indexes = [
-            ParadeDBIndex(
-                fields={"id": {}, "embedding": {"metric": "cosine"}},
-                name="pgvector_items_search",
-            ),
-        ]
-```
-
-</Tab>
-<Tab title="SQLAlchemy">
-
-In your model, use `PgVector` for the existing column. Use `Vector` for a
-native ParadeDB column.
-
-```python
-from sqlalchemy import BigInteger, Column, Index
-from paradedb.sqlalchemy import indexing
-from paradedb.sqlalchemy.vector import PgVector
-
-from models import Base
-
-
-class PgvectorItem(Base):
-    __tablename__ = "pgvector_items"
-
-    id = Column(BigInteger, primary_key=True)
-    embedding = Column(PgVector(3))
-
-
-Index(
-    "pgvector_items_search",
-    indexing.ParadeDBField(PgvectorItem.id),
-    indexing.VectorField(PgvectorItem.embedding, metric="cosine"),
-    postgresql_using="paradedb",
-)
-```
-
-</Tab>
-<Tab title="Rails">
-
-In a migration, set `pgvector: true` on the index field for the existing
-column. Use `t.vector` when defining a native ParadeDB column.
-
-```ruby
-add_paradedb_index(
-  :pgvector_items,
-  fields: {
-    id: {},
-    embedding: { metric: :cosine, pgvector: true }
-  },
-  name: :pgvector_items_search
-)
-```
-
-</Tab>
-<Tab title="EF Core">
-
-In `OnModelCreating`, map the existing column as `vector(3)`. Use
-`pdb.vector(3)` for a native ParadeDB column.
-
-```cs
-modelBuilder.Entity<PgvectorItem>(entity =>
-{
-    entity.ToTable("pgvector_items");
-    entity.Property(e => e.Id).HasColumnName("id");
-    entity.Property(e => e.Embedding)
-        .HasColumnName("embedding")
-        .HasColumnType("vector(3)");
-
-    entity.HasParadeDbIndex("pgvector_items_search", e => e.Id)
-        .HasField(e => e.Embedding, VectorMetric.Cosine);
-});
-```
-
-</Tab>
-</Tabs>
 
 Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
 

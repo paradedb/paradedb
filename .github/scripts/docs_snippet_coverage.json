@@ -179,16 +179,6 @@
       ]
     },
     {
-      "reason": "ORM mapping and migration fragments for an existing pgvector table. The SQL tab exercises index creation on the pgvector column.",
-      "fences": [
-        ["reference/indexing/field-types/vector.mdx::fence-020", "27c08cbad09baee09db515ea001847104709e023beb32c25d244e20552dcbd7c"],
-        ["reference/indexing/field-types/vector.mdx::fence-021", "aa8aaf49190f286fa0ee05c8724ef9cba3c2a7074d81eb8ceb6d0e04231a440d"],
-        ["reference/indexing/field-types/vector.mdx::fence-022", "7fd5dd63678511dbeb00b42f10f6ea15c1f0992ede37f5f96d346d9b02848c7a"],
-        ["reference/indexing/field-types/vector.mdx::fence-023", "08a5428ee03405325f3234760692cf33f125b0282a313375f2ff657d1f5008f4"],
-        ["reference/indexing/field-types/vector.mdx::fence-024", "f7e041f1729e3ba61a9c9397a1475a3b8e1721861b91205f678e4cee64f275c4"]
-      ]
-    },
-    {
       "reason": "Runs EXPLAIN ANALYZE on the reader's own vector table with the query vector elided, which the smoke test doesn't have.",
       "fences": [
         ["reference/vector/tuning.mdx::fence-004", "681aecef887bea64f7c53bec90a4c9e3ad9d73c3d93f71e5f49163d8669f260c"]
@@ -230,7 +220,7 @@
     "reference/filtering-and-sorting/top-k.mdx::fence-030": {
       "warning": "ORDER BY columns cannot be pushed down to the index"
     },
-    "reference/indexing/field-types/vector.mdx::fence-025": {
+    "reference/indexing/field-types/vector.mdx::fence-020": {
       "setup": [
         "reference/indexing/field-types/vector.mdx::fence-019"
       ],

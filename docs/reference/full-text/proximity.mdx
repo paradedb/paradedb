@@ -515,11 +515,65 @@ A document matches as long as one occurrence survives. A boolean `NOT` cannot ex
 
 The following query finds documents that mention `shoes`, except where `shoes` directly follows `running`:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT description, rating, category
 FROM mock_items
 WHERE description @@@ pdb.prox_not('shoes', 'running', pre_distance => 0);
 ```
+
+```ts Drizzle
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({
+    description: mockItems.description,
+    rating: mockItems.rating,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(search.proximity(mockItems.description, search.proxNot("shoes", "running", 0)));
+```
+
+```python Django
+from paradedb import ParadeDB, ProxNot
+
+MockItem.objects.filter(
+    description=ParadeDB(ProxNot("shoes", "running", pre_distance=0))
+).values("description", "rating", "category")
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
+    search.proximity(
+        MockItem.description, search.prox_not("shoes", "running", pre_distance=0)
+    )
+)
+results = session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .near(ParadeDB.prox_not("shoes", "running", pre_distance: 0))
+        .select(:description, :rating, :category)
+```
+
+```cs EF Core
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+
+await dbContext.MockItems
+    .Where(item => EF.Functions.Proximity(
+        item.Description,
+        Pdb.ProximityNot(Pdb.Proximity("shoes"), Pdb.Proximity("running"), 0, null)))
+    .Select(item => new { item.Description, item.Rating, item.Category })
+    .ToListAsync();
+```
+</CodeGroup>
 
 `pre_distance` and `post_distance` count the tokens allowed between the exclusion and the occurrence, before and after it, like the distance of `##`:
 

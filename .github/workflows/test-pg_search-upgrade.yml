@@ -49,8 +49,22 @@ jobs:
         id: compute
         run: |
           set -euo pipefail
-          TAGS=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
-          LATEST_TAG=$(echo "$TAGS" | tail -n 1)
+          TARGET_VERSION=$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml | head -1)
+          # Release branches must only test upgrades from versions they can reach.
+          LATEST_TAG=$(git tag -l 'v*' | python3 -c '
+          import re
+          import sys
+
+          target = tuple(map(int, sys.argv[1].split(".")))
+          versions = [
+              tuple(map(int, tag[1:].split(".")))
+              for line in sys.stdin
+              if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag := line.strip())
+          ]
+          latest = max((version for version in versions if version <= target), default=None)
+          if latest is not None:
+              print("v" + ".".join(map(str, latest)))
+          ' "$TARGET_VERSION")
           if [ -z "$LATEST_TAG" ]; then
             echo "Could not determine latest tag" >&2
             exit 1

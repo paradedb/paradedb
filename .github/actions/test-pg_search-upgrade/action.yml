@@ -166,9 +166,11 @@ runs:
     - name: Assemble SQL Upgrade Scripts
       shell: bash
       run: |
+        set -euo pipefail
+        PREVIOUS_VERSION=$(sed -nE 's/^version = "([^"]+)"$/\1/p' Cargo.toml | head -1)
         SYNTHETIC_VERSION="999.0.0"
         ./scripts/release.sh set-version "$SYNTHETIC_VERSION" --skip-nix
-        ./scripts/release.sh sql "$SYNTHETIC_VERSION" --preserve-fragments
+        ./scripts/release.sh sql "$SYNTHETIC_VERSION" --prev-version "$PREVIOUS_VERSION" --preserve-fragments
 
     - name: Compile & install pg_search
       working-directory: pg_search/

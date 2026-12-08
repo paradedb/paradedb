@@ -32,7 +32,7 @@ postgres = "0.19.13"
 postgres-openssl = "0.5.3"
 rust_decimal = { version = "1.43.0", features = ["db-postgres"] }
 serde = { version = "1.0.228", features = ["derive"] }
-serde_json = { version = "1.0.149", features = [
+serde_json = { version = "1.0.157", features = [
   "preserve_order",
   "arbitrary_precision",
 ] }

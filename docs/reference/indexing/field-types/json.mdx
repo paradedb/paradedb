@@ -249,17 +249,7 @@ modelBuilder.Entity<MockItem>()
 
 <Note>This feature is available in version `0.28.1+`.</Note>
 
-Use `pdb.json_dynamic` to set types and tokenizers for sub-fields by key name or path.
-Suppose a row in `mock_items` has this `metadata` value.
-
-```json
-{
-  "color": "Silver",
-  "product": { "model_code": "KB-100", "description": "Wireless keyboards" },
-  "inventory": { "east": { "id": "42", "stock_count": "30" } },
-  "metrics": { "weight": "2.5" }
-}
-```
+Use `pdb.json_dynamic` to dynamically configure types and tokenizers for sub-fields by a specific key name or path.
 
 <CodeGroup>
 ```sql SQL
@@ -348,55 +338,68 @@ await dbContext.Database.ExecuteSqlRawAsync("""
 
 </CodeGroup>
 
-`match_key` and `match_path` rules are evaluated in the order you list them. The first matching rule wins.
-Values that match neither follow the same [type inference rules](#index-the-entire-json) as a plain JSON column.
+Each entry in `pdb.json_dynamic` is a string formatted `<match_pattern>=<match_type>`.
+If a JSON key matches multiple rules, the one listed first in `pdb.json_dynamic` wins.
 
-Both rule forms accept these types and tokenizer expressions.
+### Match Patterns
 
-| Type                | Indexed as                                                                                                                   |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `i64`, `u64`, `f64` | 64-bit integers or floats. Numeric strings such as `"30"` are parsed.                                                        |
-| `bool`              | Booleans. The strings `true` and `false` are parsed.                                                                         |
-| `date`              | Timestamps. Strings are parsed the way Postgres parses `timestamptz`. A value without an offset uses the session `TimeZone`. |
-| a tokenizer         | Text, tokenized with that tokenizer, e.g. `literal`, `default`, `simple(stemmer=english)`. Numbers and booleans become text. |
+The left-hand side of the string accepts a match pattern.
 
-A value that can't be converted to its path's type, such as `"abc"` on an `i64` path, is left out of the index. Queries apply
-the same conversions to their search values.
+<ParamField body="match_key(<pattern>)=<type>">
+  Compares the pattern with the final key in a JSON path at any depth. For
+  example, given `inventory.east.id`, it matches against `id`.
 
-Matched numeric, boolean, and date paths are columnar. Text rules are columnar when they use `literal` or `literal_normalized`,
-including the inferred string rule. Other inferred values keep the storage defaults of a plain JSON column.
-Range queries and aggregations require a compatible columnar type. A columnar inferred string rule supports text ranges and term buckets.
-On a selectively columnar JSON column, `pdb.exists()` checks an exact mapped columnar path. Subtree existence requires
-columnar storage for the whole JSON column.
+- `match_key(color)` matches the exact key `color` at any depth.
+- `match_key(*_count)` matches any key ending in `_count` at any depth.
+- `match_key(/.*_(code|sku)/)` matches the Rust regex pattern. See [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax).
 
-Tokenizer expressions retain settings such as `k1` and `bitmap_postings`. The BM25 parameter `b` is unsupported because JSON
-paths lack document length normalization.
+</ParamField>
 
-### Match by Key Name
+<ParamField body="match_path(<pattern>)=<type>">
+  Like `match_key`, but considers the full dotted path from the root of the JSON value.
 
-`match_key(<pattern>)=<type>` compares the pattern with the final key of a path, at any depth.
+- `match_path(inventory.east.id)` selects that exact path.
+- `match_path(inventory.*.id)` selects paths such as `inventory.east.id` and `inventory.east.reserve.id`. The `*` wildcard can span dots between path segments.
+- `match_path(/metrics[.].*/)` matches `metrics.weight` and `metrics.size.width`. The `[.]` matches a literal dot. See [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax).
 
-- `match_key(color)=literal` matches the key `color`.
-- `match_key(*_count)=i64` matches keys that end in `_count`, including `stock_count` in the example. In a simple pattern, `*` matches zero or more characters and every other character is literal.
-- `match_key(/.*_(code|sku)/)=literal` matches keys that end in `_code` or `_sku`, including `model_code`. A pattern between slashes must match the whole key. See [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax).
+</ParamField>
 
-### Match by Path
+<ParamField body="fallback_tokenizer=<tokenizer>">
+  Configures values that remain strings after type inference and match neither a key rule nor a path rule.
+  For example, `fallback_tokenizer=simple(stemmer=english)` applies English stemming to the description in the example.
 
-`match_path(<pattern>)=<type>` compares the pattern with the full dotted path from the root of the JSON value.
-It accepts the same simple patterns and whole-match regular expressions as `match_key`.
+`fallback_tokenizer` must be the last entry in `pdb.json_dynamic`.
 
-- `match_path(inventory.east.id)=u64` selects that exact path.
-- `match_path(inventory.*.id)=u64` selects paths such as `inventory.east.id` and `inventory.east.reserve.id`. The `*` wildcard can span dots between path segments.
-- `match_path(/metrics[.].*/)=f64` selects paths beneath `metrics`, including `metrics.weight`. In a path regex, `[.]` matches a literal dot between path segments.
+</ParamField>
 
-### Fallback Tokenizer
+### Match Types
 
-`fallback_tokenizer=<tokenizer>` configures values that remain strings after type inference and match neither a key rule nor a path rule.
-For example, `fallback_tokenizer=simple(stemmer=english)` applies English stemming to the description in the example.
+The right-hand side of the string specifies how the value in the matched JSON subpath should be indexed. It accepts the following values:
 
-Place `fallback_tokenizer` last when you include it. Inferred strings use `unicode_words` by default.
+<ParamField body="i64">
+  64-bit signed integer. Integer strings such as `"-30"` are parsed.
+</ParamField>
 
-<Note>
-  Highlighting and synonym expansion use the column's tokenizer rather than a
-  rule's tokenizer. Changing the rules requires rebuilding the index.
-</Note>
+<ParamField body="u64">
+  64-bit unsigned integer. Nonnegative integer strings such as `"30"` are
+  parsed.
+</ParamField>
+
+<ParamField body="f64">
+  64-bit floating-point number. Numeric strings such as `"30.5"` are parsed.
+</ParamField>
+
+<ParamField body="bool">
+  Booleans. The strings `true` and `false` are parsed.
+</ParamField>
+
+<ParamField body="date">
+  Timestamps. Strings are parsed the way Postgres parses `timestamptz`.
+</ParamField>
+
+<ParamField body="<tokenizer>">
+  Text, tokenized with the specified tokenizer. Use the same tokenizer name and options as in a SQL cast, omitting the `pdb.`
+  prefix and the quotes around option arguments, so `pdb.simple('stemmer=english')`
+  becomes `simple(stemmer=english)`. See the [tokenizer reference](/reference/tokenizers/overview).
+
+</ParamField>

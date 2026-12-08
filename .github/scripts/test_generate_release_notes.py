@@ -101,6 +101,11 @@ class ReleaseNotesTests(unittest.TestCase):
         self.pulls[30] = dict(self.pulls[20], body="Backport of #20 to `0.25.x`.")
         self.assertIn("by @alice in", self.render(30))
 
+    def test_missing_pr_keeps_github_attribution(self):
+        self.pulls[10] = None
+        self.assertIn("by @release[bot] in", self.render(10))
+        self.assertIn("by @release[bot] in", self.render(20))
+
     def test_missing_reference_fails(self):
         self.pulls[20]["body"] = None
         with self.assertRaisesRegex(ValueError, "Cannot find original PR"):

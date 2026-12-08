@@ -7,11 +7,12 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 from release import parse_version_order
 
 
-def api(endpoint, payload=None, *, paginate=False):
+def api(endpoint, payload=None, *, paginate=False, allow_missing=False):
     command = ["gh", "api", endpoint]
     if paginate:
         command += ["--paginate", "--slurp"]
@@ -22,8 +23,18 @@ def api(endpoint, payload=None, *, paginate=False):
         input=json.dumps(payload) if payload is not None else None,
         text=True,
         stdout=subprocess.PIPE,
-        check=True,
+        stderr=subprocess.PIPE,
+        check=False,
     )
+    if result.returncode and allow_missing and "(HTTP 404)" in result.stderr:
+        print(
+            f"Warning: {endpoint} was not found. Keeping GitHub's attribution.",
+            file=sys.stderr,
+        )
+        return None
+    if result.stderr:
+        sys.stderr.write(result.stderr)
+    result.check_returncode()
     return json.loads(result.stdout)
 
 
@@ -49,6 +60,8 @@ def credit_original_authors(body, repository, fetch_pull):
         if number in visited:
             raise ValueError(f"Backport reference cycle at PR #{number}")
         pull = fetch_pull(number)
+        if pull is None:
+            return None
         labels = {label["name"] for label in pull["labels"]}
         if "automated-cherry-pick" in labels:
             source = re.search(
@@ -66,10 +79,14 @@ def credit_original_authors(body, repository, fetch_pull):
         + re.escape(repository)
         + r"/pull/(\d+))$"
     )
-    return pattern.sub(
-        lambda match: f"{match[1]}@{original_author(int(match[3]))}{match[2]}",
-        body,
-    )
+
+    def replace_author(match):
+        author = original_author(int(match[3]))
+        if author is None:
+            return match[0]
+        return f"{match[1]}@{author}{match[2]}"
+
+    return pattern.sub(replace_author, body)
 
 
 def main():
@@ -94,7 +111,10 @@ def main():
         payload["previous_tag_name"] = previous_tag
     notes = api(f"{endpoint}/releases/generate-notes", payload)
     body = credit_original_authors(
-        notes["body"], args.repository, lambda number: api(f"{endpoint}/pulls/{number}")
+        notes["body"],
+        args.repository,
+        # Keep GitHub's attribution if a PR in the generated notes is unavailable.
+        lambda number: api(f"{endpoint}/pulls/{number}", allow_missing=True),
     )
     args.output.write_text(body, encoding="utf-8")
 

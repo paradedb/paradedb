@@ -264,76 +264,23 @@ USING paradedb (id, (metadata::pdb.json_dynamic(
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
-await db.execute(sql`
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (id, (metadata::pdb.json_dynamic(
-    'match_key(*_count)=i64',
-    'match_key(/.*_(code|sku)/)=literal',
-    'match_path(inventory.*.id)=u64',
-    'match_path(/metrics[.].*/)=f64',
-    'fallback_tokenizer=simple(stemmer=english)'
-  )));
-`);
+// Dynamic JSON indexing support for Drizzle is coming soon.
 ```
 
 ```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (id, (metadata::pdb.json_dynamic(
-          'match_key(*_count)=i64',
-          'match_key(/.*_(code|sku)/)=literal',
-          'match_path(inventory.*.id)=u64',
-          'match_path(/metrics[.].*/)=f64',
-          'fallback_tokenizer=simple(stemmer=english)'
-        )));
-    """)
+# Dynamic JSON indexing support for Django is coming soon.
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (id, (metadata::pdb.json_dynamic(
-          'match_key(*_count)=i64',
-          'match_key(/.*_(code|sku)/)=literal',
-          'match_path(inventory.*.id)=u64',
-          'match_path(/metrics[.].*/)=f64',
-          'fallback_tokenizer=simple(stemmer=english)'
-        )));
-    """))
+# Dynamic JSON indexing support for SQLAlchemy is coming soon.
 ```
 
 ```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (id, (metadata::pdb.json_dynamic(
-    'match_key(*_count)=i64',
-    'match_key(/.*_(code|sku)/)=literal',
-    'match_path(inventory.*.id)=u64',
-    'match_path(/metrics[.].*/)=f64',
-    'fallback_tokenizer=simple(stemmer=english)'
-  )));
-SQL
+# Dynamic JSON indexing support for Rails is coming soon.
 ```
 
 ```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE INDEX search_idx ON mock_items
-    USING paradedb (id, (metadata::pdb.json_dynamic(
-      'match_key(*_count)=i64',
-      'match_key(/.*_(code|sku)/)=literal',
-      'match_path(inventory.*.id)=u64',
-      'match_path(/metrics[.].*/)=f64',
-      'fallback_tokenizer=simple(stemmer=english)'
-    )));
-    """);
+// Dynamic JSON indexing support for EF Core is coming soon.
 ```
 
 </CodeGroup>

@@ -1992,7 +1992,7 @@ dependencies = [
 [[package]]
 name = "datafusion-distributed"
 version = "5.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=target-patch-2026-11-24-185810#854b744f37414bd13153c3133477f7a40f0026c2"
+source = "git+https://github.com/paradedb/datafusion-distributed.git#854b744f37414bd13153c3133477f7a40f0026c2"
 dependencies = [
  "arrow-flight",
  "arrow-ipc",

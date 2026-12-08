@@ -336,13 +336,76 @@ Ordering by `pdb.score` alone is not sufficient to guarantee deterministic query
 
 To ensure stable output, we recommend adding a tiebreaker column (such as the primary key) after the score:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT id, pdb.score(id)
 FROM mock_items
 WHERE description ||| 'shoes'
 ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 5;
 ```
+
+```ts Drizzle
+import { asc, desc } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
+await db
+  .select({
+    id: mockItems.id,
+    score: search.score(mockItems.id),
+  })
+  .from(mockItems)
+  .where(search.matchAny(mockItems.description, "shoes"))
+  .orderBy(desc(search.score(mockItems.id)), asc(mockItems.id))
+  .limit(5);
+```
+
+```python Django
+from paradedb import MatchAny, ParadeDB, Score
+
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny('shoes'))
+).annotate(
+    score=Score()
+).values('id', 'score').order_by('-score', 'id')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(MockItem.id, pdb.score(MockItem.id).label("score"))
+    .where(search.match_any(MockItem.description, "shoes"))
+    .order_by(desc("score"), MockItem.id)
+    .limit(5)
+)
+
+with Session(engine) as session:
+    session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any("shoes")
+        .with_score
+        .select(:id)
+        .order(search_score: :desc, id: :asc)
+        .limit(5)
+```
+
+```cs EF Core
+await dbContext
+    .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
+    .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
+    .OrderByDescending(item => item.Score)
+    .ThenBy(item => item.Id)
+    .Take(5)
+    .ToListAsync();
+```
+
+</CodeGroup>
 
 Note that to receive this [Top K optimization](/reference/filtering-and-sorting/top-k), all tiebreaker columns must be indexed.
 

@@ -17,22 +17,24 @@
 
 //! Options of the `pdb.json_dynamic` cast.
 //!
-//! Every option is a rule or one of the reserved `key=value` settings:
+//! Every option is a rule:
 //!
 //! ```sql
 //! attrs::pdb.json_dynamic('match(*_int)=i64', 'match(/.*_(id|key)/)=literal',
 //!                         'match_path(user.*.id)=u64', 'match_path(/metrics\..*/)=f64',
-//!                         'tokenizer=simple', 'columnar=true', 'alias=a')
+//!                         'match_type(string)=simple')
 //! ```
 //!
 //! `match(...)` selects leaves by their name (the last key of the path), `match_path(...)` by
 //! their full dotted path. A pattern is either simple, where `*` matches any characters, or a
 //! `/regex/` that must match the whole name or path. Rules keep their order: the first rule
-//! matching a leaf wins, and leaves matching no rule have their type inferred from the value.
+//! matching a leaf wins, and leaves matching no path rule have their type inferred from the value. A final
+//! `match_type(string)` can set the tokenizer for inferred strings.
 
 use crate::api::tokenizers::typmod::ParsedTypmod;
 use crate::api::tokenizers::{parse_tokenizer_expression, search_field_config};
 use crate::schema::{JsonDynamicLeaf, JsonDynamicRule, SearchFieldConfig};
+use std::mem::take;
 use tantivy::schema::{JsonObjectOptions, JsonPathPattern};
 
 /// The parsed options of a `pdb.json_dynamic` cast.
@@ -50,60 +52,45 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
             rules: Vec::new(),
             config: SearchFieldConfig::default_json(),
         };
-        let mut columnar = None;
+        let mut inferred_strings = false;
         for prop in parsed.iter() {
             let raw = prop.to_string_unescaped();
-            if raw.starts_with("match(") || raw.starts_with("match_path(") {
+            if inferred_strings {
+                return Err(
+                    "`match_type(string)` must be the final rule of `pdb.json_dynamic`".into(),
+                );
+            }
+            if let Some(expression) = raw.strip_prefix("match_type(string)=") {
+                spec.config = json_rule_tokenizer_config(expression)?;
+                if let SearchFieldConfig::Json {
+                    fast,
+                    fast_inferred_strings,
+                    ..
+                } = &mut spec.config
+                {
+                    *fast_inferred_strings = take(fast);
+                }
+                inferred_strings = true;
+            } else if raw.starts_with("match_type(") {
+                return Err(format!(
+                    "`pdb.json_dynamic` supports `match_type(string)=<tokenizer>`, got `{raw}`"
+                ));
+            } else if raw.starts_with("match(") || raw.starts_with("match_path(") {
                 spec.rules.push(JsonDynamicRule::try_from(raw.as_str())?);
-                continue;
+            } else if let Some(key) = prop.key()
+                && !key.is_empty()
+                && let Some(value) = prop.value()
+                && !matches!(key, "alias" | "columnar" | "fallback" | "tokenizer")
+            {
+                return Err(format!(
+                    "`pdb.json_dynamic` takes only match rules, got `{raw}`. Did you mean \
+                     `match({key})={value}`?"
+                ));
+            } else {
+                return Err(format!(
+                    "`pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rules, got `{raw}`"
+                ));
             }
-            match prop.key() {
-                Some("fallback") => {
-                    return Err(
-                        "`fallback` is not supported by `pdb.json_dynamic`: leaves matching \
-                                no rule always have their type inferred from the value"
-                            .into(),
-                    );
-                }
-                Some(key @ ("tokenizer" | "columnar" | "alias")) => {
-                    let value = prop
-                        .value()
-                        .ok_or_else(|| format!("`{key}` needs a value, e.g. `{key}=literal`"))?;
-                    match key {
-                        "tokenizer" => {
-                            let (tokenizer, params) = parse_tokenizer_expression(&value)?;
-                            validate_tokenizer_options(&params)?;
-                            spec.config = search_field_config(tokenizer, &params, true);
-                        }
-                        "columnar" => {
-                            columnar = Some(prop.as_bool().ok_or_else(|| {
-                                format!("`columnar` must be true or false, got `{value}`")
-                            })?);
-                        }
-                        // Read by the generic alias handling of tokenizer casts.
-                        _ => {}
-                    }
-                }
-                Some(key) if !key.is_empty() && prop.value().is_some() => {
-                    return Err(format!(
-                        "`pdb.json_dynamic` rules are written `match(<pattern>)=<type>` or \
-                         `match_path(<pattern>)=<type>`, got `{raw}`; did you mean \
-                         `match({key})={}`?",
-                        &raw[key.len() + 1..]
-                    ));
-                }
-                _ => {
-                    return Err(format!(
-                        "`pdb.json_dynamic` options must be `match(<pattern>)=<type>` or \
-                         `match_path(<pattern>)=<type>` rules, or `key=value` settings, got `{raw}`"
-                    ));
-                }
-            }
-        }
-        if let Some(columnar) = columnar
-            && let SearchFieldConfig::Json { fast, .. } = &mut spec.config
-        {
-            *fast = columnar;
         }
         Ok(spec)
     }
@@ -172,14 +159,8 @@ impl TryFrom<&str> for JsonDynamicLeaf {
             "bool" => Self::Bool,
             "date" => Self::Date,
             other => {
-                let (tokenizer, params) = parse_tokenizer_expression(other)?;
-                if params.get("columnar").is_some() {
-                    return Err(
-                        "set `columnar` on `pdb.json_dynamic`, not inside a match rule".into(),
-                    );
-                }
-                validate_tokenizer_options(&params)?;
-                let config = search_field_config(tokenizer.clone(), &params, true);
+                let config = json_rule_tokenizer_config(other)?;
+                let tokenizer = config.tokenizer().unwrap().clone();
                 let options = JsonObjectOptions::from(config);
                 Self::Text {
                     tokenizer,
@@ -190,15 +171,16 @@ impl TryFrom<&str> for JsonDynamicLeaf {
     }
 }
 
-fn validate_tokenizer_options(parsed: &ParsedTypmod) -> Result<(), String> {
-    for key in ["alias", "pnorms"] {
+fn json_rule_tokenizer_config(expression: &str) -> Result<SearchFieldConfig, String> {
+    let (tokenizer, parsed) = parse_tokenizer_expression(expression)?;
+    for key in ["alias", "columnar", "pnorms"] {
         if parsed.get(key).is_some() {
             return Err(format!(
-                "`{key}` is not supported inside a JSON tokenizer expression"
+                "`{key}` is not supported inside a `pdb.json_dynamic` rule"
             ));
         }
     }
-    Ok(())
+    Ok(search_field_config(tokenizer, &parsed, true))
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -266,16 +248,6 @@ mod tests {
                 JsonPathPattern::leaf_regex("can't"),
             ]
         );
-    }
-
-    #[pg_test]
-    fn test_settings() {
-        let spec = parse(&["match(*_int)=i64", "columnar=false", "alias=a"]).unwrap();
-        assert!(matches!(
-            spec.config,
-            SearchFieldConfig::Json { fast: false, .. }
-        ));
-        assert_eq!(spec.rules.len(), 1);
     }
 
     #[pg_test]
@@ -351,25 +323,18 @@ mod tests {
     }
 
     #[pg_test]
-    fn test_fallback_tokenizer_options_and_columnar_override() {
-        for options in [
-            [
-                "tokenizer=simple(b=1,k1=2,bitmap_postings=false)",
-                "columnar=true",
-            ],
-            [
-                "columnar=true",
-                "tokenizer=simple(b=1,k1=2,bitmap_postings=false)",
-            ],
-        ] {
-            let spec = parse(&options).unwrap();
-            let options = JsonObjectOptions::from(spec.config);
-            assert!(options.is_fast());
-            let indexing = options.get_text_indexing_options().unwrap();
-            assert_eq!(indexing.bm25_params().b(), 1.0);
-            assert_eq!(indexing.bm25_params().k1(), 2.0);
-            assert!(!indexing.bitmap_postings());
-        }
+    fn test_inferred_string_indexing_options() {
+        let spec = parse(&["match_type(string)=simple(b=1,k1=2,bitmap_postings=false)"]).unwrap();
+        let options = JsonObjectOptions::from(spec.config);
+        assert!(!options.is_fast());
+        let indexing = options.get_text_indexing_options().unwrap();
+        assert_eq!(indexing.bm25_params().b(), 1.0);
+        assert_eq!(indexing.bm25_params().k1(), 2.0);
+        assert!(!indexing.bitmap_postings());
+
+        let spec = parse(&["match_type(string)=literal"]).unwrap();
+        let options = JsonObjectOptions::from(spec.config);
+        assert!(options.is_fast_for_path("unmatched"));
     }
 
     #[pg_test]
@@ -386,7 +351,13 @@ mod tests {
             &["match_path(*_x)=auto"],
             &["match(*_x)=decimal"],
             &["fallback=auto"],
-            &["columnar=maybe"],
+            &["columnar=true"],
+            &["alias=a"],
+            &["tokenizer=simple"],
+            &["match_type(number)=i64"],
+            &["match_type(string)=i64"],
+            &["match_type(string)=simple", "match_type(string)=literal"],
+            &["match_type(string)=simple", "match(x)=literal"],
             &["match(x)=simple(b=2)"],
             &["match(x)=simple(k1=-1)"],
             &["match(x)=simple(bitmap_postings=maybe)"],
@@ -401,7 +372,7 @@ mod tests {
         assert!(
             parse(&["*_int=i64"])
                 .unwrap_err()
-                .contains("did you mean `match(*_int)=i64`")
+                .contains("Did you mean `match(*_int)=i64`")
         );
     }
 }

@@ -16,7 +16,7 @@ inputs:
   cache_scope:
     description: "Scope for GHA cache"
     required: false
-    default: "benchmarker-source-pg18-arm64"
+    default: "paradedb-source-arm64"
   dst:
     description: "Build the instrumented dst profile (currently Antithesis, requires linux/amd64)"
     required: false

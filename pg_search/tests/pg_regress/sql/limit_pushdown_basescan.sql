@@ -67,7 +67,7 @@ SELECT i,
        END
 FROM generate_series(1, 1000) i;
 
--- Make the BM25 index
+-- Make the ParadeDB index
 CREATE INDEX lp_items_bm25 ON lp_items
 USING paradedb (id, category_id, tenant_id, status, fk, description);
 
@@ -158,7 +158,7 @@ DEALLOCATE lp_q;
 -- ============================================================
 -- Test 5: Partition with SubPlan post-filter
 -- ============================================================
--- BM25 indexes live on individual partitions. Query a partition
+-- ParadeDB indexes live on individual partitions. Query a partition
 -- directly to verify that has_non_pushable_predicates() catches
 -- the SubPlan even though rel_is_single_or_partitioned passes.
 

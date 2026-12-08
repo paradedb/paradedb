@@ -14,7 +14,7 @@ CREATE TABLE users (
     rating INTEGER
 );
 
--- Create BM25 index with fast fields (exact reproduction)
+-- Create ParadeDB index with fast fields (exact reproduction)
 CREATE INDEX idxusers ON users USING paradedb (id, (uuid::pdb.literal), (name::pdb.literal), (color::pdb.literal), age, price, rating);
 
 -- Insert test data (deterministic version instead of gen_random_uuid)

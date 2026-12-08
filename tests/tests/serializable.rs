@@ -25,7 +25,7 @@ use tests::fixtures::*;
 const SERIALIZATION_FAILURE: &str = "40001";
 
 const SETUP: &str = r#"
-    CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+    CREATE EXTENSION IF NOT EXISTS pg_search;
 
     -- No index covers `note`, so an update that changes only `note` can be HOT.
     CREATE TABLE ssi_doctors (id int PRIMARY KEY, name text, status text, note text);
@@ -364,7 +364,7 @@ async fn mpp_aggregate_scan_insert_between_begin_and_exec(database: Db) {
     let mut gate = database.connection().await;
     run(
         &mut gate,
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE TABLE authors (id int PRIMARY KEY, name text);
          CREATE TABLE posts (id int PRIMARY KEY, author_id int, title text);
          CREATE TABLE flags (id int PRIMARY KEY, v int);

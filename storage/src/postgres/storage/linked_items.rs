@@ -786,7 +786,7 @@ mod tests {
 
     #[pg_test]
     unsafe fn test_linked_items_garbage_collect_single_page() {
-        let relation_oid = init_bm25_index();
+        let relation_oid = init_paradedb_index();
         let indexrel = PgSearchRelation::open(relation_oid);
         let delete_xid = pg_sys::FrozenTransactionId;
 
@@ -828,7 +828,7 @@ mod tests {
 
     #[pg_test]
     unsafe fn test_linked_items_garbage_collect_multiple_pages() {
-        let relation_oid = init_bm25_index();
+        let relation_oid = init_paradedb_index();
         let indexrel = PgSearchRelation::open(relation_oid);
 
         let deleted_xid = pg_sys::FrozenTransactionId;
@@ -967,7 +967,7 @@ mod tests {
 
     #[pg_test]
     unsafe fn test_linked_items_duplicate_then_replace() {
-        let relation_oid = init_bm25_index();
+        let relation_oid = init_paradedb_index();
         let indexrel = PgSearchRelation::open(relation_oid);
 
         // Add 2000 entries.
@@ -1025,7 +1025,7 @@ mod tests {
     /// guards against future refactors that could regress it.
     #[pg_test]
     unsafe fn test_linked_items_extension_chain_is_walkable() {
-        let relation_oid = init_bm25_index();
+        let relation_oid = init_paradedb_index();
         let indexrel = PgSearchRelation::open(relation_oid);
 
         // Force the list to span many pages by inserting enough entries
@@ -1075,7 +1075,7 @@ mod tests {
         }
     }
 
-    fn init_bm25_index() -> pg_sys::Oid {
+    fn init_paradedb_index() -> pg_sys::Oid {
         Spi::run("CREATE TABLE t (id SERIAL, data TEXT);").unwrap();
         Spi::run("CREATE INDEX t_idx ON t USING paradedb (id, data)").unwrap();
         Spi::get_one("SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';")

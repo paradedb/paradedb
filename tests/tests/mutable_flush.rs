@@ -28,7 +28,7 @@ async fn periodic_sweep_discovers_idle_indexes_across_databases(database: Db) ->
     let mut conn = database.connection().await;
     let mut other_conn = other.connection().await;
     for conn in [&mut conn, &mut other_conn] {
-        conn.execute("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE")
+        conn.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
             .await?;
         conn.execute(
             "CREATE TABLE sweep_a (id bigint PRIMARY KEY, body text);
@@ -173,7 +173,7 @@ async fn periodic_sweep_discovers_idle_indexes_across_databases(database: Db) ->
 async fn periodic_sweep_skips_a_ddl_locked_index(database: Db) -> Result<()> {
     let mut conn = database.connection().await;
     conn.execute(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
                   CREATE TABLE sweep_locked (id bigint PRIMARY KEY, body text);
                   CREATE TABLE sweep_available (LIKE sweep_locked INCLUDING ALL);
                   CREATE INDEX sweep_locked_idx ON sweep_locked USING paradedb(id,body);

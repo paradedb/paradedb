@@ -266,7 +266,7 @@ async fn retry_index_after_rollback(
         return Ok(());
     };
     conn.execute(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE TABLE typmod_subtransaction (id integer PRIMARY KEY, body text);
          INSERT INTO typmod_subtransaction VALUES (1, 'hello world')",
     )
@@ -310,7 +310,7 @@ async fn retry_index_after_rollback(
 async fn retry_index_after_exception_block(database: Db) -> Result<()> {
     let mut conn = database.connection().await;
     conn.execute(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE TABLE typmod_subtransaction (id integer PRIMARY KEY, body text);
          INSERT INTO typmod_subtransaction VALUES (1, 'hello world')",
     )
@@ -356,7 +356,7 @@ async fn retry_index_after_consecutive_prepared_rollbacks(database: Db) -> Resul
         return Ok(());
     }
     conn.execute(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE TABLE typmod_subtransaction (id integer PRIMARY KEY, body text);
          INSERT INTO typmod_subtransaction VALUES (1, 'hello world')",
     )
@@ -412,7 +412,7 @@ async fn retry_index_after_consecutive_prepared_rollbacks(database: Db) -> Resul
 async fn retry_index_after_rollback_of_found_row(database: Db) -> Result<()> {
     let mut conn = database.connection().await;
     conn.execute(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE TABLE typmod_subtransaction (id integer PRIMARY KEY, body text);
          INSERT INTO typmod_subtransaction VALUES (1, 'hello world')",
     )
@@ -459,7 +459,7 @@ async fn rolled_back_typmod_is_not_loadable(
     let Some(rollback) = prepared_rollback(&mut conn, rollback, &mut cleanup).await? else {
         return Ok(());
     };
-    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE")
+    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
         .await?;
 
     // Also check callback registration after the previous transaction aborts.
@@ -524,7 +524,7 @@ async fn rollback_keeps_entries_cached_before_it(
     let Some(rollback) = prepared_rollback(&mut conn, rollback, &mut cleanup).await? else {
         return Ok(());
     };
-    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE")
+    conn.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
         .await?;
 
     conn.execute(AssertSqlSafe(before_caching)).await?;

@@ -87,7 +87,7 @@ CREATE TABLE pages (
     PRIMARY KEY (id, fileId),
     FOREIGN KEY (fileId) REFERENCES files(id)
 );
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX documents_search ON documents USING paradedb (id, (title::pdb.simple('columnar=true')), (parents::pdb.simple('columnar=true')), (content::pdb.simple('columnar=true')));
 CREATE INDEX files_search ON files USING paradedb (id, (documentid::pdb.literal), (title::pdb.simple('columnar=true')), (file_path::pdb.simple('columnar=true')));
 CREATE INDEX pages_search ON pages USING paradedb (id, (fileid::pdb.literal), (content::pdb.simple), page_number);

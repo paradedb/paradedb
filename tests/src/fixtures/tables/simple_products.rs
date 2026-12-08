@@ -54,7 +54,7 @@ static SIMPLE_PRODUCTS_TABLE_SETUP: &str = r#"
 BEGIN;
     CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
-    CREATE INDEX bm25_search_bm25_index
+    CREATE INDEX bm25_search_paradedb_idx
     ON paradedb.bm25_search
     USING paradedb (id, description, category, rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
 COMMIT;

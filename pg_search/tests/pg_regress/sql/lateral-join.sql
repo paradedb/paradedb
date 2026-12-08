@@ -4,7 +4,7 @@
 
 -- Load the pg_search extension
 DROP EXTENSION IF EXISTS pg_search CASCADE;
-CREATE EXTENSION pg_search CASCADE;
+CREATE EXTENSION pg_search;
 
 -- Disable parallel workers for consistent test results
 SET max_parallel_workers_per_gather = 0;
@@ -104,7 +104,7 @@ INSERT INTO tags (article_id, tag_name) VALUES
     (14, 'encryption'), (14, 'security'), (14, 'technology'),
     (15, 'graphql'), (15, 'api'), (15, 'technology');
 
--- Create BM25 indexes with fast field for sorting
+-- Create ParadeDB indexes with fast field for sorting
 CREATE INDEX articles_bm25_idx ON articles USING paradedb (id, (title::pdb.simple('columnar=true')), (content::pdb.simple), created_at);
 CREATE INDEX comments_bm25_idx ON comments USING paradedb (id, content);
 CREATE INDEX authors_bm25_idx ON authors USING paradedb (id, name, bio, expertise);

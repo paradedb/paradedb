@@ -4,21 +4,20 @@ description: Index a Postgres table for ParadeDB search workloads
 canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 ---
 
-Before a table can be queried by ParadeDB, it must be indexed. ParadeDB uses a
+<Note>
+  These examples require ParadeDB `0.27.2+` and the ORM client versions listed
+  in the [getting started guide](/start/configure-your-environment).
+</Note>
+
+Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
 custom index type called the [ParadeDB
 index](/concepts/architecture#custom-index).
 The following code block creates a ParadeDB index over several columns in the `mock_items` table.
 
-<Note>
-  The `key_field` index option is deprecated and ignored. It is still accepted
-  for backward compatibility. New indexes do not require a designated key field
-  or a unique first column.
-</Note>
-
 <CodeGroup>
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
-USING paradedb (id, description, category);
+USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Drizzle
@@ -85,22 +84,6 @@ modelBuilder.Entity<MockItem>()
 </CodeGroup>
 
 <Note>
-  In version `0.25.0`, the BM25 index was renamed to the ParadeDB index, and
-  `paradedb` was added as the index access method name. The rename reflects the
-  fact that the index is now much more than BM25 scoring — it also powers
-  [vector search](/reference/vector/overview),
-  [aggregates](/reference/aggregates/overview), [top
-  K](/reference/full-text/top-k), and
-  [filtering](/reference/filtering/overview). `USING bm25` remains supported as
-  a backwards-compatible alias for `USING paradedb`.
-</Note>
-
-<Note>
-  These examples require ParadeDB 0.26.0 or newer and the ORM client versions
-  listed in the [getting started guide](/start/configure-your-environment).
-</Note>
-
-<Note>
 You'll need to drop the existing `search_idx` before you can create a new one:
 
 <CodeGroup>
@@ -141,197 +124,27 @@ await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
 
 </Note>
 
-By default, text columns are tokenized using the [unicode](/reference/tokenizers/available-tokenizers/unicode) tokenizer, which splits text according to the
-Unicode segmentation standard. Because index creation is a time-consuming operation, we recommend experimenting with the [available tokenizers](/reference/tokenizers/overview)
-to find the most suitable one before running `CREATE INDEX`.
+Notice that the ParadeDB index is designed to bring text, vector embeddings,
+and other fields together. Any columns used for [text search](/reference/full-text/overview),
+[vector search](/reference/vector/quickstart), [filtering](/reference/filtering-and-sorting/filtering/overview),
+[sorting](/reference/filtering-and-sorting/top-k), or [aggregates](/reference/aggregates/overview),
+along with [join keys](/reference/joins/overview), should be included in the same
+ParadeDB index.
 
-For instance, if a column contains multiple languages, the ICU tokenizer may be more appropriate.
+## Field Types
 
-<CodeGroup>
-```sql SQL
-CREATE INDEX search_idx ON mock_items
-USING paradedb (id, (description::pdb.icu), category);
-```
+Choose the indexing configuration for each field:
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+| Field                                                      | Use                                            |
+| ---------------------------------------------------------- | ---------------------------------------------- |
+| [Vector](/reference/indexing/field-types/vector)           | Embeddings and vector distance metrics.        |
+| [Text](/reference/indexing/field-types/text)               | Tokenizers, token filters, and BM25 scoring.   |
+| [Scalar](/reference/indexing/field-types/scalar)           | Filtering, sorting, aggregates, and join keys. |
+| [Expressions](/reference/indexing/field-types/expressions) | Values derived from columns.                   |
+| [JSON](/reference/indexing/field-types/json)               | Fields within JSON and JSONB objects.          |
+| [Arrays](/reference/indexing/field-types/arrays)           | Multiple text values in a column.              |
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(mockItems.description, tokenizer.icu()),
-    mockItems.category,
-  );
-```
-
-```python Django
-from django.db import connection
-from paradedb.indexes import ParadeDBIndex
-from paradedb.search import Tokenizer
-
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        MockItem,
-        ParadeDBIndex(
-            fields={
-                "id": {},
-                "description": {"tokenizer": Tokenizer.icu()},
-                "category": {},
-            },
-            name="search_idx",
-        ),
-    )
-```
-
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing, tokenizer
-
-idx = Index(
-    "search_idx",
-    indexing.ParadeDBField(MockItem.id),
-    indexing.ParadeDBField(
-        MockItem.description,
-        tokenizer=tokenizer.icu(),
-    ),
-    indexing.ParadeDBField(MockItem.category),
-    postgresql_using="paradedb",
-)
-
-with engine.begin() as conn:
-    idx.create(conn)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :mock_items,
-  fields: {
-    id: {},
-    description: { tokenizer: ParadeDB::Tokenizer.icu() },
-    category: {}
-  },
-  name: :search_idx
-)
-```
-
-```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Icu())
-    .HasField(e => e.Category);
-```
-
-</CodeGroup>
-
-Only one ParadeDB index can exist per table. We recommend indexing all columns in a table that may be present in a search query,
-including columns used for sorting, grouping, filtering, and aggregations.
-
-<CodeGroup>
-```sql SQL
-CREATE INDEX search_idx ON mock_items
-USING paradedb (id, description, category, rating, in_stock, created_at, metadata, weight_range);
-```
-
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    mockItems.description,
-    mockItems.category,
-    mockItems.rating,
-    mockItems.inStock,
-    mockItems.createdAt,
-    mockItems.metadata,
-    mockItems.weightRange,
-  );
-```
-
-```python Django
-from django.db import connection
-from paradedb.indexes import ParadeDBIndex
-
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        MockItem,
-        ParadeDBIndex(
-            fields={
-                "id": {},
-                "description": {},
-                "category": {},
-                "rating": {},
-                "in_stock": {},
-                "created_at": {},
-                "metadata": {},
-                "weight_range": {},
-            },
-            name="search_idx",
-        ),
-    )
-```
-
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing
-
-idx = Index(
-    "search_idx",
-    indexing.ParadeDBField(MockItem.id),
-    indexing.ParadeDBField(MockItem.description),
-    indexing.ParadeDBField(MockItem.category),
-    indexing.ParadeDBField(MockItem.rating),
-    indexing.ParadeDBField(MockItem.in_stock),
-    indexing.ParadeDBField(MockItem.created_at),
-    indexing.ParadeDBField(MockItem.metadata_),
-    indexing.ParadeDBField(MockItem.weight_range),
-    postgresql_using="paradedb",
-)
-
-with engine.begin() as conn:
-    idx.create(conn)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :mock_items,
-  fields: {
-    id: {},
-    description: {},
-    category: {},
-    rating: {},
-    in_stock: {},
-    created_at: {},
-    metadata: {},
-    weight_range: {}
-  },
-  name: :search_idx
-)
-```
-
-```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasField(e => e.Rating)
-    .HasField(e => e.InStock)
-    .HasField(e => e.CreatedAt)
-    .HasField(e => e.Metadata)
-    .HasField(e => e.WeightRange);
-```
-
-</CodeGroup>
-
-Most ordinary scalar columns can be added directly to a ParadeDB index. For
-fields that need extra configuration, see the guides for indexing
-[JSON](/reference/indexing/indexing-json), [arrays](/reference/indexing/indexing-arrays),
-[composite fields](/reference/indexing/indexing-composite),
-[expressions](/reference/indexing/indexing-expressions), and
-[vectors](/reference/indexing/indexing-vectors), or for enabling
-[columnar storage](/reference/indexing/columnar) on text fields.
+To index more than 32 columns, see [32+ Columns](/reference/indexing/32-plus-columns).
 
 ## Tracking Create Index Progress
 
@@ -344,63 +157,6 @@ FROM pg_stat_progress_create_index;
 
 Comparing `blocks_done` to `blocks_total` will provide a good approximation of the progress so far. If `blocks_done` equals
 `blocks_total`, that means that all rows have been indexed and the index is being flushed to disk.
-
-`phase` names the step the backend running `CREATE INDEX` is in:
-
-| Phase                                                               | Step                                                    |
-| ------------------------------------------------------------------- | ------------------------------------------------------- |
-| `building index: sampling partition boundaries`                     | Sampling rows to place the `partition_by` boundaries    |
-| `building index: training vector partitions`                        | Training the centroids that partition a vector index    |
-| `building index: scanning table`                                    | Reading the table and sending each row to its partition |
-| `building index: indexing tuples`                                   | Adding rows to the index                                |
-| `building index: committing segment`                                | Writing out a segment that reached its memory budget    |
-| `building index: clustering/training vectors`                       | Building the vector clusters of a final segment         |
-| `building index: merging segments`                                  | Merging segments into a final segment                   |
-| `building index: waiting for workers to finish indexing/clustering` | Waiting for the parallel workers                        |
-| `building index: finalizing index`                                  | Flushing the finished index                             |
-
-Each parallel worker reports what it is doing as its `query` in `pg_stat_activity`. The backend running `CREATE INDEX` keeps
-the statement as its `query`:
-
-```sql
-SELECT a.pid, a.query
-FROM pg_stat_activity a
-JOIN pg_stat_progress_create_index p ON a.leader_pid = p.pid
-WHERE a.query LIKE 'pg_search build:%';
-```
-
-```text
-pg_search build: worker 1/3, segment 25f74d17, partition 1/4, indexing, 419.8K of 997.4K rows
-pg_search build: worker 2/3, segment 50d1e0f0, partition 2/4, clustering: assigning, 1.0M rows
-pg_search build: worker 3/3, segment 7e387a44, partition 3/4, clustering: writing vectors, 991.3K rows
-```
-
-A worker's line names the final segment it is building while that segment exists and the partition it is indexing, then its
-phase and the rows that phase has counted.
-
-While a process makes a final segment, its phase is followed by the step of that segment's merge: `document mapping`,
-`inverted index`, `fast fields`, `document store`, `vectors`, then `training`, `assigning` and `writing vectors` when the
-segment's vectors are clustered, then `statistics` and `tuple map`. The backend running `CREATE INDEX` shows the same words
-in its process title.
-
-A build that takes at least [`paradedb.index_build_summary_min_duration`](/reference/configuration#index-maintenance) (one
-minute by default) ends with a `NOTICE`: the time each process spent in each phase, and the rows, IVF lists, build times and
-size of each final segment. `0` prints it for every build and `-1` for none:
-
-```text
-NOTICE:  pg_search index build "items_idx": 4.0M rows into 4 segments (1422 MB) in 15.2 s
-DETAIL:  leader: sampling 0.0 s, training 0.0 s, finalizing 4.6 s
-participant  scanned  indexed   scan   wait  index  commit  segments
-worker 1/3      1.0M   997.4K  0.3 s  0.0 s  2.2 s   0.4 s     7.6 s
-worker 2/3    994.8K     1.0M  0.3 s  0.0 s  2.2 s   0.4 s     7.7 s
-worker 3/3    991.0K   991.3K  0.3 s  0.0 s  2.2 s   0.4 s     6.8 s
-leader          1.0M     1.0M  0.3 s  0.0 s  2.2 s   0.4 s     7.7 s
-segment   participant  partition    rows  lists  train  cluster  write  total   bytes
-e1e69ab1  worker 1/3   1/4        997.4K   3663  1.6 s    3.9 s  0.6 s  7.6 s  355 MB
-b6218f25  worker 2/3   2/4          1.0M   3696  1.6 s    3.9 s  0.6 s  7.7 s  356 MB
-225b0f5d  worker 3/3   3/4        991.3K   3618  1.4 s    3.4 s  0.4 s  6.8 s  352 MB
-e141034c  leader       4/4          1.0M   3708  1.6 s    3.9 s  0.6 s  7.7 s  359 MB
-```
 
 ## Index Partitioning (Beta)
 
@@ -484,200 +240,3 @@ modelBuilder.Entity<MockItem>()
 </CodeGroup>
 
 See the [Partitioning Guide](/reference/indexing/partition-by) for column selection guidance, data type requirements, and join setup.
-
-## Token Filters
-
-After tokens are created, [token filters](/reference/token-filters/overview) can be configured to apply further processing like lowercasing, stemming, or unaccenting.
-For example, the following code block adds English stemming to `description`:
-
-<CodeGroup>
-```sql SQL
-CREATE INDEX search_idx ON mock_items
-USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
-```
-
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.simple({ stemmer: "english" }),
-    ),
-    mockItems.category,
-  );
-```
-
-```python Django
-from django.db import connection
-from paradedb.indexes import ParadeDBIndex
-from paradedb.search import Tokenizer
-
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        MockItem,
-        ParadeDBIndex(
-            fields={
-                "id": {},
-                "description": {
-                    "tokenizer": Tokenizer.simple(
-                        options={"stemmer": "english"}
-                    ),
-                },
-                "category": {},
-            },
-            name="search_idx",
-        ),
-    )
-```
-
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing, tokenizer
-
-idx = Index(
-    "search_idx",
-    indexing.ParadeDBField(MockItem.id),
-    indexing.ParadeDBField(
-        MockItem.description,
-        tokenizer=tokenizer.simple(options={"stemmer": "english"}),
-    ),
-    indexing.ParadeDBField(MockItem.category),
-    postgresql_using="paradedb",
-)
-
-with engine.begin() as conn:
-    idx.create(conn)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :mock_items,
-  fields: {
-    id: {},
-    description: {
-      tokenizer: ParadeDB::Tokenizer.simple(options: { stemmer: "english" })
-    },
-    category: {}
-  },
-  name: :search_idx
-)
-```
-
-```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Simple(new() { ["stemmer"] = "english" }))
-    .HasField(e => e.Category);
-```
-
-</CodeGroup>
-
-## BM25 Parameters
-
-<Note>Tuning BM25 parameters is not necessary for most use cases.</Note>
-
-BM25 uses two parameters, `k1` and `b`, to control how term frequency and field length affect relevance scores. You can configure them independently for each field when creating an index.
-
-| Parameter | Default | Accepted Range          | Effect                                                                                                                                                                                               |
-| --------- | ------- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `k1`      | `1.2`   | `0` to `100`, inclusive | Controls term frequency saturation. Lower values reduce the benefit of repeated query terms; higher values give them more weight. At `0`, repeated occurrences add no weight, and `b` has no effect. |
-| `b`       | `0.75`  | `0` to `1`, inclusive   | Controls field length normalization relative to the field's average length. Higher values penalize longer fields more strongly. At `0`, normalization is disabled; at `1`, it is fully applied.      |
-
-Pass `k1` and `b` as options to a field's [tokenizer](/reference/tokenizers/overview). In this example, the `description` field uses lower values to reduce the influence of repeated terms and field length. The `category` field gives repeated terms more weight while keeping the default length normalization.
-
-<CodeGroup>
-
-```sql SQL
-CREATE INDEX search_idx ON mock_items
-USING paradedb (
-  id,
-  (description::pdb.simple('k1=0.9', 'b=0.3')),
-  (category::pdb.simple('k1=1.5', 'b=0.75'))
-);
-```
-
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.simple({ k1: 0.9, b: 0.3 }),
-    ),
-    indexing.paradedbField(
-      mockItems.category,
-      tokenizer.simple({ k1: 1.5, b: 0.75 }),
-    ),
-  );
-```
-
-```python Django
-from django.db import connection
-from paradedb.indexes import ParadeDBIndex
-from paradedb.search import Tokenizer
-
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        MockItem,
-        ParadeDBIndex(
-            fields={
-                "id": {},
-                "description": {"tokenizer": Tokenizer.simple(options={"k1": 0.9, "b": 0.3})},
-                "category": {"tokenizer": Tokenizer.simple(options={"k1": 1.5, "b": 0.75})},
-            },
-            name="search_idx",
-        ),
-    )
-```
-
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing, tokenizer
-
-idx = Index(
-    "search_idx",
-    indexing.ParadeDBField(MockItem.id),
-    indexing.ParadeDBField(
-        MockItem.description,
-        tokenizer=tokenizer.simple(options={"k1": 0.9, "b": 0.3}),
-    ),
-    indexing.ParadeDBField(
-        MockItem.category,
-        tokenizer=tokenizer.simple(options={"k1": 1.5, "b": 0.75}),
-    ),
-    postgresql_using="paradedb",
-)
-
-with engine.begin() as conn:
-    idx.create(conn)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :mock_items,
-  fields: {
-    id: {},
-    description: { tokenizer: ParadeDB::Tokenizer.simple(options: { k1: 0.9, b: 0.3 }) },
-    category: { tokenizer: ParadeDB::Tokenizer.simple(options: { k1: 1.5, b: 0.75 }) }
-  },
-  name: :search_idx
-)
-```
-
-```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Simple(new() { ["k1"] = 0.9f, ["b"] = 0.3f }))
-    .HasField(e => e.Category, Tokenizer.Simple(new() { ["k1"] = 1.5f, ["b"] = 0.75f }));
-```
-
-</CodeGroup>
-
-You can set either parameter on its own or both together. Omitted parameters keep their defaults, and queries automatically use the values configured in the index.

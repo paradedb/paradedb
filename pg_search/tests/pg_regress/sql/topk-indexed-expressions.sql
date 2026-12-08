@@ -6,7 +6,7 @@ SET paradedb.enable_columnar_exec = true;
 
 -- Test TopN scan with indexed expressions (issue #3303)
 -- Verifies that ORDER BY <expr> LIMIT N uses TopN scan when <expr> was
--- used to build the BM25 index, not just for the hardcoded patterns
+-- used to build the ParadeDB index, not just for the hardcoded patterns
 -- (pdb.score(), lower(), plain col).
 
 CALL paradedb.create_paradedb_test_table(
@@ -157,7 +157,7 @@ INSERT INTO expr_suppliers (id, product_id, name, contact_info) VALUES
                                                                     (9, 9, 'TechCorp', 'wireless technology'),
                                                                     (10, 10, 'CableCo', 'cable manufacturing');
 
--- BM25 indexes with fast fields and an indexed expression: upper(name)
+-- ParadeDB indexes with fast fields and an indexed expression: upper(name)
 CREATE INDEX expr_products_bm25 ON expr_products
     USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), (upper(name)::pdb.literal));
 

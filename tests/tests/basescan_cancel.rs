@@ -33,7 +33,7 @@ use tokio::time::sleep;
 const SEGMENTS: usize = 100;
 
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 CREATE TABLE bs_cancel (id bigserial primary key, body text, grp int, extra int);
 CREATE INDEX bs_cancel_idx ON bs_cancel USING paradedb (id, body, grp);
 -- A heap-filter predicate that checks for interrupts itself, like any function calling pg_sleep.

@@ -1,0 +1,348 @@
+---
+title: Vector
+description: The ParadeDB index is designed for efficient filtered vector search
+canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
+---
+
+<Note>
+  We strongly recommend **`0.27.0`** or later for substantial vector search
+  improvements.
+</Note>
+
+ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
+
+<CodeGroup>
+```sql SQL
+SELECT '[1,2,3]'::pdb.vector;
+```
+
+```ts Drizzle
+import { sql } from "drizzle-orm";
+
+await db.execute(sql`SELECT '[1,2,3]'::pdb.vector`);
+```
+
+```python Django
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("SELECT '[1,2,3]'::pdb.vector")
+```
+
+```python SQLAlchemy
+from sqlalchemy import text
+
+with engine.connect() as conn:
+    conn.execute(text("SELECT '[1,2,3]'::pdb.vector"))
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute("SELECT '[1,2,3]'::pdb.vector")
+```
+
+```cs EF Core
+await dbContext.Database.ExecuteSqlRawAsync("SELECT '[1,2,3]'::pdb.vector");
+```
+
+</CodeGroup>
+
+To index vectors, simply add them to the ParadeDB index alongside other fields.
+
+<CodeGroup>
+```sql SQL
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
+```
+
+```ts Drizzle
+import { indexing } from "@paradedb/drizzle-paradedb";
+
+// In the pgTable definition:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      table.category,
+      indexing.vectorField(table.embedding, "cosine"),
+    ),
+];
+```
+
+```python Django
+from django.db import connection
+from paradedb.indexes import ParadeDBIndex
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(
+        MockItem,
+        ParadeDBIndex(
+            fields={
+                "id": {},
+                "description": {},
+                "category": {},
+                "embedding": {"metric": "cosine"},
+            },
+            name="search_idx",
+        ),
+    )
+```
+
+```python SQLAlchemy
+from sqlalchemy import Index
+from paradedb.sqlalchemy import indexing
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.description),
+    indexing.ParadeDBField(MockItem.category),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    postgresql_using="paradedb",
+)
+
+with engine.begin() as conn:
+    idx.create(conn)
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: {
+    id: {},
+    description: {},
+    category: {},
+    embedding: { metric: :cosine }
+  },
+  name: :search_idx
+)
+```
+
+```cs EF Core
+modelBuilder.Entity<MockItem>()
+    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasField(e => e.Description)
+    .HasField(e => e.Category)
+    .HasField(e => e.Embedding, VectorMetric.Cosine);
+```
+
+</CodeGroup>
+
+The distance function is part of the index definition. To change it, drop the index and create it again with a different operator class; `REINDEX` keeps the existing one. Queries must order by the matching operator, as described in [Querying Vectors](/reference/vector/querying#requirements).
+
+<CodeGroup>
+```sql SQL
+embedding pdb.vector_l2_ops      -- L2 (default)
+embedding pdb.vector_cosine_ops  -- cosine
+embedding pdb.vector_ip_ops      -- inner product
+```
+
+```ts Drizzle
+indexing.vectorField(mockItems.embedding, "l2"); // L2 (default)
+indexing.vectorField(mockItems.embedding, "cosine"); // cosine
+indexing.vectorField(mockItems.embedding, "ip"); // inner product
+```
+
+```python Django
+"embedding": {"metric": "l2"}      # L2 (default)
+"embedding": {"metric": "cosine"}  # cosine
+"embedding": {"metric": "ip"}      # inner product
+```
+
+```python SQLAlchemy
+indexing.VectorField(MockItem.embedding, metric="l2")      # L2 (default)
+indexing.VectorField(MockItem.embedding, metric="cosine")  # cosine
+indexing.VectorField(MockItem.embedding, metric="ip")      # inner product
+```
+
+```ruby Rails
+embedding: { metric: :l2 }      # L2 (default)
+embedding: { metric: :cosine }  # cosine
+embedding: { metric: :ip }      # inner product
+```
+
+```cs EF Core
+.HasField(e => e.Embedding, VectorMetric.L2)            // L2 (default)
+.HasField(e => e.Embedding, VectorMetric.Cosine)        // cosine
+.HasField(e => e.Embedding, VectorMetric.InnerProduct)  // inner product
+```
+
+</CodeGroup>
+
+<Note>
+  If you track index build progress with
+  [`pg_stat_progress_create_index`](https://www.postgresql.org/docs/current/progress-reporting.html#CREATE-INDEX-PROGRESS-REPORTING),
+  the `phase` column identifies partition sampling, vector partition training,
+  and vector clustering. It is normal for row counters to pause during training
+  and clustering, which can be computationally expensive.
+</Note>
+
+## Compatibility with `pgvector` Types
+
+<Note>
+  Starting in `0.27.2`, `pgvector` is optional. ParadeDB does not recommend
+  using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
+  scale](https://www.paradedb.com/blog/filter-aware-vector-search).
+</Note>
+
+If `pgvector` is installed, its standard `vector(N)` type and vector opclasses work
+directly with ParadeDB:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE pgvector_items (id bigint PRIMARY KEY, embedding vector(3));
+INSERT INTO pgvector_items VALUES (1, '[1, 2, 3]');
+
+CREATE INDEX pgvector_items_search ON pgvector_items
+USING paradedb (id, embedding vector_cosine_ops);
+```
+
+Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
+
+### Moving a Workload from `pgvector`
+
+The literal format, the distance operators, and the `ORDER BY ... LIMIT` query shape are the same. Three things change:
+
+|                | `pgvector`                                         | ParadeDB                                                                                                                     |
+| -------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Index          | An `hnsw` or `ivfflat` index on the vector column. | One `paradedb` index that holds the vector column and every column you filter on.                                            |
+| Query          | `ORDER BY` distance `LIMIT k`.                     | The same, plus a [ParadeDB search operator](/reference/vector/querying#requirements) in `WHERE`, such as `id @@@ pdb.all()`. |
+| Recall setting | `hnsw.ef_search`, `ivfflat.probes`.                | [`paradedb.vector_cluster_max_probe`](/reference/vector/tuning). The units differ, so measure recall to choose a value.      |
+
+To stop depending on `pgvector`'s type, drop every index on the column, convert it, and create the index with the `pdb.` operator class. The conversion rewrites the table:
+
+```sql
+DROP INDEX pgvector_items_search;
+
+ALTER TABLE pgvector_items
+ALTER COLUMN embedding TYPE pdb.vector(3);
+
+CREATE INDEX pgvector_items_search ON pgvector_items
+USING paradedb (id, embedding pdb.vector_cosine_ops);
+```
+
+## Index Options
+
+The defaults work well for most workloads. These options trade build time and index size against recall and query speed.
+
+<CodeGroup>
+```sql SQL
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, description, category, embedding pdb.vector_cosine_ops)
+WITH (target_leaf_size=200);
+```
+
+```ts Drizzle
+import { indexing } from "@paradedb/drizzle-paradedb";
+
+indexing
+  .paradedbIndex("search_idx", {
+    targetLeafSize: 200,
+  })
+  .on(
+    mockItems.id,
+    mockItems.description,
+    mockItems.category,
+    indexing.vectorField(mockItems.embedding, "cosine"),
+  );
+```
+
+```python Django
+from django.db import connection
+from paradedb.indexes import ParadeDBIndex
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(
+        MockItem,
+        ParadeDBIndex(
+            fields={'id': {}, 'description': {}, 'category': {}, 'embedding': {'metric': 'cosine'}},
+            name="search_idx",
+            target_leaf_size=200,
+        ),
+    )
+```
+
+```python SQLAlchemy
+from sqlalchemy import Index
+from paradedb.sqlalchemy import indexing
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.description),
+    indexing.ParadeDBField(MockItem.category),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    postgresql_using="paradedb",
+    postgresql_with={'target_leaf_size': 200},
+)
+
+with engine.begin() as conn:
+    idx.create(conn)
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: {
+    id: {},
+    description: {},
+    category: {},
+    embedding: { metric: :cosine },
+  },
+  name: :search_idx,
+  index_options: { target_leaf_size: 200 }
+)
+```
+
+```cs EF Core
+modelBuilder.Entity<MockItem>()
+    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasField(e => e.Description)
+    .HasField(e => e.Category)
+    .HasField(e => e.Embedding, VectorMetric.Cosine)
+    .HasTargetLeafSize(200);
+```
+
+</CodeGroup>
+
+<ParamField body="target_leaf_size" default={400}>
+  Target number of vectors per cluster. Smaller clusters mean more clusters to
+  choose among and fewer vectors to scan in each one.
+</ParamField>
+<ParamField body="training_sample_ratio" default={0.32}>
+  Fraction of vectors sampled to train the clusters, from `0` to `1`. A lower
+  value shortens large builds. `0` picks a sample that fits in
+  `maintenance_work_mem`.
+</ParamField>
+<ParamField body="replication" default={2}>
+  Number of clusters each vector is assigned to, `1` or `2`. `2` improves recall
+  and increases index size and build time.
+</ParamField>
+<ParamField body="quantization" default="[1,1]">
+  Bits per dimension for each compressed layer, written as an array of 1 to 3
+  layers of 1 to 4 bits. `0` stores full-precision vectors only. Applies to
+  vectors of 64 or more dimensions. In our testing, the default `'[1,1]'`
+  delivers the best performance.
+</ParamField>
+<ParamField body="vector_router_quantization" default={true}>
+  Whether a query picks its clusters using compressed centroids. `false` uses
+  full-precision centroids.
+</ParamField>
+
+### Changing Options on an Existing Index
+
+To change an option on an existing index, set it with `ALTER INDEX` and rebuild the index:
+
+```sql
+ALTER INDEX search_idx SET (replication = 1);
+REINDEX INDEX search_idx;
+```
+
+## Limits
+
+- A table has one ParadeDB index, and the index holds one vector field.
+- The column must declare its dimensions, as in `pdb.vector(1536)`. Vectors can have 1 to 16,000 dimensions.
+- A row with a `NULL` vector is indexed for its other columns and is never returned by a query ordered by distance.
+- `pdb.vector` has distance and comparison operators and casts to and from `real[]`. It has no arithmetic, aggregate, or normalization functions.

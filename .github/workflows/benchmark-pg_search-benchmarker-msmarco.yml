@@ -54,12 +54,12 @@ jobs:
     name: MS MARCO 113m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
     if: >-
       github.event_name != 'pull_request' ||
-      contains(fromJSON('["benchmark-msmarco-pg_search", "benchmark-msmarco-pg_vectorsearch", "benchmark-msmarco-vectorchord", "benchmark-msmarco-vectorchord-prefilter"]'), github.event.label.name)
+      contains(fromJSON('["benchmark-msmarco-pg-search", "benchmark-msmarco-pg_search", "benchmark-msmarco-pg-vectorsearch", "benchmark-msmarco-pg_vectorsearch", "benchmark-msmarco-vectorchord", "benchmark-msmarco-vectorchord-prefilter"]'), github.event.label.name)
     timeout-minutes: ${{ matrix.engine == 'vectorchord' && 1440 || 720 }}
     strategy:
       fail-fast: false
       matrix:
-        engine: ${{ fromJSON(github.event_name == 'schedule' && '["pg_search", "pg_vectorsearch", "vectorchord"]' || format('["{0}"]', (startsWith(inputs.engine, 'vectorchord') && 'vectorchord') || inputs.engine || (github.event.label.name == 'benchmark-msmarco-pg_vectorsearch' && 'pg_vectorsearch') || (startsWith(github.event.label.name, 'benchmark-msmarco-vectorchord') && 'vectorchord') || 'pg_search')) }}
+        engine: ${{ fromJSON(github.event_name == 'schedule' && '["pg_search", "pg_vectorsearch", "vectorchord"]' || format('["{0}"]', (startsWith(inputs.engine, 'vectorchord') && 'vectorchord') || inputs.engine || ((github.event.label.name == 'benchmark-msmarco-pg-vectorsearch' || github.event.label.name == 'benchmark-msmarco-pg_vectorsearch') && 'pg_vectorsearch') || (startsWith(github.event.label.name, 'benchmark-msmarco-vectorchord') && 'vectorchord') || 'pg_search')) }}
         prefilter: ${{ fromJSON((inputs.engine == 'vectorchord-prefilter' || github.event.label.name == 'benchmark-msmarco-vectorchord-prefilter') && '["on"]' || '["off"]') }}
     runs-on:
       - runs-on=${{ github.run_id }}
@@ -70,7 +70,7 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache
     env:
       MSMARCO_SIZE: 113m
-      PDBENCH_REF: ${{ inputs.pdbench_ref || '376d023d1f42d31f7f54ef98ea023c5a8d21771f' }}
+      PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
       MSMARCO_CONFIG: ${{ matrix.engine == 'pg_search' && 'benchmarks/msmarco/113m.toml' || format('benchmarks/msmarco/113m-{0}{1}.toml', matrix.engine, matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '') }}
@@ -156,6 +156,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
           ref: ${{ env.BENCHMARK_REF }}
           dataset: msmarco
           size: ${{ env.MSMARCO_SIZE }}

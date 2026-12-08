@@ -36,7 +36,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.27.1"
+version = "0.28.0"
 edition = "2024"
 license = "AGPL-3.0"
 
@@ -56,6 +56,12 @@ debug = "line-tables-only"
 # `-g` cost gigabytes per target dir.
 [profile.dev.package.libduckdb-sys]
 debug = false
+
+# IVF training runs an O(d^3) Householder QR on every merge that clusters
+# vectors. At opt-level 0 it takes seconds for d >= 768, and the tests use
+# debug builds.
+[profile.dev.package.superkmeans-rs]
+opt-level = 3
 
 [profile.release]
 # Thin LTO avoids the high memory usage of fat LTO without affecting benchmarks.
@@ -119,7 +125,7 @@ parking_lot = "0.13.0"
 rustix = { version = "1.1.5", features = ["fs"] }
 rustc-hash = "2.1.2"
 serde = { version = "1.0.228", features = ["rc"] }
-serde_json = { version = "1.0.149", features = [
+serde_json = { version = "1.0.157", features = [
   "preserve_order",
   "float_roundtrip",
 ] }
@@ -151,7 +157,7 @@ tantivy-fst = { git = "https://github.com/paradedb/fst.git", rev = "d725da8b9aa9
 lazy_static = "1.5.1"
 half = "2.7.1"
 bytemuck = { version = "1.25.0", features = ["derive", "min_const_generics"] }
-decimal-bytes = "0.6.0"
+decimal-bytes = "0.7.0"
 bigdecimal = "0.4.11"
 paste = "1.0.15"
 typetag = "0.2"

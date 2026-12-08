@@ -20,22 +20,33 @@ use pgrx::{FromDatum, IntoDatum, pg_sys};
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
+/// The index access method of this extension and its backwards-compatible alias.
+const PARADEDB_ACCESS_METHODS: [&CStr; 2] = [c"paradedb", c"bm25"];
+
+/// True for the name of an index access method of this extension, including while
+/// `CREATE EXTENSION` registers the access methods.
+pub fn is_paradedb_am_name(name: &CStr) -> bool {
+    PARADEDB_ACCESS_METHODS.contains(&name)
+}
+
 pub trait OidExt {
     fn is_paradedb_am(&self) -> bool;
 }
 
 impl OidExt for pg_sys::Oid {
     fn is_paradedb_am(&self) -> bool {
-        static AM_OIDS: OnceLock<[pg_sys::Oid; 2]> = OnceLock::new();
-        *self != pg_sys::InvalidOid
-            && AM_OIDS
-                .get_or_init(|| unsafe {
-                    [
-                        pg_sys::get_index_am_oid(c"bm25".as_ptr(), true),
-                        pg_sys::get_index_am_oid(c"paradedb".as_ptr(), true),
-                    ]
+        if *self == pg_sys::InvalidOid {
+            return false;
+        }
+        unsafe {
+            SysCacheEntry::search1(pg_sys::SysCacheIdentifier::AMOID, (*self).into())
+                .and_then(|entry| {
+                    entry
+                        .attr::<&CStr>(pg_sys::Anum_pg_am_amname)
+                        .map(is_paradedb_am_name)
                 })
-                .contains(self)
+                .unwrap_or(false)
+        }
     }
 }
 
@@ -260,10 +271,16 @@ pub fn is_citext_oid(oid: pg_sys::Oid) -> bool {
 }
 
 pub fn is_pgvector_oid(oid: pg_sys::Oid) -> bool {
-    static VECTOR_OID: OnceLock<pg_sys::Oid> = OnceLock::new();
-    let vid = *VECTOR_OID
-        .get_or_init(|| lookup_typoid(c"public", c"vector").unwrap_or(pg_sys::Oid::INVALID));
-    vid != pg_sys::Oid::INVALID && oid == vid
+    unsafe {
+        let extension = pg_sys::get_extension_oid(c"vector".as_ptr(), true);
+        extension != pg_sys::InvalidOid
+            && pg_sys::getExtensionOfObject(pg_sys::TypeRelationId, oid) == extension
+            && lookup_type_name(oid).as_deref() == Some("vector")
+    }
+}
+
+pub fn is_vector_oid(oid: pg_sys::Oid) -> bool {
+    lookup_typoid(c"pdb", c"vector") == Some(oid) || is_pgvector_oid(oid)
 }
 
 /// Lookup a `pg_opfamily.opfname` by OID. Returns the opfamily name
@@ -310,6 +327,48 @@ pub fn lookup_reltuples(relid: pg_sys::Oid) -> Option<f64> {
             SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
         let reltuples: f32 = entry.attr(pg_sys::Anum_pg_class_reltuples)?;
         (reltuples >= 0.0).then_some(reltuples as f64)
+    }
+}
+
+/// The `pg_class` columns that a caller reads before it opens or locks the relation.
+pub struct PgClassRow {
+    pub relkind: u8,
+    pub namespace: String,
+    pub name: String,
+    owner: pg_sys::Oid,
+    /// The stored entries, such as `fillfactor=90`. The parsed `rd_options` of an open relation
+    /// cannot tell an unset option from one that is set to its default.
+    reloptions: Vec<String>,
+}
+
+impl PgClassRow {
+    /// The row of `relid`. `None` when the relation no longer exists, or when its name or schema
+    /// name is not valid UTF-8. The syscache answers, so the relation is not opened or locked.
+    pub fn lookup(relid: pg_sys::Oid) -> Option<Self> {
+        unsafe {
+            let entry =
+                SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
+            let name = entry.attr::<&CStr>(pg_sys::Anum_pg_class_relname)?;
+            Some(Self {
+                relkind: entry.attr::<i8>(pg_sys::Anum_pg_class_relkind)? as u8,
+                owner: entry.attr(pg_sys::Anum_pg_class_relowner)?,
+                namespace: lookup_namespace_name(entry.attr(pg_sys::Anum_pg_class_relnamespace)?)?,
+                name: name.to_str().ok()?.to_owned(),
+                reloptions: entry
+                    .attr(pg_sys::Anum_pg_class_reloptions)
+                    .unwrap_or_default(),
+            })
+        }
+    }
+
+    pub fn owned_by_current_user(&self) -> bool {
+        unsafe { pg_sys::has_privs_of_role(pg_sys::GetUserId(), self.owner) }
+    }
+
+    /// True when the row stores a value for `name`, also when that value is the default.
+    pub fn has_reloption(&self, name: &str) -> bool {
+        let is_named = |option: &String| option.split('=').next() == Some(name);
+        self.reloptions.iter().any(is_named)
     }
 }
 

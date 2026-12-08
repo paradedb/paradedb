@@ -29,7 +29,7 @@ const BACKGROUND_MERGE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 fn setup(database: &Db, cache: bool) -> PgConnection {
     let mut conn = block_on(database.connection());
     format!(
-        "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
          SET max_parallel_workers_per_gather = 0;
          SET enable_indexscan = off;
          SET paradedb.enable_mutable_segment_cache = {cache}"

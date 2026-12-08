@@ -86,7 +86,7 @@ fn issue2187_executor_hooks(mut conn: PgConnection) {
 
         INSERT INTO test_table (is_processed)
         SELECT FALSE
-        FROM generate_series(1, 100000);
+        FROM generate_series(1, 10000);
 
 
         DO

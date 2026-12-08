@@ -29,7 +29,7 @@ use tests::fixtures::*;
 use tokio::time::sleep;
 
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 CREATE TABLE typmod_die_a (id bigserial primary key, body text);
 CREATE TABLE typmod_die_b (id bigserial primary key, body text);
 CREATE INDEX typmod_die_a_idx ON typmod_die_a USING paradedb (id, (body::pdb.simple('alias=a')));

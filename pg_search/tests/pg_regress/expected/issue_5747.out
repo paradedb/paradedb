@@ -1,6 +1,6 @@
 -- Issue 5747: DataFusion partition mismatch error on joins with different segment counts
 --
--- The trigger is a join between two BM25-indexed tables whose indexes have
+-- The trigger is a join between two ParadeDB-indexed tables whose indexes have
 -- DIFFERENT physical segment counts. Equal segment counts do not reproduce it.
 -- It requires an MPP-eligible worker configuration.
 --

@@ -36,4 +36,10 @@ SELECT COUNT(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ p
 
 SELECT COUNT(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
 
+-- PG19 simplifies COUNT(COALESCE(...)) to COUNT(*). MIN still checks the text default.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT MIN(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
+
+SELECT MIN(COALESCE(metadata->>'color', 'red')) FROM mock_items WHERE id @@@ pdb.all();
+
 DROP TABLE mock_items;

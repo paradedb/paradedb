@@ -150,7 +150,7 @@ impl Fixture {
             ).unwrap().get(0)
         });
         controller
-            .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_search CASCADE")
+            .batch_execute("CREATE EXTENSION IF NOT EXISTS pg_search")
             .unwrap();
         let index = format!("{table}_idx");
         let options = if mutable {
@@ -907,6 +907,13 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
             .batch_execute(&format!("VACUUM {table}"))
             .unwrap();
         fixture.assert_rows(50);
+        // Wake the launcher on one pass only. The other pass waits for its 30-second check.
+        if terminate {
+            fixture
+                .controller
+                .simple_query("SELECT pg_reload_conf()")
+                .unwrap();
+        }
         let deadline = Instant::now() + Duration::from_secs(45);
         while !fixture.value::<bool>(&format!(
             "SELECT NOT EXISTS(SELECT FROM paradedb.index_info('{}') WHERE visible AND mutable)",

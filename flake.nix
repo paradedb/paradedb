@@ -62,6 +62,7 @@
             16
             17
             18
+            19
           ];
 
           # A helper function for building Postgres-version-specific
@@ -80,7 +81,7 @@
           }) supportedPgVersions
         ))
         // {
-          default = mkForPg 18;
+          default = mkForPg 19;
         }
       );
 
@@ -103,10 +104,10 @@
               self.formatter.${system}
 
               # Adds PostgreSQL related tools to the environment (pg_ctl, psql, etc)
-              postgresql
+              postgresql_19
 
               # Makefile tools
-              postgresql.pg_config
+              postgresql_19.pg_config
               perl
               cargo-pgrx
             ];
@@ -169,7 +170,14 @@
             };
           in
           fenix.combine (
-            map (component: rust.${component}) ([ "rustc" "cargo" "rust-src" ] ++ toolchain.components)
+            map (component: rust.${component}) (
+              [
+                "rustc"
+                "cargo"
+                "rust-src"
+              ]
+              ++ toolchain.components
+            )
           );
       };
     };

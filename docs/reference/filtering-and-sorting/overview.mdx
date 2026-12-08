@@ -1,0 +1,33 @@
+---
+title: Filtering and Sorting
+description: Filter search results and sort by field values with Top K queries
+canonical: https://www.paradedb.com/docs/reference/filtering-and-sorting/overview
+---
+
+ParadeDB is designed to efficiently push filters into the same index scan as
+your text search, vector search, join, and aggregate queries. It also
+accelerates Top K queries ordered by any scalar field.
+
+<CardGroup cols={2}>
+  <Card
+    title="Indexing Scalar Fields"
+    icon="table-columns"
+    href="/reference/indexing/field-types/scalar"
+  >
+    Include columns used for filtering and ordering in the ParadeDB index.
+  </Card>
+  <Card
+    title="Filtering Overview"
+    icon="filter"
+    href="/reference/filtering-and-sorting/filtering/overview"
+  >
+    Choose the right filtering path for your columns and indexes.
+  </Card>
+  <Card
+    title="Top K Sorting"
+    icon="arrow-down-wide-short"
+    href="/reference/filtering-and-sorting/top-k"
+  >
+    Sort by field values and efficiently return a limited number of results.
+  </Card>
+</CardGroup>

@@ -375,7 +375,7 @@ def main():
         database = "docs_setup_" + uuid.uuid4().hex[:12]
         env = ENV.copy()
         env.setdefault("PGHOST", "localhost")
-        env.setdefault("PGPORT", "28818")
+        env.setdefault("PGPORT", "28819")
         env.setdefault("PGUSER", os.environ.get("USER", "postgres"))
         env.setdefault("PGDATABASE", "postgres")
         # Dependencies follow the docs' commands; optional unused npm peers are ignored.
@@ -408,7 +408,10 @@ def main():
                         "-v",
                         "ON_ERROR_STOP=1",
                         "-c",
-                        "CREATE EXTENSION vector; CREATE EXTENSION pg_search;",
+                        (
+                            "CREATE EXTENSION pg_search; "
+                            f"ALTER DATABASE {database} SET search_path = public, pdb;"
+                        ),
                     ],
                     cwd,
                     env,

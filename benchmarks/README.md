@@ -4,7 +4,7 @@
 
 Benchmark CI runs in three stages:
 
-1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled dataset files from S3 into a Postgres 18 cluster and publishes reusable heap snapshots to `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/` (or `zst` archives for Stack Exchange and Wikipedia).
+1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled datasets from S3 and publishes reusable heaps. Heap paths include the PostgreSQL major at `snapshots/pg{major}/{dataset}/v1/{size}/`. Native jobs publish pgBackRest backups. Stack Exchange and Wikipedia publish `zst/heap.tar.zst`.
 2. **Benchmark runs** (nightly on `main`, PR labels, or manual `workflow_dispatch`):
    - Query suite: `.github/workflows/benchmark-pg_search-queries.yml` (Stack Overflow `100k`, `1m`, `20m`).
    - Vector suites (pdbench for recall calibration, k6 for latency and throughput):
@@ -16,13 +16,15 @@ Benchmark CI runs in three stages:
    - On a cache miss (or when `rebuild_index` is requested), CI restores the heap snapshot, builds the index, publishes the indexed snapshot to S3 under a scoped write session (on `main`), and then runs queries.
 3. **Result publication** (`.github/workflows/publish-benchmark-results.yml`): serializes writes to `gh-pages`, updates rolling `main` baselines, and posts PR comparison comments.
 
+The Stack Overflow benchmark still restores its PG18 heap. Run **Generate Benchmark Snapshots** on `main` to prepare its PG19 heap. For Stack Exchange and Wikipedia, pass a released PG19 image as `base_paradedb_image` when generating their PG19 heaps. Verify each restore before moving the corresponding benchmark to PG19.
+
 SQL assets for vector suites live under `assets/<dataset>/`, with engine-specific queries in `assets/<dataset>/<engine>/`. Shared CI actions build pdbench, start the cluster, install comparison extensions, report index builds, and run k6 with profiling. Dataset workflows own fixture checks, recall profiles, and result context.
 
 RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before the PR benchmark trigger label, or select `runner_type=on-demand` in **Run workflow** (CLI: `-f runner_type=on-demand`). Scheduled runs remain on Spot.
 
 ## Benchmarking a PR
 
-Apply the `benchmarks` or `benchmark-stackoverflow` label to run every Stack Overflow query on a PR (see each vector README above for vector PR labels).
+Apply `benchmark-stackoverflow` to run the Stack Overflow query suite or `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
 
 To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset `size` (`100k` or `1m` gives a faster turnaround than `20m`). Turn off `publish_baseline` for PR comparisons.
 
@@ -50,10 +52,10 @@ The `benchmarks` binary also runs single-query latency benchmarks locally agains
 
 ### Loading a Small Dataset and Iterating
 
-The pgBackRest snapshots in S3 are Linux/arm64 Postgres 18 cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
+The Stack Overflow pgBackRest snapshots in S3 are Linux/arm64 PostgreSQL cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
 
 ```bash
-POSTGRES_URL="postgresql://localhost:28818/postgres"
+POSTGRES_URL="postgresql://localhost:28819/postgres"
 
 # Load a small sample once
 cargo run --release -- load-heap \
@@ -94,7 +96,7 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 - `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
 - `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
 - `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
-- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`).
+- `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
 - `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).

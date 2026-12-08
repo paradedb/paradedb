@@ -1,6 +1,6 @@
 -- Regression test: aggregate custom scan over a bare boolean heap filter.
 --
--- When a predicate references a column that is NOT in the bm25 index, the
+-- When a predicate references a column that is NOT in the ParadeDB index, the
 -- aggregate custom scan evaluates it as a "heap filter" against the fetched
 -- heap tuple. A bare boolean Var (e.g. `WHERE flag`) compiles to PostgreSQL's
 -- `ExecJustScanVarVirt` fast path, which requires a virtual scan slot. The

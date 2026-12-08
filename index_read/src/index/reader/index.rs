@@ -17,7 +17,6 @@
 
 use std::cell::OnceCell;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
 use std::fmt::{Debug, Display};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -39,6 +38,7 @@ use crate::index::reader::sort_by_range::SortByRange;
 use crate::index::reader::vector::{
     SharedVectorRouting, VectorFilterWeight, VectorRoutingResults, probe_params,
 };
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
@@ -74,9 +74,8 @@ use tantivy::query::{
 use tantivy::schema::Field;
 use tantivy::snippet::SnippetGenerator;
 use tantivy::vector::{
-    ProbeStats, TopClustersBySimilarityCollector, TopDocsByVectorSimilarity,
-    TopDocsByVectorSimilarityBuilder, VectorFilterStrategy, VectorSearchBudget, VectorSegment,
-    VectorSimilarityFruit,
+    TopClustersBySimilarityCollector, TopDocsByVectorSimilarity, TopDocsByVectorSimilarityBuilder,
+    VectorFilterStrategy, VectorSearchBudget, VectorSegment, VectorSimilarityFruit,
 };
 use tantivy::{
     DateTime, DocAddress, DocId, DocSet, IndexReader, ReloadPolicy, Score, Searcher,
@@ -211,8 +210,8 @@ pub struct TopKSearch {
     pub results: Vec<(SearchIndexScore, DocAddress)>,
     /// Optional aggregations.
     pub aggregation_results: Option<IntermediateAggregationResults>,
-    /// Per-segment collector metrics.
-    pub segment_info: BTreeMap<SegmentId, serde_json::Value>,
+    /// Per-segment vector scan statistics.
+    pub vector_stats: VectorScanStats,
 }
 
 impl TopKSearch {
@@ -223,19 +222,19 @@ impl TopKSearch {
         Self {
             results,
             aggregation_results,
-            segment_info: BTreeMap::new(),
+            vector_stats: VectorScanStats::default(),
         }
     }
 
-    pub fn with_segment_info(
+    pub fn with_vector_stats(
         results: Vec<(SearchIndexScore, DocAddress)>,
         aggregation_results: Option<IntermediateAggregationResults>,
-        segment_info: BTreeMap<SegmentId, serde_json::Value>,
+        vector_stats: VectorScanStats,
     ) -> Self {
         Self {
             results,
             aggregation_results,
-            segment_info,
+            vector_stats,
         }
     }
 
@@ -292,25 +291,6 @@ fn report_vector_error(index_name: &str, error: &tantivy::TantivyError) {
     if let Some(report) = vector_format_error_report(index_name, error) {
         report.report(PgLogLevel::ERROR);
     }
-}
-
-fn probe_stats_to_segment_info(
-    segment_ids: &[SegmentId],
-    stats: &[ProbeStats],
-) -> BTreeMap<SegmentId, serde_json::Value> {
-    assert_eq!(
-        segment_ids.len(),
-        stats.len(),
-        "vector Fruit must yield one ProbeStats per collected segment"
-    );
-    segment_ids
-        .iter()
-        .zip(stats.iter())
-        .map(|(id, s)| {
-            let value = serde_json::to_value(s).expect("ProbeStats should serialize to JSON");
-            (*id, value)
-        })
-        .collect()
 }
 
 /// Base filter applied to a segment during a Random Access (`RA`) point lookup.
@@ -790,7 +770,7 @@ pub struct SearchIndexReader {
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_filter_strategy: Option<VectorFilterStrategy>,
     /// Whether a Top K vector search returns per-segment scan statistics in
-    /// [`TopKSearch::segment_info`]. A scan whose statistics nothing reads turns it off.
+    /// [`TopKSearch::vector_stats`]. A scan whose statistics nothing reads turns it off.
     pub vector_segment_info: bool,
     pruning_estimate: OnceLock<SegmentPruningEstimate>,
     candidate_segments: Arc<[OnceLock<bool>]>,
@@ -2439,8 +2419,7 @@ impl SearchIndexReader {
     ///
     /// `parallel_state_holding_shared_threshold` should only be passed if we intend to query with a shared_threshold
     ///
-    /// Fruit-side metrics (e.g. vector probe stats) are returned as opaque
-    /// per-segment JSON in [`TopKSearch::segment_info`].
+    /// Vector probe statistics are returned per segment in [`TopKSearch::vector_stats`].
     #[allow(clippy::too_many_arguments)]
     pub fn search_top_k_in_segments(
         &self,
@@ -2763,33 +2742,29 @@ impl SearchIndexReader {
                     ),
                 };
                 let segment_ids = collected_ids.into_inner();
-                let mut segment_info = if self.vector_segment_info {
-                    probe_stats_to_segment_info(&segment_ids, &fruit.stats)
-                } else {
-                    BTreeMap::new()
-                };
-                if let Some(first_segment) = segment_ids.first()
-                    && let Some(serde_json::Value::Object(stats)) =
-                        segment_info.get_mut(first_segment)
-                {
-                    let segment_scan_init = stats
-                        .get("scan_init_ns")
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0);
-                    stats.insert(
-                        "scan_init_ns".to_string(),
-                        segment_scan_init.saturating_add(self.scan_init_ns).into(),
+                let mut vector_stats = VectorScanStats::default();
+                if self.vector_segment_info {
+                    assert_eq!(
+                        segment_ids.len(),
+                        fruit.stats.len(),
+                        "vector Fruit must yield one ProbeStats per collected segment"
                     );
+                    for (segment, stats) in segment_ids.iter().zip(fruit.stats) {
+                        vector_stats.record(*segment, stats);
+                    }
+                    if let Some(first) = segment_ids.first() {
+                        vector_stats.add_reader_init_ns(*first, self.scan_init_ns);
+                    }
                 }
-                if let Some(stats) = &self.directory.io_stats {
-                    stats.attach(&mut segment_info);
+                if let Some(trace) = &self.directory.io_stats {
+                    vector_stats.record_buffers(trace.take_segments());
                 }
                 let scored_results: Vec<(SearchIndexScore, DocAddress)> = fruit
                     .results
                     .into_iter()
                     .map(|(score, doc_address)| (SearchIndexScore { bm25: score }, doc_address))
                     .collect();
-                TopKSearch::with_segment_info(scored_results, aggregation_results, segment_info)
+                TopKSearch::with_vector_stats(scored_results, aggregation_results, vector_stats)
             }
         }
     }
@@ -3943,6 +3918,19 @@ impl ErasedFeatures {
 mod tests {
     use super::test_support::{INDEX_COMPONENT_OPENS, segmented_index_fixture};
     use super::*;
+    use std::collections::BTreeMap;
+
+    /// Blocks the trace counted for `segment` since its last reset, taking every segment's
+    /// counters.
+    fn blocks_fetched(trace: &io_stats::Trace, segment: SegmentId) -> u64 {
+        let mut map = serde_json::Map::new();
+        if let Some(buffers) = trace.take_segments().get(&segment) {
+            buffers.write_json(&mut map);
+        }
+        map.get("blocks_fetched")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    }
     use crate::index::segment_pruning::{InjectedStatsFailure, STATS_OPENS, inject_stats_failure};
     use crate::index::stats::SegmentStats;
     use crate::postgres::storage::mutable_cache;
@@ -5259,13 +5247,13 @@ mod tests {
              SET parallel_setup_cost = 0;
              SET parallel_tuple_cost = 0;
              SET paradedb.min_rows_per_worker = 0;
-             CREATE TABLE vector_parallelism (id bigint PRIMARY KEY, category text, embedding vector(3), heap_value bigint DEFAULT 1);
+             CREATE TABLE vector_parallelism (id bigint PRIMARY KEY, category text, embedding pdb.vector(3), heap_value bigint DEFAULT 1);
              CREATE INDEX vector_parallelism_idx ON vector_parallelism
-             USING paradedb (id, (category::pdb.literal), embedding vector_l2_ops)
+             USING paradedb (id, (category::pdb.literal), embedding pdb.vector_l2_ops)
              WITH (background_layer_sizes = '0', layer_sizes = '0');
              SET paradedb.global_mutable_segment_rows = 0;
-             INSERT INTO vector_parallelism (id, category, embedding) SELECT g, CASE WHEN g % 2 = 0 THEN 'keep' ELSE 'other' END, ARRAY[g::real,1,0]::vector FROM generate_series(1,100) g;
-             INSERT INTO vector_parallelism (id, category, embedding) SELECT g, CASE WHEN g % 2 = 0 THEN 'keep' ELSE 'other' END, ARRAY[g::real,1,0]::vector FROM generate_series(101,200) g;
+             INSERT INTO vector_parallelism (id, category, embedding) SELECT g, CASE WHEN g % 2 = 0 THEN 'keep' ELSE 'other' END, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(1,100) g;
+             INSERT INTO vector_parallelism (id, category, embedding) SELECT g, CASE WHEN g % 2 = 0 THEN 'keep' ELSE 'other' END, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(101,200) g;
              SET vector_parallelism.filter = 'keep OR other';
              SET vector_parallelism.range = '[2 TO 100]';
              RESET paradedb.global_mutable_segment_rows;"
@@ -5292,7 +5280,7 @@ mod tests {
         ] {
             Spi::run(&format!("SET max_parallel_workers_per_gather = {workers}")).unwrap();
             let plan = Spi::get_one::<pgrx::Json>(&format!(
-                "EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) SELECT id FROM vector_parallelism WHERE id @@@ pdb.all() {predicate} ORDER BY embedding <-> '[1,1,0]'::vector LIMIT 5"
+                "EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) SELECT id FROM vector_parallelism WHERE id @@@ pdb.all() {predicate} ORDER BY embedding <-> '[1,1,0]'::pdb.vector LIMIT 5"
             )).unwrap().unwrap().0;
             let mut nodes = vec![&plan[0]["Plan"]];
             let mut found = false;
@@ -5305,7 +5293,7 @@ mod tests {
                     assert_eq!(node["Worker Selection"], "Vector work", "{plan}");
                     if predicate.contains("heap_value") {
                         assert_eq!(
-                            node["Vector Filtering"], "Deferred until execution",
+                            node["Vector Search"]["Filtering"], "Deferred until execution",
                             "{plan}"
                         );
                         assert!(
@@ -5337,7 +5325,7 @@ mod tests {
         .unwrap();
         for (predicate, parallel) in [("", false), ("AND category = 'keep'", true)] {
             let plan = Spi::get_one::<pgrx::Json>(&format!(
-                "EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) SELECT id FROM vector_parallelism WHERE id @@@ pdb.all() {predicate} ORDER BY embedding <-> '[1,1,0]'::vector LIMIT 5"
+                "EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) SELECT id FROM vector_parallelism WHERE id @@@ pdb.all() {predicate} ORDER BY embedding <-> '[1,1,0]'::pdb.vector LIMIT 5"
             )).unwrap().unwrap().0;
             let mut nodes = vec![&plan[0]["Plan"]];
             let mut found = false;
@@ -5396,10 +5384,8 @@ mod tests {
             assert_eq!(ids.len(), 3);
             let segments = ids.iter().copied().enumerate().map(|(i, id)| {
                 if i > 0 {
-                    let mut info = BTreeMap::from([(ids[i - 1], serde_json::json!({}))]);
-                    trace.attach(&mut info);
                     assert!(
-                        info[&ids[i - 1]]["blocks_fetched"].as_u64().unwrap_or(0) > 0,
+                        blocks_fetched(&trace, ids[i - 1]) > 0,
                         "collection must finish before claiming the next segment: {order:?}"
                     );
                 }
@@ -5421,14 +5407,13 @@ mod tests {
     #[pg_test(error = "canceling statement due to user request")]
     fn global_vector_topk_checks_for_interrupts() {
         Spi::run(
-            "CREATE EXTENSION IF NOT EXISTS vector;
-             CREATE TABLE cancel_vectors (id bigint PRIMARY KEY, embedding vector(3));
+            "CREATE TABLE cancel_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
              CREATE INDEX cancel_vectors_idx ON cancel_vectors
-             USING paradedb (id, embedding vector_l2_ops)
+             USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (background_layer_sizes = '0');
              SET paradedb.global_mutable_segment_rows = 0;
-             INSERT INTO cancel_vectors SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(1,10) g;
-             INSERT INTO cancel_vectors SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(11,20) g;
+             INSERT INTO cancel_vectors SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(1,10) g;
+             INSERT INTO cancel_vectors SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(11,20) g;
              RESET paradedb.global_mutable_segment_rows;",
         )
         .unwrap();
@@ -5462,9 +5447,9 @@ mod tests {
         use crate::vector::metric::VectorMetric;
         use tantivy::aggregation::{AggContextParams, AggregationLimitsGuard};
         Spi::run(
-            "CREATE TABLE vector_window (id bigint PRIMARY KEY, embedding vector(3));
-             INSERT INTO vector_window SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(1,20) g;
-             CREATE INDEX vector_window_idx ON vector_window USING paradedb (id, embedding vector_l2_ops)
+            "CREATE TABLE vector_window (id bigint PRIMARY KEY, embedding pdb.vector(3));
+             INSERT INTO vector_window SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(1,20) g;
+             CREATE INDEX vector_window_idx ON vector_window USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (background_layer_sizes = '0');
              DELETE FROM vector_window WHERE id = 1;"
         ).unwrap();
@@ -5559,13 +5544,13 @@ mod tests {
         use crate::api::QueryVector;
         use crate::vector::metric::VectorMetric;
         Spi::run(
-            "CREATE TABLE candidate_vectors (id bigint PRIMARY KEY, embedding vector(3));
+            "CREATE TABLE candidate_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
              CREATE INDEX candidate_vectors_idx ON candidate_vectors
-             USING paradedb (id, embedding vector_l2_ops)
+             USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (partition_by = 'id', target_segment_count = 8, background_layer_sizes = '0');
              SET paradedb.global_mutable_segment_rows = 0;
-             INSERT INTO candidate_vectors SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(1,10) g;
-             INSERT INTO candidate_vectors SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(11,20) g;
+             INSERT INTO candidate_vectors SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(1,10) g;
+             INSERT INTO candidate_vectors SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(11,20) g;
              RESET paradedb.global_mutable_segment_rows;",
         ).unwrap();
         let index_rel = open_index("candidate_vectors_idx");
@@ -5666,10 +5651,8 @@ mod tests {
                     let first_id = ids[0];
                     let ids = ids.into_iter().inspect(|_| {
                         if individual_segments && expected_segments == 2 && checked_out.get() == 1 {
-                            let mut info = BTreeMap::from([(first_id, serde_json::json!({}))]);
-                            trace.attach(&mut info);
                             assert!(
-                                info[&first_id]["blocks_fetched"].as_u64().unwrap_or(0) > 0,
+                                blocks_fetched(&trace, first_id) > 0,
                                 "collection must finish before claiming another segment"
                             );
                         }
@@ -5694,7 +5677,8 @@ mod tests {
                             .unwrap();
                         assert!((lo..=hi).contains(&id), "excluded segment returned id {id}");
                     }
-                    assert_eq!(top.segment_info.len(), expected_segments);
+                    let segment_info = top.vector_stats.segment_info();
+                    assert_eq!(segment_info.len(), expected_segments);
                     let returned_segments = docs
                         .iter()
                         .map(|doc| {
@@ -5705,7 +5689,7 @@ mod tests {
                         })
                         .collect::<HashSet<_>>();
                     assert_eq!(
-                        top.segment_info.keys().copied().collect::<HashSet<_>>(),
+                        segment_info.keys().copied().collect::<HashSet<_>>(),
                         returned_segments,
                         "statistics must name the actual returned segments, regardless of input order"
                     );
@@ -5723,12 +5707,12 @@ mod tests {
             "SET paradedb.vector_clustering_threshold = 1;
              SET paradedb.global_mutable_segment_rows = 0;
              SET paradedb.vector_cluster_max_probe = 1;
-             CREATE TABLE retry_vectors (id bigint PRIMARY KEY, embedding vector(3));
+             CREATE TABLE retry_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
              CREATE INDEX retry_vectors_idx ON retry_vectors
-             USING paradedb (id, embedding vector_l2_ops)
+             USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (partition_by = 'id', target_segment_count = 1, background_layer_sizes = '0');
-             INSERT INTO retry_vectors SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(1,10) g;
-             INSERT INTO retry_vectors SELECT g, ARRAY[g::real,1,0]::vector FROM generate_series(11,20) g;
+             INSERT INTO retry_vectors SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(1,10) g;
+             INSERT INTO retry_vectors SELECT g, ARRAY[g::real,1,0]::pdb.vector FROM generate_series(11,20) g;
              REINDEX INDEX retry_vectors_idx;",
         ).unwrap();
         let index_rel = open_index("retry_vectors_idx");
@@ -6441,28 +6425,5 @@ mod tests {
             "execution after the merge must resolve the new segment generation"
         );
         Spi::run("DEALLOCATE merge_freshness_query; RESET plan_cache_mode;").unwrap();
-    }
-}
-
-#[cfg(test)]
-mod vector_probe_stats_tests {
-    use super::{ProbeStats, SegmentId, probe_stats_to_segment_info};
-    use tantivy::vector::VectorIoStats;
-
-    // Exact-scoring I/O is exposed as additive scalar counters in per-segment EXPLAIN data.
-    #[test]
-    fn exact_io_counters_are_flat_segment_fields() {
-        let id = SegmentId::from_bytes([7; 16]);
-        let mut stats = ProbeStats::default();
-        stats.exact_io = VectorIoStats {
-            reads: 3,
-            bytes_read: 64,
-            storage_blocks: 5,
-        };
-        let info = probe_stats_to_segment_info(&[id], &[stats]);
-        assert_eq!(info[&id]["exact_reads"], 3);
-        assert_eq!(info[&id]["exact_bytes_read"], 64);
-        assert_eq!(info[&id]["exact_storage_blocks"], 5);
-        assert!(info[&id].get("exact_io").is_none());
     }
 }

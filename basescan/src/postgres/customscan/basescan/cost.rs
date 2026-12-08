@@ -311,7 +311,7 @@ impl EstimationQuery {
 pub(super) unsafe fn costable_drive_cost(
     query: Arc<SearchQueryInput>,
     estimation_query: &EstimationQuery,
-    bm25_index: &PgSearchRelation,
+    paradedb_index: &PgSearchRelation,
     quals: &Qual,
     root: *mut pg_sys::PlannerInfo,
     cost_memo: &mut CostMemo,
@@ -320,7 +320,7 @@ pub(super) unsafe fn costable_drive_cost(
         return None;
     }
     let query = estimation_query.resolve(query).ok()?;
-    cost_memo.get_or_compute(|| estimate_query_cost(bm25_index, query.clone()))
+    cost_memo.get_or_compute(|| estimate_query_cost(paradedb_index, query.clone()))
 }
 
 /// Cost-model leaf for a costable effective-LIMIT scan (see module docs for why pg_search forces

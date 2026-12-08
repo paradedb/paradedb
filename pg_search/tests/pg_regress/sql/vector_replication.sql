@@ -65,10 +65,10 @@ FROM paradedb.vector_info('replication_off_idx', 'emb');
 SET paradedb.vector_max_scan_levels = 0;
 SELECT q,
        (SELECT array_agg(id ORDER BY id) FROM (
-            SELECT id FROM replication_on WHERE id @@@ pdb.all()
+            SELECT id FROM replication_on
             ORDER BY emb <=> replication_fixture_vector(768, q), id LIMIT 10) s)
      = (SELECT array_agg(id ORDER BY id) FROM (
-            SELECT id FROM replication_off WHERE id @@@ pdb.all()
+            SELECT id FROM replication_off
             ORDER BY emb <=> replication_fixture_vector(768, q), id LIMIT 10) s)
         AS same_top10
 FROM (VALUES (0), (7), (1000)) AS queries (q)

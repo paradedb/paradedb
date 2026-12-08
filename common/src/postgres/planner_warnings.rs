@@ -433,6 +433,8 @@ pub fn emit_planner_warnings() {
             return;
         }
 
+        messages.sort();
+
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
             if messages.len() == 1 {
                 pgrx::error!("{}", messages[0]);
@@ -625,6 +627,38 @@ pub fn warn_rank_join_not_used(reason: &str) {
     warn_in_explain_once_per_cycle(
         &WARNED_RANK_JOIN_AT,
         &format!("RankJoinExec not used: {reason}"),
+    );
+}
+
+pub fn warn_heap_filter(table_name: &str, filters: &BTreeSet<String>) {
+    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off {
+        return;
+    }
+
+    record_heap_filter_warning(table_name, filters);
+}
+
+fn record_heap_filter_warning(table_name: &str, filters: &BTreeSet<String>) {
+    if filters.is_empty() {
+        return;
+    }
+
+    let label = if filters.len() == 1 {
+        "predicate"
+    } else {
+        "predicates"
+    };
+    let joined = filters.iter().cloned().collect::<Vec<_>>().join(", ");
+
+    add_planner_warning(
+        "Heap Filter",
+        format!(
+            "Query on table \"{table_name}\" has {label} not covered by the index: {joined}. \
+             Rows are read from the table rather than the index, which can degrade performance; \
+             add the filtered columns to the ParadeDB index. \
+             To disable this warning: SET paradedb.planner_warnings = 'off'"
+        ),
+        (),
     );
 }
 

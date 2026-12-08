@@ -59,6 +59,7 @@ ALTER SEQUENCE hfic_calls1 RESTART;
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM hfic_items
 WHERE category @@@ 'a' AND hfic_within(lat, lng, 1000, 'hfic_calls1');
+WARNING:  Query on table "hfic_items" has predicate not covered by the index: hfic_within(lat, lng, '1000'::double precision, 'hfic_calls1'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.hfic_items
@@ -71,6 +72,7 @@ WHERE category @@@ 'a' AND hfic_within(lat, lng, 1000, 'hfic_calls1');
 
 SELECT count(*) FROM hfic_items
 WHERE category @@@ 'a' AND hfic_within(lat, lng, 1000, 'hfic_calls1');
+WARNING:  Query on table "hfic_items" has predicate not covered by the index: hfic_within(lat, lng, '1000'::double precision, 'hfic_calls1'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     49
@@ -90,6 +92,7 @@ SELECT i.id, o.id
 FROM hfic_items i JOIN hfic_orders o ON o.item_id = i.id
 WHERE i.category @@@ 'a' AND hfic_within(i.lat, i.lng, 1000, 'hfic_calls1')
 ORDER BY i.id LIMIT 5;
+WARNING:  Query on table "hfic_items" has predicate not covered by the index: hfic_within(lat, lng, '1000'::double precision, 'hfic_calls1'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                               
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -113,6 +116,7 @@ SELECT i.id, o.id
 FROM hfic_items i JOIN hfic_orders o ON o.item_id = i.id
 WHERE i.category @@@ 'a' AND hfic_within(i.lat, i.lng, 1000, 'hfic_calls1')
 ORDER BY i.id LIMIT 5;
+WARNING:  Query on table "hfic_items" has predicate not covered by the index: hfic_within(lat, lng, '1000'::double precision, 'hfic_calls1'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | id 
 ----+----
  10 | 10
@@ -144,6 +148,7 @@ SELECT count(id) FROM (
 ALTER SEQUENCE hfic_calls1 RESTART;
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 EXECUTE hfic_param('a');
+WARNING:  Query on table "hfic_items" has predicate not covered by the index: hfic_odd_decade(lat, 'hfic_calls1'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                  
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -188,6 +193,7 @@ SELECT count(id) FROM (
       AND hfic_within(lat, lng, 2000, 'hfic_calls2')
     ORDER BY id
 ) s;
+WARNING:  Query on table "hfic_items" has predicates not covered by the index: hfic_odd_decade(lat, 'hfic_calls1'::regclass), hfic_within(lat, lng, '2000'::double precision, 'hfic_calls2'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                                  
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -213,6 +219,7 @@ SELECT count(id) FROM (
       AND hfic_within(lat, lng, 2000, 'hfic_calls2')
     ORDER BY id
 ) s;
+WARNING:  Query on table "hfic_items" has predicates not covered by the index: hfic_odd_decade(lat, 'hfic_calls1'::regclass), hfic_within(lat, lng, '2000'::double precision, 'hfic_calls2'::regclass). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     50

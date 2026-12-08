@@ -308,6 +308,7 @@ WARNING:  JoinScan not used: pdb.explain_score is not supported (tables: o, p)
 -- The scan gives the explanation with its output, so a `WHERE` clause can't read it.
 SELECT id FROM explain_products
 WHERE description ||| 'red' AND (pdb.explain_score(id)->>'value')::real > 0.5;
+WARNING:  Query on table "explain_products" has predicate not covered by the index: (((pdb.explain_score(id) ->> 'value'::text))::real > '0.5'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 ERROR:  `pdb.explain_score` must be in the `SELECT` list of a query that a ParadeDB scan evaluates
 -- A query with no search operator has no score to explain.
 SELECT id, pdb.explain_score(id) FROM explain_products WHERE id = 1;

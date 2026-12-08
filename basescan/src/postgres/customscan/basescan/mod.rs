@@ -1508,6 +1508,25 @@ impl CustomScan for BaseScan {
         paths.unwrap_or_default()
     }
 
+    fn visit_plan_queries(
+        private_data: &Self::PrivateData,
+        visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
+    ) {
+        let Some(heaprelid) = private_data.heaprelid() else {
+            return;
+        };
+        if let Some(query) = private_data.query() {
+            visit(heaprelid, query.as_ref());
+        }
+        for window_agg in private_data.window_aggregates() {
+            for agg in window_agg.targetlist.aggregates() {
+                if let Some(filter) = agg.filter_expr() {
+                    visit(heaprelid, filter.as_ref());
+                }
+            }
+        }
+    }
+
     fn plan_custom_path(mut builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan {
         unsafe {
             bitmap_intersection::keep_bitmap_child_plan(&mut builder);

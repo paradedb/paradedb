@@ -1,10 +1,6 @@
 ---
 header: features
-title: PostgreSQL 19 by default
+title: PostgreSQL 19 support
 ---
 
-Cargo builds and the full SQL regression suite now default to PostgreSQL 19. Explicit PostgreSQL 15–18 builds remain supported.
-
-Source-built Stressgres benchmarks and Rust lint also use PostgreSQL 19. Documentation smoke tests also run on PostgreSQL 19.
-
-Docker releases now assign the unqualified `latest` and version tags to PostgreSQL 19. Existing PostgreSQL 18 data directories require a major-version upgrade; use a PostgreSQL-specific image tag to retain the existing major.
+PostgreSQL 19 is now the default for the `paradedb/paradedb:latest` Docker tag. To retain the existing major version, use a PostgreSQL-specific tag, like `latest-pg18`.

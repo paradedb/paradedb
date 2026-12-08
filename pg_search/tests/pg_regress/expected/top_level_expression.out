@@ -12,6 +12,7 @@ FROM test
 WHERE (test.content &&& 'Beijing') AND jsonb_path_exists(test.extra, '$.type')
 ORDER BY pdb.score(test.id) DESC
 LIMIT 10;
+WARNING:  Query on table "test" has predicate not covered by the index: jsonb_path_exists(extra, '$."type"'::jsonpath, '{}'::jsonb, false). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -30,6 +31,7 @@ FROM test
 WHERE (test.content &&& 'Beijing') AND jsonb_path_exists(test.extra, '$.type')
 ORDER BY pdb.score(test.id) DESC
 LIMIT 10;
+WARNING:  Query on table "test" has predicate not covered by the index: jsonb_path_exists(extra, '$."type"'::jsonpath, '{}'::jsonb, false). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
    score    |          content          |                       extra                       
 ------------+---------------------------+---------------------------------------------------
  0.34388584 | Beijing CBD area          | {"type": "business", "district": "Chaoyang"}

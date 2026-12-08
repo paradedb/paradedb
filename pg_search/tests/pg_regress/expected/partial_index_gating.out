@@ -87,6 +87,7 @@ SELECT plan_uses(
   $$SELECT l.id FROM pig_left l JOIN pig_right r ON r.left_id = l.id
     WHERE l.category ||| 'a' AND l.active ORDER BY l.id LIMIT 5$$,
   'ParadeDB Join Scan') AS join_when_predicate_present;
+WARNING:  Query on table "pig_left" has predicate not covered by the index: active. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  join_when_predicate_present 
 -----------------------------
  t

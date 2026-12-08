@@ -283,7 +283,8 @@ On a selectively columnar JSON column, `pdb.exists()` checks an exact mapped col
 columnar storage for the whole JSON column.
 
 Tokenizer expressions in rules retain their indexing settings, for example
-`match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false)`. The inferred string rule takes the same options.
+`match(body)=simple(stemmer=english,k1=2,bitmap_postings=false)`. The inferred string rule takes the same options.
+The BM25 parameter `b` is unsupported in `pdb.json_dynamic` rules because JSON paths lack document length normalization.
 
 A `<type>` is one of the following:
 

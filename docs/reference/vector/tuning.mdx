@@ -40,17 +40,21 @@ The figure shows the trade-off on a toy table. Move the budget to see which clus
 
 ParadeDB does not estimate recall for a query. Measure it by comparing the index's answer with the exact answer for a sample of real queries.
 
-The exact answer comes from the same query without a ParadeDB search operator:
+The exact answer comes from the same query with the custom scan disabled:
 
 ```sql
--- Exact: no search operator, Postgres sorts every row.
+BEGIN;
+SET LOCAL paradedb.enable_custom_scan = off;
+
+-- Exact: Postgres sorts every row.
 SELECT id FROM mock_items
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 10;
 
--- Indexed: the search operator sends the query to the ParadeDB index.
+COMMIT;
+
+-- Indexed: ParadeDB uses the vector index.
 SELECT id FROM mock_items
-WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 10;
 ```
@@ -66,20 +70,24 @@ DECLARE
   indexed int[];
   hits int := 0;
   total int := 0;
+  custom_scan_enabled text := current_setting('paradedb.enable_custom_scan');
 BEGIN
   PERFORM set_config('paradedb.vector_cluster_max_probe', max_probe::text, true);
   FOR query IN SELECT embedding FROM mock_items ORDER BY id LIMIT 20 LOOP
+    PERFORM set_config('paradedb.enable_custom_scan', 'off', true);
     EXECUTE 'SELECT array_agg(id) FROM (
                SELECT id FROM mock_items
                ORDER BY embedding <=> $1 LIMIT 10) t'
       INTO exact USING query.embedding;
+    PERFORM set_config('paradedb.enable_custom_scan', 'on', true);
     EXECUTE 'SELECT array_agg(id) FROM (
-               SELECT id FROM mock_items WHERE id @@@ pdb.all()
+               SELECT id FROM mock_items
                ORDER BY embedding <=> $1 LIMIT 10) t'
       INTO indexed USING query.embedding;
     hits := hits + cardinality(ARRAY(SELECT unnest(exact) INTERSECT SELECT unnest(indexed)));
     total := total + cardinality(exact);
   END LOOP;
+  PERFORM set_config('paradedb.enable_custom_scan', custom_scan_enabled, true);
   RETURN hits::float8 / total;
 END $$;
 

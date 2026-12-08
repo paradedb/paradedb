@@ -1,5 +1,0 @@
----
-header: features
----
-
-Each parallel worker of a `CREATE INDEX` or `REINDEX` shows its phase and progress as its `query` in `pg_stat_activity`, and a build that takes at least `paradedb.index_build_summary_min_duration` (one minute by default) ends with a NOTICE giving each build process's time per phase and each segment's rows, lists, times and size. `pg_stat_progress_create_index` gains the `scanning table` and `committing segment` phases.

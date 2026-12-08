@@ -915,6 +915,7 @@ SELECT DISTINCT title
 FROM mpp_files
 WHERE content ||| 'Section' AND nested_scan(id) AND id <= 2
 ORDER BY title;
+WARNING:  Query on table "mpp_files" has predicate not covered by the index: nested_scan(id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  title  
 --------
  file-1

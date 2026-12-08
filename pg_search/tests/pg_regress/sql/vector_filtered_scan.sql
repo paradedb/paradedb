@@ -133,11 +133,11 @@ SELECT * FROM filtered_scan_plan(
 
 -- Unfiltered queries always route.
 SELECT * FROM filtered_scan_path(
-    'SELECT id FROM filtered_scan_items WHERE id @@@ pdb.all() '
+    'SELECT id FROM filtered_scan_items '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 SELECT * FROM filtered_scan_plan(
-    'SELECT id FROM filtered_scan_items WHERE id @@@ pdb.all() '
+    'SELECT id FROM filtered_scan_items '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 

@@ -23,6 +23,7 @@ SELECT a.id, b.id AS bid, b.ctid AS b_ctid
 FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.a_id
 WHERE a.val ||| 'val' AND b.ctid > '(0,2)'::tid
 ORDER BY a.id LIMIT 10;
+WARNING:  Query on table "heap_filter_b" has predicate not covered by the index: (ctid > '(0,2)'::tid). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                      QUERY PLAN                                                                                                                     
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -45,6 +46,7 @@ SELECT a.id, b.id AS bid, b.ctid AS b_ctid
 FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.a_id
 WHERE a.val ||| 'val' AND b.ctid > '(0,2)'::tid
 ORDER BY a.id LIMIT 10;
+WARNING:  Query on table "heap_filter_b" has predicate not covered by the index: (ctid > '(0,2)'::tid). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | bid | b_ctid 
 ----+-----+--------
   1 |  11 | (0,4)
@@ -56,6 +58,7 @@ EXPLAIN (COSTS OFF)
 SELECT id, ctid FROM heap_filter_b
 WHERE val ||| 'val' AND ctid > '(0,2)'::tid
 ORDER BY id;
+WARNING:  Query on table "heap_filter_b" has predicate not covered by the index: (ctid > '(0,2)'::tid). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                 QUERY PLAN                                                                                                                                                                
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -71,6 +74,7 @@ ORDER BY id;
 SELECT id, ctid FROM heap_filter_b
 WHERE val ||| 'val' AND ctid > '(0,2)'::tid
 ORDER BY id;
+WARNING:  Query on table "heap_filter_b" has predicate not covered by the index: (ctid > '(0,2)'::tid). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | ctid  
 ----+-------
  11 | (0,4)

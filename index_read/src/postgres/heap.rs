@@ -47,6 +47,69 @@ pub use storage::postgres::heap::*;
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
+/// Heap blocks at most this far apart share one prefetch request. Reading the few blocks between
+/// them costs less than a separate request, and the volume's IOPS limit counts requests.
+const PREFETCH_MAX_GAP: BlockNumber = 4;
+
+/// The most blocks one prefetch request covers. This is the default `io_combine_limit`.
+const PREFETCH_MAX_BLOCKS: BlockNumber = 16;
+
+/// Prefetches `blocks`, which are sorted and fewer than [`PREFETCH_MAX_BLOCKS`] apart, with one
+/// request from the first to the last.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+unsafe fn prefetch_range(
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &[BlockNumber],
+) {
+    unsafe {
+        let first = blocks[0];
+        let result = pg_sys::PrefetchBuffer(heaprel, forknum, first);
+        // A first block in shared buffers means the range was likely read recently, so the
+        // rest of it is not worth a system call.
+        if result.initiated_io && blocks.len() > 1 {
+            let last = blocks[blocks.len() - 1];
+            pg_sys::smgrprefetch(
+                pg_sys::RelationGetSmgr(heaprel),
+                forknum,
+                first + 1,
+                (last - first) as std::ffi::c_int,
+            );
+        }
+    }
+}
+
+/// Prefetches `blocks` only when it is one block. Advice for a block of a range leaves it in the
+/// page cache, and the kernel then reads the rest of the range as random reads.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+unsafe fn prefetch_range(
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &[BlockNumber],
+) {
+    if let [block] = blocks {
+        unsafe { pg_sys::PrefetchBuffer(heaprel, forknum, *block) };
+    }
+}
+
+/// The look-ahead of a Postgres 18 read stream. One request covers up to
+/// [`PREFETCH_MAX_BLOCKS`] blocks, so a look-ahead of `io_concurrency` blocks would keep fewer
+/// requests in flight than `io_concurrency`. Unlike a stream, nothing limits the requests in
+/// flight, so even `io_concurrency = 1` keeps up to 32 isolated blocks in flight.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+fn prefetch_distance(io_concurrency: usize) -> usize {
+    match io_concurrency {
+        0 => 0,
+        n => (n + 1) * PREFETCH_MAX_BLOCKS as usize,
+    }
+}
+
+/// The look-ahead of a bitmap heap scan on these versions, which advise one block per request.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+fn prefetch_distance(io_concurrency: usize) -> usize {
+    io_concurrency
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct DirtyBlockCount(u64);
 
@@ -184,6 +247,10 @@ pub struct VisibilityChecker {
     /// calls since consecutive checks tend to hit the same block.
     cached_heap_block: BlockNumber,
     cached_heap_pin: Option<PinnedBuffer>,
+
+    /// How many heap blocks a batch check prefetches ahead of the block it reads, from the
+    /// tablespace's `effective_io_concurrency`.
+    prefetch_distance: usize,
 
     pub heap_tuple_check_count: usize,
     pub invisible_tuple_count: usize,
@@ -377,6 +444,10 @@ impl VisibilityChecker {
                 nblocks,
                 cached_heap_block: pg_sys::InvalidBlockNumber,
                 cached_heap_pin: None,
+                prefetch_distance: prefetch_distance(
+                    pg_sys::get_tablespace_io_concurrency((*heaprel.rd_rel).reltablespace).max(0)
+                        as usize,
+                ),
                 heap_tuple_check_count: 0,
                 invisible_tuple_count: 0,
                 check_visibility: true,
@@ -918,6 +989,48 @@ impl VisibilityChecker {
         }
     }
 
+    /// Spans of `doc_ids` that need heap checks. Every doc needs one when the segment's dirty
+    /// doc ranges are unknown.
+    fn spans_needing_checks(
+        ranges: Option<&[Range<DocId>]>,
+        doc_ids: &[DocId],
+    ) -> Vec<Range<usize>> {
+        let Some(ranges) = ranges else {
+            return std::iter::once(0..doc_ids.len()).collect();
+        };
+        let mut spans = Vec::new();
+        Self::for_each_dirty_doc_range(ranges, doc_ids, |start, end| spans.push(start..end));
+        spans
+    }
+
+    /// Checks all `spans` in one heap pass, so the prefetch also reads blocks of later spans.
+    /// `results` gets one visible ctid or `None` per checked doc, in span order.
+    fn check_doc_spans(
+        &mut self,
+        segment_ord: SegmentOrdinal,
+        doc_ids: &[DocId],
+        spans: &[Range<usize>],
+        results: &mut Vec<Option<u64>>,
+    ) -> bool {
+        let docs: Vec<DocId> = spans
+            .iter()
+            .flat_map(|span| doc_ids[span.clone()].iter().copied())
+            .collect();
+        let ffhelper = self
+            .ffhelper
+            .clone()
+            .expect("FFHelper must be configured to check segment doc visibility");
+        let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
+        raw_ctids.clear();
+        raw_ctids.resize(docs.len(), None);
+        ffhelper.ctid(segment_ord).as_u64s(&docs, &mut raw_ctids);
+        results.clear();
+        results.resize(docs.len(), None);
+        let all_visible = self.check_raw_ctids_impl(&raw_ctids, results, false);
+        self.raw_ctids_scratch = raw_ctids;
+        all_visible
+    }
+
     /// Checks if a slice of `DocId`s within a segment are visible and sets bits in `mask`.
     ///
     /// `doc_ids` must be sorted in ascending order:
@@ -951,36 +1064,14 @@ impl VisibilityChecker {
         mask.clear();
         mask.resize(doc_ids.len(), true);
 
-        let ffhelper = self
-            .ffhelper
-            .clone()
-            .expect("FFHelper must be configured to check segment doc visibility");
-        let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
+        let spans = Self::spans_needing_checks(ranges.as_deref(), doc_ids);
         let mut ctids = Vec::new();
-        let mut all_visible = true;
-        {
-            let mut check = |start: usize, end: usize| {
-                raw_ctids.resize(end - start, None);
-                ctids.resize(end - start, None);
-                ffhelper
-                    .ctid(segment_ord)
-                    .as_u64s(&doc_ids[start..end], &mut raw_ctids);
-                if !self.check_raw_ctids_impl(&raw_ctids, &mut ctids, false) {
-                    all_visible = false;
-                }
-                for (visible, ctid) in mask[start..end].iter_mut().zip(&ctids) {
-                    if ctid.is_none() {
-                        *visible = false;
-                    }
-                }
-            };
-            if let Some(ranges) = ranges {
-                Self::for_each_dirty_doc_range(&ranges, doc_ids, check);
-            } else {
-                check(0, doc_ids.len());
+        let all_visible = self.check_doc_spans(segment_ord, doc_ids, &spans, &mut ctids);
+        for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(&ctids) {
+            if ctid.is_none() {
+                mask[pos] = false;
             }
         }
-        self.raw_ctids_scratch = raw_ctids;
         debug_assert_eq!(all_visible, mask.iter().all(|&v| v));
         if all_visible {
             VisibilityMask::All {
@@ -1063,40 +1154,17 @@ impl VisibilityChecker {
             return VisibilityCtids::All(results.as_slice());
         }
 
-        let ffhelper = self
-            .ffhelper
-            .clone()
-            .expect("FFHelper must be configured to check segment doc visibility");
-
-        let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
-        let mut all_visible = true;
-
-        if let Some(ranges) = ranges {
+        if ranges.is_some() {
             for (i, &doc_id) in doc_ids.iter().enumerate() {
                 results[i] = Some(DeferredCtid::from_doc_address(segment_ord, doc_id).as_u64());
             }
-
-            Self::for_each_dirty_doc_range(&ranges, doc_ids, |start, end| {
-                let chunk_len = end - start;
-                raw_ctids.clear();
-                raw_ctids.resize(chunk_len, None);
-                ffhelper
-                    .ctid(segment_ord)
-                    .as_u64s(&doc_ids[start..end], &mut raw_ctids);
-                if !self.check_raw_ctids_impl(&raw_ctids, &mut results[start..end], false) {
-                    all_visible = false;
-                }
-            });
-        } else {
-            raw_ctids.clear();
-            raw_ctids.resize(doc_ids.len(), None);
-            ffhelper.ctid(segment_ord).as_u64s(doc_ids, &mut raw_ctids);
-            if !self.check_raw_ctids_impl(&raw_ctids, results, false) {
-                all_visible = false;
-            }
         }
-
-        self.raw_ctids_scratch = raw_ctids;
+        let spans = Self::spans_needing_checks(ranges.as_deref(), doc_ids);
+        let mut ctids = Vec::new();
+        let all_visible = self.check_doc_spans(segment_ord, doc_ids, &spans, &mut ctids);
+        for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(ctids) {
+            results[pos] = ctid;
+        }
         debug_assert_eq!(all_visible, results.iter().all(|r| r.is_some()));
         if all_visible {
             VisibilityCtids::All(results.as_slice())
@@ -1182,17 +1250,17 @@ impl VisibilityChecker {
             && let Some(ranges) = &ranges
         {
             results.copy_from_slice(&raw_ctids);
-            let mut all_vis = results.iter().all(|r| r.is_some());
-            Self::for_each_dirty_doc_range(ranges, doc_ids, |start, end| {
-                if !self.check_raw_ctids_impl(
-                    &raw_ctids[start..end],
-                    &mut results[start..end],
-                    false,
-                ) {
-                    all_vis = false;
-                }
-            });
-            all_vis
+            let spans = Self::spans_needing_checks(Some(ranges), doc_ids);
+            let dirty_ctids: Vec<Option<u64>> = spans
+                .iter()
+                .flat_map(|span| raw_ctids[span.clone()].iter().copied())
+                .collect();
+            let mut checked = vec![None; dirty_ctids.len()];
+            self.check_raw_ctids_impl(&dirty_ctids, &mut checked, false);
+            for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(checked) {
+                results[pos] = ctid;
+            }
+            results.iter().all(|r| r.is_some())
         } else {
             self.check_raw_ctids_impl(&raw_ctids, results, resolve_hot)
         };
@@ -1229,26 +1297,60 @@ impl VisibilityChecker {
         }
         sorted_indices.sort_unstable_by_key(|(_, ctid)| *ctid);
 
+        // Listing the heap blocks to read up front lets each read overlap with the ones after it.
+        let mut heap_blocks: Vec<BlockNumber> = Vec::new();
+        for &(_, ctid) in &sorted_indices {
+            let blockno = (ctid >> 16) as BlockNumber;
+            if heap_blocks.last() != Some(&blockno)
+                && blockno < self.nblocks
+                && (resolve_hot || !self.is_block_all_visible(blockno))
+            {
+                heap_blocks.push(blockno);
+            }
+        }
+        let heaprel = self.heaprel.as_ptr();
+        let forknum = self.heaprel.fork_number();
+        let distance = self.prefetch_distance;
+        let mut prefetched = 0;
+        let mut prefetch_ahead_of = |reading: usize| {
+            let end = heap_blocks.len().min(reading + 1 + distance);
+            while prefetched < end {
+                let first = heap_blocks[prefetched];
+                let mut next = prefetched + 1;
+                while let Some(&block) = heap_blocks.get(next)
+                    && block <= heap_blocks[next - 1].saturating_add(PREFETCH_MAX_GAP)
+                    && block < first.saturating_add(PREFETCH_MAX_BLOCKS)
+                {
+                    next += 1;
+                }
+                // The kernel already reads ahead in a range that the reads have reached, and
+                // advice there only splits its requests.
+                if prefetched > reading {
+                    unsafe { prefetch_range(heaprel, forknum, &heap_blocks[prefetched..next]) };
+                }
+                prefetched = next;
+            }
+        };
+
         let mut current_buffer: Option<crate::postgres::storage::buffer::Buffer> = None;
         let mut current_block = pg_sys::InvalidBlockNumber;
+        let mut next_read = 0;
 
         for (idx, ctid) in sorted_indices {
             let blockno = (ctid >> 16) as BlockNumber;
             // acquire the block's buffer once per run of same-block ctids and
-            // hold its lock across the run; resolve_visible's own VM re-check
-            // hits the blockvis cache
-            let needs_heap_check =
-                blockno < self.nblocks && (resolve_hot || !self.is_block_all_visible(blockno));
-            let locked_buffer = if needs_heap_check {
-                if current_block != blockno {
-                    drop(current_buffer.take());
-                    current_buffer = Some(self.bman.get_buffer(blockno));
-                    current_block = blockno;
-                }
-                Some(*current_buffer.as_ref().unwrap().deref())
-            } else {
-                None
-            };
+            // hold its lock across the run
+            if blockno != current_block && heap_blocks.get(next_read) == Some(&blockno) {
+                drop(current_buffer.take());
+                prefetch_ahead_of(next_read);
+                next_read += 1;
+                current_buffer = Some(self.bman.get_buffer(blockno));
+                current_block = blockno;
+            }
+            let locked_buffer = current_buffer
+                .as_ref()
+                .filter(|_| blockno == current_block)
+                .map(|buffer| *buffer.deref());
             let vis = self.resolve_visible(ctid, locked_buffer, resolve_hot);
             if vis.is_none() {
                 all_visible = false;

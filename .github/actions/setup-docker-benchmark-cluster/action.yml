@@ -100,11 +100,25 @@ runs:
         base_image: ${{ inputs.base_image }}
         image_tag: ${{ inputs.image_tag }}
 
+    - name: Resolve PostgreSQL Major
+      id: postgres
+      shell: bash
+      env:
+        PARADEDB_IMAGE: ${{ inputs.image_tag }}
+      run: |
+        set -euo pipefail
+        major=$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)
+        if [[ ! "$major" =~ ^[0-9]+$ ]]; then
+          echo "::error::Invalid PG_MAJOR '$major' in image $PARADEDB_IMAGE" >&2
+          exit 1
+        fi
+        echo "major=$major" >> "$GITHUB_OUTPUT"
+
     - name: Set Up Benchmark Toolchain
       if: inputs.snapshot_format == 'pgbackrest'
       uses: ./.github/actions/setup-pg-search-toolchain
       with:
-        pg_version: "18"
+        pg_version: ${{ steps.postgres.outputs.major }}
         install_cargo_pgrx: "false"
         cache_prefix_key: "v2-benchmarks-rust-cache"
         cache_save: "true"
@@ -135,6 +149,7 @@ runs:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
         BACKUP: ${{ inputs.backup }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
         INDEX_NAME: ${{ inputs.index_name }}
         FORCE_REBUILD: ${{ inputs.force_rebuild_index }}
         USE_PARADEDB_CLOSURE: ${{ inputs.use_paradedb_closure }}
@@ -151,6 +166,7 @@ runs:
         args=(
           --dataset "$DATASET" --size "$SIZE"
           --pgdata "$RUNNER_TEMP/benchmark-pgdata"
+          --pg-major "$PG_MAJOR"
         )
         if [ -n "$BACKUP" ]; then args+=(--backup "$BACKUP"); fi
         if [ -n "$INDEX_NAME" ]; then
@@ -178,9 +194,10 @@ runs:
       env:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
       run: |
         set -euo pipefail
-        aws s3 cp "s3://paradedb-benchmark/snapshots/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
+        aws s3 cp "s3://paradedb-benchmark/snapshots/pg${PG_MAJOR}/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
           "$RUNNER_TEMP/heap.tar.zst" --no-sign-request
         mkdir -p "$RUNNER_TEMP/benchmark-pgdata"
         sudo tar -I zstd -xf "$RUNNER_TEMP/heap.tar.zst" -C "$RUNNER_TEMP/benchmark-pgdata"
@@ -190,6 +207,7 @@ runs:
       shell: bash
       env:
         PARADEDB_IMAGE: ${{ inputs.image_tag }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
         SNAPSHOT_FORMAT: ${{ inputs.snapshot_format }}
         PARADEDB_DATA_DIR: ${{ runner.temp }}/benchmark-pgdata
         COMPOSE_FILE_INPUT: ${{ inputs.compose_file }}
@@ -204,10 +222,9 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/benchmark-compose" benchmark-artifacts
-        image_major=$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)
         restored_major=$(docker run --rm --entrypoint cat -v "$PARADEDB_DATA_DIR:/restored:ro" "$PARADEDB_IMAGE" /restored/PG_VERSION)
-        if [ "$restored_major" != "$image_major" ]; then
-          echo "::error::Restored cluster is PostgreSQL $restored_major, but $PARADEDB_IMAGE uses PostgreSQL $image_major" >&2
+        if [ "$restored_major" != "$PG_MAJOR" ]; then
+          echo "::error::Restored cluster is PostgreSQL $restored_major, but $PARADEDB_IMAGE uses PostgreSQL $PG_MAJOR" >&2
           exit 1
         fi
         if [ -n "$COMPOSE_FILE_INPUT" ]; then
@@ -304,6 +321,7 @@ runs:
         BACKUP: ${{ inputs.backup }}
         INDEX_NAME: ${{ inputs.index_name }}
         FINGERPRINT: ${{ steps.restore.outputs.fingerprint }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
       run: |
         set -euo pipefail
         if (cd benchmarks && cargo run --release -- refresh-extension --mode index --url "$PARADEDB_URL"); then
@@ -313,7 +331,10 @@ runs:
         echo "::warning::Restored index snapshot failed pg_search verification; falling back to heap restore."
         docker stop --time 600 paradedb
         sudo chown -R "$(id -u):$(id -g)" "$PARADEDB_DATA_DIR"
-        args=(--heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PARADEDB_DATA_DIR")
+        args=(
+          --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PARADEDB_DATA_DIR"
+          --pg-major "$PG_MAJOR"
+        )
         if [ -n "$BACKUP" ]; then args+=(--backup "$BACKUP"); fi
         (cd benchmarks && cargo run --release -- restore-snapshot "${args[@]}")
         docker run --rm --entrypoint bash \

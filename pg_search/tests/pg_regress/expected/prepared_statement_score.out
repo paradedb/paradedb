@@ -70,6 +70,7 @@ EXECUTE search_desc('keyboard', 0);
 (2 rows)
 
 EXECUTE search_desc('keyboard', 0);
+WARNING:  Query on table "mock_items" has predicate not covered by the index: ($2 = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       description        |   score   
 ----+--------------------------+-----------
   2 | Plastic Keyboard         | 3.2668595
@@ -119,6 +120,7 @@ LIMIT 5;
 -- Show plan with forced generic plan (should still use Custom Scan)
 EXPLAIN (COSTS OFF)
 EXECUTE search_generic('keyboard', 0);
+WARNING:  Query on table "mock_items" has predicate not covered by the index: ($2 = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                 QUERY PLAN                                                                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -205,6 +207,7 @@ SET plan_cache_mode = force_generic_plan;
 -- Show plan with pdb.score() function
 EXPLAIN (COSTS OFF)
 EXECUTE search_pdb('keyboard', 0);
+WARNING:  Query on table "mock_items" has predicate not covered by the index: ($2 = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                 QUERY PLAN                                                                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -244,6 +247,7 @@ LIMIT 10;
 -- When $2 = 0, should return results
 EXPLAIN (COSTS OFF)
 EXECUTE test_filter('shoes', 0);
+WARNING:  Query on table "mock_items" has predicate not covered by the index: ($2 = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                 QUERY PLAN                                                                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -332,6 +336,7 @@ LIMIT 10;
 -- Should return shoes with rating > 3
 EXPLAIN (COSTS OFF)
 EXECUTE test_complex('shoes', 3, 0);
+WARNING:  Query on table "mock_items" has predicates not covered by the index: ($3 = 0), (rating > $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

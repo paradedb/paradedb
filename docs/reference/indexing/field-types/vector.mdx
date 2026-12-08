@@ -204,6 +204,43 @@ USING paradedb (id, embedding vector_cosine_ops);
 
 Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
 
+If you define your schema in an ORM, use the mapping for your column type.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`
+for a native ParadeDB column.
+
+</Tab>
+<Tab title="Django">
+
+Use `PgVectorField` for an existing pgvector column. Use `VectorField` for a
+native ParadeDB column.
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Use `PgVector` for an existing pgvector column. Use `Vector` for a native
+ParadeDB column.
+
+</Tab>
+<Tab title="Rails">
+
+For an existing pgvector column, add `pgvector: true` alongside `metric:` in
+the ParadeDB index definition. Use `t.vector` to define a native ParadeDB
+column.
+
+</Tab>
+<Tab title="EF Core">
+
+Use `HasColumnType("vector(n)")` for an existing pgvector column. Use
+`HasColumnType("pdb.vector(n)")` for a native ParadeDB column. Replace `n`
+with the number of dimensions.
+
+</Tab>
+</Tabs>
+
 ### Moving a Workload from `pgvector`
 
 The literal format, the distance operators, and the `ORDER BY ... LIMIT` query shape are the same. Three things change:

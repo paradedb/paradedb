@@ -119,10 +119,6 @@ struct BenchmarkArgs {
     #[arg(long)]
     size: Option<String>,
 
-    /// Whether to pre-warm the dataset using `pg_prewarm`.
-    #[arg(long, default_value_t = true, num_args = 1)]
-    prewarm: bool,
-
     /// Whether to vacuum before queries (`VACUUM FULL ANALYZE` before index creation on full
     /// builds, `VACUUM (FREEZE, ANALYZE)` in `--build-only`, and visibility-map check +
     /// `VACUUM ANALYZE` before running queries).
@@ -1096,10 +1092,6 @@ async fn run_benchmarks(
     let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
     let index_config = config.index(&args.index);
 
-    if args.prewarm && index_config.prewarm {
-        prewarm_indexes(&mut utility_conn, &args.dataset).await?;
-    }
-
     if let Err(err) = ensure_pg_buffercache_extension(&mut utility_conn).await {
         eprintln!("WARNING: Failed to initialize pg_buffercache extension: {err}");
     }
@@ -1272,7 +1264,6 @@ async fn write_test_info_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
 
     writeln!(file, "Key,Value").unwrap();
     writeln!(file, "Dataset Rows,{}", root_table_row_count(args).await?)?;
-    writeln!(file, "Prewarm,{}", args.prewarm)?;
     writeln!(file, "Vacuum,{}", args.vacuum)?;
     writeln!(file, "Dirty,{}", args.dirty)?;
     writeln!(file, "Dirty Fraction,{}", args.dirty_fraction)?;
@@ -1370,8 +1361,8 @@ async fn run_benchmarks_csv(
         } = result;
 
         let mut result_line = query_type;
-        for cell in run_cells(&results, args.runs) {
-            result_line.push_str(&format!(",{cell}"));
+        for column in run_columns(&results, args.runs) {
+            result_line.push_str(&format!(",{column}"));
         }
         result_line.push_str(&format!(
             ",{},\"{}\"",
@@ -1396,7 +1387,6 @@ async fn write_test_info(file: &mut File, args: &BenchmarkArgs) -> anyhow::Resul
         "| Dataset Rows | {} |",
         root_table_row_count(args).await?
     )?;
-    writeln!(file, "| Prewarm     | {} |", args.prewarm)?;
     writeln!(file, "| Vacuum      | {} |", args.vacuum)?;
     writeln!(
         file,
@@ -1840,7 +1830,7 @@ async fn run_benchmarks_md(
         write_benchmark_results_md(
             file,
             &query_type,
-            &run_cells(&results, args.runs),
+            &run_columns(&results, args.runs),
             results.num_results,
             &md_query,
         )?;
@@ -1848,21 +1838,21 @@ async fn run_benchmarks_md(
     Ok(())
 }
 
-/// One cell for each of `runs` runs, so the row of a query that timed out lines up with the
-/// header.
-fn run_cells(results: &QueryRunResults, runs: usize) -> Vec<String> {
-    let mut cells: Vec<String> = results
+/// The `Run N` columns of a query's row in the CSV and Markdown tables. A query that reached its
+/// timeout has fewer samples than `runs`, so its row gets empty columns to line up with the header.
+fn run_columns(results: &QueryRunResults, runs: usize) -> Vec<String> {
+    let mut columns: Vec<String> = results
         .samples
         .iter()
         .map(|sample| format!("{sample:.0}"))
         .collect();
     if results.timed_out
-        && let Some(last) = cells.last_mut()
+        && let Some(last) = columns.last_mut()
     {
         *last = "timed out".to_owned();
     }
-    cells.resize(runs.max(cells.len()), String::new());
-    cells
+    columns.resize(runs.max(columns.len()), String::new());
+    columns
 }
 
 fn write_benchmark_table_header(file: &mut File, runs: usize) -> anyhow::Result<()> {
@@ -1885,14 +1875,14 @@ fn write_benchmark_table_header(file: &mut File, runs: usize) -> anyhow::Result<
 fn write_benchmark_results_md(
     file: &mut File,
     query_type: &str,
-    cells: &[String],
+    run_columns: &[String],
     num_results: usize,
     md_query: &str,
 ) -> anyhow::Result<()> {
     let mut result_line = format!("| {query_type} ");
 
-    for cell in cells {
-        result_line.push_str(&format!("| {cell} "));
+    for column in run_columns {
+        result_line.push_str(&format!("| {column} "));
     }
 
     result_line.push_str(&format!("| {num_results} | `{md_query}` |"));
@@ -2088,20 +2078,6 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
     }
 
     Ok(queries)
-}
-
-async fn prewarm_indexes(conn: &mut PgConnection, dataset: &str) -> anyhow::Result<()> {
-    let prewarm_sql = format!("datasets/{dataset}/prewarm.sql");
-    if !Path::new(&prewarm_sql).is_file() {
-        return Ok(());
-    }
-    for statement in queries(Path::new(&prewarm_sql)) {
-        sqlx::query(AssertSqlSafe(statement.as_str()))
-            .execute(&mut *conn)
-            .await
-            .with_context(|| "Failed to prewarm indexes")?;
-    }
-    Ok(())
 }
 
 async fn get_query_id(query: &str, conn: &mut PgConnection) -> anyhow::Result<i64> {

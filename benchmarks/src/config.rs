@@ -73,9 +73,6 @@ pub struct IndexConfig {
     /// Query sets this index variant runs. A query file joins a set with `-- @query_set <name>`.
     #[serde(default = "default_query_sets")]
     pub query_sets: Vec<String>,
-    /// Whether `prewarm.sql` runs for this index variant.
-    #[serde(default = "default_prewarm")]
-    pub prewarm: bool,
     /// The `statement_timeout` of each query of this index variant. A query that reaches it is
     /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
     #[serde(default)]
@@ -86,15 +83,10 @@ fn default_query_sets() -> Vec<String> {
     vec![DEFAULT_QUERY_SET.to_owned()]
 }
 
-fn default_prewarm() -> bool {
-    true
-}
-
 impl Default for IndexConfig {
     fn default() -> Self {
         Self {
             query_sets: default_query_sets(),
-            prewarm: default_prewarm(),
             statement_timeout_ms: None,
         }
     }
@@ -260,7 +252,6 @@ mod tests {
             config.index("vector"),
             IndexConfig {
                 query_sets: vec!["vector".to_owned()],
-                prewarm: true,
                 statement_timeout_ms: Some(60000),
             }
         );
@@ -268,7 +259,6 @@ mod tests {
             config.index("bm25"),
             IndexConfig {
                 query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
-                prewarm: true,
                 statement_timeout_ms: None,
             }
         );

@@ -532,7 +532,12 @@ await db
     category: mockItems.category,
   })
   .from(mockItems)
-  .where(search.proximity(mockItems.description, search.proxNot("shoes", "running", 0)));
+  .where(
+    search.proximity(
+      mockItems.description,
+      search.proxNot("shoes", "running", 0),
+    ),
+  );
 ```
 
 ```python Django
@@ -573,6 +578,7 @@ await dbContext.MockItems
     .Select(item => new { item.Description, item.Rating, item.Category })
     .ToListAsync();
 ```
+
 </CodeGroup>
 
 `pre_distance` and `post_distance` count the tokens allowed between the exclusion and the occurrence, before and after it, like the distance of `##`:

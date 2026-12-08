@@ -45,8 +45,8 @@ RUN set -eux; \
         postgresql-17-pgvector=0.8.7-2.pgdg13+1 \
         postgresql-17-cron=1.6.8-2.pgdg13+1 \
         postgresql-17-pg-ivm=1.17-2.pgdg13+1 \
-        postgresql-17-postgis-$POSTGIS_VERSION_MAJOR=3.7.0+dfsg-3.pgdg13+1 \
-        postgresql-17-postgis-$POSTGIS_VERSION_MAJOR-scripts=3.7.0+dfsg-3.pgdg13+1; \
+        postgresql-17-postgis-$POSTGIS_VERSION_MAJOR=3.7.0+dfsg-2.pgdg13+1 \
+        postgresql-17-postgis-$POSTGIS_VERSION_MAJOR-scripts=3.7.0+dfsg-2.pgdg13+1; \
     apt-get dist-clean
 
 # The postgresql.conf.sample file is used as a template for the postgresql.conf file, which

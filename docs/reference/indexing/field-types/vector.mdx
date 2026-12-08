@@ -9,6 +9,8 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
   improvements.
 </Note>
 
+## Native Vector Types
+
 ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
 
 <CodeGroup>
@@ -181,7 +183,7 @@ embedding: { metric: :ip }      # inner product
 ## Compatibility with `pgvector` Types
 
 <Note>
-  Starting in `0.27.2`, `pgvector` is optional. ParadeDB does not recommend
+  Starting in `0.28.0`, `pgvector` is optional. ParadeDB does not recommend
   using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
   scale](https://www.paradedb.com/blog/filter-aware-vector-search).
 </Note>
@@ -200,6 +202,45 @@ USING paradedb (id, embedding vector_cosine_ops);
 ```
 
 Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
+
+### ORM Compatibility
+
+If you define your schema in an ORM, use the mapping for your column type.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`
+for a native ParadeDB column.
+
+</Tab>
+<Tab title="Django">
+
+Use `PgVectorField` for an existing pgvector column. Use `VectorField` for a
+native ParadeDB column.
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Use `PgVector` for an existing pgvector column. Use `Vector` for a native
+ParadeDB column.
+
+</Tab>
+<Tab title="Rails">
+
+For an existing pgvector column, add `pgvector: true` alongside `metric:` in
+the ParadeDB index definition. Use `t.vector` to define a native ParadeDB
+column.
+
+</Tab>
+<Tab title="EF Core">
+
+Use `HasColumnType("vector(n)")` for an existing pgvector column. Use
+`HasColumnType("pdb.vector(n)")` for a native ParadeDB column. Replace `n`
+with the number of dimensions.
+
+</Tab>
+</Tabs>
 
 ### Moving a Workload from `pgvector`
 
@@ -342,7 +383,7 @@ REINDEX INDEX search_idx;
 
 ## Limits
 
-- A table has one ParadeDB index, and the index holds one vector field.
+- A ParadeDB index can include only one vector column.
 - The column must declare its dimensions, as in `pdb.vector(1536)`. Vectors can have 1 to 16,000 dimensions.
 - A row with a `NULL` vector is indexed for its other columns and is never returned by a query ordered by distance.
 - `pdb.vector` has distance and comparison operators and casts to and from `real[]`. It has no arithmetic, aggregate, or normalization functions.

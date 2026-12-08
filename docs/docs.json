@@ -16,7 +16,7 @@
   "navigation": {
     "versions": [
       {
-        "version": "v0.28.0",
+        "version": "v0.27.1",
         "tabs": [
           {
             "tab": "Start",
@@ -333,23 +333,16 @@
                 "pages": [
                   "project/changelog",
                   {
-                    "group": "v0.28",
+                    "group": "v0.27",
                     "pages": [
-                      "project/changelog/0.28.0"
+                      "project/changelog/0.27.1",
+                      "project/changelog/0.27.0"
                     ],
                     "expanded": false
                   },
                   {
                     "group": "Older",
                     "pages": [
-                      {
-                        "group": "v0.27",
-                        "pages": [
-                          "project/changelog/0.27.1",
-                          "project/changelog/0.27.0"
-                        ],
-                        "expanded": false
-                      },
                       {
                         "group": "v0.26",
                         "pages": [

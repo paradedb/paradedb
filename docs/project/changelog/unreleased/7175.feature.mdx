@@ -1,0 +1,6 @@
+---
+header: features
+title: Proximity exclusion
+---
+
+`pdb.prox_not(include, exclude, pre_distance, post_distance)` matches the occurrences of a proximity clause that an exclusion does not overlap or come close to, like Lucene's `span_not`. A document matches as long as one occurrence survives, which a boolean `NOT` cannot express. Both sides accept any proximity clause, and `pdb.prox_not` can be used on either side of `##` and `##>`.

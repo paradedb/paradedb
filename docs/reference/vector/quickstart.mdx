@@ -6,8 +6,9 @@ canonical: https://www.paradedb.com/docs/reference/vector/quickstart
 ---
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  The examples below use ParadeDB `0.28.0`. If you have an existing pgvector
+  column, see [Compatibility with pgvector
+  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
 </Note>
 
 This guide runs a nearest-neighbor search on the `mock_items` table using the `search_idx` index. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
@@ -37,12 +38,6 @@ A vector is written as a bracketed list of numbers, such as `'[0.1, 0.2, 0.3]'`.
 INSERT INTO documents (id, body, embedding)
 VALUES ($1, $2, $3);
 ```
-
-<Note>
-  The examples below use ParadeDB `0.28.0`. To use an existing pgvector column
-  instead, see [Compatibility with pgvector
-  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
-</Note>
 
 ## 2. Query
 

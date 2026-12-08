@@ -9,13 +9,12 @@ import { VectorFilterPlacement } from "/snippets/vector-filter-placement.jsx";
 import { VectorQueryShape } from "/snippets/vector-query-shape.jsx";
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  The examples below use ParadeDB `0.28.0`. If you have an existing pgvector
+  column, see [Compatibility with pgvector
+  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
 </Note>
 
 Vector search returns the rows whose embeddings are closest to a query vector. In ParadeDB, this is an `ORDER BY <distance> ... LIMIT k` query over a vector column in the ParadeDB index.
-
-The filtered and unfiltered examples on this page work with both native `pdb.vector` columns and existing pgvector `vector` columns. See [ORM column mappings](/reference/indexing/field-types/vector#orm-column-mappings) for the schema declaration in each ORM.
 
 ## Unfiltered Nearest Neighbors
 

@@ -254,7 +254,7 @@ WARNING:  Query on table "hfw_items" has predicate not covered by the index: uni
      :         CooperativeExec
      :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"note","value":"order","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"note","value":"order","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT i.id, o.id

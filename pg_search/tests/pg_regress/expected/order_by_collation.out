@@ -382,7 +382,7 @@ WARNING:  Query on table "collation_test" has predicate not covered by the index
    Indexes: collation_test_idx (collation_test)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(collation_test_0.name_c) ORDER BY [collation_test_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(collation_test_0.name_c) ORDER BY [collation_test_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, name_c@1 as name_c]
      :     CooperativeExec
      :       PgSearchScan: table=collation_test, segments=1, visibility=eager, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(name_c = 'apple'::text)"}]}}]}}
@@ -707,7 +707,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 RESET paradedb.enable_join_custom_scan;

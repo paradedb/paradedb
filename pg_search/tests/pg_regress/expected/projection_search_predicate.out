@@ -398,7 +398,7 @@ WARNING:  Query on table "projection_search_predicate" has predicate not covered
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(category = 'electronics'::text)"}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 SELECT p.id, o.name, pdb.score(p.id)

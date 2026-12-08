@@ -204,7 +204,7 @@ LIMIT 26;
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 -- ============================================================

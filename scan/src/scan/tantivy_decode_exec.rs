@@ -46,7 +46,6 @@ use crate::scan::deferred_lookup::{
 };
 use crate::scan::execution_plan::UnsafeSendStream;
 
-use crate::scan::filter_pushdown::schema_preserving_child_filter_description;
 use arrow_array::cast::AsArray;
 use arrow_array::{
     Array, ArrayRef, ListArray, RecordBatch, StructArray, UInt64Array, new_null_array,
@@ -58,7 +57,8 @@ use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::filter_pushdown::{
-    ChildPushdownResult, FilterDescription, FilterPushdownPhase, FilterPushdownPropagation,
+    ChildFilterDescription, ChildPushdownResult, FilterDescription, FilterPushdownPhase,
+    FilterPushdownPropagation,
 };
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, RecordOutput,
@@ -330,11 +330,7 @@ impl ExecutionPlan for TantivyDecodeExec {
                 &self.children(),
             ));
         }
-        let child_desc = schema_preserving_child_filter_description(
-            &parent_filters,
-            &self.input.schema(),
-            None,
-        )?;
+        let child_desc = ChildFilterDescription::from_child(&parent_filters, &self.input)?;
         Ok(FilterDescription::new().with_child(child_desc))
     }
 

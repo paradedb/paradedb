@@ -5,12 +5,14 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
 ---
 
 <Note>
-  The examples below use ParadeDB `0.28.0`. If you have an existing pgvector
-  column, see [Compatibility with pgvector
-  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
+  We strongly recommend **`0.27.0`** or later for substantial vector search
+  improvements.
 </Note>
 
 ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
+If you already have a pgvector `vector(N)` column, see
+[Compatibility with pgvector Types](#compatibility-with-pgvector-types) to use
+it with ParadeDB.
 
 <CodeGroup>
 ```sql SQL

@@ -259,31 +259,28 @@ USING paradedb (id, (attrs::pdb.json_dynamic(
   'match(*_txt)=simple(stemmer=english)',
   'match_path(user.*.id)=u64',
   'match_path(/metrics\..*/)=f64',
-  'columnar=true'
+  'match_type(string)=simple(stemmer=english)'
 )));
 ```
 
 With these rules, `{"count_int": "30", "start_date": "2025-01-01 00:00:00+00", "code_str": "AB-12"}` indexes `count_int` as
 the integer `30` and `start_date` as a timestamp. `code_str` is indexed as one exact token, so it matches `AB-12` but not `ab`.
 
-Each option is either a rule or a setting:
+| Rule                             | Meaning                                                                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `match(<pattern>)=<type>`        | Matches the last key of a path, at any depth.                                                                             |
+| `match_path(<pattern>)=<type>`   | Matches the full dotted path, such as `user.address.city`.                                                                |
+| `match_type(string)=<tokenizer>` | Sets the tokenizer for leaves inferred as strings after the name and path rules. If present, this must be the final rule. |
 
-| Option                         | Meaning                                                                                                                                          |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `match(<pattern>)=<type>`      | A rule. Values whose key name matches `<pattern>`, at any depth, are indexed as `<type>`.                                                        |
-| `match_path(<pattern>)=<type>` | A rule. Values whose full dotted path, such as `user.address.city`, matches `<pattern>` are indexed as `<type>`.                                 |
-| `tokenizer=<name>`             | The tokenizer for strings whose type is inferred. Defaults to `unicode_words`, like a plain JSON column.                                         |
-| `columnar=<bool>`              | Whether sub-fields are also stored as columns, which range queries, `exists` and aggregates need. Defaults to `false`, like a plain JSON column. |
-| `alias=<name>`                 | The field name to use in queries, as for other tokenizer casts.                                                                                  |
+The first matching name or path rule wins. Leaves that match neither use the same type inference as a plain JSON column.
+The optional string rule applies to leaves that are still strings after inference. Without it, inferred strings use `unicode_words`.
 
-Rules are checked in order and the first match wins. Values that match no rule have their type inferred from the value, like a
-plain JSON column. The fallback uses the same defaults as an ordinary JSON column, including disabled columnar storage.
-Set `columnar=true` when using range queries, `exists`, or aggregates.
+Matched numeric, boolean, and date paths are columnar. Text rules are columnar when they use `literal` or `literal_normalized`.
+This also applies to the inferred string rule. Other inferred values keep the storage defaults of a plain JSON column.
+Range queries and aggregations require columnar paths.
 
 Tokenizer expressions in rules retain their indexing settings, for example
-`match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false)`.
-The same options can configure the fallback through `tokenizer=simple(b=1)`.
-`columnar` applies to the entire JSON column and must be set outside a rule. Invalid or unsupported nested options are rejected.
+`match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false)`. The inferred string rule takes the same options.
 
 A `<type>` is one of the following:
 

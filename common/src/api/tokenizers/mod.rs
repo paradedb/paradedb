@@ -402,6 +402,7 @@ fn search_field_config(
         SearchFieldConfig::Json {
             indexed: true,
             fast,
+            fast_inferred_strings: false,
             fieldnorms,
             bitmap_postings,
             tokenizer,

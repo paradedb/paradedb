@@ -113,8 +113,9 @@ impl From<SearchIndexSchema> for Schema {
 /// backend-thread state behind an `Rc` and a DataFusion node has to stay `Send`.
 pub fn is_columnar_json_path(schema: &Schema, name: &str) -> bool {
     schema.find_field(name).is_some_and(|(field, path)| {
-        let entry = schema.get_field_entry(field);
-        !path.is_empty() && entry.is_fast() && entry.field_type().is_json()
+        !path.is_empty()
+            && matches!(schema.get_field_entry(field).field_type(),
+                FieldType::JsonObject(options) if options.is_fast_for_path(path))
     })
 }
 
@@ -552,6 +553,17 @@ impl SearchField {
 
     pub fn is_fast(&self) -> bool {
         self.field_entry.is_fast()
+    }
+
+    pub fn is_fast_for_path(&self, path: Option<&str>) -> bool {
+        match self.field_entry.field_type() {
+            FieldType::JsonObject(options) => {
+                options.is_fast_for_all_paths()
+                    || (self.json_path_leaf(path).is_some()
+                        && options.is_fast_for_path(path.unwrap_or_default()))
+            }
+            _ => self.is_fast(),
+        }
     }
 
     /// returns the search field type only if that type is numeric

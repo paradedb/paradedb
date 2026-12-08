@@ -21,8 +21,9 @@ use serde_json::json;
 use std::fmt::{Display, Formatter};
 use tantivy::Bm25Params;
 use tantivy::schema::{
-    BytesOptions, DateOptions, DateTimePrecision, FacetOptions, IpAddrOptions, JsonLeafType,
-    JsonObjectOptions, JsonPathPattern, NumericOptions, TextFieldIndexing, TextOptions,
+    BytesOptions, DateOptions, DateTimePrecision, FacetOptions, IpAddrOptions, JsonDynamicMapping,
+    JsonDynamicRule as TantivyJsonDynamicRule, JsonLeafType, JsonObjectOptions, JsonPathPattern,
+    NumericOptions, TextFieldIndexing, TextOptions,
 };
 use tokenizers::{SearchNormalizer, SearchTokenizer};
 
@@ -60,6 +61,11 @@ impl JsonDynamicLeaf {
             JsonDynamicLeaf::F64 => JsonLeafType::F64,
             JsonDynamicLeaf::Bool => JsonLeafType::Bool,
         }
+    }
+
+    /// Whether the matched path uses columnar storage.
+    pub fn is_fast(&self) -> bool {
+        self.tokenizer().is_none_or(is_single_token_tokenizer)
     }
 
     /// The tokenizer of a text leaf.
@@ -136,6 +142,8 @@ pub enum SearchFieldConfig {
         indexed: bool,
         #[serde(default)]
         fast: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        fast_inferred_strings: bool,
         #[serde(default = "default_as_true")]
         fieldnorms: bool,
         #[serde(default = "default_as_true", skip_serializing_if = "is_true")]
@@ -602,7 +610,7 @@ impl FastFieldNormalizerExt for TextOptions {
 
 impl FastFieldNormalizerExt for JsonObjectOptions {
     fn fast_field_normalizer_name(&self) -> Option<&str> {
-        self.is_fast().then(|| {
+        self.is_fast_for_all_paths().then(|| {
             self.get_fast_field_tokenizer_name()
                 .unwrap_or(SearchNormalizer::Raw.name())
         })
@@ -728,6 +736,7 @@ impl From<SearchFieldConfig> for JsonObjectOptions {
             SearchFieldConfig::Json {
                 indexed,
                 fast,
+                fast_inferred_strings,
                 fieldnorms,
                 bitmap_postings,
                 expand_dots,
@@ -746,10 +755,22 @@ impl From<SearchFieldConfig> for JsonObjectOptions {
                         _ => json_options.set_fast(normalizer.name()),
                     };
                 }
-                for rule in &dynamic_rules {
-                    json_options = json_options
-                        .try_add_dynamic_rule(rule.pattern.clone(), rule.leaf.to_tantivy())
-                        .expect("`pdb.json_dynamic` regexes are validated when the cast is parsed");
+                if fast_inferred_strings {
+                    let tokenizer =
+                        (normalizer != SearchNormalizer::Raw).then(|| normalizer.name());
+                    json_options = json_options.set_fast_inferred_strings(tokenizer);
+                }
+                if !dynamic_rules.is_empty() {
+                    let mut mapping = JsonDynamicMapping::default();
+                    for rule in dynamic_rules {
+                        let leaf_type = rule.leaf.to_tantivy();
+                        let fast = rule.leaf.is_fast();
+                        let rule = TantivyJsonDynamicRule::new(rule.pattern, leaf_type).expect(
+                            "`pdb.json_dynamic` regexes are validated when the cast is parsed",
+                        );
+                        mapping.push_rule(if fast { rule.set_fast() } else { rule });
+                    }
+                    json_options = json_options.set_dynamic_mapping(mapping);
                 }
                 if expand_dots {
                     json_options = json_options.set_expand_dots_enabled();
@@ -886,6 +907,10 @@ impl Display for IndexRecordOption {
             tantivy::schema::IndexRecordOption::WithFreqsAndPositions => write!(f, "position"),
         }
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn is_true(value: &bool) -> bool {

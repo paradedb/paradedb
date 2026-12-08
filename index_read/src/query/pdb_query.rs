@@ -1864,6 +1864,11 @@ fn range_query_from_bounds(
     );
     let field_path = field.path();
     let field_type = search_field.field_entry().field_type();
+    if let FieldType::JsonObject(options) = field_type
+        && !options.is_fast_for_path(field_path.as_deref().unwrap_or_default())
+    {
+        anyhow::bail!("Range queries require a columnar JSON path: '{field}'");
+    }
     let json_leaf = search_field.json_path_leaf(field_path.as_deref());
     let to_term = |value| {
         value_to_term(

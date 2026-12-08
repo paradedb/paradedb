@@ -78,15 +78,6 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
                 ));
             } else if raw.starts_with("match(") || raw.starts_with("match_path(") {
                 spec.rules.push(JsonDynamicRule::try_from(raw.as_str())?);
-            } else if let Some(key) = prop.key()
-                && !key.is_empty()
-                && let Some(value) = prop.value()
-                && !matches!(key, "alias" | "columnar" | "fallback" | "tokenizer")
-            {
-                return Err(format!(
-                    "`pdb.json_dynamic` takes only match rules, got `{raw}`. Did you mean \
-                     `match({key})={value}`?"
-                ));
             } else {
                 return Err(format!(
                     "`pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rules, got `{raw}`"
@@ -359,10 +350,5 @@ mod tests {
         ] {
             assert!(parse(options).is_err(), "{options:?} should be rejected");
         }
-        assert!(
-            parse(&["*_int=i64"])
-                .unwrap_err()
-                .contains("Did you mean `match(*_int)=i64`")
-        );
     }
 }

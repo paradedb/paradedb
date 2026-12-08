@@ -43,6 +43,7 @@ AND (p.company_id IS NULL OR p.company_id IN (SELECT c.id FROM companies AS c))
 ORDER BY id DESC
 LIMIT 26;
 WARNING:  Aggregate Scan (DataFusion) not used: OR-nested subquery cannot be pushed into the scan (table: p)
+WARNING:  Query on table "people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                           QUERY PLAN                                                                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -89,6 +90,7 @@ AND (p.company_id IS NULL OR p.company_id IN (SELECT c.id FROM companies AS c))
 ORDER BY id DESC
 LIMIT 26;
 WARNING:  Aggregate Scan (DataFusion) not used: OR-nested subquery cannot be pushed into the scan (table: p)
+WARNING:  Query on table "people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    nameSort    | nameIsNull | followersSort | followersIsNull | senioritySort | seniorityIsNull 
 ----+----------------+------------+---------------+-----------------+---------------+-----------------
   3 | Carol Manager  | f          |           800 | f               | manager       | f
@@ -107,6 +109,7 @@ AND p.seniority_slug IN ('manager', 'director')
 AND (p.company_id IS NULL OR p.company_id IN (SELECT c.id FROM companies AS c));
 WARNING:  Aggregate Scan (DataFusion) not used: OR-nested subquery cannot be pushed into the scan (table: p)
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: c, p)
+WARNING:  Query on table "people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                        QUERY PLAN                                                                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Unique
@@ -138,6 +141,7 @@ AND p.seniority_slug IN ('manager', 'director')
 AND (p.company_id IS NULL OR p.company_id IN (SELECT c.id FROM companies AS c));
 WARNING:  Aggregate Scan (DataFusion) not used: OR-nested subquery cannot be pushed into the scan (table: p)
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: c, p)
+WARNING:  Query on table "people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | nameIsNull 
 ----+------------
   1 | f

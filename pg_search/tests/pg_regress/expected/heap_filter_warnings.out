@@ -1,0 +1,467 @@
+-- Planner warnings when a chosen ParadeDB scan uses an uncovered heap filter.
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan = off;
+SHOW paradedb.planner_warnings;
+ paradedb.planner_warnings 
+---------------------------
+ Warning
+(1 row)
+
+CREATE TABLE hfw_items (
+    id int PRIMARY KEY,
+    body text COLLATE "C",
+    category text,
+    unindexed_flag boolean,
+    unindexed_score int,
+    covered_tag text
+);
+INSERT INTO hfw_items
+SELECT
+    i,
+    'database search item ' || i,
+    CASE WHEN i % 2 = 0 THEN 'even' ELSE 'odd' END,
+    (i % 3 = 0),
+    i % 10,
+    'tag' || (i % 50)
+FROM generate_series(1, 2000) i;
+-- Deliberately omit unindexed_flag, unindexed_score, and covered_tag from the ParadeDB index.
+CREATE INDEX hfw_items_idx ON hfw_items
+USING paradedb (id, body, (category::pdb.literal))
+WITH (target_segment_count = 1);
+-- Separate btree index on covered_tag for Bitmap Intersection.
+CREATE INDEX hfw_items_covered_tag_idx ON hfw_items (covered_tag text_pattern_ops);
+CREATE TABLE hfw_orders (
+    id int PRIMARY KEY,
+    item_id int,
+    note text,
+    unindexed_priority int
+);
+INSERT INTO hfw_orders
+SELECT
+    i,
+    i,
+    'order note ' || i,
+    i % 5
+FROM generate_series(1, 2000) i;
+CREATE INDEX hfw_orders_idx ON hfw_orders
+USING paradedb (id, item_id, note)
+WITH (target_segment_count = 1);
+VACUUM ANALYZE hfw_items;
+VACUUM ANALYZE hfw_orders;
+-- ============================================================================
+-- 1. Indexed-only query: no heap filter warning.
+-- ============================================================================
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items WHERE body ||| 'database' AND category === 'even' ORDER BY id LIMIT 3;
+                                                                                                                                            QUERY PLAN                                                                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"term":{"field":"category","value":"even"}}}}]}}
+(9 rows)
+
+SELECT id FROM hfw_items WHERE body ||| 'database' AND category === 'even' ORDER BY id LIMIT 3;
+ id 
+----
+  2
+  4
+  6
+(3 rows)
+
+-- ============================================================================
+-- 2. BaseScan uncovered heap filter: EXPLAIN, EXPLAIN ANALYZE, and SELECT.
+-- ============================================================================
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                               QUERY PLAN                                                                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+(9 rows)
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                               QUERY PLAN                                                                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit (actual rows=3.00 loops=1)
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items (actual rows=3.00 loops=1)
+         Table: hfw_items
+         Index: hfw_items_idx
+         Segments:
+           Included: 1
+           Pruned: 0
+         Heap Fetches: 3
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+            Queries: 1
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+(14 rows)
+
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  3
+  6
+  9
+(3 rows)
+
+-- Multiple uncovered predicates: plural label and deterministic sorted ordering.
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items
+WHERE body ||| 'database' AND unindexed_score > 5 AND unindexed_flag
+ORDER BY id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicates not covered by the index: (unindexed_score > 5), unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(unindexed_score > 5)"}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+(9 rows)
+
+-- ============================================================================
+-- 3. AggregateScan (Tantivy single-table, FILTER, and DataFusion join aggregate).
+-- ============================================================================
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM hfw_items WHERE body ||| 'database' AND unindexed_flag;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                            QUERY PLAN                                                                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on hfw_items
+   Index: hfw_items_idx
+   Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT count(*) FROM hfw_items WHERE body ||| 'database' AND unindexed_flag;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ count 
+-------
+   666
+(1 row)
+
+-- Aggregate FILTER (WHERE ...) on an unindexed column.
+EXPLAIN (COSTS OFF)
+SELECT count(*) FILTER (WHERE unindexed_score > 7) FROM hfw_items WHERE body ||| 'database';
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: (unindexed_score > 7). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                QUERY PLAN                                                                                                
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on hfw_items
+   Index: hfw_items_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"aggs":{"0":{"filter":"*"}},"filter":{"query":{"heap_filter":{"always_filters":[{"heap_filter":"(unindexed_score > 7)"}],"indexed_query":"all"}},"type":"FilterQuery"}}}
+(5 rows)
+
+SELECT count(*) FILTER (WHERE unindexed_score > 7) FROM hfw_items WHERE body ||| 'database';
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: (unindexed_score > 7). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ count 
+-------
+   400
+(1 row)
+
+-- DataFusion join aggregate with uncovered heap filters on joined tables.
+EXPLAIN (COSTS OFF)
+SELECT i.category, count(*)
+FROM hfw_items i
+JOIN hfw_orders o ON i.id = o.item_id
+WHERE i.body ||| 'database' AND i.unindexed_flag AND o.unindexed_priority > 2
+GROUP BY i.category
+ORDER BY i.category;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_orders" has predicate not covered by the index: (unindexed_priority > 2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                                     QUERY PLAN                                                                                                                                                                                                      
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: i.category
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: hfw_items_idx (i), hfw_orders_idx (o)
+         Group By: category
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : AggregateExec: mode=Final, gby=[category@0 as category], aggr=[count(1) as agg_0]
+           :   TantivyDecodeExec: decode=[category]
+           :     AggregateExec: mode=Partial, gby=[category@0 as category], aggr=[count(1) as agg_0]
+           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, item_id@0)], projection=[category@0]
+           :         CooperativeExec
+           :           PgSearchScan: table=i, segments=1, fetch=[category], visibility=eager, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+           :         CooperativeExec
+           :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(unindexed_priority > 2)"}]}}
+(16 rows)
+
+SELECT i.category, count(*)
+FROM hfw_items i
+JOIN hfw_orders o ON i.id = o.item_id
+WHERE i.body ||| 'database' AND i.unindexed_flag AND o.unindexed_priority > 2
+GROUP BY i.category
+ORDER BY i.category;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "hfw_orders" has predicate not covered by the index: (unindexed_priority > 2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ category | count 
+----------+-------
+ even     |   133
+ odd      |   134
+(2 rows)
+
+-- ============================================================================
+-- 4. JoinScan uncovered heap filter (including DataFusion physical plan EXPLAIN).
+-- ============================================================================
+EXPLAIN (COSTS OFF)
+SELECT i.id, o.id
+FROM hfw_items i
+JOIN hfw_orders o ON i.id = o.item_id
+WHERE i.body ||| 'database' AND i.unindexed_flag AND o.note ||| 'order'
+ORDER BY i.id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                          
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: i INNER o
+   Join Cond: i.id = o.item_id
+   Limit: 3
+   Order By: i.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     :   SortExec: TopK(fetch=3), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[i, o]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, item_id@1)], projection=[ctid_0@0, id@1, ctid_1@2]
+     :         CooperativeExec
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+     :         CooperativeExec
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"note","value":"order","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(14 rows)
+
+SELECT i.id, o.id
+FROM hfw_items i
+JOIN hfw_orders o ON i.id = o.item_id
+WHERE i.body ||| 'database' AND i.unindexed_flag AND o.note ||| 'order'
+ORDER BY i.id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id | id 
+----+----
+  3 |  3
+  6 |  6
+  9 |  9
+(3 rows)
+
+-- ============================================================================
+-- 5. Bitmap Intersection (uses_tid_bitmap = true) must NOT warn.
+-- ============================================================================
+-- Exact bitmap intersection (recheck_filters): no warning.
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items
+WHERE body ||| 'database' AND covered_tag = 'tag3'
+ORDER BY id LIMIT 3;
+                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                        
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Bitmap Intersection: hfw_items_covered_tag_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[],"recheck_filters":[{"heap_filter":"(covered_tag = 'tag3'::text)"}],"uses_tid_bitmap":true,"bitmap_consumer_id":0}}]}}
+         ->  Bitmap Index Scan on hfw_items_covered_tag_idx
+               Index Cond: (covered_tag = 'tag3'::text)
+(12 rows)
+
+SELECT id FROM hfw_items
+WHERE body ||| 'database' AND covered_tag = 'tag3'
+ORDER BY id LIMIT 3;
+ id  
+-----
+   3
+  53
+ 103
+(3 rows)
+
+-- Lossy bitmap intersection (always_filters with uses_tid_bitmap = true): no warning.
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items
+WHERE body ||| 'database' AND starts_with(covered_tag, 'tag13')
+ORDER BY id LIMIT 3;
+                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Bitmap Intersection: hfw_items_covered_tag_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"starts_with(covered_tag, 'tag13'::text)"}],"uses_tid_bitmap":true,"bitmap_consumer_id":0}}]}}
+         ->  Bitmap Index Scan on hfw_items_covered_tag_idx
+               Index Cond: ((covered_tag ~>=~ 'tag13'::text) AND (covered_tag ~<~ 'tag14'::text))
+(12 rows)
+
+-- Mixed: one covered by bitmap intersection + one uncovered -> warns ONLY for uncovered.
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items
+WHERE body ||| 'database' AND covered_tag = 'tag3' AND unindexed_flag
+ORDER BY id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Bitmap Intersection: hfw_items_covered_tag_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}},"always_filters":[],"recheck_filters":[{"heap_filter":"(covered_tag = 'tag3'::text)"}],"uses_tid_bitmap":true,"bitmap_consumer_id":0}}]}}
+         ->  Bitmap Index Scan on hfw_items_covered_tag_idx
+               Index Cond: (covered_tag = 'tag3'::text)
+(12 rows)
+
+-- ============================================================================
+-- 6. GUC controls: planner_warnings = 'off' suppresses heap filter warnings.
+-- ============================================================================
+SET paradedb.planner_warnings = 'off';
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+ id 
+----
+  3
+  6
+  9
+(3 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+                                                                                                                                                               QUERY PLAN                                                                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+(9 rows)
+
+RESET paradedb.planner_warnings;
+-- ============================================================================
+-- 7. planner_warnings = 'error' interaction.
+-- ============================================================================
+SET paradedb.planner_warnings = 'error';
+-- Plan-only EXPLAIN downgrades error to WARNING.
+EXPLAIN (COSTS OFF)
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                               QUERY PLAN                                                                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on hfw_items
+         Table: hfw_items
+         Index: hfw_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+(9 rows)
+
+-- EXPLAIN ANALYZE and SELECT raise ERROR.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+RESET paradedb.planner_warnings;
+-- ============================================================================
+-- 8. Generic cached plans: SET and SET LOCAL rollback must invalidate cache.
+-- ============================================================================
+SET plan_cache_mode = force_generic_plan;
+SET paradedb.planner_warnings = 'off';
+PREPARE hfw_cached AS
+SELECT id FROM hfw_items WHERE body ||| 'database' AND unindexed_flag ORDER BY id LIMIT 3;
+-- Planned with warnings off: silent.
+EXECUTE hfw_cached;
+ id 
+----
+  3
+  6
+  9
+(3 rows)
+
+-- Re-enabling planner_warnings invalidates the cached plan so it warns.
+SET paradedb.planner_warnings = 'warning';
+EXECUTE hfw_cached;
+WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  3
+  6
+  9
+(3 rows)
+
+-- Error mode + SET LOCAL off -> COMMIT restores error and invalidates cached plan.
+SET paradedb.planner_warnings = 'error';
+BEGIN;
+SET LOCAL paradedb.planner_warnings = 'off';
+EXECUTE hfw_cached;
+ id 
+----
+  3
+  6
+  9
+(3 rows)
+
+COMMIT;
+EXECUTE hfw_cached;
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+-- Error mode + SET LOCAL off -> ROLLBACK restores error and invalidates cached plan.
+BEGIN;
+SET LOCAL paradedb.planner_warnings = 'off';
+EXECUTE hfw_cached;
+ id 
+----
+  3
+  6
+  9
+(3 rows)
+
+ROLLBACK;
+EXECUTE hfw_cached;
+ERROR:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+DEALLOCATE hfw_cached;
+RESET plan_cache_mode;
+RESET paradedb.planner_warnings;
+RESET enable_indexscan;
+DROP TABLE hfw_orders;
+DROP TABLE hfw_items;

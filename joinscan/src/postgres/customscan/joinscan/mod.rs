@@ -1311,6 +1311,17 @@ impl CustomScan for JoinScan {
         }
     }
 
+    fn visit_plan_queries(
+        private_data: &Self::PrivateData,
+        visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
+    ) {
+        for source in private_data.join_clause.plan.sources() {
+            for query in source.scan_info.mode.queries() {
+                visit(source.scan_info.heaprelid, query);
+            }
+        }
+    }
+
     fn plan_custom_path(mut builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan {
         // For joins, scanrelid must be 0 (it's not scanning a single relation)
         builder.set_scanrelid(0);

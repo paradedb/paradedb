@@ -150,6 +150,16 @@ pub trait CustomScan: Default + Sized {
 
     fn plan_custom_path(builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan;
 
+    /// Visit every search query this scan will run, with the heap relation it filters.
+    ///
+    /// Called from [`CustomScanBuilder::build`] after `custom_private` is final.
+    /// Join and aggregate `FILTER` queries are already copied onto their source
+    /// scan, so implementations should walk those scan queries.
+    fn visit_plan_queries(
+        private_data: &Self::PrivateData,
+        visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
+    );
+
     fn create_custom_scan_state(
         builder: CustomScanStateBuilder<Self, Self::PrivateData>,
     ) -> *mut CustomScanStateWrapper<Self>;

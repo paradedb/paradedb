@@ -550,6 +550,7 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
@@ -557,7 +558,9 @@ stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
         MockItem.description, search.prox_not("shoes", "running", pre_distance=0)
     )
 )
-results = session.execute(stmt).all()
+
+with Session(engine) as session:
+    results = session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -567,10 +570,6 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-using ParadeDB.EntityFrameworkCore;
-using ParadeDB.EntityFrameworkCore.Extensions;
-
 await dbContext.MockItems
     .Where(item => EF.Functions.Proximity(
         item.Description,

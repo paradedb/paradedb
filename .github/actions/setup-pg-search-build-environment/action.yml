@@ -9,7 +9,7 @@ inputs:
   pg_version:
     description: "PostgreSQL major version to build against."
     required: false
-    default: "18"
+    default: "19"
   extra_packages:
     description: "Additional apt packages to install alongside PostgreSQL."
     required: false

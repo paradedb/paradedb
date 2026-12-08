@@ -220,7 +220,7 @@ jobs:
       matrix:
         pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.pg_versions) }}
     env:
-      default_pg_version: 18
+      default_pg_version: 19
 
     steps:
       - name: Checkout Git Repository

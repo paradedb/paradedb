@@ -19,7 +19,7 @@ inputs:
     required: false
     default: "false"
   pg_version:
-    description: "PostgreSQL major version to install (e.g. 17, 18)"
+    description: "PostgreSQL major version to install (e.g. 19)"
     required: true
   extra_packages:
     description: "Additional apt packages to install alongside PostgreSQL"

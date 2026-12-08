@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg_version: [18]
+        pg_version: [19]
 
     steps:
       - name: Checkout Git Repository
@@ -76,10 +76,10 @@ jobs:
       - name: Run Rustdoc
         env:
           RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps --document-private-items
+        run: cargo doc --workspace --no-default-features --features pg${{ matrix.pg_version }} --no-deps --document-private-items
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings --no-deps
+        run: cargo clippy --workspace --all-targets --no-default-features --features pg${{ matrix.pg_version }} -- -D warnings --no-deps
 
       - name: Install cargo-machete
         run: cargo install -j $(nproc) cargo-machete --locked --debug

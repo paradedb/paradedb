@@ -1,21 +1,3 @@
-\echo Use "ALTER EXTENSION pg_search UPDATE TO '0.28.0'" to load this file. \quit
-
--- ============================================================================
--- Fragment: 7175.prox_not.sql
--- ============================================================================
-CREATE FUNCTION pdb."prox_not"(
-    "include" pdb.ProximityClause,
-    "exclude" pdb.ProximityClause,
-    "pre_distance" INT DEFAULT NULL,
-    "post_distance" INT DEFAULT NULL
-) RETURNS pdb.ProximityClause
-IMMUTABLE PARALLEL SAFE
-LANGUAGE c
-AS 'MODULE_PATHNAME', 'prox_not_wrapper';
-
--- ============================================================================
--- Fragment: 7648.pdb_vector.sql
--- ============================================================================
 -- Add the native vector type while preserving existing pgvector index objects.
 
 ALTER EXTENSION pg_search DROP OPERATOR CLASS public.vector_l2_ops USING bm25;
@@ -415,11 +397,3 @@ CREATE EVENT TRIGGER pdb_pgvector_drop
     ON ddl_command_start WHEN TAG IN ('DROP EXTENSION', 'DROP SCHEMA', 'DROP OWNED')
     EXECUTE FUNCTION paradedb._pgvector_extension_event();
 DO $compat$ BEGIN PERFORM paradedb._pgvector_compatibility(true); END $compat$;
-
--- ============================================================================
--- Fragment: 7672.remove_term_set_aggregate.sql
--- ============================================================================
-DROP AGGREGATE IF EXISTS pdb.term_set(bigint);
-DROP FUNCTION IF EXISTS pdb.term_set_agg_i_64_term_set_agg_i_64_state(internal, bigint);
-DROP FUNCTION IF EXISTS pdb.term_set_agg_i_64_term_set_agg_i_64_combine(internal, internal);
-DROP FUNCTION IF EXISTS pdb.term_set_agg_i_64_term_set_agg_i_64_finalize(internal);

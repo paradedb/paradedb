@@ -181,7 +181,7 @@
     {
       "reason": "Runs EXPLAIN ANALYZE on the reader's own vector table with the query vector elided, which the smoke test doesn't have.",
       "fences": [
-        ["reference/vector/tuning.mdx::fence-004", "681aecef887bea64f7c53bec90a4c9e3ad9d73c3d93f71e5f49163d8669f260c"]
+        ["reference/vector/tuning.mdx::fence-004", "f028fb838389e36f387ead6b8c953a687eaa86afa2906bb3031525965a8ec279"]
       ]
     }
   ],

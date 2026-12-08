@@ -71,6 +71,8 @@ permissions: {}
 jobs:
   remove-benchmark-label:
     name: Remove Benchmark Label
+    # One label per index layout, and `benchmark-stackoverflow` is `bm25`. Each label starts its own
+    # run, so the four labels together are the `all` of the `index` input.
     if: >-
       github.event_name == 'pull_request' &&
       contains(fromJSON('["benchmark-stackoverflow", "benchmark-stackoverflow-vector-by-join-key", "benchmark-stackoverflow-vector-by-embedding", "benchmark-stackoverflow-vector-unpartitioned"]'), github.event.label.name)

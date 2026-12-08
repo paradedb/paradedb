@@ -109,7 +109,7 @@ WARNING:  Query on table "hfic_items" has predicate not covered by the index: hf
      :         CooperativeExec
      :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"category","query_string":"a","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"hfic_within(lat, lng, '1000'::double precision, 'hfic_calls1'::regclass)"}]}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT i.id, o.id

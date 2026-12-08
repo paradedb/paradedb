@@ -46,8 +46,8 @@ use arrow_select::filter::filter_record_batch;
 use arrow_select::interleave::interleave_record_batch;
 use arrow_select::take::{take, take_record_batch};
 use datafusion::arrow::compute::SortColumn;
+use datafusion::common::float_semantics::normalize_floats;
 use datafusion::common::utils::memory::RecordBatchMemoryCounter;
-use datafusion::common::utils::normalize_float_zero;
 use datafusion::common::{Result, internal_err};
 use datafusion::scalar::ScalarValue;
 use tantivy::SegmentOrdinal;
@@ -100,7 +100,7 @@ impl TopKConfig {
         let columns: Vec<_> = self
             .sort
             .iter()
-            .map(|(i, _)| normalize_float_zero(&batch_cols[*i]))
+            .map(|(i, _)| normalize_floats(&batch_cols[*i]))
             .collect();
         let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
         Ok(RecordBatch::try_new_with_options(
@@ -427,7 +427,7 @@ impl SegmentedTopK {
         if let Some(ref cutoff) = self.prefix_cutoff {
             let prefix_cols: Vec<ArrayRef> = cfg.sort[..self.prefix_len]
                 .iter()
-                .map(|(i, _)| normalize_float_zero(batch.column(*i)))
+                .map(|(i, _)| normalize_floats(batch.column(*i)))
                 .collect();
             let Some(filtered) =
                 filter_by_prefix_cutoff(cfg, self.prefix_len, cutoff, &prefix_cols, batch)?

@@ -35,7 +35,7 @@ ORDER BY s.id LIMIT 6;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=e, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=e, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 -- Join Scan: three fetches of 4 rows return rows 1-4, then 5-6, then none.

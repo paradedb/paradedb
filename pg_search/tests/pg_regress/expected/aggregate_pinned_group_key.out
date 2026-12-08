@@ -54,15 +54,15 @@ SELECT account_id, COUNT(*)
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                      QUERY PLAN                                                                                                      
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: account_id, (count(*))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -92,7 +92,7 @@ GROUP BY account_id;
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments={included=0, pruned=1}, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":99}}]}}
@@ -113,15 +113,15 @@ SELECT COUNT(*), SUM(price)
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                                          QUERY PLAN                                                                                                                          
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                               QUERY PLAN                                                                                                               
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: (count(*)), (sum(price)), account_id
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*), SUM(price)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, sum(pinned_key_items_0.price) as agg_1, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, sum(pinned_key_items_0.price) as agg_1, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, price@2 as price]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -158,7 +158,7 @@ GROUP BY account_id;
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -188,15 +188,15 @@ SELECT code, account_id, COUNT(*)
 FROM pinned_key_items
 WHERE account_id = 2 AND code = 'c1' AND id @@@ pdb.all()
 GROUP BY account_id, code;
-                                                                                                                                                       QUERY PLAN                                                                                                                                                        
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                            QUERY PLAN                                                                                                                                             
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: code, account_id, (count(*))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.code) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_1], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.code) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_1]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, code@1 as code, account_id@2 as account_id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":2}},{"term":{"field":"code","value":"c1"}}]}}
@@ -218,15 +218,15 @@ SELECT account_id, COUNT(*) FILTER (WHERE kind = 'none')
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                                                   QUERY PLAN                                                                                                                                   
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                        QUERY PLAN                                                                                                                        
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: account_id, (count(*) FILTER (WHERE (kind = 'none'::text)))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) FILTER (WHERE pinned_key_items_0.kind = Utf8View("none")) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) FILTER (WHERE pinned_key_items_0.kind = Utf8View("none")) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, kind@2 as kind]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -256,8 +256,8 @@ SELECT DISTINCT account_id, COUNT(*), SUM(price)
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                                             QUERY PLAN                                                                                                                             
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                  QUERY PLAN                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  HashAggregate
    Output: account_id, (count(*)), (sum(price))
    Group Key: (count(*)), (sum(pinned_key_items.price))
@@ -267,7 +267,7 @@ GROUP BY account_id;
          Indexes: pinned_key_items_idx (pinned_key_items)
          Aggregates: COUNT(*), SUM(price)
          DataFusion Physical Plan: 
-           : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, sum(pinned_key_items_0.price) as agg_1, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+           : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, sum(pinned_key_items_0.price) as agg_1, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
            :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, price@2 as price]
            :     CooperativeExec
            :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -287,8 +287,8 @@ SELECT account_id, COUNT(*), SUM(COUNT(*)) OVER ()
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                         QUERY PLAN                                                                                                         
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  WindowAgg
    Output: account_id, (count(*)), sum((count(*))) OVER w1
    Window: w1 AS ()
@@ -298,7 +298,7 @@ GROUP BY account_id;
          Indexes: pinned_key_items_idx (pinned_key_items)
          Aggregates: COUNT(*)
          DataFusion Physical Plan: 
-           : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+           : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
            :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
            :     CooperativeExec
            :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -330,15 +330,15 @@ SELECT account_id, COUNT(id ORDER BY kind)
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                                QUERY PLAN                                                                                                                
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                     QUERY PLAN                                                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: account_id, (count(id ORDER BY kind))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(id, kind)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(pinned_key_items_0.id) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(pinned_key_items_0.id) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, id@2 as id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -610,8 +610,8 @@ FROM (
     WHERE region = 2::bigint AND id @@@ pdb.all()
     GROUP BY region
 ) AS grouped;
-                                                                                                       QUERY PLAN                                                                                                       
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                QUERY PLAN                                                                                                
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Subquery Scan on grouped
    Output: grouped.region, pg_typeof(grouped.region), grouped.count
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -620,7 +620,7 @@ FROM (
          Indexes: pinned_key_items_idx (pinned_key_items)
          Aggregates: COUNT(*)
          DataFusion Physical Plan: 
-           : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.region) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+           : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.region) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
            :   ProjectionExec: expr=[ctid@0 as ctid_0, region@1 as region]
            :     CooperativeExec
            :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"region","value":2}}]}}
@@ -709,7 +709,7 @@ GROUP BY created;
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.created) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.created) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, created@1 as created]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"created","value":{"$__pdb_date__":"2024-01-02T00:00:00Z"}}}]}}
@@ -780,7 +780,7 @@ WARNING:  Query on table "pinned_key_items" has predicate not covered by the ind
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.kind) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.kind) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, kind@1 as kind]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(upper(kind) = 'A'::text)"}]}}]}}
@@ -816,7 +816,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE pinned_key_all(1);
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*), SUM(price)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, sum(pinned_key_items_0.price) as agg_1, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, sum(pinned_key_items_0.price) as agg_1, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, price@2 as price]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('account_id'::paradedb.fieldname, '='::text, $1)"}}}]}}
@@ -920,7 +920,7 @@ GROUP BY account_id;
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('account_id'::paradedb.fieldname, '='::text, $1)"}}}]}}
@@ -966,7 +966,7 @@ WARNING:  Query on table "pinned_key_items" has predicate not covered by the ind
                Indexes: pinned_key_items_idx (pinned_key_items)
                Aggregates: COUNT(*)
                DataFusion Physical Plan: 
-                 : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+                 : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
                  :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
                  :     CooperativeExec
                  :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(account_id = $1)"}]}}]}}
@@ -1166,7 +1166,7 @@ GROUP BY account_id;
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('account_id'::paradedb.fieldname, '='::text, (current_setting('pinned_key.account'::text))::bigint)"}}}]}}
@@ -1207,7 +1207,7 @@ WARNING:  Query on table "pinned_key_dst" has predicate not covered by the index
    Indexes: pinned_key_dst_idx (pinned_key_dst)
    Aggregates: SUM(amount)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[numeric64_sum(pinned_key_dst_0.amount, 2) as agg_0, first_value(pinned_key_dst_0.ts) ORDER BY [pinned_key_dst_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[numeric64_sum(pinned_key_dst_0.amount, 2) as agg_0, first_value(pinned_key_dst_0.ts) ORDER BY [pinned_key_dst_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, ts@1 as ts, amount@2 as amount]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_dst, segments=1, visibility=eager, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(ts = 'Sun Mar 10 03:30:00 2024 EDT'::timestamp with time zone)"}]}}]}}
@@ -1296,15 +1296,15 @@ SELECT account_id, SUM(amount)
 FROM pinned_key_items
 WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY account_id;
-                                                                                                                       QUERY PLAN                                                                                                                        
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                            QUERY PLAN                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: account_id, (sum(amount))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: SUM(amount)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[numeric64_sum(pinned_key_items_0.amount, 2) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[numeric64_sum(pinned_key_items_0.amount, 2) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, amount@2 as amount]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
@@ -1334,15 +1334,15 @@ SELECT amount, COUNT(*)
 FROM pinned_key_items
 WHERE amount = 1.5 AND id @@@ pdb.all()
 GROUP BY amount;
-                                                                                                    QUERY PLAN                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: amount, (count(*))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.amount) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(pinned_key_items_0.amount) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, amount@1 as amount]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_items, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"amount","value":"1.5"}}]}}
@@ -2332,14 +2332,14 @@ SELECT __one_group, COUNT(*)
 FROM pinned_key_internal
 WHERE __one_group = 1 AND id @@@ pdb.all()
 GROUP BY __one_group;
-                                                                                                           QUERY PLAN                                                                                                           
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                 QUERY PLAN                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: pinned_key_internal_idx (pinned_key_internal)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as ___one_group], aggr=[count(1) as _agg_0, first_value(pinned_key_internal_0.__one_group) ORDER BY [pinned_key_internal_0.ctid_0 ASC NULLS LAST] as _row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as ___one_group], aggr=[count(1) as _agg_0, first_value(pinned_key_internal_0.__one_group) ORDER BY [pinned_key_internal_0.ctid_0 ASC NULLS LAST] as _row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, __one_group@1 as __one_group]
      :     CooperativeExec
      :       PgSearchScan: table=pinned_key_internal, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"__one_group","value":1}}]}}

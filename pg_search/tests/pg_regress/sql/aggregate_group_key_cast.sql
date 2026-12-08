@@ -78,9 +78,9 @@ CREATE DOMAIN pos_int AS INT CHECK (VALUE > 0);
 CREATE TABLE dom (id INT PRIMARY KEY, p pos_int, d DATE, en mood);
 INSERT INTO dom VALUES (1, 1, '2024-01-01', 'sad'), (2, 2, '2024-02-02', 'ok');
 CREATE INDEX dom_idx ON dom USING paradedb (id, p, d, en);
--- The cast is on the other key, so the domain key stays on Tantivy with it.
+-- A domain key makes this query fall back to PostgreSQL even when the cast is on another key.
 SELECT p, d::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p, d ORDER BY 1, 2;
--- An enum key stays on Tantivy the same way as a domain key.
+-- An enum key also makes this query fall back to PostgreSQL.
 SELECT en::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY 1;
 DROP TABLE dom;
 DROP DOMAIN pos_int;

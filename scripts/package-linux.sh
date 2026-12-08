@@ -13,16 +13,16 @@ case "$pg_major" in
   16) pg_min_minor=16 ;;
   17) pg_min_minor=12 ;;
   18) pg_min_minor=7 ;;
-  19) pg_min_minor="" ;;
+  19) pg_min_minor=0 ;;
   *)
     echo "Unsupported PostgreSQL major version: $pg_major" >&2
     exit 1
     ;;
 esac
-# PostgreSQL 19 includes the fix from its first release. Keep the major-only
-# dependency so packages also install on PostgreSQL 19 prereleases.
+# PG19 already has the DatumGetHeapTupleHeader symbol that pgrx needs.
+# Depend on the major version so PG19 prerelease packages qualify.
 pg_min_version=""
-if [[ -n "$pg_min_minor" ]]; then
+if ((pg_min_minor > 0)); then
   pg_min_version="${pg_major}.${pg_min_minor}"
   if ((pg_minor < pg_min_minor)); then
     echo "PostgreSQL ${pg_major}.${pg_minor} is older than required floor ${pg_min_version}" >&2

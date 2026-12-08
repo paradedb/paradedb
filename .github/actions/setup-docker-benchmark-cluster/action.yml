@@ -113,7 +113,6 @@ runs:
           exit 1
         fi
         echo "major=$major" >> "$GITHUB_OUTPUT"
-        echo "snapshot_prefix=/snapshots/pg${major}" >> "$GITHUB_OUTPUT"
 
     - name: Set Up Benchmark Toolchain
       if: inputs.snapshot_format == 'pgbackrest'
@@ -195,10 +194,10 @@ runs:
       env:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
-        SNAPSHOT_PREFIX: ${{ steps.postgres.outputs.snapshot_prefix }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
       run: |
         set -euo pipefail
-        aws s3 cp "s3://paradedb-benchmark${SNAPSHOT_PREFIX}/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
+        aws s3 cp "s3://paradedb-benchmark/snapshots/pg${PG_MAJOR}/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
           "$RUNNER_TEMP/heap.tar.zst" --no-sign-request
         mkdir -p "$RUNNER_TEMP/benchmark-pgdata"
         sudo tar -I zstd -xf "$RUNNER_TEMP/heap.tar.zst" -C "$RUNNER_TEMP/benchmark-pgdata"

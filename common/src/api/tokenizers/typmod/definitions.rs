@@ -87,18 +87,24 @@ pub struct UnicodeWordsTypmod {
     pub filters: SearchTokenizerFilters,
 }
 
-trait TypmodRules {
+pub(in crate::api::tokenizers) trait TypmodRules: Sized {
     fn rules() -> Vec<PropertyRule>;
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self>;
 
-    fn validate(parsed: &ParsedTypmod) -> typmod::Result<()> {
+    fn try_from_parsed(parsed: &ParsedTypmod) -> typmod::Result<Self> {
         TypmodSchema::new(Self::rules()).validate(parsed)?;
-        Ok(())
+        Self::try_from_validated(parsed)
     }
 }
 
 impl TypmodRules for GenericTypmod {
     fn rules() -> Vec<PropertyRule> {
         vec![]
+    }
+
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
+        let filters = SearchTokenizerFilters::from(parsed);
+        Ok(GenericTypmod { filters })
     }
 }
 
@@ -115,6 +121,20 @@ impl TypmodRules for JiebaTypmod {
             rule!("search_mode", ValueConstraint::Boolean),
         ]
     }
+
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
+        let filters = SearchTokenizerFilters::from(parsed);
+        let chinese_convert = typmod::parse_chinese_convert(parsed);
+        let search_mode = parsed
+            .get("search_mode")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(true);
+        Ok(JiebaTypmod {
+            chinese_convert,
+            search_mode,
+            filters,
+        })
+    }
 }
 
 impl TypmodRules for ChineseCompatibleTypmod {
@@ -123,6 +143,15 @@ impl TypmodRules for ChineseCompatibleTypmod {
             "chinese_convert",
             ValueConstraint::StringChoice(CHINESE_CONVERT_CHOICES.to_vec())
         )]
+    }
+
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
+        let filters = SearchTokenizerFilters::from(parsed);
+        let chinese_convert = typmod::parse_chinese_convert(parsed);
+        Ok(ChineseCompatibleTypmod {
+            chinese_convert,
+            filters,
+        })
     }
 }
 
@@ -150,6 +179,34 @@ impl TypmodRules for NgramTypmod {
             rule!("prefix_only", ValueConstraint::Boolean),
             rule!("positions", ValueConstraint::Boolean),
         ]
+    }
+
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
+        let filters = SearchTokenizerFilters::from(parsed);
+        let min_gram = parsed
+            .try_get("min", 0)
+            .and_then(|p| p.as_usize())
+            .ok_or(typmod::Error::MissingKey("min"))?;
+        let max_gram = parsed
+            .try_get("max", 1)
+            .and_then(|p| p.as_usize())
+            .ok_or(typmod::Error::MissingKey("max"))?;
+        let prefix_only = parsed
+            .get("prefix_only")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false);
+        let positions = parsed
+            .get("positions")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false);
+
+        Ok(NgramTypmod {
+            min_gram,
+            max_gram,
+            prefix_only,
+            positions,
+            filters,
+        })
     }
 }
 
@@ -186,137 +243,8 @@ impl TypmodRules for EdgeNgramTypmod {
             ),
         ]
     }
-}
 
-impl TypmodRules for RegexTypmod {
-    fn rules() -> Vec<PropertyRule> {
-        vec![rule!(
-            "pattern",
-            ValueConstraint::Regex,
-            required,
-            positional = 0
-        )]
-    }
-}
-
-impl TypmodRules for LinderaTypmod {
-    fn rules() -> Vec<PropertyRule> {
-        vec![
-            rule!(
-                "language",
-                ValueConstraint::StringChoice(vec!["chinese", "japanese", "korean"]),
-                required,
-                positional = 0
-            ),
-            rule!("keep_whitespace", ValueConstraint::Boolean),
-            rule!("nfkc", ValueConstraint::Boolean),
-            rule!("reading_form", ValueConstraint::Boolean),
-        ]
-    }
-}
-
-impl TypmodRules for UnicodeWordsTypmod {
-    fn rules() -> Vec<PropertyRule> {
-        vec![rule!(
-            "remove_emojis",
-            ValueConstraint::Boolean,
-            positional = 0
-        )]
-    }
-}
-
-impl TypmodRules for AliasTypmod {
-    fn rules() -> Vec<PropertyRule> {
-        vec![rule!(
-            "alias",
-            ValueConstraint::String,
-            required,
-            positional = 0
-        )]
-    }
-}
-
-impl TryFrom<&ParsedTypmod> for GenericTypmod {
-    type Error = typmod::Error;
-
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
-        let filters = SearchTokenizerFilters::from(parsed);
-        Ok(GenericTypmod { filters })
-    }
-}
-
-impl TryFrom<&ParsedTypmod> for JiebaTypmod {
-    type Error = typmod::Error;
-
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
-        let filters = SearchTokenizerFilters::from(parsed);
-        let chinese_convert = typmod::parse_chinese_convert(parsed);
-        let search_mode = parsed
-            .get("search_mode")
-            .and_then(|p| p.as_bool())
-            .unwrap_or(true);
-        Ok(JiebaTypmod {
-            chinese_convert,
-            search_mode,
-            filters,
-        })
-    }
-}
-
-impl TryFrom<&ParsedTypmod> for ChineseCompatibleTypmod {
-    type Error = typmod::Error;
-
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
-        let filters = SearchTokenizerFilters::from(parsed);
-        let chinese_convert = typmod::parse_chinese_convert(parsed);
-        Ok(ChineseCompatibleTypmod {
-            chinese_convert,
-            filters,
-        })
-    }
-}
-
-impl TryFrom<&ParsedTypmod> for NgramTypmod {
-    type Error = typmod::Error;
-
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
-        let filters = SearchTokenizerFilters::from(parsed);
-        let min_gram = parsed
-            .try_get("min", 0)
-            .and_then(|p| p.as_usize())
-            .ok_or(typmod::Error::MissingKey("min"))?;
-        let max_gram = parsed
-            .try_get("max", 1)
-            .and_then(|p| p.as_usize())
-            .ok_or(typmod::Error::MissingKey("max"))?;
-        let prefix_only = parsed
-            .get("prefix_only")
-            .and_then(|p| p.as_bool())
-            .unwrap_or(false);
-        let positions = parsed
-            .get("positions")
-            .and_then(|p| p.as_bool())
-            .unwrap_or(false);
-
-        Ok(NgramTypmod {
-            min_gram,
-            max_gram,
-            prefix_only,
-            positions,
-            filters,
-        })
-    }
-}
-
-impl TryFrom<&ParsedTypmod> for EdgeNgramTypmod {
-    type Error = typmod::Error;
-
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
         let filters = SearchTokenizerFilters::from(parsed);
         let min_gram = parsed
             .try_get("min", 0)
@@ -340,11 +268,17 @@ impl TryFrom<&ParsedTypmod> for EdgeNgramTypmod {
     }
 }
 
-impl TryFrom<&ParsedTypmod> for RegexTypmod {
-    type Error = typmod::Error;
+impl TypmodRules for RegexTypmod {
+    fn rules() -> Vec<PropertyRule> {
+        vec![rule!(
+            "pattern",
+            ValueConstraint::Regex,
+            required,
+            positional = 0
+        )]
+    }
 
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
         let filters = SearchTokenizerFilters::from(parsed);
         let pattern = parsed
             .try_get("pattern", 0)
@@ -355,11 +289,22 @@ impl TryFrom<&ParsedTypmod> for RegexTypmod {
     }
 }
 
-impl TryFrom<&ParsedTypmod> for LinderaTypmod {
-    type Error = typmod::Error;
+impl TypmodRules for LinderaTypmod {
+    fn rules() -> Vec<PropertyRule> {
+        vec![
+            rule!(
+                "language",
+                ValueConstraint::StringChoice(vec!["chinese", "japanese", "korean"]),
+                required,
+                positional = 0
+            ),
+            rule!("keep_whitespace", ValueConstraint::Boolean),
+            rule!("nfkc", ValueConstraint::Boolean),
+            rule!("reading_form", ValueConstraint::Boolean),
+        ]
+    }
 
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
         let filters = SearchTokenizerFilters::from(parsed);
         let language = parsed
             .try_get("language", 0)
@@ -401,17 +346,41 @@ impl TryFrom<&ParsedTypmod> for LinderaTypmod {
     }
 }
 
-impl TryFrom<&ParsedTypmod> for UnicodeWordsTypmod {
-    type Error = typmod::Error;
+impl TypmodRules for UnicodeWordsTypmod {
+    fn rules() -> Vec<PropertyRule> {
+        vec![rule!(
+            "remove_emojis",
+            ValueConstraint::Boolean,
+            positional = 0
+        )]
+    }
 
-    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
-        Self::validate(parsed)?;
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
         let filters = SearchTokenizerFilters::from(parsed);
         let remove_emojis = parsed.get_flag("remove_emojis", 0).unwrap_or(false);
         Ok(UnicodeWordsTypmod {
             remove_emojis,
             filters,
         })
+    }
+}
+
+impl TypmodRules for AliasTypmod {
+    fn rules() -> Vec<PropertyRule> {
+        vec![rule!(
+            "alias",
+            ValueConstraint::String,
+            required,
+            positional = 0
+        )]
+    }
+
+    fn try_from_validated(parsed: &ParsedTypmod) -> typmod::Result<Self> {
+        let alias = parsed
+            .try_get("alias", 0)
+            .and_then(|p| p.as_str())
+            .map(|s| s.to_string());
+        Ok(AliasTypmod(alias))
     }
 }
 
@@ -429,13 +398,7 @@ impl TryFrom<i32> for AliasTypmod {
     type Error = typmod::Error;
 
     fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = load_typmod(typmod)?;
-        Self::validate(&parsed)?;
-        let alias = parsed
-            .try_get("alias", 0)
-            .and_then(|p| p.as_str())
-            .map(|s| s.to_string());
-        Ok(AliasTypmod(alias))
+        Self::try_from_parsed(&load_typmod(typmod)?)
     }
 }
 

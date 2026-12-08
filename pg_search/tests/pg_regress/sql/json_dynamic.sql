@@ -143,7 +143,7 @@ DROP TABLE jd_options;
 -- The final string rule applies after type inference and leaves path rules first.
 CREATE TABLE jd_inferred (id int, attrs jsonb);
 INSERT INTO jd_inferred VALUES
-    (1, '{"code": "AB-12 x", "body": "running shoes", "other": 42, "created": "2024-05-01T10:00:00Z"}'),
+    (1, '{"code": "AB-12 x", "body": "running shoes", "other": 42, "label": "Apple", "created": "2024-05-01T10:00:00Z"}'),
     (2, '{"code": "running shoes", "body": "blue sky", "other": "42", "created": "plain text"}');
 CREATE INDEX jd_inferred_idx ON jd_inferred USING paradedb (id, (attrs::pdb.json_dynamic(
     'match(code)=literal', 'match_type(string)=simple(stemmer=english)')));
@@ -152,6 +152,19 @@ SELECT id FROM jd_inferred WHERE (attrs -> 'code') === 'AB-12 x' ORDER BY id;
 SELECT id FROM jd_inferred WHERE (attrs -> 'code') ||| 'run' ORDER BY id;
 SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.term(42) ORDER BY id;
 SELECT id FROM jd_inferred WHERE (attrs -> 'created') === '2024-05-01T10:00:00Z' ORDER BY id;
+SELECT id FROM jd_inferred WHERE (attrs -> 'code') @@@ pdb.exists() ORDER BY id;
+SELECT id FROM jd_inferred WHERE (attrs -> 'body') @@@ pdb.exists() ORDER BY id;
+SELECT id FROM jd_inferred WHERE attrs @@@ pdb.exists() ORDER BY id;
+
+-- An inferred string normalizer applies to text range bounds. Numeric operations and general
+-- existence cannot use a column containing only the string values of a mixed path.
+DROP INDEX jd_inferred_idx;
+CREATE INDEX jd_inferred_idx ON jd_inferred USING paradedb (id, (attrs::pdb.json_dynamic(
+    'match_type(string)=literal_normalized(normalizer=lowercase)')));
+SELECT id FROM jd_inferred WHERE id @@@ pdb.parse('attrs.label:[Apple TO Apple]') ORDER BY id;
+SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.range('[40,50]'::int4range) ORDER BY id;
+SELECT pdb.agg('{"avg":{"field":"attrs.other"}}') FROM jd_inferred WHERE id @@@ pdb.all();
+SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.exists() ORDER BY id;
 DROP TABLE jd_inferred;
 
 --

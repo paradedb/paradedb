@@ -32,7 +32,7 @@
 //! `match_type(string)` can set the tokenizer for inferred strings.
 
 use crate::api::tokenizers::typmod::ParsedTypmod;
-use crate::api::tokenizers::{parse_tokenizer_expression, search_field_config};
+use crate::api::tokenizers::{FieldConfigKind, parse_tokenizer_expression, search_field_config};
 use crate::schema::{JsonDynamicLeaf, JsonDynamicRule, SearchFieldConfig};
 use std::mem::take;
 use tantivy::schema::{JsonObjectOptions, JsonPathPattern};
@@ -61,7 +61,8 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
                 );
             }
             if let Some(expression) = raw.strip_prefix("match_type(string)=") {
-                spec.config = json_rule_tokenizer_config(expression)?;
+                let (tokenizer, params) = parse_tokenizer_expression(expression)?;
+                spec.config = search_field_config(tokenizer, &params, FieldConfigKind::JsonRule)?;
                 if let SearchFieldConfig::Json {
                     fast,
                     fast_inferred_strings,
@@ -159,8 +160,9 @@ impl TryFrom<&str> for JsonDynamicLeaf {
             "bool" => Self::Bool,
             "date" => Self::Date,
             other => {
-                let config = json_rule_tokenizer_config(other)?;
-                let tokenizer = config.tokenizer().unwrap().clone();
+                let (tokenizer, params) = parse_tokenizer_expression(other)?;
+                let config =
+                    search_field_config(tokenizer.clone(), &params, FieldConfigKind::JsonRule)?;
                 let options = JsonObjectOptions::from(config);
                 Self::Text {
                     tokenizer,
@@ -169,18 +171,6 @@ impl TryFrom<&str> for JsonDynamicLeaf {
             }
         })
     }
-}
-
-fn json_rule_tokenizer_config(expression: &str) -> Result<SearchFieldConfig, String> {
-    let (tokenizer, parsed) = parse_tokenizer_expression(expression)?;
-    for key in ["alias", "columnar", "pnorms"] {
-        if parsed.get(key).is_some() {
-            return Err(format!(
-                "`{key}` is not supported inside a `pdb.json_dynamic` rule"
-            ));
-        }
-    }
-    Ok(search_field_config(tokenizer, &parsed, true))
 }
 
 #[cfg(any(test, feature = "pg_test"))]

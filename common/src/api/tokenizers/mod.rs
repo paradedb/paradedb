@@ -342,18 +342,34 @@ pub fn search_field_config_from_type(
 
     let parsed_typmod = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
     apply_typmod(&mut tokenizer, &parsed_typmod).unwrap_or_else(|e| e.report());
-    Some(search_field_config(
-        tokenizer,
-        &parsed_typmod,
-        inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID,
-    ))
+    let kind = if inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID {
+        FieldConfigKind::Json
+    } else {
+        FieldConfigKind::Text
+    };
+    Some(search_field_config(tokenizer, &parsed_typmod, kind).unwrap_or_else(|e| panic!("{e}")))
+}
+
+enum FieldConfigKind {
+    Text,
+    Json,
+    JsonRule,
 }
 
 fn search_field_config(
     tokenizer: SearchTokenizer,
     parsed_typmod: &ParsedTypmod,
-    is_json: bool,
-) -> SearchFieldConfig {
+    kind: FieldConfigKind,
+) -> Result<SearchFieldConfig, String> {
+    if matches!(kind, FieldConfigKind::JsonRule) {
+        for key in ["alias", "columnar", "pnorms"] {
+            if parsed_typmod.get(key).is_some() {
+                return Err(format!(
+                    "`{key}` is not supported inside a `pdb.json_dynamic` rule"
+                ));
+            }
+        }
+    }
     let normalizer = tokenizer.normalizer().unwrap_or_default();
 
     let parsed_fieldnorms = parsed_typmod.get("fieldnorms").and_then(|p| p.as_bool());
@@ -409,47 +425,44 @@ fn search_field_config(
     let b = parsed_typmod.get("b").and_then(|p| p.as_f32());
     let expand_dots = parsed_typmod.get("expand_dots").and_then(|p| p.as_bool());
 
-    if is_json {
-        assert!(!pnorms, "pnorms=true is only supported for text fields");
-        SearchFieldConfig::Json {
-            indexed: true,
-            fast,
-            fast_inferred_strings: false,
-            fieldnorms,
-            bitmap_postings,
-            tokenizer,
-            search_tokenizer,
-            record,
-            normalizer,
-            column: None,
-            expand_dots: expand_dots.unwrap_or(true),
-            k1,
-            b,
-            dynamic_rules: Vec::new(),
-        }
-    } else {
-        if expand_dots.is_some() {
-            pgrx::ereport!(
-                ERROR,
-                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-                "expand_dots is only supported for JSON fields"
-            );
-        }
-        SearchFieldConfig::Text {
-            indexed: true,
-            fast,
-            fieldnorms,
-            bitmap_postings,
-            pnorms,
-            tokenizer,
-            search_tokenizer,
-            record,
-            normalizer,
-            column: None,
-            k1,
-            b,
-        }
-    }
+    Ok(
+        if matches!(kind, FieldConfigKind::Json | FieldConfigKind::JsonRule) {
+            if pnorms {
+                return Err("pnorms=true is only supported for text fields".into());
+            }
+            SearchFieldConfig::Json {
+                indexed: true,
+                fast,
+                fast_inferred_strings: false,
+                fieldnorms,
+                bitmap_postings,
+                tokenizer,
+                search_tokenizer,
+                record,
+                normalizer,
+                column: None,
+                expand_dots: expand_dots.unwrap_or(true),
+                k1,
+                b,
+                dynamic_rules: Vec::new(),
+            }
+        } else {
+            SearchFieldConfig::Text {
+                indexed: true,
+                fast,
+                fieldnorms,
+                bitmap_postings,
+                pnorms,
+                tokenizer,
+                search_tokenizer,
+                record,
+                normalizer,
+                column: None,
+                k1,
+                b,
+            }
+        },
+    )
 }
 
 /// The field config of a `pdb.json_dynamic` cast: a JSON field carrying the cast's rules.

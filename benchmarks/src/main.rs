@@ -239,6 +239,8 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
 
     match args.mode {
         RefreshMode::Heap => {
+            // A build has the version number of the last release until the next release, so
+            // `ALTER EXTENSION pg_search UPDATE` would skip the SQL that the build adds or changes.
             println!("Refreshing pg_search extension in heap mode (DROP + CREATE EXTENSION)...");
             let mut tx = conn
                 .begin()

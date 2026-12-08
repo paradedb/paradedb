@@ -1,7 +1,8 @@
 -- Create tables for the Stack Overflow dataset.
 
--- A job drops and creates `pg_search` to install its own build on the restored heap. A `pdb.vector`
--- column would make `DROP EXTENSION pg_search` fail, so `embedding` has pgvector's type.
+-- `refresh-extension --mode heap` drops and creates `pg_search` on the restored heap, because
+-- `ALTER EXTENSION ... UPDATE` skips SQL that is not released yet. Postgres can't drop an extension
+-- while a column uses its type, so `embedding` has pgvector's type and not `pdb.vector`.
 CREATE EXTENSION IF NOT EXISTS vector;
 
 DROP TABLE IF EXISTS stackoverflow_posts CASCADE;

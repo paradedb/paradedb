@@ -1893,8 +1893,12 @@ fn range_query_from_bounds(
         return Ok(Box::new(EmptyQuery));
     };
 
+    let query = RangeQuery::new(lower_bound, upper_bound);
+    if let FieldType::JsonObject(options) = field_type {
+        query.validate_json_bounds(options)?;
+    }
     Ok(Box::new(RangeQueryWithEstimate::new(
-        RangeQuery::new(lower_bound, upper_bound),
+        query,
         search_field.clone(),
         field_path,
         bounds,
@@ -3193,11 +3197,17 @@ fn fast_field_range_weight(
 fn exists(field: FieldName, searcher: &Searcher) -> anyhow::Result<ExistsQuery> {
     let schema_field = searcher.schema().get_field(&field.root()).unwrap();
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
+    if field_type.is_json() {
+        return Ok(ExistsQuery::for_field(
+            field.into_inner(),
+            searcher.schema(),
+        )?);
+    }
     anyhow::ensure!(
         field_type.is_fast(),
         "exists field '{field}' must be columnar. Add it to the index with 'columnar=true'"
     );
-    Ok(ExistsQuery::new(field.into_inner(), field_type.is_json()))
+    Ok(ExistsQuery::new(field.into_inner(), false))
 }
 
 pub(super) fn parse_tantivy_query(

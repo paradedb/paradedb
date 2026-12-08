@@ -314,7 +314,7 @@ pub unsafe fn try_build_pushdown_qual(
             // JSON ranges and the exists check used by `<>` need a columnar path.
             if search_field.is_json()
                 && (pgsearch_operator.is_range() || pgsearch_operator.is_neq())
-                && !search_field.is_fast_for_path(pushdown.attname().path().as_deref())
+                && !search_field.has_complete_fast_field_for_path(pushdown.attname().path().as_deref())
             {
                 return None;
             }

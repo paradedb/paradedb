@@ -555,13 +555,11 @@ impl SearchField {
         self.field_entry.is_fast()
     }
 
-    pub fn is_fast_for_path(&self, path: Option<&str>) -> bool {
+    pub fn has_complete_fast_field_for_path(&self, path: Option<&str>) -> bool {
         match self.field_entry.field_type() {
-            FieldType::JsonObject(options) => {
-                options.is_fast_for_all_paths()
-                    || (self.json_path_leaf(path).is_some()
-                        && options.is_fast_for_path(path.unwrap_or_default()))
-            }
+            FieldType::JsonObject(options) => options
+                .fast_field_for_path(path.unwrap_or_default())
+                .covers_all_values(),
             _ => self.is_fast(),
         }
     }

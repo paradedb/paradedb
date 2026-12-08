@@ -277,7 +277,10 @@ The optional string rule applies to leaves that are still strings after inferenc
 
 Matched numeric, boolean, and date paths are columnar. Text rules are columnar when they use `literal` or `literal_normalized`.
 This also applies to the inferred string rule. Other inferred values keep the storage defaults of a plain JSON column.
-Range queries and aggregations require columnar paths.
+Range queries and aggregations require columnar paths with a compatible type. For example, a columnar inferred string
+rule supports text ranges and term buckets. It cannot answer a numeric range or average.
+On a selectively columnar JSON column, `pdb.exists()` checks an exact mapped columnar path. Subtree existence requires
+columnar storage for the whole JSON column.
 
 Tokenizer expressions in rules retain their indexing settings, for example
 `match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false)`. The inferred string rule takes the same options.

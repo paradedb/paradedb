@@ -25,6 +25,7 @@ jobs:
       - name: Checkout Git Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
+      # An earlier release attempt may have already published this version to PGXN.
       - name: Check Whether PGXN Already Has This Version
         id: pgxn
         shell: bash

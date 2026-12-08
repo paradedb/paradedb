@@ -188,7 +188,7 @@ impl TantivyValue {
     ) -> Result<Vec<TantivyValue>, TantivyValueError> {
         let convert = |value| match dynamic {
             None => Self::try_single_json_value_to_tantivy_value(value).map(Some),
-            Some(resolver) => Self::try_dynamic_json_value_to_tantivy_value(value, resolver),
+            Some(resolver) => DynamicJsonValue { value, resolver }.try_into(),
         };
         match value {
             // A tantivy JSON value can't be a top-level array, so we have to make
@@ -199,17 +199,6 @@ impl TantivyValue {
                 .collect(),
             _ => Ok(convert(value)?.into_iter().collect()),
         }
-    }
-
-    /// Converts a value of a `pdb.json_dynamic` field. Returns `None` when the whole value was
-    /// a leaf that its rule drops.
-    fn try_dynamic_json_value_to_tantivy_value(
-        value: Value,
-        resolver: &JsonDynamicResolver,
-    ) -> Result<Option<TantivyValue>, TantivyValueError> {
-        let value = PdbOwnedValue::try_from(value)?;
-        let mut path = resolver.path_writer();
-        Ok(Self::apply_json_dynamic(value, resolver, &mut path).map(TantivyValue))
     }
 
     /// Prepares each leaf for the rule its path resolves to; tantivy then coerces it to the
@@ -1074,6 +1063,22 @@ impl TryFrom<serde_json::Value> for TantivyValue {
 
     fn try_from(val: serde_json::Value) -> Result<Self, Self::Error> {
         Ok(TantivyValue(PdbOwnedValue::try_from(val)?))
+    }
+}
+
+struct DynamicJsonValue<'a> {
+    value: Value,
+    resolver: &'a JsonDynamicResolver,
+}
+
+impl TryFrom<DynamicJsonValue<'_>> for Option<TantivyValue> {
+    type Error = TantivyValueError;
+
+    /// Returns `None` when the entire value is a leaf dropped by its rule.
+    fn try_from(input: DynamicJsonValue<'_>) -> Result<Self, Self::Error> {
+        let value = PdbOwnedValue::try_from(input.value)?;
+        let mut path = input.resolver.path_writer();
+        Ok(TantivyValue::apply_json_dynamic(value, input.resolver, &mut path).map(TantivyValue))
     }
 }
 

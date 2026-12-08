@@ -2,7 +2,7 @@
 #
 # Publish pg_search (Postgres.app)
 # Build and publish the pg_search extension for Postgres.app as signed .pkg installers to
-# GitHub Releases, then open a PR to PostgresApp/PostgresApp updating the version and download URL.
+# GitHub Releases, then open a PR to PostgresApp/PostgresApp updating the download entries for all published PostgreSQL majors.
 
 name: Publish pg_search (Postgres.app)
 
@@ -31,6 +31,8 @@ jobs:
     name: Publish pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
     runs-on: macos-26
     if: ${{ !contains(github.ref, '-rc.') }}
+    outputs:
+      tag_version: ${{ steps.version.outputs.tag_version }}
     strategy:
       matrix:
         # Postgres.app supports loadable extensions in Application Support with PG18+.
@@ -56,7 +58,7 @@ jobs:
       - name: Verify Git Checkout
         run: git rev-parse --is-inside-work-tree
 
-      # Used to query/update the GitHub Release and open the PostgresApp/PostgresApp PR.
+      # Used to query the Postgres.app and ParadeDB releases.
       - name: Install GitHub CLI
         run: |
           brew reinstall gh
@@ -322,6 +324,33 @@ jobs:
           asset_name: ${{ steps.pkg.outputs.pkg_name }}.cosign.bundle
           overwrite: true
 
+      - name: Notify Slack on Failure
+        if: failure()
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
+          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
+          title: "${{ github.workflow }} Failed"
+
+  update-postgresapp:
+    name: Open Postgres.app Release PR
+    needs: publish-pg_search-postgresapp
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    concurrency:
+      group: postgresapp-release-pr
+    env:
+      TAG_VERSION: ${{ needs.publish-pg_search-postgresapp.outputs.tag_version }}
+      UPSTREAM: PostgresApp/PostgresApp
+      FORK: paradedb/PostgresApp
+
+    steps:
+      - name: Checkout Git Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Generate GitHub App Token for PostgresApp Fork
         id: postgresapp-app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
@@ -331,107 +360,67 @@ jobs:
           owner: paradedb
           repositories: PostgresApp
 
-      # Open a PR to PostgresApp/PostgresApp updating the pg_search download URL on
-      # https://postgresapp.com/extensions/. The page is generated from per-version
-      # JSON files at docs/_data/extensions/<pg>/pg_search.json. The PR is raised
-      # from the paradedb/PostgresApp fork. Supersede only bot PRs for the same
-      # PostgreSQL major so the two publishing jobs can run in parallel.
-      - name: Prepare PostgresApp Update
+      - name: Prepare Postgres.app Update
         id: postgresapp-update
         env:
-          # Classic PAT with `repo` scope — required because fine-grained PATs cannot
-          # invoke createPullRequest (or pr list/close) against repos outside their
-          # resource owner, and PostgresApp/PostgresApp lives outside the paradedb org.
-          # Reuses the existing enterprise-sync token, which already has `repo` scope.
+          # The bot PAT can open PRs across organizations.
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}
-          TAG_VERSION: ${{ steps.version.outputs.tag_version }}
-          PG_MAJOR_VERSION: ${{ matrix.pg_version }}
-          PKG_NAME: ${{ steps.pkg.outputs.pkg_name }}
         run: |
           set -euo pipefail
 
-          UPSTREAM=PostgresApp/PostgresApp
-          FORK_OWNER=paradedb
-          FORK="${FORK_OWNER}/PostgresApp"
-          BOT_LOGIN=$(gh api user --jq .login)
-          BRANCH="update-pg_search-${TAG_VERSION}-pg${PG_MAJOR_VERSION}"
-          DOWNLOAD_URL="https://github.com/paradedb/paradedb/releases/download/v${TAG_VERSION}/${PKG_NAME}"
-
-          # Supersede bot PRs for this PostgreSQL major only.
-          EXISTING_PRS=$(gh pr list --repo "$UPSTREAM" --author "$BOT_LOGIN" --state open \
-            --json number,headRefName --jq ".[] | select(.headRefName | test(\"^update-pg_search-.*-pg${PG_MAJOR_VERSION}\$\")) | .number")
-          for pr in $EXISTING_PRS; do
-            echo "Closing superseded PR #$pr in $UPSTREAM"
-            gh pr close "$pr" --repo "$UPSTREAM" \
-              --comment "Superseded by the pg_search v${TAG_VERSION} release. Closing in favour of the new PR." \
-              --delete-branch=true
-          done
-
-          # The fork at ${FORK} is pre-created and maintained as a one-time setup —
-          # fine-grained PATs cannot fork external repos into an org, so we don't try
-          # to create it from the workflow. Just verify it exists with a clear error.
-          if ! gh api "repos/${FORK}" >/dev/null 2>&1; then
-            echo "ERROR: Fork ${FORK} not found. Create it once via the GitHub UI by forking" >&2
-            echo "       ${UPSTREAM} into the ${FORK_OWNER} org." >&2
-            exit 1
-          fi
-
-          UPSTREAM_DEFAULT_BRANCH=$(gh api "repos/${UPSTREAM}" --jq .default_branch)
-
           WORK=$(mktemp -d)
+          BRANCH="update-pg_search-${TAG_VERSION}"
+          BASE=$(gh api "repos/${UPSTREAM}" --jq .default_branch)
+          ASSETS=$(gh release view "v${TAG_VERSION}" --repo paradedb/paradedb --json assets)
           git clone "https://x-access-token:${GH_TOKEN}@github.com/${FORK}.git" "$WORK"
           cd "$WORK"
-          git remote add upstream "https://github.com/${UPSTREAM}.git"
-          git fetch upstream "$UPSTREAM_DEFAULT_BRANCH"
-          # Branch directly off upstream's tip — we don't need the fork's default
-          # branch to mirror upstream for a PR to work. This also avoids ambiguity
-          # when origin and upstream both have the same branch name.
-          git push origin --delete "$BRANCH" 2>/dev/null || true
-          git checkout -B "$BRANCH" "upstream/${UPSTREAM_DEFAULT_BRANCH}"
+          git fetch "https://github.com/${UPSTREAM}.git" "$BASE"
+          git switch --create "$BRANCH" FETCH_HEAD
 
-          # Update only `version` and `download_url` in the per-PG-version JSON,
-          # preserving the rest of the file (title, description, info_url) and the
-          # existing 4-space indentation used upstream.
-          JSON_PATH="docs/_data/extensions/${PG_MAJOR_VERSION}/pg_search.json"
-          # Use PG18 metadata as the template for new majors because PG18
-          # was the first Postgres.app version we published pg_search for.
-          if [ ! -f "$JSON_PATH" ]; then
-            mkdir -p "$(dirname "$JSON_PATH")"
-            cp docs/_data/extensions/18/pg_search.json "$JSON_PATH"
-            git add -N "$JSON_PATH"
-          fi
+          BODY="$WORK/.git/postgresapp-pr.md"
+          printf 'Update the pg_search v%s installers listed on https://postgresapp.com/extensions/.\n\n' "$TAG_VERSION" > "$BODY"
 
-          JSON_PATH="$JSON_PATH" \
-          NEW_VERSION="$TAG_VERSION" \
-          NEW_URL="$DOWNLOAD_URL" \
-          python3 - <<'PY'
+          # The package jobs must succeed before this job runs. Resolve both
+          # installer URLs from the release before publishing an upstream PR.
+          for major in 18 19; do
+            pkg="pg_search-pg${major}-${TAG_VERSION}.pkg"
+            url=$(jq -er --arg pkg "$pkg" '.assets[] | select(.name == $pkg and .state == "uploaded") | .url' <<< "$ASSETS")
+            path="docs/_data/extensions/${major}/pg_search.json"
+            if [ ! -f "$path" ]; then
+              mkdir -p "$(dirname "$path")"
+              cp docs/_data/extensions/18/pg_search.json "$path"
+            fi
+
+            JSON_PATH="$path" NEW_VERSION="$TAG_VERSION" NEW_URL="$url" python3 - <<'PYTHON'
           import json, os, pathlib
           path = pathlib.Path(os.environ["JSON_PATH"])
           data = json.loads(path.read_text())
           data["version"] = os.environ["NEW_VERSION"]
           data["download_url"] = os.environ["NEW_URL"]
           path.write_text(json.dumps(data, indent=4) + "\n")
-          PY
+          PYTHON
+            git add "$path"
+            printf -- '- PostgreSQL %s: <%s>\n' "$major" "$url" >> "$BODY"
+          done
 
-          if git diff --quiet; then
-            echo "No changes to ${JSON_PATH}; nothing to PR."
+          if git diff --cached --quiet; then
+            echo "Postgres.app already lists both installers."
             exit 0
           fi
 
-          git add "$JSON_PATH"
           echo "directory=$WORK" >> "$GITHUB_OUTPUT"
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
-          echo "base=$UPSTREAM_DEFAULT_BRANCH" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Commit PostgresApp Update
+      - name: Commit Postgres.app Update
         if: steps.postgresapp-update.outputs.changed == 'true'
         uses: ./.github/actions/commit-with-paradedb-github-app
         with:
           github-token: ${{ steps.postgresapp-app-token.outputs.token }}
           repository: paradedb/PostgresApp
           working-directory: ${{ steps.postgresapp-update.outputs.directory }}
-          message: "Update pg_search to v${{ steps.version.outputs.tag_version }} for PostgreSQL ${{ matrix.pg_version }}"
+          message: "Update pg_search to v${{ env.TAG_VERSION }} for PostgreSQL 18 and 19"
 
       - name: Open PR to PostgresApp/PostgresApp
         if: steps.postgresapp-update.outputs.changed == 'true'
@@ -439,36 +428,37 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}
           APP_TOKEN: ${{ steps.postgresapp-app-token.outputs.token }}
-          TAG_VERSION: ${{ steps.version.outputs.tag_version }}
-          PG_MAJOR_VERSION: ${{ matrix.pg_version }}
-          PKG_NAME: ${{ steps.pkg.outputs.pkg_name }}
           BRANCH: ${{ steps.postgresapp-update.outputs.branch }}
-          UPSTREAM_DEFAULT_BRANCH: ${{ steps.postgresapp-update.outputs.base }}
+          BASE: ${{ steps.postgresapp-update.outputs.base }}
         run: |
-          UPSTREAM=PostgresApp/PostgresApp
-          FORK_OWNER=paradedb
-          FORK="${FORK_OWNER}/PostgresApp"
-          DOWNLOAD_URL="https://github.com/paradedb/paradedb/releases/download/v${TAG_VERSION}/${PKG_NAME}"
-          GH_TOKEN="$APP_TOKEN" gh api --method POST "repos/${FORK}/git/refs" \
-            -f ref="refs/heads/${BRANCH}" -f sha="$(git rev-parse HEAD)" --jq .ref
+          set -euo pipefail
 
-          BODY=$(cat <<EOF
-          This PR updates the [pg_search](https://github.com/paradedb/paradedb) entry on https://postgresapp.com/extensions/ to point at the v${TAG_VERSION} release.
+          # Reuse the branch and open PR when retrying the same release.
+          remote_sha=$(git ls-remote origin "refs/heads/${BRANCH}" | cut -f1)
+          git -c credential.helper= \
+            push --force-with-lease="refs/heads/${BRANCH}:${remote_sha}" \
+            "https://x-access-token:${APP_TOKEN}@github.com/${FORK}.git" "HEAD:refs/heads/${BRANCH}"
 
-          - **Version**: ${TAG_VERSION}
-          - **PostgreSQL**: ${PG_MAJOR_VERSION}
-          - **Installer**: <${DOWNLOAD_URL}>
+          existing=$(gh pr list --repo "$UPSTREAM" --head "$BRANCH" --state open \
+            --json number,headRepositoryOwner \
+            --jq '.[] | select(.headRepositoryOwner.login == "paradedb") | .number')
+          if [ -z "$existing" ]; then
+            gh pr create --repo "$UPSTREAM" --base "$BASE" --head "paradedb:${BRANCH}" \
+              --title "Update pg_search to ${TAG_VERSION} for PostgreSQL 18 and 19" \
+              --body-file .git/postgresapp-pr.md
+          fi
 
-          Opened automatically by \`paradedb-bot\` from the [publish-pg_search-postgresapp](https://github.com/paradedb/paradedb/blob/main/.github/workflows/publish-pg_search-postgresapp.yml) workflow. See [PostgresApp/PostgresApp#799](https://github.com/PostgresApp/PostgresApp/issues/799) for context.
-          EOF
-          )
-
-          gh pr create \
-            --repo "$UPSTREAM" \
-            --base "$UPSTREAM_DEFAULT_BRANCH" \
-            --head "${FORK_OWNER}:${BRANCH}" \
-            --title "Update pg_search to ${TAG_VERSION} for PostgreSQL ${PG_MAJOR_VERSION}" \
-            --body "$BODY"
+          # The replacement covers both majors. Close earlier bot PRs only
+          # after the combined PR exists.
+          bot_login=$(gh api user --jq .login)
+          superseded=$(gh pr list --repo "$UPSTREAM" --author "$bot_login" --state open \
+            --json number,headRefName,headRepositoryOwner | jq -r --arg branch "$BRANCH" '
+              .[] | select(.headRepositoryOwner.login == "paradedb" and .headRefName != $branch)
+              | select(.headRefName | test("^update-pg_search-[0-9].*(-pg(18|19))?$")) | .number')
+          for pr in $superseded; do
+            gh pr close "$pr" --repo "$UPSTREAM" \
+              --comment "Superseded by the combined pg_search v${TAG_VERSION} installer update."
+          done
 
       - name: Notify Slack on Failure
         if: failure()

@@ -78,23 +78,24 @@ matches the PostgreSQL major version already running. Check it with
 `SHOW server_version;` before stopping the container.
 
 <Warning>
-The `0.28.0` and `latest` tags use PostgreSQL 19. Do not start PostgreSQL 19
-against a PostgreSQL 18 data volume. Moving to a new PostgreSQL major version
-requires a [PostgreSQL major upgrade](https://www.postgresql.org/docs/current/upgrading.html),
-separate from updating the ParadeDB extension.
+  The `0.28.0` and `latest` tags use PostgreSQL 19. PostgreSQL 19 refuses to
+  start with a PostgreSQL 18 data directory. Moving to a new PostgreSQL major
+  version requires a [PostgreSQL major
+  upgrade](https://www.postgresql.org/docs/current/upgrading.html), separate
+  from updating the ParadeDB extension.
 </Warning>
 
-1. Pull the image for your current PostgreSQL major. For PostgreSQL 18:
+Pull the image for your current PostgreSQL major. For PostgreSQL 18:
 
 ```bash
 docker pull paradedb/paradedb:0.28.0-pg18
 ```
 
-   For other PostgreSQL majors, choose the matching `-pg<major>` tag on
-   [Docker Hub](https://hub.docker.com/r/paradedb/paradedb/tags).
+For other PostgreSQL majors, choose the matching `-pg<major>` tag on
+[Docker Hub](https://hub.docker.com/r/paradedb/paradedb/tags).
 
-2. Stop the existing container with `docker stop paradedb`.
-3. Recreate the container using the exact tag you pulled, the same settings,
+1. Stop the existing container with `docker stop paradedb`.
+2. Recreate the container using the exact tag you pulled, the same settings,
    and the existing data volume mounted at the same path.
 
 </Tab>

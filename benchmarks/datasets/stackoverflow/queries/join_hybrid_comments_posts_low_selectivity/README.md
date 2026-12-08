@@ -5,5 +5,5 @@
 
 ## Query Info (statistics from the 20M dataset)
 
-- `post_type_id = 2 AND score <= 0`: 4,958,701 / 20,020,129 posts (24.77%), 4,399,063 / 29,021,600 comments (15.16%). The posts that pass have fewer comments than the average post. Under the database convention, this broad filter has low selectivity.
-- The [over-fetch factor](../../../../stackoverflow/README.md#measure-how-hard-a-query-is) of the semantic side is 5,031. A filter that is independent of the query vector has 2,639, so the comments that pass are farther from the query vector than other comments.
+- `post_type_id = 2 AND score <= 0`: ~5M of 20M posts (~25%), ~4.4M of 29M comments (~15%). The posts that pass have fewer comments than the average post. Under the database convention, this broad filter has low selectivity.
+- The [over-fetch factor](../../../../stackoverflow/README.md#measure-how-hard-a-query-is) of the semantic side is ~5,000. A filter that is independent of the query vector has ~2,600, so the comments that pass are farther from the query vector than other comments.

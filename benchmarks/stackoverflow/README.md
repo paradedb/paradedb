@@ -62,4 +62,4 @@ SELECT
                  FROM comments c JOIN stackoverflow_posts p ON p.id = c.post_id)) AS independent_over_fetch;
 ```
 
-Record both numbers in the `README.md` of the query. Two queries with the same shape and different filters are worth keeping only when their over-fetch factors differ.
+Record both numbers, rounded, in the `README.md` of the query. Two queries with the same shape and different filters are worth keeping only when their over-fetch factors differ.

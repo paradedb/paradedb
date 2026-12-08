@@ -5,4 +5,4 @@
 
 ## Query Info (statistics from the 20M dataset)
 
-- `comments`: 29,021,600 rows.
+- `comments`: ~29M rows.

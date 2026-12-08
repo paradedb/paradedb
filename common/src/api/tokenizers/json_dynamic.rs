@@ -54,7 +54,7 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
         for prop in parsed.iter() {
             let raw = prop.to_string_unescaped();
             if raw.starts_with("match(") || raw.starts_with("match_path(") {
-                spec.rules.push(parse_rule(&raw)?);
+                spec.rules.push(JsonDynamicRule::try_from(raw.as_str())?);
                 continue;
             }
             match prop.key() {
@@ -111,71 +111,83 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
 
 /// Parses `match(<pattern>)=<type>` or `match_path(<pattern>)=<type>`, where `<pattern>` is
 /// either simple or a `/regex/`.
-fn parse_rule(raw: &str) -> Result<JsonDynamicRule, String> {
-    let (kind, body) = if let Some(body) = raw.strip_prefix("match(") {
-        ("match", body)
-    } else if let Some(body) = raw.strip_prefix("match_path(") {
-        ("match_path", body)
-    } else {
-        unreachable!("callers check the rule prefix")
-    };
-    let missing_type =
-        || format!("`{raw}` is not a rule: rules are written `{kind}(<pattern>)=<type>`");
-    let (is_regex, pattern, leaf) = match body.strip_prefix('/') {
-        // A regex ends at the first `/)=`, so it may itself contain `)` and `=`.
-        Some(regex_body) => {
-            let (regex, leaf) = regex_body.split_once("/)=").ok_or_else(missing_type)?;
-            (true, regex, leaf)
+impl TryFrom<&str> for JsonDynamicRule {
+    type Error = String;
+
+    fn try_from(raw: &str) -> Result<Self, Self::Error> {
+        let (kind, body) = if let Some(body) = raw.strip_prefix("match(") {
+            ("match", body)
+        } else if let Some(body) = raw.strip_prefix("match_path(") {
+            ("match_path", body)
+        } else {
+            return Err(format!(
+                "`{raw}` is not a rule. Use `match(<pattern>)=<type>` or `match_path(<pattern>)=<type>`"
+            ));
+        };
+        let missing_type =
+            || format!("`{raw}` is not a rule: rules are written `{kind}(<pattern>)=<type>`");
+        let (is_regex, pattern, leaf) = match body.strip_prefix('/') {
+            // A regex ends at the first `/)=`, so it may itself contain `)` and `=`.
+            Some(regex_body) => {
+                let (regex, leaf) = regex_body.split_once("/)=").ok_or_else(missing_type)?;
+                (true, regex, leaf)
+            }
+            None => {
+                let (pattern, leaf) = body.split_once(")=").ok_or_else(missing_type)?;
+                (false, pattern, leaf)
+            }
+        };
+        if pattern.is_empty() {
+            return Err(format!("the rule `{raw}` needs a non-empty pattern"));
         }
-        None => {
-            let (pattern, leaf) = body.split_once(")=").ok_or_else(missing_type)?;
-            (false, pattern, leaf)
+        if leaf == "auto" {
+            return Err(format!(
+                "`auto` is not a rule type (in `{raw}`): leaves matching no rule already have their \
+                 type inferred"
+            ));
         }
-    };
-    if pattern.is_empty() {
-        return Err(format!("the rule `{raw}` needs a non-empty pattern"));
+        if is_regex {
+            regex::Regex::new(pattern)
+                .map_err(|e| format!("invalid regex in `{kind}(/{pattern}/)`: {e}"))?;
+        }
+        let pattern = match (kind, is_regex) {
+            ("match", false) => JsonPathPattern::leaf_match(pattern),
+            ("match", true) => JsonPathPattern::leaf_regex(pattern),
+            (_, false) => JsonPathPattern::path_match(pattern),
+            (_, true) => JsonPathPattern::path_regex(pattern),
+        };
+        let leaf = JsonDynamicLeaf::try_from(leaf)?;
+        Ok(Self { pattern, leaf })
     }
-    if leaf == "auto" {
-        return Err(format!(
-            "`auto` is not a rule type (in `{raw}`): leaves matching no rule already have their \
-             type inferred"
-        ));
-    }
-    if is_regex {
-        regex::Regex::new(pattern)
-            .map_err(|e| format!("invalid regex in `{kind}(/{pattern}/)`: {e}"))?;
-    }
-    let pattern = match (kind, is_regex) {
-        ("match", false) => JsonPathPattern::leaf_match(pattern),
-        ("match", true) => JsonPathPattern::leaf_regex(pattern),
-        (_, false) => JsonPathPattern::path_match(pattern),
-        (_, true) => JsonPathPattern::path_regex(pattern),
-    };
-    let leaf = parse_leaf(leaf)?;
-    Ok(JsonDynamicRule { pattern, leaf })
 }
 
-fn parse_leaf(value: &str) -> Result<JsonDynamicLeaf, String> {
-    Ok(match value {
-        "i64" => JsonDynamicLeaf::I64,
-        "u64" => JsonDynamicLeaf::U64,
-        "f64" => JsonDynamicLeaf::F64,
-        "bool" => JsonDynamicLeaf::Bool,
-        "date" => JsonDynamicLeaf::Date,
-        other => {
-            let (tokenizer, params) = parse_tokenizer_expression(other)?;
-            if params.get("columnar").is_some() {
-                return Err("set `columnar` on `pdb.json_dynamic`, not inside a match rule".into());
+impl TryFrom<&str> for JsonDynamicLeaf {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Ok(match value {
+            "i64" => Self::I64,
+            "u64" => Self::U64,
+            "f64" => Self::F64,
+            "bool" => Self::Bool,
+            "date" => Self::Date,
+            other => {
+                let (tokenizer, params) = parse_tokenizer_expression(other)?;
+                if params.get("columnar").is_some() {
+                    return Err(
+                        "set `columnar` on `pdb.json_dynamic`, not inside a match rule".into(),
+                    );
+                }
+                validate_tokenizer_options(&params)?;
+                let config = search_field_config(tokenizer.clone(), &params, true);
+                let options = JsonObjectOptions::from(config);
+                Self::Text {
+                    tokenizer,
+                    indexing: options.get_text_indexing_options().unwrap().clone(),
+                }
             }
-            validate_tokenizer_options(&params)?;
-            let config = search_field_config(tokenizer.clone(), &params, true);
-            let options = JsonObjectOptions::from(config);
-            JsonDynamicLeaf::Text {
-                tokenizer,
-                indexing: options.get_text_indexing_options().unwrap().clone(),
-            }
-        }
-    })
+        })
+    }
 }
 
 fn validate_tokenizer_options(parsed: &ParsedTypmod) -> Result<(), String> {
@@ -362,6 +374,7 @@ mod tests {
 
     #[pg_test]
     fn test_errors() {
+        assert!(JsonDynamicRule::try_from("tokenizer=simple").is_err());
         for options in [
             &["*_int=i64"][..],
             &["i64"],

@@ -4,8 +4,9 @@ description: Add JSON and JSONB types to the index
 canonical: https://www.paradedb.com/docs/reference/indexing/field-types/json
 ---
 
-When indexing JSON, ParadeDB automatically indexes all sub-fields of the JSON object. The type of each sub-field is also inferred automatically.
-For example, consider the following statement where `metadata` is `JSONB`:
+## Index the Entire JSON
+
+Include a JSON column by name to index all its sub-fields. In this example, `metadata` is a `jsonb` column.
 
 <CodeGroup>
 ```sql SQL
@@ -70,15 +71,20 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-A single `metadata` JSON may look like:
+At indexing time, ParadeDB will automatically infer the types of JSON subfields. For instance, if a single `metadata` JSON looks like:
 
 ```json
 { "color": "Silver", "location": "United States" }
 ```
 
-ParadeDB will automatically index both `metadata.color` and `metadata.location` as text.
+ParadeDB will automatically index both `metadata.color` and `metadata.location` as text. The type inference rules are:
 
-By default, all text sub-fields of a JSON object use the same tokenizer. The tokenizer can be configured the same way as text fields:
+- RFC 3339 formatted timestamp strings (e.g. `"2025-01-01T00:00:00Z"`) are indexed as timestamps
+- Unquoted integers and floats are indexed as integers/floats
+- `true`/`false` are indexed as boolean
+- All other values are indexed as text, with the `unicode_words` tokenizer
+
+To change the default text tokenizer:
 
 <CodeGroup>
 ```sql SQL
@@ -154,8 +160,9 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-Instead of indexing the entire JSON, sub-fields of the JSON can be indexed individually. This allows for configuring separate tokenizers
-within a larger JSON:
+## Index a JSON Subpath
+
+Instead of indexing the entire JSON, sub-fields of the JSON can be indexed individually.
 
 <CodeGroup>
 ```sql SQL
@@ -238,55 +245,113 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-## Typing Sub-fields by Path
+## Dynamic JSON Indexing
 
-Indexing one expression per sub-field requires knowing every key in advance. To index keys you don't know yet, cast the JSON
-column to `pdb.json_dynamic` with rules that match sub-fields by key name or by path. Each rule decides the type, or the
-tokenizer, of every value it matches, for keys that exist now or appear later. New keys need no index changes.
+<Note>This feature is available in version `0.28.1+`.</Note>
 
-```sql
-CREATE TABLE events (id bigint PRIMARY KEY, attrs jsonb);
-INSERT INTO events VALUES (
-  1,
-  '{"count_int": "30", "start_date": "2025-01-01 00:00:00+00", "code_str": "AB-12"}'
-);
+Use `pdb.json_dynamic` to set types and tokenizers for sub-fields by key name or path.
+Suppose a row in `mock_items` has this `metadata` value.
 
-CREATE INDEX events_json_dynamic_idx ON events
-USING paradedb (id, (attrs::pdb.json_dynamic(
-  'match(*_int)=i64',
-  'match(*_date)=date',
-  'match(/.*_strs?/)=literal',
-  'match(*_txt)=simple(stemmer=english)',
-  'match_path(user.*.id)=u64',
-  'match_path(/metrics\..*/)=f64',
-  'match_type(string)=simple(stemmer=english)'
+```json
+{
+  "color": "Silver",
+  "product": { "model_code": "KB-100", "description": "Wireless keyboards" },
+  "inventory": { "east": { "id": "42", "stock_count": "30" } },
+  "metrics": { "weight": "2.5" }
+}
+```
+
+<CodeGroup>
+```sql SQL
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (metadata::pdb.json_dynamic(
+  'match_key(*_count)=i64',
+  'match_key(/.*_(code|sku)/)=literal',
+  'match_path(inventory.*.id)=u64',
+  'match_path(/metrics[.].*/)=f64',
+  'fallback_tokenizer=simple(stemmer=english)'
 )));
 ```
 
-With these rules, `{"count_int": "30", "start_date": "2025-01-01 00:00:00+00", "code_str": "AB-12"}` indexes `count_int` as
-the integer `30` and `start_date` as a timestamp. `code_str` is indexed as one exact token, so it matches `AB-12` but not `ab`.
+```ts Drizzle
+import { sql } from "drizzle-orm";
 
-| Rule                             | Meaning                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `match(<pattern>)=<type>`        | Matches the last key of a path, at any depth.                                                                             |
-| `match_path(<pattern>)=<type>`   | Matches the full dotted path, such as `user.address.city`.                                                                |
-| `match_type(string)=<tokenizer>` | Sets the tokenizer for leaves inferred as strings after the name and path rules. If present, this must be the final rule. |
+await db.execute(sql`
+  CREATE INDEX search_idx ON mock_items
+  USING paradedb (id, (metadata::pdb.json_dynamic(
+    'match_key(*_count)=i64',
+    'match_key(/.*_(code|sku)/)=literal',
+    'match_path(inventory.*.id)=u64',
+    'match_path(/metrics[.].*/)=f64',
+    'fallback_tokenizer=simple(stemmer=english)'
+  )));
+`);
+```
 
-The first matching name or path rule wins. Leaves that match neither use the same type inference as a plain JSON column.
-The optional string rule applies to leaves that are still strings after inference. Without it, inferred strings use `unicode_words`.
+```python Django
+from django.db import connection
 
-Matched numeric, boolean, and date paths are columnar. Text rules are columnar when they use `literal` or `literal_normalized`.
-This also applies to the inferred string rule. Other inferred values keep the storage defaults of a plain JSON column.
-Range queries and aggregations require columnar paths with a compatible type. For example, a columnar inferred string
-rule supports text ranges and term buckets. It cannot answer a numeric range or average.
-On a selectively columnar JSON column, `pdb.exists()` checks an exact mapped columnar path. Subtree existence requires
-columnar storage for the whole JSON column.
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE INDEX search_idx ON mock_items
+        USING paradedb (id, (metadata::pdb.json_dynamic(
+          'match_key(*_count)=i64',
+          'match_key(/.*_(code|sku)/)=literal',
+          'match_path(inventory.*.id)=u64',
+          'match_path(/metrics[.].*/)=f64',
+          'fallback_tokenizer=simple(stemmer=english)'
+        )));
+    """)
+```
 
-Tokenizer expressions in rules retain their indexing settings, for example
-`match(body)=simple(stemmer=english,k1=2,bitmap_postings=false)`. The inferred string rule takes the same options.
-The BM25 parameter `b` is unsupported in `pdb.json_dynamic` rules because JSON paths lack document length normalization.
+```python SQLAlchemy
+from sqlalchemy import text
 
-A `<type>` is one of the following:
+with engine.begin() as conn:
+    conn.execute(text("""
+        CREATE INDEX search_idx ON mock_items
+        USING paradedb (id, (metadata::pdb.json_dynamic(
+          'match_key(*_count)=i64',
+          'match_key(/.*_(code|sku)/)=literal',
+          'match_path(inventory.*.id)=u64',
+          'match_path(/metrics[.].*/)=f64',
+          'fallback_tokenizer=simple(stemmer=english)'
+        )));
+    """))
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute <<~SQL
+  CREATE INDEX search_idx ON mock_items
+  USING paradedb (id, (metadata::pdb.json_dynamic(
+    'match_key(*_count)=i64',
+    'match_key(/.*_(code|sku)/)=literal',
+    'match_path(inventory.*.id)=u64',
+    'match_path(/metrics[.].*/)=f64',
+    'fallback_tokenizer=simple(stemmer=english)'
+  )));
+SQL
+```
+
+```cs EF Core
+await dbContext.Database.ExecuteSqlRawAsync("""
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, (metadata::pdb.json_dynamic(
+      'match_key(*_count)=i64',
+      'match_key(/.*_(code|sku)/)=literal',
+      'match_path(inventory.*.id)=u64',
+      'match_path(/metrics[.].*/)=f64',
+      'fallback_tokenizer=simple(stemmer=english)'
+    )));
+    """);
+```
+
+</CodeGroup>
+
+`match_key` and `match_path` rules are evaluated in the order you list them. The first matching rule wins.
+Values that match neither follow the same [type inference rules](#index-the-entire-json) as a plain JSON column.
+
+Both rule forms accept these types and tokenizer expressions.
 
 | Type                | Indexed as                                                                                                                   |
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -295,18 +360,41 @@ A `<type>` is one of the following:
 | `date`              | Timestamps. Strings are parsed the way Postgres parses `timestamptz`. A value without an offset uses the session `TimeZone`. |
 | a tokenizer         | Text, tokenized with that tokenizer, e.g. `literal`, `default`, `simple(stemmer=english)`. Numbers and booleans become text. |
 
-A `<pattern>` is either simple or a regular expression between slashes, and must match the whole key name or path:
+A value that can't be converted to its path's type, such as `"abc"` on an `i64` path, is left out of the index. Queries apply
+the same conversions to their search values.
 
-- In a simple pattern, only `*` is special: it matches any characters, including the dots between path segments. For example,
-  `match(*_int)` matches the `count_int` key of both `count_int` and `nested.count_int`, and `match_path(user.*.id)` matches
-  `user.a.id` and `user.a.b.id` but not `account.user.a.id`.
-- A regex such as `match(/.*_(id|key)/)` or `match_path(/metrics\..*/)` uses
-  [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax). A path regex sees the segments joined with `.`, so a literal
-  dot is written `\.`.
+Matched numeric, boolean, and date paths are columnar. Text rules are columnar when they use `literal` or `literal_normalized`,
+including the inferred string rule. Other inferred values keep the storage defaults of a plain JSON column.
+Range queries and aggregations require a compatible columnar type. A columnar inferred string rule supports text ranges and term buckets.
+On a selectively columnar JSON column, `pdb.exists()` checks an exact mapped columnar path. Subtree existence requires
+columnar storage for the whole JSON column.
 
-A value that can't be converted to its path's type, such as `"abc"` on an `i64` path, is left out of the index. Queries convert
-their values the same way, so `(attrs -> 'count_int') === '30'` and `pdb.parse('attrs.start_date:[2024-01-01T00:00:00Z TO *]')`
-both work.
+Tokenizer expressions retain settings such as `k1` and `bitmap_postings`. The BM25 parameter `b` is unsupported because JSON
+paths lack document length normalization.
+
+### Match by Key Name
+
+`match_key(<pattern>)=<type>` compares the pattern with the final key of a path, at any depth.
+
+- `match_key(color)=literal` matches the key `color`.
+- `match_key(*_count)=i64` matches keys that end in `_count`, including `stock_count` in the example. In a simple pattern, `*` matches zero or more characters and every other character is literal.
+- `match_key(/.*_(code|sku)/)=literal` matches keys that end in `_code` or `_sku`, including `model_code`. A pattern between slashes must match the whole key. See [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax).
+
+### Match by Path
+
+`match_path(<pattern>)=<type>` compares the pattern with the full dotted path from the root of the JSON value.
+It accepts the same simple patterns and whole-match regular expressions as `match_key`.
+
+- `match_path(inventory.east.id)=u64` selects that exact path.
+- `match_path(inventory.*.id)=u64` selects paths such as `inventory.east.id` and `inventory.east.reserve.id`. The `*` wildcard can span dots between path segments.
+- `match_path(/metrics[.].*/)=f64` selects paths beneath `metrics`, including `metrics.weight`. In a path regex, `[.]` matches a literal dot between path segments.
+
+### Fallback Tokenizer
+
+`fallback_tokenizer=<tokenizer>` configures values that remain strings after type inference and match neither a key rule nor a path rule.
+For example, `fallback_tokenizer=simple(stemmer=english)` applies English stemming to the description in the example.
+
+Place `fallback_tokenizer` last when you include it. Inferred strings use `unicode_words` by default.
 
 <Note>
   Highlighting and synonym expansion use the column's tokenizer rather than a

@@ -17,19 +17,16 @@
 
 //! Options of the `pdb.json_dynamic` cast.
 //!
-//! Every option is a rule:
-//!
 //! ```sql
-//! attrs::pdb.json_dynamic('match(*_int)=i64', 'match(/.*_(id|key)/)=literal',
+//! attrs::pdb.json_dynamic('match_key(*_int)=i64', 'match_key(/.*_(id|key)/)=literal',
 //!                         'match_path(user.*.id)=u64', 'match_path(/metrics\..*/)=f64',
-//!                         'match_type(string)=simple')
+//!                         'fallback_tokenizer=simple')
 //! ```
 //!
-//! `match(...)` selects leaves by their name (the last key of the path), `match_path(...)` by
+//! `match_key(...)` selects leaves by their name (the last key of the path), `match_path(...)` by
 //! their full dotted path. A pattern is either simple, where `*` matches any characters, or a
-//! `/regex/` that must match the whole name or path. Rules keep their order: the first rule
-//! matching a leaf wins, and leaves matching no path rule have their type inferred from the value. A final
-//! `match_type(string)` can set the tokenizer for inferred strings.
+//! `/regex/` that must match the whole name or path. The first matching rule wins. ParadeDB infers
+//! the type of unmatched leaves. A final `fallback_tokenizer` can set the tokenizer for inferred strings.
 
 use crate::api::tokenizers::typmod::ParsedTypmod;
 use crate::api::tokenizers::{FieldConfigKind, parse_tokenizer_expression};
@@ -52,15 +49,15 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
             rules: Vec::new(),
             config: SearchFieldConfig::default_json(),
         };
-        let mut inferred_strings = false;
+        let mut has_fallback_tokenizer = false;
         for prop in parsed.iter() {
             let raw = prop.to_string_unescaped();
-            if inferred_strings {
+            if has_fallback_tokenizer {
                 return Err(
-                    "`match_type(string)` must be the final rule of `pdb.json_dynamic`".into(),
+                    "`fallback_tokenizer` must be the final rule of `pdb.json_dynamic`".into(),
                 );
             }
-            if let Some(expression) = raw.strip_prefix("match_type(string)=") {
+            if let Some(expression) = raw.strip_prefix("fallback_tokenizer=") {
                 let (tokenizer, params) = parse_tokenizer_expression(expression)?;
                 spec.config =
                     SearchFieldConfig::try_from((tokenizer, &params, FieldConfigKind::JsonRule))?;
@@ -72,16 +69,12 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
                 {
                     *fast_inferred_strings = take(fast);
                 }
-                inferred_strings = true;
-            } else if raw.starts_with("match_type(") {
-                return Err(format!(
-                    "`pdb.json_dynamic` supports `match_type(string)=<tokenizer>`, got `{raw}`"
-                ));
-            } else if raw.starts_with("match(") || raw.starts_with("match_path(") {
+                has_fallback_tokenizer = true;
+            } else if raw.starts_with("match_key(") || raw.starts_with("match_path(") {
                 spec.rules.push(JsonDynamicRule::try_from(raw.as_str())?);
             } else {
                 return Err(format!(
-                    "`pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rules, got `{raw}`"
+                    "`pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `{raw}`"
                 ));
             }
         }
@@ -89,19 +82,19 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
     }
 }
 
-/// Parses `match(<pattern>)=<type>` or `match_path(<pattern>)=<type>`, where `<pattern>` is
+/// Parses `match_key(<pattern>)=<type>` or `match_path(<pattern>)=<type>`, where `<pattern>` is
 /// either simple or a `/regex/`.
 impl TryFrom<&str> for JsonDynamicRule {
     type Error = String;
 
     fn try_from(raw: &str) -> Result<Self, Self::Error> {
-        let (kind, body) = if let Some(body) = raw.strip_prefix("match(") {
-            ("match", body)
+        let (kind, body) = if let Some(body) = raw.strip_prefix("match_key(") {
+            ("match_key", body)
         } else if let Some(body) = raw.strip_prefix("match_path(") {
             ("match_path", body)
         } else {
             return Err(format!(
-                "`{raw}` is not a rule. Use `match(<pattern>)=<type>` or `match_path(<pattern>)=<type>`"
+                "`{raw}` is not a rule. Use `match_key(<pattern>)=<type>` or `match_path(<pattern>)=<type>`"
             ));
         };
         let missing_type =
@@ -131,8 +124,8 @@ impl TryFrom<&str> for JsonDynamicRule {
                 .map_err(|e| format!("invalid regex in `{kind}(/{pattern}/)`: {e}"))?;
         }
         let pattern = match (kind, is_regex) {
-            ("match", false) => JsonPathPattern::leaf_match(pattern),
-            ("match", true) => JsonPathPattern::leaf_regex(pattern),
+            ("match_key", false) => JsonPathPattern::leaf_match(pattern),
+            ("match_key", true) => JsonPathPattern::leaf_regex(pattern),
             (_, false) => JsonPathPattern::path_match(pattern),
             (_, true) => JsonPathPattern::path_regex(pattern),
         };
@@ -197,8 +190,8 @@ mod tests {
     fn test_rule_kinds() {
         assert_eq!(
             patterns(&[
-                "match(*_int)=i64",
-                "match(/.*_(id|key)/)=u64",
+                "match_key(*_int)=i64",
+                "match_key(/.*_(id|key)/)=u64",
                 "match_path(user.*.id)=f64",
                 r"match_path(/metrics\..*/)=bool",
             ]),
@@ -213,7 +206,7 @@ mod tests {
 
     #[pg_test]
     fn test_leaf_types() {
-        let spec = parse(&["match(*_date)=date", "match(*_str)=literal"]).unwrap();
+        let spec = parse(&["match_key(*_date)=date", "match_key(*_str)=literal"]).unwrap();
         assert_eq!(spec.rules[0].leaf, JsonDynamicLeaf::Date);
         assert!(matches!(spec.rules[1].leaf, JsonDynamicLeaf::Text { .. }));
     }
@@ -222,9 +215,9 @@ mod tests {
     fn test_regex_with_equals_and_parens() {
         assert_eq!(
             patterns(&[
-                "match(/a=(b|c)/)=i64",
+                "match_key(/a=(b|c)/)=i64",
                 r"match_path(/x\)=y/)=i64",
-                "match(/can't/)=i64",
+                "match_key(/can't/)=i64",
             ]),
             vec![
                 JsonPathPattern::leaf_regex("a=(b|c)"),
@@ -245,7 +238,7 @@ mod tests {
     #[pg_test]
     fn test_rule_indexing_options_reach_tantivy() {
         let spec = parse(&[
-            "match(body)=simple(stemmer=english,k1=2,bitmap_postings=false,fieldnorms=false)",
+            "match_key(body)=simple(stemmer=english,k1=2,bitmap_postings=false,fieldnorms=false)",
             "match_path(user.code)=literal",
         ])
         .unwrap();
@@ -276,7 +269,7 @@ mod tests {
     #[pg_test]
     fn test_rule_tokenizer_matches_text_cast() {
         let spec =
-            parse(&["match(body)=edge_ngram(1,3,lowercase=false,k1=2,bitmap_postings=false)"])
+            parse(&["match_key(body)=edge_ngram(1,3,lowercase=false,k1=2,bitmap_postings=false)"])
                 .unwrap();
         let JsonDynamicLeaf::Text {
             tokenizer,
@@ -307,14 +300,14 @@ mod tests {
 
     #[pg_test]
     fn test_inferred_string_indexing_options() {
-        let spec = parse(&["match_type(string)=simple(k1=2,bitmap_postings=false)"]).unwrap();
+        let spec = parse(&["fallback_tokenizer=simple(k1=2,bitmap_postings=false)"]).unwrap();
         let options = JsonObjectOptions::from(spec.config);
         assert!(!options.is_fast());
         let indexing = options.get_text_indexing_options().unwrap();
         assert_eq!(indexing.bm25_params().k1(), 2.0);
         assert!(!indexing.bitmap_postings());
 
-        let spec = parse(&["match_type(string)=literal"]).unwrap();
+        let spec = parse(&["fallback_tokenizer=literal"]).unwrap();
         let options = JsonObjectOptions::from(spec.config);
         assert!(options.is_fast_for_path("unmatched"));
     }
@@ -325,30 +318,31 @@ mod tests {
         for options in [
             &["*_int=i64"][..],
             &["i64"],
-            &["match(*_int)"],
-            &["match(*_int=i64"],
-            &["match()=i64"],
-            &["match(//)=i64"],
-            &["match(/(/)=i64"],
+            &["match_key(*_int)"],
+            &["match_key(*_int=i64"],
+            &["match_key()=i64"],
+            &["match_key(//)=i64"],
+            &["match_key(/(/)=i64"],
             &["match_path(*_x)=auto"],
-            &["match(*_x)=decimal"],
+            &["match_key(*_x)=decimal"],
             &["fallback=auto"],
             &["columnar=true"],
             &["alias=a"],
             &["tokenizer=simple"],
-            &["match_type(number)=i64"],
-            &["match_type(string)=i64"],
-            &["match_type(string)=simple", "match_type(string)=literal"],
-            &["match_type(string)=simple", "match(x)=literal"],
-            &["match(x)=simple(b=0)"],
-            &["match_type(string)=simple(b=1)"],
-            &["match(x)=simple(k1=-1)"],
-            &["match(x)=simple(bitmap_postings=maybe)"],
-            &["match(x)=simple(unknown=true)"],
-            &["match(x)=simple(k1=1"],
-            &["match(x)=simple(columnar=true)"],
-            &["match(x)=simple(alias=x)"],
-            &["match(x)=simple(pnorms=true)"],
+            &["match(x)=literal"],
+            &["match_type(string)=literal"],
+            &["fallback_tokenizer=i64"],
+            &["fallback_tokenizer=simple", "fallback_tokenizer=literal"],
+            &["fallback_tokenizer=simple", "match_key(x)=literal"],
+            &["match_key(x)=simple(b=0)"],
+            &["fallback_tokenizer=simple(b=1)"],
+            &["match_key(x)=simple(k1=-1)"],
+            &["match_key(x)=simple(bitmap_postings=maybe)"],
+            &["match_key(x)=simple(unknown=true)"],
+            &["match_key(x)=simple(k1=1"],
+            &["match_key(x)=simple(columnar=true)"],
+            &["match_key(x)=simple(alias=x)"],
+            &["match_key(x)=simple(pnorms=true)"],
         ] {
             assert!(parse(options).is_err(), "{options:?} should be rejected");
         }

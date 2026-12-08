@@ -248,7 +248,7 @@ ORDER BY pdb.score(p.id) DESC, p.name
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (16 rows)
 
 SELECT DISTINCT p.name, pdb.score(p.id) AS score
@@ -700,7 +700,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query={"with_index":{"query":{"match":{"field":"country","value":"USA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_0={"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, tag_0={"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (17 rows)
 
 SELECT DISTINCT
@@ -882,11 +882,11 @@ LIMIT 50;
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(person_id@0, id@1)], projection=[ctid_0@2, id@3, name@4, ctid_2@1]
      :         CooperativeExec
      :           PgSearchScan: table=j, segments=1, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
-     :         HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@1, person_id@0)], null_aware
-     :           CooperativeExec
-     :             PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+     :         HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(person_id@0, id@1)], null_aware
      :           CooperativeExec
      :             PgSearchScan: table=j2, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
 (18 rows)
 
 SELECT DISTINCT p.id, p.name
@@ -918,8 +918,8 @@ WHERE j.id @@@ pdb.parse('title:developer')
   )
 ORDER BY p.id
 LIMIT 50;
-                                                                                           QUERY PLAN                                                                                           
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                   QUERY PLAN                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -930,12 +930,12 @@ LIMIT 50;
            :   AggregateExec: mode=Single, gby=[id@0 as id, name@1 as name], aggr=[]
            :     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(person_id@0, id@0)]
            :       CooperativeExec
-           :         PgSearchScan: table=j, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
-           :       HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@0, person_id@0)], null_aware
-           :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, dynamic_filters=2, visibility=eager, query="all"
+           :         PgSearchScan: table=j, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
+           :       HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(person_id@0, id@0)], null_aware
            :         CooperativeExec
            :           PgSearchScan: table=j2, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}
+           :         CooperativeExec
+           :           PgSearchScan: table=p, segments=1, dynamic_filters=2, visibility=eager, query="all"
 (16 rows)
 
 SELECT DISTINCT p.id, p.name
@@ -1002,7 +1002,7 @@ LIMIT 50;
      :     VisibilityFilterExec: tables=[pp]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(profile_id@1, profile_id@0)]
      :         CooperativeExec
-     :           PgSearchScan: table=pp, segments=1, query={"boolean":{"must":[{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"deleted_at"}}]}},{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"(group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text)"}]}}]}}
+     :           PgSearchScan: table=pp, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"deleted_at"}}]}},{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"(group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text)"}]}}]}}
      :         CooperativeExec
      :           PgSearchScan: table=pp2, segments=1, dynamic_filters=1, visibility=eager, query={"boolean":{"must":[{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"deleted_at"}}]}},{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"(group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text)"}]}}]}}
 (15 rows)
@@ -1162,8 +1162,8 @@ WHERE p.description ||| 'wireless'
   AND p.category_id = 301
 ORDER BY p.name
 LIMIT 10;
-                                                                                                                                                    QUERY PLAN                                                                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                             QUERY PLAN                                                                                                                                                              
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.name, p.category_id
    Relation Tree: p INNER s
@@ -1177,7 +1177,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[p, s], pruned=[s]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(supplier_id@1, id@0)], projection=[ctid_0@0, name@2, category_id@3, ctid_1@5]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"term":{"field":"category_id","value":301}}]}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"term":{"field":"category_id","value":301}}]}}
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query="all"
 (16 rows)

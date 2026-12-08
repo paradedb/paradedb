@@ -62,13 +62,13 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Order By: s.rating desc, e.s_id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, rating@2 as col_3, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, s_id@3 ASC NULLS LAST], preserve_partitioning=[false]
+     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, s_id@0, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, s.d FROM i6577_s s JOIN i6577_e e ON e.s_id = s.id
@@ -96,14 +96,14 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Limit: 3
    Order By: s.rating desc, e.s_id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_19bc6715(d@3) as col_2, rating@2 as col_3, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, s_id@4 ASC NULLS LAST], preserve_partitioning=[false]
+     : SortExec: TopK(fetch=3), expr=[col_3@2 DESC, col_1@0 ASC NULLS LAST], preserve_partitioning=[false]
+     :   ProjectionExec: expr=[id@0 as col_1, pdb_eval_expr_coerceviaio_19bc6715(d@1) as col_2, rating@2 as col_3, ctid_0@3 as ctid_0]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, d@5, s_id@0, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, s.d::text AS d FROM i6577_s s JOIN i6577_e e ON e.s_id = s.id
@@ -143,14 +143,14 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Limit: 3
    Order By: s.rating desc, e.s_id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_funcexpr_7af50452(d@3) as col_2, rating@2 as col_3, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, s_id@4 ASC NULLS LAST], preserve_partitioning=[false]
+     : SortExec: TopK(fetch=3), expr=[col_3@2 DESC, col_1@0 ASC NULLS LAST], preserve_partitioning=[false]
+     :   ProjectionExec: expr=[id@0 as col_1, pdb_eval_expr_funcexpr_7af50452(d@1) as col_2, rating@2 as col_3, ctid_0@3 as ctid_0]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, d@5, s_id@0, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, to_char(s.d, 'YYYY-MM-DD') AS d FROM i6577_s s JOIN i6577_e e ON e.s_id = s.id
@@ -242,13 +242,13 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Order By: s.rating desc, e.s_id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_45e9cfd6(ts@3) as col_2, pdb_eval_expr_funcexpr_0f1418de(ts@3) as col_3, rating@2 as col_4, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, s_id@4 ASC NULLS LAST], preserve_partitioning=[false]
+     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, ts@5, s_id@0, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, s.ts::text AS ts, to_char(s.ts, 'YYYY-MM-DD HH24:MI') AS ts_fmt
@@ -292,13 +292,13 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Order By: s.rating desc, e.s_id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_75a1d3a5(tstz@3) as col_2, pdb_eval_expr_funcexpr_76b931e6(tstz@3) as col_3, rating@2 as col_4, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, s_id@4 ASC NULLS LAST], preserve_partitioning=[false]
+     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, tstz@5, s_id@0, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, s.tstz::text AS tstz, to_char(s.tstz, 'YYYY-MM-DD HH24:MI TZ') AS tstz_fmt
@@ -341,14 +341,14 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Limit: 3
    Order By: s.rating desc, e.s_id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_02cfce26(t@3) as col_2, pdb_eval_expr_coerceviaio_5c76ba6e(ttz@4) as col_3, rating@2 as col_4, ctid_0@0 as ctid_0]
-     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, s_id@5 ASC NULLS LAST], preserve_partitioning=[false]
+     : SortExec: TopK(fetch=3), expr=[col_4@3 DESC, col_1@0 ASC NULLS LAST], preserve_partitioning=[false]
+     :   ProjectionExec: expr=[id@0 as col_1, pdb_eval_expr_coerceviaio_02cfce26(t@1) as col_2, pdb_eval_expr_coerceviaio_5c76ba6e(ttz@2) as col_3, rating@3 as col_4, ctid_0@4 as ctid_0]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, t@5, ttz@6, s_id@0, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, s.t::text AS t, s.ttz::text AS ttz

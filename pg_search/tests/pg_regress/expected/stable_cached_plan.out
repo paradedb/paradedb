@@ -110,7 +110,7 @@ EXPLAIN (COSTS OFF) EXECUTE stable_group('canal');
    Indexes: stable_plan_idx (stable_plan_docs)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(stable_plan_docs_0.tenant_id) ORDER BY [stable_plan_docs_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(stable_plan_docs_0.tenant_id) ORDER BY [stable_plan_docs_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, tenant_id@1 as tenant_id]
      :     CooperativeExec
      :       PgSearchScan: table=stable_plan_docs, segments=1, visibility=eager, query={"boolean":{"must":[{"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('stable_plan_idx'::regclass, paradedb.match_disjunction('body'::paradedb.fieldname, $1))"}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('tenant_id'::paradedb.fieldname, '='::text, stable_plan_tenant())"}}}]}}
@@ -131,7 +131,7 @@ EXPLAIN (COSTS OFF) EXECUTE stable_group('canal');
    Indexes: stable_plan_idx (stable_plan_docs)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(stable_plan_docs_0.tenant_id) ORDER BY [stable_plan_docs_0.ctid_0 ASC NULLS LAST] as row_0], ordering_mode=Sorted
+     : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(1) as agg_0, first_value(stable_plan_docs_0.tenant_id) ORDER BY [stable_plan_docs_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, tenant_id@1 as tenant_id]
      :     CooperativeExec
      :       PgSearchScan: table=stable_plan_docs, segments=1, visibility=eager, query={"boolean":{"must":[{"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('stable_plan_idx'::regclass, paradedb.match_disjunction('body'::paradedb.fieldname, $1))"}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('tenant_id'::paradedb.fieldname, '='::text, stable_plan_tenant())"}}}]}}

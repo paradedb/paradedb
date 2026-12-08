@@ -132,7 +132,7 @@ INSERT INTO jd_options VALUES
     (2, '{"body": "search engine", "plain": "search engine"}'),
     (3, '{"body": "database query", "plain": "database query"}');
 CREATE INDEX jd_options_idx ON jd_options USING paradedb (id, (attrs::pdb.json_dynamic(
-    'match(body)=simple(k1=0,b=1,bitmap_postings=false)')));
+    'match(body)=simple(k1=0,bitmap_postings=false)')));
 SELECT name, fast FROM paradedb.schema('jd_options_idx') WHERE name = 'attrs';
 SELECT id, round(pdb.score(id)::numeric, 4) AS score FROM jd_options
 WHERE (attrs -> 'body') ||| 'search' ORDER BY pdb.score(id) DESC, id;
@@ -179,7 +179,8 @@ CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match()=i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(*_x=i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_path(/a(/)=i64')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(b=2)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(b=0)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=simple(b=1)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(bitmap_postings=maybe)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(unknown=true)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(columnar=true)')));

@@ -242,7 +242,7 @@ mod tests {
     #[pg_test]
     fn test_rule_indexing_options_reach_tantivy() {
         let spec = parse(&[
-            "match(body)=simple(stemmer=english,b=1,k1=2,bitmap_postings=false,fieldnorms=false)",
+            "match(body)=simple(stemmer=english,k1=2,bitmap_postings=false,fieldnorms=false)",
             "match_path(user.code)=literal",
         ])
         .unwrap();
@@ -260,7 +260,6 @@ mod tests {
             .unwrap()
             .text_indexing()
             .unwrap();
-        assert_eq!(indexing.bm25_params().b(), 1.0);
         assert_eq!(indexing.bm25_params().k1(), 2.0);
         assert!(!indexing.bitmap_postings());
         assert!(!indexing.fieldnorms());
@@ -274,7 +273,7 @@ mod tests {
     #[pg_test]
     fn test_rule_tokenizer_matches_text_cast() {
         let spec =
-            parse(&["match(body)=edge_ngram(1,3,lowercase=false,b=1,k1=2,bitmap_postings=false)"])
+            parse(&["match(body)=edge_ngram(1,3,lowercase=false,k1=2,bitmap_postings=false)"])
                 .unwrap();
         let JsonDynamicLeaf::Text {
             tokenizer,
@@ -284,7 +283,7 @@ mod tests {
             panic!("expected text rule");
         };
         let typmod = Spi::get_one::<i32>(
-            "SELECT paradedb._save_typmod(ARRAY['1', '3', 'lowercase=false', 'b=1', 'k1=2', 'bitmap_postings=false'])",
+            "SELECT paradedb._save_typmod(ARRAY['1', '3', 'lowercase=false', 'k1=2', 'bitmap_postings=false'])",
         )
         .unwrap()
         .unwrap();
@@ -305,11 +304,10 @@ mod tests {
 
     #[pg_test]
     fn test_inferred_string_indexing_options() {
-        let spec = parse(&["match_type(string)=simple(b=1,k1=2,bitmap_postings=false)"]).unwrap();
+        let spec = parse(&["match_type(string)=simple(k1=2,bitmap_postings=false)"]).unwrap();
         let options = JsonObjectOptions::from(spec.config);
         assert!(!options.is_fast());
         let indexing = options.get_text_indexing_options().unwrap();
-        assert_eq!(indexing.bm25_params().b(), 1.0);
         assert_eq!(indexing.bm25_params().k1(), 2.0);
         assert!(!indexing.bitmap_postings());
 
@@ -339,11 +337,12 @@ mod tests {
             &["match_type(string)=i64"],
             &["match_type(string)=simple", "match_type(string)=literal"],
             &["match_type(string)=simple", "match(x)=literal"],
-            &["match(x)=simple(b=2)"],
+            &["match(x)=simple(b=0)"],
+            &["match_type(string)=simple(b=1)"],
             &["match(x)=simple(k1=-1)"],
             &["match(x)=simple(bitmap_postings=maybe)"],
             &["match(x)=simple(unknown=true)"],
-            &["match(x)=simple(b=1"],
+            &["match(x)=simple(k1=1"],
             &["match(x)=simple(columnar=true)"],
             &["match(x)=simple(alias=x)"],
             &["match(x)=simple(pnorms=true)"],

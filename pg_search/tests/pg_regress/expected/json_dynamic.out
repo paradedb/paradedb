@@ -354,7 +354,7 @@ INSERT INTO jd_options VALUES
     (2, '{"body": "search engine", "plain": "search engine"}'),
     (3, '{"body": "database query", "plain": "database query"}');
 CREATE INDEX jd_options_idx ON jd_options USING paradedb (id, (attrs::pdb.json_dynamic(
-    'match(body)=simple(k1=0,b=1,bitmap_postings=false)')));
+    'match(body)=simple(k1=0,bitmap_postings=false)')));
 SELECT name, fast FROM paradedb.schema('jd_options_idx') WHERE name = 'attrs';
  name  | fast 
 -------+------
@@ -467,8 +467,10 @@ ERROR:  invalid regex in `match_path(/a(/)`: regex parse error:
     a(
      ^
 error: unclosed group at character 55
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(b=2)')));
-ERROR:  Invalid value for option 'b': must be <= 1, got 2 at character 55
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(b=0)')));
+ERROR:  `b` is not supported inside a `pdb.json_dynamic` rule at character 55
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=simple(b=1)')));
+ERROR:  `b` is not supported inside a `pdb.json_dynamic` rule at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(bitmap_postings=maybe)')));
 ERROR:  Cannot parse value of 'bitmap_postings=maybe' at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(unknown=true)')));

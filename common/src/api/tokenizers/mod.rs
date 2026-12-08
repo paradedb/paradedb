@@ -362,7 +362,7 @@ fn search_field_config(
     kind: FieldConfigKind,
 ) -> Result<SearchFieldConfig, String> {
     if matches!(kind, FieldConfigKind::JsonRule) {
-        for key in ["alias", "columnar", "pnorms"] {
+        for key in ["alias", "b", "columnar", "pnorms"] {
             if parsed_typmod.get(key).is_some() {
                 return Err(format!(
                     "`{key}` is not supported inside a `pdb.json_dynamic` rule"

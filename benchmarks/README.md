@@ -20,8 +20,6 @@ The Stack Overflow benchmark still restores its PG18 heap. Run **Generate Benchm
 
 SQL assets for vector suites live under `assets/<dataset>/`, with engine-specific queries in `assets/<dataset>/<engine>/`. Shared CI actions build pdbench, start the cluster, install comparison extensions, report index builds, and run k6 with profiling. Dataset workflows own fixture checks, recall profiles, and result context.
 
-Cohere, Hacker News and MS MARCO run all three engines on PG18 so their results use the same PostgreSQL major.
-
 RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before the PR benchmark trigger label, or select `runner_type=on-demand` in **Run workflow** (CLI: `-f runner_type=on-demand`). Scheduled runs remain on Spot.
 
 ## Benchmarking a PR

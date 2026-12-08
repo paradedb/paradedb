@@ -58,9 +58,13 @@ pub struct BackrestRepoArgs {
     #[arg(long, default_value = "paradedb-benchmark")]
     pub repo_bucket: String,
 
-    /// Path prefix inside the S3 bucket for heap snapshots.
-    #[arg(long, default_value = "/snapshots")]
-    pub repo_path_prefix: String,
+    /// PostgreSQL major version for heap snapshots and index cache keys.
+    #[arg(long, default_value = "18")]
+    pub pg_major: String,
+
+    /// Override the default heap snapshot prefix for this PostgreSQL major.
+    #[arg(long)]
+    pub repo_path_prefix: Option<String>,
 
     /// S3 region.
     #[arg(long, default_value = "us-east-1")]
@@ -83,6 +87,10 @@ pub struct BackrestRepoArgs {
 pub struct SnapshotHeapArgs {
     #[command(flatten)]
     pub repo: BackrestRepoArgs,
+
+    /// Print the repository path without running pgBackRest.
+    #[arg(long)]
+    pub print_repo_path: bool,
 }
 
 #[derive(Parser)]
@@ -112,10 +120,6 @@ pub struct RestoreSnapshotArgs {
     /// caller can publish the freshly built index).
     #[arg(long, default_value_t = false)]
     pub force_rebuild: bool,
-
-    /// PostgreSQL major version (used in index cache keys).
-    #[arg(long, default_value = "18")]
-    pub pg_major: String,
 
     /// CPU architecture label (normalized to arm64 / amd64 by default).
     #[arg(long)]
@@ -295,6 +299,10 @@ enum AwsErrorKind {
 }
 
 pub fn run_snapshot_heap(args: SnapshotHeapArgs) -> Result<()> {
+    if args.print_repo_path {
+        println!("{}", heap_repo_path(&args.repo));
+        return Ok(());
+    }
     let config = prepare_heap_config(&args.repo)?;
     run_pgbackrest(&config, &["--no-online", "stanza-create"])?;
     run_pgbackrest(&config, &["--type=full", "--no-online", "backup"])?;
@@ -356,7 +364,7 @@ pub fn run_restore_snapshot(args: RestoreSnapshotArgs) -> Result<()> {
         dataset: args.repo.dataset.clone(),
         size: args.repo.size.clone(),
         index: index.to_string(),
-        pg_major: args.pg_major.clone(),
+        pg_major: args.repo.pg_major.clone(),
         arch: Some(arch.clone()),
         heap_id: Some(heap_id),
         runner_class: args.runner_class.clone(),
@@ -447,7 +455,8 @@ pub fn run_snapshot_index(args: SnapshotIndexArgs) -> Result<()> {
         config: None,
         stanza: state.stanza.clone(),
         repo_bucket: state.repo_bucket.clone(),
-        repo_path_prefix: state.cache_prefix.clone(),
+        pg_major: state.pg_major.clone(),
+        repo_path_prefix: None,
         repo_region: state.repo_region.clone(),
         repo_endpoint: state.repo_endpoint.clone(),
         repo_s3_key_type: state.repo_s3_key_type.clone(),
@@ -581,7 +590,7 @@ fn attempt_index_restore(
         &args.repo.dataset,
         &args.repo.size,
         index,
-        &args.pg_major,
+        &args.repo.pg_major,
         arch,
         fingerprint,
     );
@@ -733,7 +742,7 @@ fn build_cache_state(
                 &args.repo.dataset,
                 &args.repo.size,
                 index,
-                &args.pg_major,
+                &args.repo.pg_major,
                 arch,
                 &fingerprint,
             )
@@ -748,7 +757,7 @@ fn build_cache_state(
         dataset: args.repo.dataset.clone(),
         size: args.repo.size.clone(),
         index: index.to_string(),
-        pg_major: args.pg_major.clone(),
+        pg_major: args.repo.pg_major.clone(),
         arch: arch.to_string(),
         cache_version: args.cache_version.clone(),
         cache_prefix: args.cache_prefix.clone(),
@@ -848,10 +857,22 @@ fn restore_from_config(
     restore_preserving_auto_conf(pgdata, || run_pgbackrest(config, &arg_refs))
 }
 
+fn heap_repo_path(repo: &BackrestRepoArgs) -> String {
+    // PG18 heaps were published before snapshot prefixes included the major.
+    let default_prefix = match repo.pg_major.as_str() {
+        "18" => "/snapshots".to_string(),
+        major => format!("/snapshots/pg{major}"),
+    };
+    let prefix = repo
+        .repo_path_prefix
+        .as_deref()
+        .unwrap_or(&default_prefix)
+        .trim_end_matches('/');
+    format!("{prefix}/{}/v1/{}/pg_backrest", repo.dataset, repo.size)
+}
+
 fn prepare_heap_config(repo: &BackrestRepoArgs) -> Result<PreparedConfig> {
-    let prefix = repo.repo_path_prefix.trim_end_matches('/');
-    let full_repo_path = format!("{prefix}/{}/v1/{}/pg_backrest", repo.dataset, repo.size);
-    prepare_config_for_repo_path(repo, full_repo_path)
+    prepare_config_for_repo_path(repo, heap_repo_path(repo))
 }
 
 fn prepare_config_for_repo_path(
@@ -1176,24 +1197,34 @@ mod tests {
 
     #[test]
     fn generated_config_targets_versioned_snapshot_repository() {
-        for (dataset, size, prefix, expected) in [
+        for (dataset, size, version_flag, value, expected) in [
             (
                 "stackoverflow",
                 "100k",
-                "/snapshots",
+                "--pg-major",
+                "18",
                 "/snapshots/stackoverflow/v1/100k/pg_backrest",
             ),
             (
                 "stackoverflow",
                 "20m",
+                "--repo-path-prefix",
                 "/snapshots/",
                 "/snapshots/stackoverflow/v1/20m/pg_backrest",
             ),
             (
                 "cohere",
                 "10m",
-                "/snapshots",
+                "--pg-major",
+                "18",
                 "/snapshots/cohere/v1/10m/pg_backrest",
+            ),
+            (
+                "cohere",
+                "10m",
+                "--pg-major",
+                "19",
+                "/snapshots/pg19/cohere/v1/10m/pg_backrest",
             ),
         ] {
             let args = RestoreSnapshotArgs::try_parse_from([
@@ -1204,8 +1235,8 @@ mod tests {
                 size,
                 "--pgdata",
                 "/tmp/benchmark-pgdata",
-                "--repo-path-prefix",
-                prefix,
+                version_flag,
+                value,
                 "--repo-s3-key-type",
                 "auto",
             ])

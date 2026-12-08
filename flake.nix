@@ -81,7 +81,7 @@
           }) supportedPgVersions
         ))
         // {
-          default = mkForPg 18;
+          default = mkForPg 19;
         }
       );
 
@@ -104,10 +104,10 @@
               self.formatter.${system}
 
               # Adds PostgreSQL related tools to the environment (pg_ctl, psql, etc)
-              postgresql_18
+              postgresql_19
 
               # Makefile tools
-              postgresql_18.pg_config
+              postgresql_19.pg_config
               perl
               cargo-pgrx
             ];

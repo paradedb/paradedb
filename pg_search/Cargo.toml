@@ -43,7 +43,7 @@ files = [
 ]
 
 [features]
-default = ["pg18"]
+default = ["pg19"]
 pg15 = [
   "pgrx/pg15",
   "pgrx-tests/pg15",

@@ -156,6 +156,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18
           ref: ${{ env.BENCHMARK_REF }}
           dataset: msmarco
           size: ${{ env.MSMARCO_SIZE }}

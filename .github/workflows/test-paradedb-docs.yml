@@ -169,7 +169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg_version: [18]
+        pg_version: [18, 19]
 
     steps:
       - name: Checkout Git Repository
@@ -238,4 +238,6 @@ jobs:
         run: RUST_BACKTRACE=1 cargo pgrx start pg${{ matrix.pg_version }}
 
       - name: Smoke Test Code Snippets
+        env:
+          PARADEDB_PORT: 288${{ matrix.pg_version }}
         run: ./.github/scripts/smoke_test_code_snippets.sh

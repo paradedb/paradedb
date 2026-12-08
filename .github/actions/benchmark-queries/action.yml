@@ -107,7 +107,7 @@ runs:
             builder_commit=""
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
             (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- restore-snapshot \
-              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA")
+              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA" --pg-major "$PG_VERSION")
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx start "pg${PG_VERSION}")
           fi
         fi

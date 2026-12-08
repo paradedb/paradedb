@@ -8,7 +8,7 @@ module RailsSnippetHarness
   database_user = ENV.fetch("PARADEDB_USER", ENV.fetch("USER", "postgres"))
   database_password = ENV.fetch("PARADEDB_PASSWORD", "")
   database_host = ENV.fetch("PARADEDB_HOST", "localhost")
-  database_port = ENV.fetch("PARADEDB_PORT", "28818")
+  database_port = ENV.fetch("PARADEDB_PORT", "28819")
   database_name = ENV.fetch("PARADEDB_DATABASE", "postgres")
 
   credentials = database_user.dup

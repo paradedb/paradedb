@@ -87,15 +87,12 @@ pub struct UnicodeWordsTypmod {
     pub filters: SearchTokenizerFilters,
 }
 
-pub(crate) trait TypmodRules {
+trait TypmodRules {
     fn rules() -> Vec<PropertyRule>;
 
-    fn parsed(typmod: i32) -> typmod::Result<ParsedTypmod> {
-        let parsed = load_typmod(typmod)?;
-        let schema = TypmodSchema::new(Self::rules());
-        schema.validate(&parsed)?;
-
-        Ok(parsed)
+    fn validate(parsed: &ParsedTypmod) -> typmod::Result<()> {
+        TypmodSchema::new(Self::rules()).validate(parsed)?;
+        Ok(())
     }
 }
 
@@ -239,23 +236,23 @@ impl TypmodRules for AliasTypmod {
     }
 }
 
-impl TryFrom<i32> for GenericTypmod {
+impl TryFrom<&ParsedTypmod> for GenericTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
         Ok(GenericTypmod { filters })
     }
 }
 
-impl TryFrom<i32> for JiebaTypmod {
+impl TryFrom<&ParsedTypmod> for JiebaTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
-        let chinese_convert = typmod::parse_chinese_convert(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
+        let chinese_convert = typmod::parse_chinese_convert(parsed);
         let search_mode = parsed
             .get("search_mode")
             .and_then(|p| p.as_bool())
@@ -268,13 +265,13 @@ impl TryFrom<i32> for JiebaTypmod {
     }
 }
 
-impl TryFrom<i32> for ChineseCompatibleTypmod {
+impl TryFrom<&ParsedTypmod> for ChineseCompatibleTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
-        let chinese_convert = typmod::parse_chinese_convert(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
+        let chinese_convert = typmod::parse_chinese_convert(parsed);
         Ok(ChineseCompatibleTypmod {
             chinese_convert,
             filters,
@@ -282,12 +279,12 @@ impl TryFrom<i32> for ChineseCompatibleTypmod {
     }
 }
 
-impl TryFrom<i32> for NgramTypmod {
+impl TryFrom<&ParsedTypmod> for NgramTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
         let min_gram = parsed
             .try_get("min", 0)
             .and_then(|p| p.as_usize())
@@ -315,12 +312,12 @@ impl TryFrom<i32> for NgramTypmod {
     }
 }
 
-impl TryFrom<i32> for EdgeNgramTypmod {
+impl TryFrom<&ParsedTypmod> for EdgeNgramTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
         let min_gram = parsed
             .try_get("min", 0)
             .and_then(|p| p.as_usize())
@@ -343,12 +340,12 @@ impl TryFrom<i32> for EdgeNgramTypmod {
     }
 }
 
-impl TryFrom<i32> for RegexTypmod {
+impl TryFrom<&ParsedTypmod> for RegexTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
         let pattern = parsed
             .try_get("pattern", 0)
             .and_then(|p| p.as_regex())
@@ -358,12 +355,12 @@ impl TryFrom<i32> for RegexTypmod {
     }
 }
 
-impl TryFrom<i32> for LinderaTypmod {
+impl TryFrom<&ParsedTypmod> for LinderaTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
         let language = parsed
             .try_get("language", 0)
             .map(|p| match p.as_str() {
@@ -404,12 +401,12 @@ impl TryFrom<i32> for LinderaTypmod {
     }
 }
 
-impl TryFrom<i32> for UnicodeWordsTypmod {
+impl TryFrom<&ParsedTypmod> for UnicodeWordsTypmod {
     type Error = typmod::Error;
 
-    fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
-        let filters = SearchTokenizerFilters::from(&parsed);
+    fn try_from(parsed: &ParsedTypmod) -> Result<Self, Self::Error> {
+        Self::validate(parsed)?;
+        let filters = SearchTokenizerFilters::from(parsed);
         let remove_emojis = parsed.get_flag("remove_emojis", 0).unwrap_or(false);
         Ok(UnicodeWordsTypmod {
             remove_emojis,
@@ -432,7 +429,8 @@ impl TryFrom<i32> for AliasTypmod {
     type Error = typmod::Error;
 
     fn try_from(typmod: i32) -> Result<Self, Self::Error> {
-        let parsed = Self::parsed(typmod)?;
+        let parsed = load_typmod(typmod)?;
+        Self::validate(&parsed)?;
         let alias = parsed
             .try_get("alias", 0)
             .and_then(|p| p.as_str())

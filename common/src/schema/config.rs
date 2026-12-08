@@ -46,7 +46,7 @@ pub enum JsonDynamicLeaf {
 
 impl JsonDynamicLeaf {
     /// The tantivy leaf type the rule is written to the schema as.
-    fn to_tantivy(&self) -> JsonLeafType {
+    pub fn to_tantivy(&self) -> JsonLeafType {
         match self {
             JsonDynamicLeaf::Text {
                 tokenizer,

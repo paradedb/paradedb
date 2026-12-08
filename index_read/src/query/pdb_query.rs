@@ -645,7 +645,7 @@ impl pdb::Query {
                 distance,
                 transposition_cost_one,
                 prefix,
-            } => Box::new(fuzzy_term(
+            } => fuzzy_term(
                 &field,
                 schema,
                 index_created_by_version,
@@ -653,7 +653,7 @@ impl pdb::Query {
                 distance,
                 transposition_cost_one,
                 prefix,
-            )?),
+            )?,
             pdb::Query::Match {
                 value,
                 tokenizer,
@@ -722,14 +722,14 @@ impl pdb::Query {
                 synonyms,
             )?,
 
-            pdb::Query::Phrase { phrases, slop } => Box::new(phrase(
+            pdb::Query::Phrase { phrases, slop } => phrase(
                 &field,
                 schema,
                 index_created_by_version,
                 searcher,
                 phrases,
                 slop,
-            )?),
+            )?,
             pdb::Query::PhraseArray { tokens, slop } => {
                 phrase_array(&field, schema, index_created_by_version, tokens, slop)?
             }
@@ -761,23 +761,23 @@ impl pdb::Query {
             pdb::Query::Range {
                 lower_bound,
                 upper_bound,
-            } => Box::new(range(
+            } => range(
                 &field,
                 schema,
                 index_created_by_version,
                 lower_bound,
                 upper_bound,
-            )?),
+            )?,
             pdb::Query::StoredRange {
                 lower_bound,
                 upper_bound,
-            } => Box::new(stored_range(
+            } => stored_range(
                 &field,
                 schema,
                 index_created_by_version,
                 lower_bound,
                 upper_bound,
-            )?),
+            )?,
             pdb::Query::RangeContains {
                 lower_bound,
                 upper_bound,
@@ -1076,36 +1076,32 @@ fn term_set(
     let tantivy_field = search_field.field();
     let search_field_type = search_field.field_type();
 
-    // Convert terms based on field type (uses same logic as term())
-    let converted_terms = terms
-        .into_iter()
-        // A number that no integer of the field equals matches nothing, so it is left out.
-        .filter(|term| !is_outside_int_domain(term, &search_field_type))
-        .map(|term| {
-            // A `pdb.json_dynamic` path is converted to its rule's type when the term is built.
-            if search_field
-                .json_path_leaf(field.path().as_deref())
-                .is_some()
-            {
-                Ok(term)
-            } else {
-                convert_value_for_field(term, &search_field_type, index_created_by_version)
-            }
-        })
-        .collect::<anyhow::Result<Vec<PdbOwnedValue>>>()?;
-
-    Ok(TermSetQuery::new(converted_terms.into_iter().map(|term| {
-        value_to_term(
+    let path = field.path();
+    let json_leaf = search_field.json_path_leaf(path.as_deref());
+    let mut converted_terms = Vec::with_capacity(terms.len());
+    for value in terms {
+        if is_outside_int_domain(&value, &search_field_type) {
+            continue;
+        }
+        let value = if json_leaf.is_some() {
+            value
+        } else {
+            convert_value_for_field(value, &search_field_type, index_created_by_version)?
+        };
+        if let Some(term) = value_to_term(
             tantivy_field,
-            &term,
+            &value,
             field_type,
-            field.path().as_deref(),
-            search_field.json_path_leaf(field.path().as_deref()),
+            path.as_deref(),
+            json_leaf,
             index_created_by_version,
-        )
-        .expect("could not convert argument to search term")
-    }))
-    .with_exact_fast_field(search_field.exact_fast_field_for_term_set()))
+        )? {
+            converted_terms.push(term);
+        }
+    }
+
+    Ok(TermSetQuery::new(converted_terms)
+        .with_exact_fast_field(search_field.exact_fast_field_for_term_set()))
 }
 
 fn term(
@@ -1137,14 +1133,17 @@ fn term(
         convert_value_for_field(value.clone(), &search_field_type, index_created_by_version)?
     };
 
-    let term = value_to_term(
+    let Some(term) = value_to_term(
         search_field.field(),
         &value,
         field_type,
         field.path().as_deref(),
         search_field.json_path_leaf(field.path().as_deref()),
         index_created_by_version,
-    )?;
+    )?
+    else {
+        return Ok(Box::new(EmptyQuery));
+    };
 
     Ok(Box::new(TermQuery::new(term, record_option.into())))
 }
@@ -1885,59 +1884,43 @@ fn range_query_from_bounds(
     index_created_by_version: Option<Version>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<RangeQueryWithEstimate> {
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let bounds = (
         lift_datetime_bound_for_estimate(search_field, lower_bound.clone()),
         lift_datetime_bound_for_estimate(search_field, upper_bound.clone()),
     );
     let field_path = field.path();
     let field_type = search_field.field_entry().field_type();
-    let lower_bound = match lower_bound {
-        Bound::Included(value) => Bound::Included(value_to_term(
+    let json_leaf = search_field.json_path_leaf(field_path.as_deref());
+    let to_term = |value| {
+        value_to_term(
             search_field.field(),
             &value,
             field_type,
-            field.path().as_deref(),
-            search_field.json_path_leaf(field.path().as_deref()),
+            field_path.as_deref(),
+            json_leaf,
             index_created_by_version,
-        )?),
-        Bound::Excluded(value) => Bound::Excluded(value_to_term(
-            search_field.field(),
-            &value,
-            field_type,
-            field.path().as_deref(),
-            search_field.json_path_leaf(field.path().as_deref()),
-            index_created_by_version,
-        )?),
-        Bound::Unbounded => Bound::Unbounded,
+        )
+    };
+    let to_term_bound = |bound: Bound<PdbOwnedValue>| -> anyhow::Result<Option<Bound<Term>>> {
+        Ok(match bound.map(to_term) {
+            Bound::Included(term) => term?.map(Bound::Included),
+            Bound::Excluded(term) => term?.map(Bound::Excluded),
+            Bound::Unbounded => Some(Bound::Unbounded),
+        })
+    };
+    let (Some(lower_bound), Some(upper_bound)) =
+        (to_term_bound(lower_bound)?, to_term_bound(upper_bound)?)
+    else {
+        return Ok(Box::new(EmptyQuery));
     };
 
-    let upper_bound = match upper_bound {
-        Bound::Included(value) => Bound::Included(value_to_term(
-            search_field.field(),
-            &value,
-            field_type,
-            field.path().as_deref(),
-            search_field.json_path_leaf(field.path().as_deref()),
-            index_created_by_version,
-        )?),
-        Bound::Excluded(value) => Bound::Excluded(value_to_term(
-            search_field.field(),
-            &value,
-            field_type,
-            field.path().as_deref(),
-            search_field.json_path_leaf(field.path().as_deref()),
-            index_created_by_version,
-        )?),
-        Bound::Unbounded => Bound::Unbounded,
-    };
-
-    Ok(RangeQueryWithEstimate::new(
+    Ok(Box::new(RangeQueryWithEstimate::new(
         RangeQuery::new(lower_bound, upper_bound),
         search_field.clone(),
         field_path,
         bounds,
-    ))
+    )))
 }
 
 /// Creates a range query for the given field and bounds.
@@ -1962,7 +1945,7 @@ fn range(
     index_created_by_version: Option<Version>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<RangeQueryWithEstimate> {
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
@@ -2000,7 +1983,7 @@ fn stored_range(
     index_created_by_version: Option<Version>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<RangeQueryWithEstimate> {
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
@@ -2113,17 +2096,19 @@ fn tokenized_phrase(
 fn phrases_query(
     variants: Vec<Vec<(usize, String)>>,
     slop: u32,
-    term: impl Fn(String) -> anyhow::Result<Term>,
+    term: impl Fn(String) -> anyhow::Result<Option<Term>>,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
-    let mut variants = variants
-        .into_iter()
-        .map(|variant| {
-            variant
-                .into_iter()
-                .map(|(offset, token)| Ok((offset, term(token)?)))
-                .collect()
-        })
-        .collect::<anyhow::Result<Vec<Vec<(usize, Term)>>>>()?;
+    let mut term_variants = Vec::with_capacity(variants.len());
+    'variants: for variant in variants {
+        let mut terms = Vec::with_capacity(variant.len());
+        for (offset, token) in variant {
+            let Some(term) = term(token)? else {
+                continue 'variants;
+            };
+            terms.push((offset, term));
+        }
+        term_variants.push(terms);
+    }
     let variant_query = |mut terms: Vec<(usize, Term)>| -> Box<dyn TantivyQuery> {
         if terms.len() == 1 {
             return Box::new(TermQuery::new(
@@ -2133,18 +2118,19 @@ fn phrases_query(
         }
         Box::new(PhraseQuery::new_with_offset_and_slop(terms, slop))
     };
-    Ok(match variants.len() {
-        1 => variant_query(variants.remove(0)),
+    Ok(match term_variants.len() {
+        0 => Box::new(EmptyQuery),
+        1 => variant_query(term_variants.remove(0)),
         // A match scores the alternatives of one word as one term, and so does a phrase of one word.
-        _ if variants.iter().all(|terms| terms.len() == 1) => Box::new(SynonymQuery::new(
-            variants
+        _ if term_variants.iter().all(|terms| terms.len() == 1) => Box::new(SynonymQuery::new(
+            term_variants
                 .into_iter()
                 .flatten()
                 .map(|(_, term)| term)
                 .collect(),
         )),
         _ => Box::new(DisjunctionMaxQuery::new(
-            variants.into_iter().map(variant_query).collect(),
+            term_variants.into_iter().map(variant_query).collect(),
         )),
     })
 }
@@ -2212,18 +2198,21 @@ fn phrase_prefix(
         .with_phrase_positions(phrases.len() > 1)?;
 
     let field_type = search_field.field_entry().field_type();
-    let terms = phrases.clone().into_iter().map(|phrase| {
-        value_to_term(
+    let mut terms = Vec::with_capacity(phrases.len());
+    for phrase in phrases {
+        let Some(term) = value_to_term(
             search_field.field(),
             &PdbOwnedValue::Str(phrase),
             field_type,
             field.path().as_deref(),
             search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
-        )
-        .unwrap()
-    });
-    let terms: Vec<_> = terms.collect();
+        )?
+        else {
+            return Ok(Box::new(EmptyQuery));
+        };
+        terms.push(term);
+    }
     if terms.is_empty() {
         return Ok(Box::new(EmptyQuery));
     }
@@ -2241,7 +2230,7 @@ fn phrase(
     searcher: &Searcher,
     phrases: Vec<String>,
     slop: Option<u32>,
-) -> anyhow::Result<PhraseQuery> {
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?
@@ -2263,14 +2252,17 @@ fn phrase(
             let position = stream.token().position;
             width = width.max(position + 1);
             let token = stream.token().text.clone();
-            let term = value_to_term(
+            let Some(term) = value_to_term(
                 search_field.field(),
                 &PdbOwnedValue::Str(token),
                 field_type,
                 field.path().as_deref(),
                 search_field.json_path_leaf(field.path().as_deref()),
                 index_created_by_version,
-            )?;
+            )?
+            else {
+                return Ok(Box::new(EmptyQuery));
+            };
 
             terms.push((next_offset + position, term));
         }
@@ -2291,17 +2283,17 @@ fn phrase(
         );
     }
 
-    Ok(PhraseQuery::new_with_offset_and_slop(
+    Ok(Box::new(PhraseQuery::new_with_offset_and_slop(
         terms,
         slop.unwrap_or(0),
-    ))
+    )))
 }
 
 fn phrase_array(
     field: &FieldName,
     schema: &SearchIndexSchema,
     index_created_by_version: Option<Version>,
-    mut tokens: Vec<String>,
+    tokens: Vec<String>,
     slop: Option<u32>,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
@@ -2315,40 +2307,34 @@ fn phrase_array(
     }
 
     let mut terms = Vec::with_capacity(tokens.len());
-
-    if tokens.len() == 1 {
-        let term = value_to_term(
+    for token in tokens {
+        let Some(term) = value_to_term(
             search_field.field(),
-            &PdbOwnedValue::Str(tokens.pop().unwrap()),
+            &PdbOwnedValue::Str(token),
             field_type,
             field.path().as_deref(),
             search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
-        )?;
-        Ok(Box::new(TermQuery::new(
-            term,
-            IndexRecordOption::WithFreqs.into(),
-        )))
-    } else {
-        for token in tokens {
-            let term = value_to_term(
-                search_field.field(),
-                &PdbOwnedValue::Str(token),
-                field_type,
-                field.path().as_deref(),
-                search_field.json_path_leaf(field.path().as_deref()),
-                index_created_by_version,
-            )?;
-
-            terms.push(term);
-        }
-
-        let mut query = PhraseQuery::new(terms);
-        if let Some(slop) = slop {
-            query.set_slop(slop)
-        }
-        Ok(Box::new(query))
+        )?
+        else {
+            return Ok(Box::new(EmptyQuery));
+        };
+        terms.push(term);
     }
+    Ok(match terms.len() {
+        0 => Box::new(EmptyQuery),
+        1 => Box::new(TermQuery::new(
+            terms.pop().unwrap(),
+            IndexRecordOption::WithFreqs.into(),
+        )),
+        _ => {
+            let mut query = PhraseQuery::new(terms);
+            if let Some(slop) = slop {
+                query.set_slop(slop);
+            }
+            Box::new(query)
+        }
+    })
 }
 
 fn parse<QueryParserCtor: Fn() -> QueryParser>(
@@ -2417,14 +2403,17 @@ fn parse_with_field<QueryParserCtor: Fn() -> QueryParser>(
                 return Ok(Box::new(EmptyQuery));
             };
             let tantivy_field_type = search_field.field_entry().field_type();
-            let term = value_to_term(
+            let Some(term) = value_to_term(
                 search_field.field(),
                 &converted,
                 tantivy_field_type,
                 field.path().as_deref(),
                 search_field.json_path_leaf(field.path().as_deref()),
                 index_created_by_version,
-            )?;
+            )?
+            else {
+                return Ok(Box::new(EmptyQuery));
+            };
             return Ok(Box::new(TermQuery::new(
                 term,
                 IndexRecordOption::WithFreqs.into(),
@@ -2624,7 +2613,7 @@ fn expand_parsed_query(
                 return Ok(None);
             }
             let variants = phrase_variants(&parsed.offsets, &expansions);
-            phrases_query(variants, parsed.slop, |token| Ok(term_of(&token))).map(Some)
+            phrases_query(variants, parsed.slop, |token| Ok(Some(term_of(&token)))).map(Some)
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     if replacements.iter().all(Option::is_none) {
@@ -2782,7 +2771,8 @@ fn match_query(
             terms.insert(token.clone(), term);
         }
     }
-    let term = |token: &str| terms[token].clone();
+    let can_match = |tokens: &[String]| tokens.iter().all(|token| terms[token].is_some());
+    let term = |token: &str| terms[token].clone().unwrap();
 
     let occur = if conjunction_mode {
         Occur::Must
@@ -2798,10 +2788,20 @@ fn match_query(
     )?;
 
     let clauses = expansions
-        .iter()
-        .map(|expansion| {
+        .into_iter()
+        .map(|mut expansion| {
+            let valid = match &mut expansion.alternatives {
+                Some(alternatives) => {
+                    alternatives.retain(|tokens| can_match(tokens));
+                    !alternatives.is_empty()
+                }
+                None => can_match(&expansion.tokens),
+            };
+            if !valid {
+                return Ok((occur, Box::new(EmptyQuery) as Box<dyn TantivyQuery>));
+            }
             let query = match (distance, prefix) {
-                (0, _) => expansion_query(expansion, term)?,
+                (0, _) => expansion_query(&expansion, term)?,
                 (d, prefix) => {
                     let fuzzy = |token: &str| -> Box<dyn TantivyQuery> {
                         Box::new(fuzzy_term_query(
@@ -2811,7 +2811,7 @@ fn match_query(
                             prefix,
                         ))
                     };
-                    fuzzy_expansion_query(expansion, fuzzy, term)?
+                    fuzzy_expansion_query(&expansion, fuzzy, term)?
                 }
             };
             Ok((occur, query))
@@ -3115,14 +3115,20 @@ fn match_array_query(
     let mut terms = Vec::with_capacity(tokens.len());
 
     for token in tokens {
-        let term = value_to_term(
+        let Some(term) = value_to_term(
             search_field.field(),
             &PdbOwnedValue::Str(token),
             field_type,
             field.path().as_deref(),
             search_field.json_path_leaf(field.path().as_deref()),
             index_created_by_version,
-        )?;
+        )?
+        else {
+            if conjunction_mode {
+                return Ok(Box::new(EmptyQuery));
+            }
+            continue;
+        };
         let term_query: Box<dyn TantivyQuery> = match distance {
             0 => Box::new(TermQuery::new(term, IndexRecordOption::WithFreqs.into())),
             distance => Box::new(fuzzy_term_query(
@@ -3153,25 +3159,28 @@ fn fuzzy_term(
     distance: Option<u8>,
     transposition_cost_one: Option<bool>,
     prefix: Option<bool>,
-) -> anyhow::Result<FuzzyTermQuery> {
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
     let field_type = search_field.field_entry().field_type();
-    let term = value_to_term(
+    let Some(term) = value_to_term(
         search_field.field(),
         &PdbOwnedValue::Str(value),
         field_type,
         field.path().as_deref(),
         search_field.json_path_leaf(field.path().as_deref()),
         index_created_by_version,
-    )?;
-    Ok(fuzzy_term_query(
+    )?
+    else {
+        return Ok(Box::new(EmptyQuery));
+    };
+    Ok(Box::new(fuzzy_term_query(
         term,
         distance.unwrap_or(2),
         transposition_cost_one.unwrap_or(true),
         prefix.unwrap_or(false),
-    ))
+    )))
 }
 
 fn fuzzy_term_query(

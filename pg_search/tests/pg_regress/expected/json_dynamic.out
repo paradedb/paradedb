@@ -19,7 +19,7 @@ INSERT INTO jd VALUES
           "body_txt": "blue sky", "other": 42, "tags": [{"n_int": 1}, {"n_int": "2"}]}'),
     (3, '{"count_int": "abc", "start_date": "not a date", "code_str": 2024,
           "body_txt": "running late", "other": "2024-05-01T10:00:00Z"}'),
-    (4, '{"count_int": 12.0, "start_date": "2024-07-04", "code_str": "007"}');
+    (4, '{"count_int": 12.0, "large_int": 9210000000000000000, "start_date": "2024-07-04", "code_str": "007"}');
 CREATE INDEX jd_idx ON jd USING paradedb (id, (attrs::pdb.json_dynamic(
     'match(*_int)=i64', 'match(*_date)=date', 'match(*_str)=literal',
     'match(*_txt)=simple(stemmer=english)', 'columnar=true')));
@@ -46,6 +46,28 @@ SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.range('[10,40]'::int4rang
 (2 rows)
 
 SELECT id FROM jd WHERE (attrs -> 'count_int') === 'abc' ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM jd WHERE (attrs -> 'large_int') @@@ pdb.term(9.21e18::float8) ORDER BY id;
+ id 
+----
+  4
+(1 row)
+
+SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.term_set(ARRAY['abc', '30']) ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.term_set(ARRAY['abc']) ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.range('[10,12.5]'::numrange) ORDER BY id;
  id 
 ----
 (0 rows)

@@ -3,8 +3,9 @@
 # Generate Benchmark Heap Snapshots
 #
 # Run manually on main. Stack Overflow, Cohere and MS MARCO read sampled data from
-# datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in s3://paradedb-benchmark.
-# Native heaps use snapshots/pg{major}/{dataset}/v1/{size}/pg_backrest/.
+# sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config.
+# Native heaps use snapshots/pg{major}/{dataset}/{version}/{size}/pg_backrest/, where {version}
+# is the last segment of that s3_base_path.
 # Stack Exchange and Wikipedia use snapshots/pg{major}/{dataset}/v1/{size}/zst/heap.tar.zst.
 
 name: Generate Benchmark Snapshots

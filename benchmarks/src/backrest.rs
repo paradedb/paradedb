@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use crate::config::load_dataset_config;
 use crate::fingerprint::{
     ClosureMode, FingerprintManifest, FingerprintRequest, compute_fingerprint, normalize_arch,
     resolve_repo_root, safe_key_component, split_multiline_entries,
@@ -300,7 +301,7 @@ enum AwsErrorKind {
 
 pub fn run_snapshot_heap(args: SnapshotHeapArgs) -> Result<()> {
     if args.print_repo_path {
-        println!("{}", heap_repo_path(&args.repo));
+        println!("{}", heap_repo_path(&args.repo)?);
         return Ok(());
     }
     let config = prepare_heap_config(&args.repo)?;
@@ -857,18 +858,39 @@ fn restore_from_config(
     restore_preserving_auto_conf(pgdata, || run_pgbackrest(config, &arg_refs))
 }
 
-fn heap_repo_path(repo: &BackrestRepoArgs) -> String {
+fn heap_repo_path(repo: &BackrestRepoArgs) -> Result<String> {
     let default_prefix = format!("/snapshots/pg{}", repo.pg_major);
     let prefix = repo
         .repo_path_prefix
         .as_deref()
         .unwrap_or(&default_prefix)
         .trim_end_matches('/');
-    format!("{prefix}/{}/v1/{}/pg_backrest", repo.dataset, repo.size)
+    let version = heap_data_version(&repo.dataset)?;
+    Ok(format!(
+        "{prefix}/{}/{version}/{}/pg_backrest",
+        repo.dataset, repo.size
+    ))
+}
+
+/// A dataset with no config in `datasets/`, such as `hackernews/vector`, has `v1` snapshots only.
+const UNCONFIGURED_DATA_VERSION: &str = "v1";
+
+fn heap_data_version(dataset: &str) -> Result<String> {
+    if !Path::new("datasets").is_dir() {
+        bail!(
+            "No `datasets/` in the working directory, so the data version of '{dataset}' is unknown"
+        );
+    }
+    let path = format!("datasets/{dataset}/config.toml");
+    if !Path::new(&path).is_file() {
+        return Ok(UNCONFIGURED_DATA_VERSION.to_string());
+    }
+    let (config, _) = load_dataset_config(&path)?;
+    Ok(config.data_version()?.to_string())
 }
 
 fn prepare_heap_config(repo: &BackrestRepoArgs) -> Result<PreparedConfig> {
-    prepare_config_for_repo_path(repo, heap_repo_path(repo))
+    prepare_config_for_repo_path(repo, heap_repo_path(repo)?)
 }
 
 fn prepare_config_for_repo_path(
@@ -1199,14 +1221,14 @@ mod tests {
                 "100k",
                 "--pg-major",
                 "18",
-                "/snapshots/pg18/stackoverflow/v1/100k/pg_backrest",
+                "/snapshots/pg18/stackoverflow/v2/100k/pg_backrest",
             ),
             (
                 "stackoverflow",
                 "20m",
                 "--repo-path-prefix",
                 "/snapshots/",
-                "/snapshots/stackoverflow/v1/20m/pg_backrest",
+                "/snapshots/stackoverflow/v2/20m/pg_backrest",
             ),
             (
                 "cohere",
@@ -1221,6 +1243,13 @@ mod tests {
                 "--pg-major",
                 "19",
                 "/snapshots/pg19/cohere/v1/10m/pg_backrest",
+            ),
+            (
+                "hackernews/vector",
+                "28m/39152428323-1",
+                "--pg-major",
+                "18",
+                "/snapshots/pg18/hackernews/vector/v1/28m/39152428323-1/pg_backrest",
             ),
         ] {
             let args = RestoreSnapshotArgs::try_parse_from([

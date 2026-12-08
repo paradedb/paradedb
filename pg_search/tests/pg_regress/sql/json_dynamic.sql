@@ -1,6 +1,6 @@
 --
 -- `pdb.json_dynamic`: a JSON field whose leaves are typed by rules matching their name
--- (`match`) or their path (`match_path`), so wildcard key names are indexed as one specific
+-- (`match_key`) or their path (`match_path`), so wildcard key names are indexed as one specific
 -- type (or with one specific tokenizer).
 --
 \i common/common_setup.sql
@@ -19,8 +19,8 @@ INSERT INTO jd VALUES
     (4, '{"count_int": 12.0, "large_int": 9210000000000000000, "start_date": "2024-07-04", "code_str": "007"}');
 
 CREATE INDEX jd_idx ON jd USING paradedb (id, (attrs::pdb.json_dynamic(
-    'match(*_int)=i64', 'match(*_date)=date', 'match(*_str)=literal',
-    'match(*_txt)=simple(stemmer=english)')));
+    'match_key(*_int)=i64', 'match_key(*_date)=date', 'match_key(*_str)=literal',
+    'match_key(*_txt)=simple(stemmer=english)')));
 
 --
 -- *_int: i64, whatever the JSON type; values that aren't integers are not indexed.
@@ -88,7 +88,7 @@ SELECT id FROM jd WHERE (attrs -> 'start_date') @@@ pdb.range('[2026-01-01,)'::t
 SELECT id FROM jd WHERE (attrs -> 'code_str') === 'NEW' ORDER BY id;
 
 --
--- `match` checks the leaf name at any depth, `match_path` the whole dotted path from the root;
+-- `match_key` checks the leaf name at any depth, `match_path` the whole dotted path from the root;
 -- both take a simple `*` pattern or an anchored `/regex/`. The first matching rule wins.
 --
 DROP TABLE IF EXISTS jd2 CASCADE;
@@ -99,14 +99,14 @@ INSERT INTO jd2 VALUES
     (2, '{"id": "2", "user": {"id": 11, "name": "Bob", "api_key": "k-2"}, "metrics": {"cpu": 1.5}}');
 CREATE INDEX jd2_idx ON jd2 USING paradedb (id, (attrs::pdb.json_dynamic(
     'match_path(user.id)=u64', 'match_path(/metrics\..*/)=f64',
-    'match(/.*_(id|key)/)=literal', 'match(id)=i64')));
+    'match_key(/.*_(id|key)/)=literal', 'match_key(id)=i64')));
 -- match_path(user.id): only that path
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') === '10' ORDER BY id;
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('[10,11]'::int4range) ORDER BY id;
--- match(id): an `id` leaf at any depth that no earlier rule took
+-- match_key(id): an `id` leaf at any depth that no earlier rule took
 SELECT id FROM jd2 WHERE (attrs -> 'id') === '2' ORDER BY id;
 SELECT id FROM jd2 WHERE (attrs -> 'deep' -> 'x' -> 'id') === '20' ORDER BY id;
--- match(/.*_(id|key)/): leaf regex, literal tokenizer
+-- match_key(/.*_(id|key)/): leaf regex, literal tokenizer
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'api_key') === 'K-1' ORDER BY id;
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'api_key') === 'k' ORDER BY id;
 -- match_path(/metrics\..*/): path regex; it also takes metrics.mem_id, as it comes first
@@ -132,7 +132,7 @@ INSERT INTO jd_options VALUES
     (2, '{"body": "search engine", "plain": "search engine"}'),
     (3, '{"body": "database query", "plain": "database query"}');
 CREATE INDEX jd_options_idx ON jd_options USING paradedb (id, (attrs::pdb.json_dynamic(
-    'match(body)=simple(k1=0,bitmap_postings=false)')));
+    'match_key(body)=simple(k1=0,bitmap_postings=false)')));
 SELECT name, fast FROM paradedb.schema('jd_options_idx') WHERE name = 'attrs';
 SELECT id, round(pdb.score(id)::numeric, 4) AS score FROM jd_options
 WHERE (attrs -> 'body') ||| 'search' ORDER BY pdb.score(id) DESC, id;
@@ -146,7 +146,7 @@ INSERT INTO jd_inferred VALUES
     (1, '{"code": "AB-12 x", "body": "running shoes", "other": 42, "label": "Apple", "created": "2024-05-01T10:00:00Z"}'),
     (2, '{"code": "running shoes", "body": "blue sky", "other": "42", "created": "plain text"}');
 CREATE INDEX jd_inferred_idx ON jd_inferred USING paradedb (id, (attrs::pdb.json_dynamic(
-    'match(code)=literal', 'match_type(string)=simple(stemmer=english)')));
+    'match_key(code)=literal', 'fallback_tokenizer=simple(stemmer=english)')));
 SELECT id FROM jd_inferred WHERE (attrs -> 'body') ||| 'run' ORDER BY id;
 SELECT id FROM jd_inferred WHERE (attrs -> 'code') === 'AB-12 x' ORDER BY id;
 SELECT id FROM jd_inferred WHERE (attrs -> 'code') ||| 'run' ORDER BY id;
@@ -160,7 +160,7 @@ SELECT id FROM jd_inferred WHERE attrs @@@ pdb.exists() ORDER BY id;
 -- existence cannot use a column containing only the string values of a mixed path.
 DROP INDEX jd_inferred_idx;
 CREATE INDEX jd_inferred_idx ON jd_inferred USING paradedb (id, (attrs::pdb.json_dynamic(
-    'match_type(string)=literal_normalized(normalizer=lowercase)')));
+    'fallback_tokenizer=literal_normalized(normalizer=lowercase)')));
 SELECT id FROM jd_inferred WHERE id @@@ pdb.parse('attrs.label:[Apple TO Apple]') ORDER BY id;
 SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.range('[40,50]'::int4range) ORDER BY id;
 SELECT pdb.agg('{"avg":{"field":"attrs.other"}}') FROM jd_inferred WHERE id @@@ pdb.all();
@@ -170,27 +170,28 @@ DROP TABLE jd_inferred;
 --
 -- Option validation.
 --
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(*_x)=decimal')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(*_x)=auto')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x)=decimal')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x)=auto')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('columnar=true')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('*_x=i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback=literal')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match()=i64')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(*_x=i64')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key()=i64')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x=i64')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_path(/a(/)=i64')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(b=0)')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=simple(b=1)')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(bitmap_postings=maybe)')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(unknown=true)')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=simple(columnar=true)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(b=0)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback_tokenizer=simple(b=1)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(bitmap_postings=maybe)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(unknown=true)')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(columnar=true)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=a')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('tokenizer=simple')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(number)=i64')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=i64')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=simple', 'match(x)=literal')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=literal')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=literal')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback_tokenizer=i64')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback_tokenizer=simple', 'match_key(x)=literal')));
 CREATE TABLE jd_text (id int, t text);
-CREATE INDEX jd_bad ON jd_text USING paradedb (id, (t::pdb.json_dynamic('match(*_x)=i64')));
+CREATE INDEX jd_bad ON jd_text USING paradedb (id, (t::pdb.json_dynamic('match_key(*_x)=i64')));
 DROP TABLE jd_text;
 
 RESET TimeZone;

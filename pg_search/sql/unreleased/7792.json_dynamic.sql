@@ -1,5 +1,4 @@
--- `pdb.json_dynamic`: a JSON field cast whose options are `match`/`match_path` rules typing the field's leaves
--- by key name or path (see pg_search/src/api/tokenizers/definitions.rs).
+-- `pdb.json_dynamic` supports `match_key` and `match_path` rules and an optional `fallback_tokenizer`.
 
 /* <begin connected objects> */
 -- pg_search/src/api/tokenizers/definitions.rs:860

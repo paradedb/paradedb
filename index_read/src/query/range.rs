@@ -216,7 +216,6 @@ impl RangeField {
             value,
             path,
             EXPAND_DOTS,
-            None,
             index_created_by_version,
         )
     }

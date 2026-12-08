@@ -59,10 +59,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{Debug, Formatter};
 use std::ops::Bound;
 use std::sync::Arc;
+use tantivy::json_utils::{CoercedLeaf, coerce_leaf};
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     Query as TantivyQuery, QueryParser, TermSetQuery,
 };
+use tantivy::schema::document::ReferenceValueLeaf;
 use tantivy::{
     Searcher, Term,
     query_grammar::Occur,
@@ -1930,6 +1932,8 @@ impl SearchQueryInput {
                         .ok_or_else(|| QueryError::NonIndexedField(field.clone()))?;
 
                     let field_type = search_field.field_entry().field_type();
+                    let path = field.path();
+                    let json_leaf = search_field.json_path_leaf(path.as_deref());
                     if matches!(field_type, tantivy::schema::FieldType::Str(_)) {
                         saw_str_field = true;
                         all_str_fields_exact &= search_field.exact_fast_field_for_term_set()
@@ -1947,10 +1951,7 @@ impl SearchQueryInput {
                         // to be converted from the schema-level type, same as a single `Term`.
                         // A `pdb.json_dynamic` path is converted to its rule's type when the
                         // term is built.
-                        let value = if search_field
-                            .json_path_leaf(field.path().as_deref())
-                            .is_some()
-                        {
+                        let value = if json_leaf.is_some() {
                             value.clone()
                         } else {
                             numeric::convert_value_for_field(
@@ -1960,15 +1961,16 @@ impl SearchQueryInput {
                             )?
                         };
 
-                        let term = value_to_term(
+                        if let Some(term) = value_to_term(
                             search_field.field(),
                             &value,
                             field_type,
-                            field.path().as_deref(),
-                            search_field.json_path_leaf(field.path().as_deref()),
+                            path.as_deref(),
+                            json_leaf,
                             index_created_by_version,
-                        )?;
-                        terms.push(term);
+                        )? {
+                            terms.push(term);
+                        }
                     }
                 }
                 let exact_fast_field = if saw_str_field && all_str_fields_exact {
@@ -2117,22 +2119,14 @@ impl tantivy::query::Query for SharedTermSetQuery {
     }
 }
 
-/// Builds the term for a JSON path. `json_leaf` is the path's `pdb.json_dynamic` rule: with one,
-/// the value is converted to the rule's type the way indexed leaves were; without one, the term
-/// type follows the value, as for any JSON field.
 fn value_to_json_term(
     field: Field,
     value: &PdbOwnedValue,
     path: Option<&str>,
     expand_dots: bool,
-    json_leaf: Option<&JsonDynamicLeaf>,
     index_created_by_version: Option<Version>,
 ) -> Result<Term> {
     let mut term = Term::from_field_json_path(field, path.unwrap_or_default(), expand_dots);
-    if let Some(leaf) = json_leaf {
-        append_json_dynamic_value(&mut term, value, leaf);
-        return Ok(term);
-    }
     match value {
         PdbOwnedValue::Str(text) => {
             if let Ok(pgdt) = PostgresDateTime::try_from(text.as_str()) {
@@ -2183,65 +2177,29 @@ fn value_to_json_term(
     Ok(term)
 }
 
-/// Appends `value` to a JSON term as the type of a `pdb.json_dynamic` rule, converting it the
-/// way tantivy (and, for dates, pg_search) converts indexed leaves. A value that doesn't convert
-/// becomes a string term: no leaf of a typed path is indexed as a string, so it matches nothing.
-fn append_json_dynamic_value(term: &mut Term, value: &PdbOwnedValue, leaf: &JsonDynamicLeaf) {
-    use PdbOwnedValue as V;
-    let as_text = |value: &PdbOwnedValue| -> Option<String> {
-        match value {
-            V::Str(s) => Some(s.clone()),
-            V::I64(n) => Some(n.to_string()),
-            V::U64(n) => Some(n.to_string()),
-            V::F64(n) if n.is_finite() => Some(n.to_string()),
-            V::Bool(b) => Some(b.to_string()),
-            V::Date(d) => d.to_rfc3339(),
-            _ => None,
+fn coerce_json_dynamic_value<'a>(
+    value: &'a PdbOwnedValue,
+    leaf: &JsonDynamicLeaf,
+) -> Option<CoercedLeaf<'a>> {
+    let value = match (leaf, value) {
+        (JsonDynamicLeaf::Date, PdbOwnedValue::Date(date)) => {
+            ReferenceValueLeaf::I64(date.into_inner())
         }
+        (JsonDynamicLeaf::Date, PdbOwnedValue::Str(text)) => {
+            ReferenceValueLeaf::I64(parse_json_dynamic_timestamp(text)?.into_inner())
+        }
+        (JsonDynamicLeaf::Date, _) => return None,
+        (JsonDynamicLeaf::Text { .. }, PdbOwnedValue::Date(date)) => {
+            return Some(CoercedLeaf::Str(date.to_rfc3339()?.into()));
+        }
+        (_, PdbOwnedValue::Str(value)) => ReferenceValueLeaf::Str(value),
+        (_, PdbOwnedValue::I64(value)) => ReferenceValueLeaf::I64(*value),
+        (_, PdbOwnedValue::U64(value)) => ReferenceValueLeaf::U64(*value),
+        (_, PdbOwnedValue::F64(value)) => ReferenceValueLeaf::F64(*value),
+        (_, PdbOwnedValue::Bool(value)) => ReferenceValueLeaf::Bool(*value),
+        _ => return None,
     };
-    let integral = |n: f64| (n.is_finite() && n.fract() == 0.0).then_some(n);
-    match (leaf, value) {
-        (JsonDynamicLeaf::I64, V::I64(n)) => term.append_type_and_fast_value(*n),
-        (JsonDynamicLeaf::I64, V::U64(n)) if i64::try_from(*n).is_ok() => {
-            term.append_type_and_fast_value(*n as i64)
-        }
-        (JsonDynamicLeaf::I64, V::F64(n)) if integral(*n).is_some_and(|n| n.abs() < 9.2e18) => {
-            term.append_type_and_fast_value(*n as i64)
-        }
-        (JsonDynamicLeaf::I64, V::Str(s)) if s.trim().parse::<i64>().is_ok() => {
-            term.append_type_and_fast_value(s.trim().parse::<i64>().unwrap())
-        }
-        (JsonDynamicLeaf::U64, V::U64(n)) => term.append_type_and_fast_value(*n),
-        (JsonDynamicLeaf::U64, V::I64(n)) if *n >= 0 => term.append_type_and_fast_value(*n as u64),
-        (JsonDynamicLeaf::U64, V::F64(n))
-            if integral(*n).is_some_and(|n| (0.0..1.8e19).contains(&n)) =>
-        {
-            term.append_type_and_fast_value(*n as u64)
-        }
-        (JsonDynamicLeaf::U64, V::Str(s)) if s.trim().parse::<u64>().is_ok() => {
-            term.append_type_and_fast_value(s.trim().parse::<u64>().unwrap())
-        }
-        (JsonDynamicLeaf::F64, V::F64(n)) if n.is_finite() => term.append_type_and_fast_value(*n),
-        (JsonDynamicLeaf::F64, V::I64(n)) => term.append_type_and_fast_value(*n as f64),
-        (JsonDynamicLeaf::F64, V::U64(n)) => term.append_type_and_fast_value(*n as f64),
-        (JsonDynamicLeaf::F64, V::Str(s))
-            if s.trim().parse::<f64>().is_ok_and(|n| n.is_finite()) =>
-        {
-            term.append_type_and_fast_value(s.trim().parse::<f64>().unwrap())
-        }
-        (JsonDynamicLeaf::Bool, V::Bool(b)) => term.append_type_and_fast_value(*b),
-        (JsonDynamicLeaf::Bool, V::Str(s)) if s.trim().parse::<bool>().is_ok() => {
-            term.append_type_and_fast_value(s.trim().parse::<bool>().unwrap())
-        }
-        (JsonDynamicLeaf::Date, V::Date(d)) => term.append_type_and_fast_value(d.into_inner()),
-        (JsonDynamicLeaf::Date, V::Str(s)) if parse_json_dynamic_timestamp(s).is_some() => {
-            term.append_type_and_fast_value(parse_json_dynamic_timestamp(s).unwrap().into_inner())
-        }
-        (JsonDynamicLeaf::Text { .. }, value) => {
-            term.append_type_and_str(&as_text(value).unwrap_or_default())
-        }
-        (_, value) => term.append_type_and_str(&as_text(value).unwrap_or_default()),
-    }
+    coerce_leaf(value, &leaf.to_tantivy())
 }
 
 /// Converts a dot-separated path string (e.g. `"Top.Science.Biology"`) to a Tantivy `Facet`.
@@ -2250,7 +2208,7 @@ pub(super) fn dot_path_to_facet(text: &str) -> tantivy::schema::Facet {
 }
 
 /// `json_leaf` is the `pdb.json_dynamic` rule of a JSON path (`SearchField::json_path_leaf`);
-/// `None` for any other field or path.
+/// `None` for any other field or path. Returns `Ok(None)` if a rule cannot represent the value.
 pub fn value_to_term(
     field: Field,
     value: &PdbOwnedValue,
@@ -2258,31 +2216,38 @@ pub fn value_to_term(
     path: Option<&str>,
     json_leaf: Option<&JsonDynamicLeaf>,
     index_created_by_version: Option<Version>,
-) -> Result<Term> {
-    let json_options = match field_type {
-        FieldType::JsonObject(options) => Some(options),
-        _ => None,
-    };
-
-    if let Some(json_options) = json_options {
-        return value_to_json_term(
-            field,
-            value,
-            path,
-            json_options.is_expand_dots_enabled(),
-            json_leaf,
-            index_created_by_version,
-        );
+) -> Result<Option<Term>> {
+    if let FieldType::JsonObject(json_options) = field_type {
+        let expand_dots = json_options.is_expand_dots_enabled();
+        if let Some(leaf) = json_leaf {
+            let Some(value) = coerce_json_dynamic_value(value, leaf) else {
+                return Ok(None);
+            };
+            let mut term = Term::from_field_json_path(field, path.unwrap_or_default(), expand_dots);
+            match value {
+                CoercedLeaf::Str(value) => term.append_type_and_str(&value),
+                CoercedLeaf::I64(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::U64(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::F64(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::Bool(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::Date(value) => {
+                    term.append_type_and_fast_value(value.truncate(DATE_TIME_PRECISION_INDEXED))
+                }
+            }
+            return Ok(Some(term));
+        }
+        return value_to_json_term(field, value, path, expand_dots, index_created_by_version)
+            .map(Some);
     }
 
     // For facet fields, convert string values to facet terms
     if matches!(field_type, FieldType::Facet(_))
         && let PdbOwnedValue::Str(text) = value
     {
-        return Ok(Term::from_facet(field, &dot_path_to_facet(text)));
+        return Ok(Some(Term::from_facet(field, &dot_path_to_facet(text))));
     }
 
-    Ok(match value {
+    Ok(Some(match value {
         PdbOwnedValue::Str(text) => Term::from_field_text(field, text),
         PdbOwnedValue::PreTokStr(_) => panic!("pre-tokenized text cannot be converted to term"),
         PdbOwnedValue::U64(u64) => {
@@ -2314,7 +2279,7 @@ pub fn value_to_term(
         PdbOwnedValue::Object(_) => panic!("json cannot be converted to term"),
         PdbOwnedValue::IpAddr(ip) => Term::from_field_ip_addr(field, *ip),
         _ => panic!("Tantivy PdbOwnedValue type not supported"),
-    })
+    }))
 }
 
 #[allow(dead_code)]
@@ -3278,7 +3243,7 @@ mod tests {
         let term = |value| value_to_term(field, &value, &field_type, None, None, None);
         assert_eq!(
             term(PdbOwnedValue::U64(i64::MAX as u64)).unwrap(),
-            tantivy::Term::from_field_i64(field, i64::MAX)
+            Some(tantivy::Term::from_field_i64(field, i64::MAX))
         );
         assert!(term(PdbOwnedValue::U64(1 << 63)).is_err());
     }

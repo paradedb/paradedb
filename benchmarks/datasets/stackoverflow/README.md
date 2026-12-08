@@ -4,6 +4,32 @@ This directory contains schemas, indexes, and queries for benchmarking ParadeDB 
 
 `stackoverflow_posts` and `comments` have an `embedding` column of pgvector's `vector(1024)` type, as in the Cohere suite. A job drops and creates `pg_search` on the restored heap, because `ALTER EXTENSION ... UPDATE` skips SQL that is not released yet. A `pdb.vector` column would make that `DROP` fail. The `bm25` queries select the columns that a results page shows, and not `*`, which would also return the embeddings. Each of them selects a column that is not in the `bm25` index, such as `accepted_answer_id`, so its rows come from the heap and not only from the columnar storage.
 
+## Index Layouts
+
+ParadeDB allows one index per table, so each layout is a separate `--index` over the same heap. Each layout has its own label, index cache entry and runner.
+
+| `--index`              | `stackoverflow_posts` and `comments`             | `users` and `badges` | Queries       |
+| ---------------------- | ------------------------------------------------ | -------------------- | ------------- |
+| `bm25`                 | no `embedding`, partitioned by join key          | partitioned by key   | `default` set |
+| `vector_by_join_key`   | text and `embedding`, partitioned by join key    | no index             | `vector` set  |
+| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding` | no index             | `vector` set  |
+| `vector_unpartitioned` | text and `embedding`, no partition key           | no index             | `vector` set  |
+
+A vector layout indexes only the columns that the `vector` set reads. `vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The vector layouts run the same queries, so a difference between them comes from the partition key or the segment count.
+
+The vector layouts use the index options of the HN and Cohere suites, which are 8 segments and `vector_router_quantization = true`. `vector_by_join_key` has 32 segments, the top of the range that [the docs](../../../docs/operate/performance-tuning/reads.mdx) recommend for a partitioned join with 8 workers.
+
+## Vector Queries
+
+- `vector_join_comments_posts_hybrid_rrf`: the hybrid search query of a RAG application, with posts as documents and comments as chunks.
+- `vector_top_k`: the vector scan of that query alone, with no join and no filter.
+
+Each query has a `README.md` that says why it is in the set. It says which workload the query models, and which code path no other query measures. A new query needs the same.
+
+The queries pin the four vector search settings of the HN suite at their defaults, so a new default of those does not change what they measure. `paradedb.vector_cluster_max_probe` is not pinned, so the queries run at its default. The benchmark log has the `EXPLAIN ANALYZE` of each query.
+
+See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings, the query vectors in `query_fixtures/vector.sql`, and how to measure how hard a query is.
+
 ## Comparison Strategy
 
 Queries are split into three families with different comparison strategies:

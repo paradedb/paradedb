@@ -1,5 +1,7 @@
 sampling_seed = 723                                                # sum of the characters in "ParadeDB" as ascii
-s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v1"
+load_format = "parquet"
+parquet_load_workers = 16
+s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v2"
 
 [root_table]
 name = "stackoverflow_posts"

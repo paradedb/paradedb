@@ -1,7 +1,7 @@
 # Window Value Count and Top-K on JOIN (DataFusion, UUID Join Key)
 
 - Join: `stackoverflow_posts -> users` over unpartitioned full-entropy `UUID` keys (`users.user_uuid = stackoverflow_posts.owner_user_uuid`)
-- Description: Paginated `SELECT p.*` with a global `pdb.agg('{"value_count": {"field": "p.body"}}', true) OVER ()` window count and a compound `ORDER BY p.creation_date DESC, p.body DESC LIMIT 26`. Exercises `topk_as_agg` + `pdb_agg(value_count)` over a broadcast UUID hash join with deferred heap fetch, `InList` dynamic filter pushdown, and keeping a high-cardinality dictionary-backed tiebreaker / counted column (`p.body`) deferred until after Top-K pruning.
+- Description: Paginated `SELECT` of the post columns with a global `pdb.agg('{"value_count": {"field": "p.body"}}', true) OVER ()` window count and a compound `ORDER BY p.creation_date DESC, p.body DESC LIMIT 26`. Exercises `topk_as_agg` + `pdb_agg(value_count)` over a broadcast UUID hash join with deferred heap fetch, `InList` dynamic filter pushdown, and keeping a high-cardinality dictionary-backed tiebreaker / counted column (`p.body`) deferred until after Top-K pruning.
 
 ## Query Info (statistics from 20m dataset):
 

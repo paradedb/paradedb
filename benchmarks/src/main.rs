@@ -1586,6 +1586,7 @@ fn load_tables_parquet(
     for table_name in config.all_table_names() {
         let glob = format!("{source_path}/{table_name}/*.parquet");
         println!("Loading '{table_name}' from {glob} into PostgreSQL...");
+        let insert_sql = parquet_insert_sql(&conn, table_name)?;
         if let Some(workers) = config.parquet_load_workers {
             println!("  Reading shard metadata...");
             let mut statement = conn.prepare(
@@ -1600,16 +1601,46 @@ fn load_tables_parquet(
             if files.is_empty() {
                 bail!("No parquet files found at '{glob}'");
             }
-            load_parquet_shards(url, config, table_name, &files, workers.get())?;
+            load_parquet_shards(url, config, table_name, &insert_sql, &files, workers.get())?;
         } else {
-            conn.execute_batch(&format!(
-                "INSERT INTO pg.public.\"{table_name}\" SELECT * FROM read_parquet('{glob}');"
-            ))
-            .with_context(|| format!("Failed to load parquet into table '{table_name}'"))?;
+            conn.execute(&insert_sql, [&glob])
+                .with_context(|| format!("Failed to load parquet into table '{table_name}'"))?;
         }
         println!("  Loaded '{table_name}'.");
     }
     Ok(())
+}
+
+/// The `INSERT` lists the columns, because Postgres rejects a value for a `GENERATED` column. A
+/// Parquet file must have every other column of its table.
+fn parquet_insert_sql(conn: &duckdb::Connection, table_name: &str) -> anyhow::Result<String> {
+    let table = format!("\"{}\"", table_name.replace('"', "\"\""));
+    let catalog_sql = format!(
+        "SELECT attname FROM pg_attribute \
+         WHERE attrelid = 'public.{}'::regclass AND attnum > 0 AND NOT attisdropped \
+         AND attgenerated = '' ORDER BY attnum",
+        table.replace('\'', "''")
+    );
+    let columns = conn
+        .prepare(&format!(
+            "SELECT attname FROM postgres_query('pg', '{}')",
+            catalog_sql.replace('\'', "''")
+        ))?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("Failed to read the columns of table '{table_name}'"))?;
+    Ok(parquet_insert_statement(&table, &columns))
+}
+
+fn parquet_insert_statement(quoted_table: &str, columns: &[String]) -> String {
+    let columns = columns
+        .iter()
+        .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "INSERT INTO pg.public.{quoted_table} ({columns}) SELECT {columns} FROM read_parquet(?)"
+    )
 }
 
 fn open_parquet_load_conn(
@@ -1638,6 +1669,7 @@ fn load_parquet_shards(
     url: &str,
     config: &config::DatasetConfig,
     table_name: &str,
+    sql: &str,
     files: &[(String, usize)],
     workers: usize,
 ) -> anyhow::Result<()> {
@@ -1646,10 +1678,6 @@ fn load_parquet_shards(
     let failed = AtomicBool::new(false);
     let total_rows = files.iter().map(|(_, rows)| rows).sum();
     let started = Instant::now();
-    let sql = format!(
-        "INSERT INTO pg.public.\"{}\" SELECT * FROM read_parquet(?)",
-        table_name.replace('"', "\"\"")
-    );
     println!(
         "  Loading {} shards ({total_rows} rows) with {workers} workers.",
         files.len()
@@ -1662,7 +1690,6 @@ fn load_parquet_shards(
                 let sender = sender.clone();
                 let next = &next;
                 let failed = &failed;
-                let sql = &sql;
                 scope.spawn(move || {
                     let result = (|| -> anyhow::Result<()> {
                         let conn = open_parquet_load_conn(url, config)?;
@@ -2572,6 +2599,20 @@ SELECT * FROM table;
             "vector"
         );
         assert_eq!(file_query_set("-- @mvcc_sensitive\nSELECT 1;"), "default");
+    }
+
+    /// A `SELECT *` load fails on a table with a `GENERATED` column, so the statement lists its
+    /// columns.
+    #[test]
+    fn parquet_insert_names_the_given_columns() {
+        assert_eq!(
+            parquet_insert_statement(
+                "\"comments\"",
+                &["id".to_owned(), "user \"name\"".to_owned()]
+            ),
+            "INSERT INTO pg.public.\"comments\" (\"id\", \"user \"\"name\"\"\") \
+             SELECT \"id\", \"user \"\"name\"\"\" FROM read_parquet(?)"
+        );
     }
 
     #[test]

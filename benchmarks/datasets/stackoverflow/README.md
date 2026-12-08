@@ -2,6 +2,8 @@
 
 This directory contains schemas, indexes, and queries for benchmarking ParadeDB on the Stack Overflow dataset, against best practice Postgres indexes.
 
+`stackoverflow_posts` and `comments` have an `embedding` column of pgvector's `vector(1024)` type, as in the Cohere suite. With a `pdb.vector` column, `DROP EXTENSION pg_search` fails, and a job cannot install its own build of `pg_search` on the heap. The `bm25` queries list their columns, because `SELECT *` would also return the embeddings.
+
 ## Comparison Strategy
 
 Queries are split into three families with different comparison strategies:

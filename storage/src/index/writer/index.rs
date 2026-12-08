@@ -886,22 +886,7 @@ impl SearchIndexMerger {
         indexrel: &PgSearchRelation,
         mvcc_satisfies: MvccSatisfies,
     ) -> Result<SearchIndexMerger> {
-        Self::from_directory(mvcc_satisfies.directory(indexrel))
-    }
-
-    pub fn open_with_cancel_check(
-        indexrel: &PgSearchRelation,
-        mvcc_satisfies: MvccSatisfies,
-        cancel_check: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Result<SearchIndexMerger> {
-        Self::from_directory(
-            mvcc_satisfies
-                .directory(indexrel)
-                .with_cancel_check(cancel_check),
-        )
-    }
-
-    fn from_directory(directory: MVCCDirectory) -> Result<SearchIndexMerger> {
+        let directory = mvcc_satisfies.directory(indexrel);
         let mut index = crate::index::open_index(directory.clone())?;
         stats::register(&mut index);
         ctid_map::register(&mut index);

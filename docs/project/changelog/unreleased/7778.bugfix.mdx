@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- `CREATE INDEX CONCURRENTLY` and `REINDEX INDEX CONCURRENTLY` now compact mutable and small immutable segments during index validation using bounded, cancellable merge batches, preventing unbounded segment accumulation and backend memory exhaustion on write-heavy tables.
+- `CREATE INDEX CONCURRENTLY` and `REINDEX INDEX CONCURRENTLY` now compact mutable and small immutable segments during index validation using bounded merge batches, preventing unbounded segment accumulation and backend memory exhaustion on write-heavy tables.

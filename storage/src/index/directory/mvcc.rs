@@ -442,14 +442,6 @@ struct NewFile {
     total_bytes: Arc<AtomicUsize>,
     checkpoint: SharedCheckpoint,
 }
-#[derive(Clone)]
-struct CancelCheck(Arc<dyn Fn() -> bool + Send + Sync>);
-
-impl Debug for CancelCheck {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("CancelCheck(..)")
-    }
-}
 
 fn path_segment_id(path: &Path) -> Option<SegmentId> {
     let file_name = path.file_name()?.to_str()?;
@@ -486,7 +478,6 @@ pub struct MVCCDirectory {
     total_docs: Arc<AtomicUsize>,
     heap_fetch_state: Arc<OnceLock<HeapFetchState>>,
     expression_state: Arc<OnceLock<ExpressionState>>,
-    cancel_check: Option<CancelCheck>,
 }
 
 unsafe impl Send for MVCCDirectory {}
@@ -516,13 +507,7 @@ impl MVCCDirectory {
             total_docs: Default::default(),
             heap_fetch_state: Default::default(),
             expression_state: Default::default(),
-            cancel_check: None,
         }
-    }
-
-    pub fn with_cancel_check(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        self.cancel_check = Some(CancelCheck(Arc::new(check)));
-        self
     }
 
     /// Take over this directory's pins on the segments it loaded. See [`SegmentPins`].
@@ -1445,13 +1430,12 @@ impl Directory for MVCCDirectory {
     fn wants_cancel(&self) -> bool {
         // The merger's SIGTERM handler sets `ProcDiePending`, so a fast shutdown has to stop
         // the loops that poll here too, not only a query cancel.
-        let pg_cancel = unsafe {
+        unsafe {
             pg_sys::QueryCancelPending != 0
                 || pg_sys::ProcDiePending != 0
                 || !pg_sys::IsTransactionState()
                 || pg_sys::IsAbortedTransactionBlockState()
-        };
-        pg_cancel || self.cancel_check.as_ref().is_some_and(|check| (check.0)())
+        }
     }
 
     fn log(&self, message: &str) {

@@ -18,14 +18,15 @@
 
 use crate::api::{HashMap, HashSet};
 use crate::index::merge_policy::LayeredMergePolicy;
+use crate::index::mvcc::MvccSatisfies;
+use crate::index::writer::index::SearchIndexMerger;
 use crate::postgres::catalog::{OidExt, lookup_extension_version, paradedb_index_oids};
 use crate::postgres::delete::VacuumSignal;
 use crate::postgres::index::free_leaf_partition_indexes;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge::{
-    IndexMergeState, MergeMode, MergeSlot, MergeSlotVariant, MergeStyle,
-    active_validating_index_oids, do_merge, index_merge_state, index_merge_state_with,
-    merge_crash_details, merge_index, open_background_merger, warn_unsupported_vector_merge,
+    MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, merge_crash_details, merge_index,
+    warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::MVCCEntry;
@@ -240,23 +241,11 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                         return None;
                     }
                     // Planner hooks can hide shard indexes or race with concurrent drops.
-                    let mut indexes = paradedb_index_oids();
-                    pg_sys::pgstat_clear_backend_activity_snapshot();
-                    let validating_oids = active_validating_index_oids();
-                    for &oid in &validating_oids {
-                        if !indexes.contains(&oid)
-                            && pg_sys::get_rel_persistence(oid) as u8 != pg_sys::RELPERSISTENCE_TEMP
-                        {
-                            indexes.push(oid);
-                        }
-                    }
+                    let indexes = paradedb_index_oids();
                     let mut current_counts = HashMap::default();
                     let indexes = free_leaf_partition_indexes(&indexes)
                         .filter_map(|index| {
-                            if !(*index.rd_rel).relam.is_paradedb_am()
-                                || index_merge_state_with(&index, &validating_oids)
-                                    == IndexMergeState::Ineligible
-                            {
+                            if !(*index.rd_rel).relam.is_paradedb_am() || !index.is_valid() {
                                 return None;
                             }
                             let mut idle_mutable_segments = HashMap::default();
@@ -298,11 +287,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                         let Some(index) = free_leaf_partition_indexes(&[index]).next() else {
                             return;
                         };
-                        pg_sys::pgstat_clear_backend_activity_snapshot();
-                        let merge_state = index_merge_state(&index);
-                        if (*index.rd_rel).relam.is_paradedb_am()
-                            && merge_state != IndexMergeState::Ineligible
-                        {
+                        if (*index.rd_rel).relam.is_paradedb_am() && index.is_valid() {
                             if VacuumSignal::new(index.oid()).wants_cancel() {
                                 return;
                             }
@@ -335,8 +320,9 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     pg_sys::BackendState::STATE_RUNNING,
                                     MERGING.as_ptr(),
                                 );
-                                let merger = open_background_merger(&index, merge_state)
-                                    .expect("should be able to open mutable sweeper merger");
+                                let merger =
+                                    SearchIndexMerger::open(&index, MvccSatisfies::Mergeable)
+                                        .expect("should be able to open mutable sweeper merger");
                                 let mut policy = LayeredMergePolicy::new(Vec::new());
                                 policy.set_mergeable_segment_entries(
                                     &metadata,
@@ -346,13 +332,10 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 policy.retain(
                                     frozen.iter().map(|entry| entry.segment_id()).collect(),
                                 );
-                                let (mut candidates, _, skipped) = policy
+                                let (candidates, _, skipped) = policy
                                     .simulate_supported(&merger)
                                     .expect("should be able to validate mutable sweep candidates");
                                 warn_unsupported_vector_merge(&index, skipped);
-                                if merge_state == IndexMergeState::Validating {
-                                    candidates.truncate(1);
-                                }
                                 let xid = pg_sys::GetCurrentFullTransactionId();
                                 merge_index(
                                     &index,

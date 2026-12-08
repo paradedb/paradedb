@@ -184,7 +184,7 @@ embedding: { metric: :ip }      # inner product
 ## Compatibility with `pgvector` Types
 
 <Note>
-  `pgvector` is optional in ParadeDB `0.28.0`. ParadeDB does not recommend
+  Starting in `0.28.0`, `pgvector` is optional. ParadeDB does not recommend
   using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
   scale](https://www.paradedb.com/blog/filter-aware-vector-search).
 </Note>

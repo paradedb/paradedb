@@ -113,6 +113,7 @@ def main():
     body = credit_original_authors(
         notes["body"],
         args.repository,
+        # Keep GitHub's attribution if a PR in the generated notes is unavailable.
         lambda number: api(f"{endpoint}/pulls/{number}", allow_missing=True),
     )
     args.output.write_text(body, encoding="utf-8")

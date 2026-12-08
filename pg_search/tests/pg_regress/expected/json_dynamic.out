@@ -439,7 +439,7 @@ SELECT id FROM jd_inferred WHERE id @@@ pdb.parse('attrs.label:[Apple TO Apple]'
 SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.range('[40,50]'::int4range) ORDER BY id;
 ERROR:  An invalid argument was passed: 'JSON range bounds require the same columnar path and a compatible value type'
 SELECT pdb.agg('{"avg":{"field":"attrs.other"}}') FROM jd_inferred WHERE id @@@ pdb.all();
-ERROR:  JSON path 'attrs.other' has no compatible columnar type for this aggregation
+ERROR:  Aggregation on JSON path 'attrs.other' expected one of [f64, u64, i64, datetime], got str
 SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.exists() ORDER BY id;
 ERROR:  Schema error: 'Exists query on JSON path 'attrs.other' requires complete columnar coverage'
 DROP TABLE jd_inferred;

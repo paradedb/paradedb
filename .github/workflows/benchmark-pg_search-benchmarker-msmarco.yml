@@ -156,7 +156,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18
+          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on the same PostgreSQL major.
           ref: ${{ env.BENCHMARK_REF }}
           dataset: msmarco
           size: ${{ env.MSMARCO_SIZE }}

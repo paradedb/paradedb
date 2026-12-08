@@ -21,11 +21,9 @@ search. pgvector works well for many use cases, but a separate vector index can
 struggle when a query also needs selective filters, text predicates, or frequent
 updates.
 
-The ParadeDB index stores vectors inside the same index that stores text and
-columnar data. This lets ParadeDB evaluate vector similarity, full-text
-predicates, filters, and ranking from one index-backed query path. ParadeDB
-vectors use ParadeDB-built index structures. They are independent from
-pgvector's HNSW and IVFFlat indexes, which [do not scale](https://www.paradedb.com/blog/filter-aware-vector-search).
+A ParadeDB index can store vectors, text, and filter columns together. That
+lets ParadeDB apply filters and text search in the same scan that ranks rows
+by vector distance. Vector search uses ParadeDB's own index structures.
 
 The figure walks through one query on a toy table: how the vectors are
 clustered, what the query reads, and how a filter is applied.
@@ -36,9 +34,8 @@ clustered, what the query reads, and how a filter is applied.
 
 ## Clusters
 
-ParadeDB groups nearby vectors into clusters. A query does not compare itself
-against every vector. It ranks the clusters by how close they are to the query
-and reads the nearest ones.
+ParadeDB groups nearby vectors into clusters. At query time, it ranks the
+clusters by distance to the query vector and searches the closest ones first.
 
 Reading more clusters finds more of the true nearest neighbors and takes longer.
 One setting, [`paradedb.vector_cluster_max_probe`](/reference/vector/tuning),

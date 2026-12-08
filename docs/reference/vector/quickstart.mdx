@@ -11,7 +11,7 @@ canonical: https://www.paradedb.com/docs/reference/vector/quickstart
   Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
 </Note>
 
-This guide runs a nearest-neighbor search on the `mock_items` table using the `search_idx` index. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
+This quickstart uses `search_idx` to find the nearest neighbors in `mock_items`. See [How Vector Search Works](/concepts/vector/overview) for how ParadeDB runs the search.
 
 <Note>
   If you haven’t created `search_idx` yet, complete [Create Your First
@@ -43,7 +43,7 @@ VALUES ($1, $2, $3);
 
 A vector search is an `ORDER BY` on the distance with a `LIMIT`. ParadeDB can use the vector index without a search predicate.
 
-In an application, the query vector comes from your embedding model and is passed in as a parameter. This guide uses the embedding stored for one row, `Sleek running shoes`, as the query vector. Read it first:
+Pass your application's query embedding as a parameter. For this example, fetch the embedding for `Sleek running shoes` and use it as the query vector:
 
 ```sql
 SELECT embedding FROM mock_items WHERE id = 3;

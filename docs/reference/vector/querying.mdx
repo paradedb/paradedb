@@ -194,7 +194,7 @@ await dbContext
 
 The filter is applied during the search, so the result is the nearest rows among those that match. Put the filter in the same query block as the `ORDER BY ... LIMIT`. A filter in an outer query runs after the nearest rows are chosen and can leave fewer rows than the `LIMIT`.
 
-The figure compares the two on a toy table. To return the same rows, a filter applied after the search has to fetch more neighbors than the `LIMIT`, and more the fewer rows match.
+The figure shows what happens when the filter runs after the search. You may need to fetch more neighbors to get enough matches, especially if few rows pass the filter.
 
 <div data-vector-figure="filter">
   <VectorFilterPlacement />
@@ -397,7 +397,7 @@ A query uses the vector index when all of these hold. Otherwise it returns corre
   [`EXPLAIN`](#verifying-pushdown).
 </Warning>
 
-Click a part of the query below to break it and see what `EXPLAIN` shows.
+Click a highlighted part of the query to see how changing it affects the `EXPLAIN` plan.
 
 <div data-vector-figure="shape">
   <VectorQueryShape />

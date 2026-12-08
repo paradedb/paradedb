@@ -48,7 +48,7 @@ await dbContext.Database.ExecuteSqlRawAsync("SELECT '[1,2,3]'::pdb.vector");
 
 </CodeGroup>
 
-To index vectors, simply add them to the ParadeDB index alongside other fields.
+Add the vector column to the ParadeDB index along with the columns you search or filter on.
 
 <CodeGroup>
 ```sql SQL
@@ -381,7 +381,7 @@ REINDEX INDEX search_idx;
 
 ## Limits
 
-- A table has one ParadeDB index, and the index holds one vector field.
+- A ParadeDB index can include only one vector column.
 - The column must declare its dimensions, as in `pdb.vector(1536)`. Vectors can have 1 to 16,000 dimensions.
 - A row with a `NULL` vector is indexed for its other columns and is never returned by a query ordered by distance.
 - `pdb.vector` has distance and comparison operators and casts to and from `real[]`. It has no arithmetic, aggregate, or normalization functions.

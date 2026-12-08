@@ -32,7 +32,7 @@
 //! `match_type(string)` can set the tokenizer for inferred strings.
 
 use crate::api::tokenizers::typmod::ParsedTypmod;
-use crate::api::tokenizers::{FieldConfigKind, parse_tokenizer_expression, search_field_config};
+use crate::api::tokenizers::{FieldConfigKind, parse_tokenizer_expression};
 use crate::schema::{JsonDynamicLeaf, JsonDynamicRule, SearchFieldConfig};
 use std::mem::take;
 use tantivy::schema::{JsonObjectOptions, JsonPathPattern};
@@ -62,7 +62,8 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
             }
             if let Some(expression) = raw.strip_prefix("match_type(string)=") {
                 let (tokenizer, params) = parse_tokenizer_expression(expression)?;
-                spec.config = search_field_config(tokenizer, &params, FieldConfigKind::JsonRule)?;
+                spec.config =
+                    SearchFieldConfig::try_from((tokenizer, &params, FieldConfigKind::JsonRule))?;
                 if let SearchFieldConfig::Json {
                     fast,
                     fast_inferred_strings,
@@ -152,8 +153,11 @@ impl TryFrom<&str> for JsonDynamicLeaf {
             "date" => Self::Date,
             other => {
                 let (tokenizer, params) = parse_tokenizer_expression(other)?;
-                let config =
-                    search_field_config(tokenizer.clone(), &params, FieldConfigKind::JsonRule)?;
+                let config = SearchFieldConfig::try_from((
+                    tokenizer.clone(),
+                    &params,
+                    FieldConfigKind::JsonRule,
+                ))?;
                 let options = JsonObjectOptions::from(config);
                 Self::Text {
                     tokenizer,
@@ -168,7 +172,6 @@ impl TryFrom<&str> for JsonDynamicLeaf {
 #[pgrx::pg_schema]
 mod tests {
     use super::*;
-    use crate::api::tokenizers::search_field_config_from_type;
     use crate::postgres::catalog::lookup_typoid;
     use pgrx::{Spi, pg_sys, pg_test};
     use tantivy::schema::{IndexRecordOption, TextOptions};
@@ -287,7 +290,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        let config = search_field_config_from_type(
+        let config = SearchFieldConfig::from_tokenized_type(
             lookup_typoid(c"pdb", c"edge_ngram").unwrap(),
             typmod,
             pg_sys::TEXTOID,

@@ -94,12 +94,13 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 ### Notable `benchmark` Options
 
 - `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
-- `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
+- `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`). It also selects the queries by their `-- @query_set` tag. An index runs the sets that `[indexes.{index}]` in `config.toml` lists. A query file without the tag is in the `default` set.
 - `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
 - `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
 - `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).
+- `--list-queries`: Prints the names of the queries that `--index` and `--query-filter` select, and exits. A filter that matches no query of the dataset is an error.
 - `--vacuum`: Controls whether vacuum runs (`VACUUM FULL ANALYZE` before index creation on full builds, `VACUUM ANALYZE` before queries). Defaults to `true`.
 
 ## Datasets
@@ -109,10 +110,20 @@ Each query benchmark dataset lives under `datasets/{name}/`:
 - `config.toml`
 - `create_tables.sql`
 - `indexes/{index}.sql` (one file per index variant, e.g. `bm25`; chosen with `benchmark --index`)
-- `prewarm.sql`
 - `queries/{query}/*.sql` or `queries/{query}.sql` (or under `queries/{index}/` when index variants need different SQL)
 - `after_create_index.sql` (optional)
+- `query_fixtures/{query_set}.sql` (optional): what the queries of a set read, such as query vectors. It runs before the queries of that set, with and without `--skip-index`, and it is not an input of the index cache key.
 
 Queries can be defined either as a nested directory (e.g. `queries/{query}/` containing a `README.md` and one or more `.sql` variant files such as `postgres.sql`, `hash_partitioned.sql`, `range_partitioned.sql`) or as a standalone `queries/{query}.sql` file. When multiple variants are present in a query directory, they are benchmarked and charted together under `{query} - {variant}`.
+
+A query file joins a query set with a `-- @query_set {name}` line. A file without the line is in the `default` set. An index runs the `default` set, unless `config.toml` gives it other sets:
+
+```toml
+[indexes.vector_by_embedding]
+query_sets = ["vector"]
+statement_timeout_ms = 60000
+```
+
+With these settings, `--index vector_by_embedding` runs the `vector` queries only. A query that reaches the 60-second timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
 
 To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

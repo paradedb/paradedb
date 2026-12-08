@@ -17,6 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::postgres::catalog::is_ltree_oid;
+use crate::postgres::composite::is_domain_type;
 use crate::postgres::customscan::aggregatescan::{
     CustomScanBuildError, CustomScanClause, GroupingPushdownDeclineReason,
 };
@@ -341,6 +342,14 @@ pub unsafe fn has_undecodable_key_cast(args: &CreateUpperPathsHookArgs) -> bool 
     let Some(keys) = group_keys(args) else {
         return false;
     };
+    // The DataFusion backend cannot convert a key of a domain or an enum type.
+    let unreadable_key = keys.iter().any(|key| {
+        let key_type = pg_sys::exprType(*key);
+        is_domain_type(key_type) || pg_sys::type_is_enum(key_type)
+    });
+    if unreadable_key {
+        return false;
+    }
     output_exprs(args).into_iter().any(|expr| {
         let (stripped, is_unnest) = strip_unnest_and_relabel(expr);
         !stripped.is_null()
@@ -348,7 +357,6 @@ pub unsafe fn has_undecodable_key_cast(args: &CreateUpperPathsHookArgs) -> bool 
             && keys
                 .iter()
                 .any(|key| pg_sys::equal((*key).cast(), stripped.cast()))
-            && !is_domain_type(pg_sys::exprType(stripped))
             && validate_grouping_casts(expr, stripped, can_decode_group_key_cast).is_err()
     })
 }
@@ -382,10 +390,6 @@ unsafe fn output_exprs(args: &CreateUpperPathsHookArgs) -> Vec<*mut pg_sys::Node
     PgList::<pg_sys::Node>::from_pg((*reltarget).exprs)
         .iter_ptr()
         .collect()
-}
-
-unsafe fn is_domain_type(typoid: pg_sys::Oid) -> bool {
-    pg_sys::getBaseType(typoid) != typoid
 }
 
 /// Returns true if `expr` reads a column outside of the GROUP BY keys and the

@@ -73,6 +73,19 @@ WHERE id @@@ pdb.all() GROUP BY p ORDER BY 1;
 DROP TABLE cast_domains;
 DROP DOMAIN cast_group_int;
 
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+CREATE DOMAIN pos_int AS INT CHECK (VALUE > 0);
+CREATE TABLE dom (id INT PRIMARY KEY, p pos_int, d DATE, en mood);
+INSERT INTO dom VALUES (1, 1, '2024-01-01', 'sad'), (2, 2, '2024-02-02', 'ok');
+CREATE INDEX dom_idx ON dom USING paradedb (id, p, d, en);
+-- The cast is on the other key, so the domain key stays on Tantivy with it.
+SELECT p, d::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p, d ORDER BY 1, 2;
+-- An enum key stays on Tantivy the same way as a domain key.
+SELECT en::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY 1;
+DROP TABLE dom;
+DROP DOMAIN pos_int;
+DROP TYPE mood;
+
 CREATE TABLE cast_json (id INT PRIMARY KEY, meta JSONB);
 INSERT INTO cast_json VALUES
     (1, '{"k":"a", "n":"01"}'),

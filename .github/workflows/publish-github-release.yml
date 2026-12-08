@@ -31,6 +31,11 @@ on:
         type: boolean
         required: false
         default: false
+      reuse_prepared:
+        description: "Publish an already-prepared stable release from main."
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: publish-github-release-${{ github.head_ref || github.ref }}
@@ -114,7 +119,7 @@ jobs:
           echo "Input validation passed!"
 
       - name: Install Rust
-        if: github.repository == 'paradedb/paradedb'
+        if: github.repository == 'paradedb/paradedb' && !inputs.reuse_prepared
         uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2
         with:
           cache: false
@@ -135,13 +140,13 @@ jobs:
           echo "is_latest=${IS_LATEST}" >> $GITHUB_OUTPUT
 
       - name: Install cargo-pgrx
-        if: github.repository == 'paradedb/paradedb'
+        if: github.repository == 'paradedb/paradedb' && !inputs.reuse_prepared
         run: |
           PGRX_VERSION=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)
           cargo install --locked cargo-pgrx --version "$PGRX_VERSION" --debug
 
       - name: Assemble Release Artifacts
-        if: github.repository == 'paradedb/paradedb'
+        if: github.repository == 'paradedb/paradedb' && !inputs.reuse_prepared
         env:
           RELEASE_VERSION: ${{ github.event.inputs.version }}
           IS_BETA: ${{ github.event.inputs.beta }}
@@ -157,11 +162,42 @@ jobs:
           ./scripts/release.sh all "$RELEASE_VERSION" "${FLAGS[@]}"
 
       - name: Update Cargo Version and Lockfile
-        if: github.repository == 'paradedb/paradedb'
+        if: github.repository == 'paradedb/paradedb' && !inputs.reuse_prepared
         env:
           INPUTS_VERSION: ${{ github.event.inputs.version }}
         run: |
           ./scripts/release.sh set-version "${INPUTS_VERSION}"
+
+      - name: Verify Existing Release Artifacts
+        if: inputs.reuse_prepared
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          IS_BETA: ${{ inputs.beta }}
+        run: |
+          set -euo pipefail
+          if [[ "$IS_BETA" == "true" || "$GITHUB_REPOSITORY" != "paradedb/paradedb" || "$GITHUB_REF_NAME" != "main" ]]; then
+            echo "::error::Reuse requires a stable ParadeDB release from main."
+            exit 1
+          fi
+          PYTHONPATH=.github/scripts python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+
+          from release import detect_target_version, get_changelog_dirs, get_existing_sql_targets
+
+          root = Path.cwd()
+          version = os.environ["RELEASE_VERSION"]
+          changelog, unreleased_changelog, _ = get_changelog_dirs(root)
+          sql = root / "pg_search" / "sql"
+          if (
+              detect_target_version(root, None) != version
+              or get_existing_sql_targets(sql).count(version) != 1
+              or not (changelog / f"{version}.mdx").is_file()
+              or any((sql / "unreleased").glob("*.sql"))
+              or any(unreleased_changelog.glob("*.mdx"))
+          ):
+              raise SystemExit(f"Prepared release artifacts do not match {version}")
+          PYTHON
 
       - name: Export Release Changes
         run: |

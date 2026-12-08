@@ -17,7 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::api::tokenizers::json_dynamic::JsonDynamicSpec;
-use crate::api::tokenizers::typmod::ParsedTypmod;
+use crate::api::tokenizers::typmod::{ParsedTypmod, TypmodRules};
 use crate::postgres::catalog::{
     is_citext_oid, lookup_type_category, lookup_type_name, lookup_typoid,
 };
@@ -456,7 +456,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             positions,
             filters,
         } => {
-            let ngram_typmod = NgramTypmod::try_from(parsed)?;
+            let ngram_typmod = NgramTypmod::try_from_parsed(parsed)?;
             *min_gram = ngram_typmod.min_gram;
             *max_gram = ngram_typmod.max_gram;
             *prefix_only = ngram_typmod.prefix_only;
@@ -469,7 +469,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             token_chars,
             filters,
         } => {
-            let edge_ngram_typmod = EdgeNgramTypmod::try_from(parsed)?;
+            let edge_ngram_typmod = EdgeNgramTypmod::try_from_parsed(parsed)?;
             *min_gram = edge_ngram_typmod.min_gram;
             *max_gram = edge_ngram_typmod.max_gram;
             *token_chars = edge_ngram_typmod.token_chars;
@@ -477,13 +477,13 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
         }
         SearchTokenizer::RegexTokenizer { pattern, filters }
         | SearchTokenizer::RegexTokenizerDeprecated { pattern, filters } => {
-            let regex_typmod = RegexTypmod::try_from(parsed)?;
+            let regex_typmod = RegexTypmod::try_from_parsed(parsed)?;
             *pattern = regex_typmod.pattern.to_string();
             *filters = regex_typmod.filters;
         }
 
         SearchTokenizer::LinderaDeprecated(style, filters) => {
-            let lindera_typmod = LinderaTypmod::try_from(parsed)?;
+            let lindera_typmod = LinderaTypmod::try_from_parsed(parsed)?;
             *style = lindera_typmod.language;
             *filters = lindera_typmod.filters;
         }
@@ -494,7 +494,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             nfkc,
             reading_form,
         } => {
-            let lindera_typmod = LinderaTypmod::try_from(parsed)?;
+            let lindera_typmod = LinderaTypmod::try_from_parsed(parsed)?;
             *language = lindera_typmod.language;
             *filters = lindera_typmod.filters;
             *keep_whitespace = lindera_typmod.keep_whitespace;
@@ -514,7 +514,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             filters,
             keep_whitespace,
         } => {
-            let lindera_typmod = LinderaTypmod::try_from(parsed)?;
+            let lindera_typmod = LinderaTypmod::try_from_parsed(parsed)?;
             *filters = lindera_typmod.filters;
             *keep_whitespace = lindera_typmod.keep_whitespace;
         }
@@ -528,7 +528,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
         | SearchTokenizer::ChineseLinderaDeprecated(filters)
         | SearchTokenizer::JapaneseLinderaDeprecated(filters)
         | SearchTokenizer::KoreanLinderaDeprecated(filters) => {
-            let generic_typmod = GenericTypmod::try_from(parsed)?;
+            let generic_typmod = GenericTypmod::try_from_parsed(parsed)?;
             *filters = generic_typmod.filters;
         }
 
@@ -536,7 +536,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             chinese_convert,
             filters,
         } => {
-            let chinese_compatible_typmod = ChineseCompatibleTypmod::try_from(parsed)?;
+            let chinese_compatible_typmod = ChineseCompatibleTypmod::try_from_parsed(parsed)?;
             *filters = chinese_compatible_typmod.filters;
             *chinese_convert = chinese_compatible_typmod.chinese_convert;
         }
@@ -546,14 +546,14 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             search_mode,
             filters,
         } => {
-            let jieba_typmod = JiebaTypmod::try_from(parsed)?;
+            let jieba_typmod = JiebaTypmod::try_from_parsed(parsed)?;
             *filters = jieba_typmod.filters;
             *chinese_convert = jieba_typmod.chinese_convert;
             *search_mode = jieba_typmod.search_mode;
         }
 
         SearchTokenizer::ICUTokenizer(filters) => {
-            let generic_typmod = GenericTypmod::try_from(parsed)?;
+            let generic_typmod = GenericTypmod::try_from_parsed(parsed)?;
             *filters = generic_typmod.filters;
         }
 
@@ -565,14 +565,14 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> t
             remove_emojis,
             filters,
         } => {
-            let unicode_typmod = UnicodeWordsTypmod::try_from(parsed)?;
+            let unicode_typmod = UnicodeWordsTypmod::try_from_parsed(parsed)?;
             *remove_emojis = unicode_typmod.remove_emojis;
             *filters = unicode_typmod.filters;
         }
 
         #[allow(deprecated)]
         SearchTokenizer::Keyword | SearchTokenizer::KeywordDeprecated => {
-            GenericTypmod::try_from(parsed)?;
+            GenericTypmod::try_from_parsed(parsed)?;
         }
     }
     Ok(())

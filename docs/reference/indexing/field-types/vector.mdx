@@ -184,13 +184,13 @@ embedding: { metric: :ip }      # inner product
 ## Compatibility with `pgvector` Types
 
 <Note>
-  Starting in `0.28.0`, `pgvector` is optional. You can keep existing
-  pgvector `vector(N)` columns and index them with ParadeDB. Use
-  `pdb.vector(N)` for new columns if you want to avoid the pgvector extension.
+  Starting in `0.28.0`, `pgvector` is optional. ParadeDB does not recommend
+  using `pgvector`'s `hnsw` or `ivf` indexes because they [do not
+  scale](https://www.paradedb.com/blog/filter-aware-vector-search).
 </Note>
 
-ParadeDB does not recommend using `pgvector`'s `hnsw` or `ivf` indexes
-because they [do not scale](https://www.paradedb.com/blog/filter-aware-vector-search).
+If `pgvector` is installed, its standard `vector(N)` type and vector opclasses work
+directly with ParadeDB:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;

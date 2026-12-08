@@ -101,6 +101,15 @@ Write pull request descriptions and review replies in your own words. You should
 
 ParadeDB's public-facing documentation is stored in the `docs` folder. If you are adding a new feature that requires new documentation, please include the documentation in your pull request. We will not merge a feature without appropriate documentation.
 
+### ORM parity
+
+When changing a public search capability, check [Drizzle](https://github.com/paradedb/drizzle-paradedb), [Django](https://github.com/paradedb/django-paradedb), [SQLAlchemy](https://github.com/paradedb/sqlalchemy-paradedb), [Rails](https://github.com/paradedb/rails-paradedb), and [EF Core](https://github.com/paradedb/efcore-paradedb).
+
+- Check whether each ORM offers a dedicated helper, equivalent behavior through an existing expression, or only raw SQL. Use each framework's normal query and migration conventions.
+- Keep each ORM's `api.json5` and `apiignore.json5` aligned with the published schema. An ignored SQL symbol may have an equivalent ORM helper, such as exact term arrays through `===`.
+- Use the same query and expected rows across examples. For an index pushdown claim, assert the execution method with `EXPLAIN`.
+- For vector changes, cover native `pdb.vector` with only `pg_search` enabled, and existing `vector` columns with pgvector enabled. Check the latest supported PostgreSQL major.
+
 ### Testing
 
 ParadeDB has four main test categories. For a full overview of how and when to use them, please see their respective documentation:

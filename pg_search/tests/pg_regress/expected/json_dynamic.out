@@ -455,7 +455,7 @@ ERROR:  `pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rul
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('i64')));
 ERROR:  `pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rules, got `i64` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('*_x=i64')));
-ERROR:  `pdb.json_dynamic` takes only match rules, got `*_x=i64`. Did you mean `match(*_x)=i64`? at character 55
+ERROR:  `pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rules, got `*_x=i64` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback=literal')));
 ERROR:  `pdb.json_dynamic` takes only `match`, `match_path`, or `match_type` rules, got `fallback=literal` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match()=i64')));

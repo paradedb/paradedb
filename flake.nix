@@ -166,7 +166,7 @@
               name = toolchain.channel;
               # Fenix needs the Rust distribution manifest hash for pure evaluation.
               # Update it when the channel in rust-toolchain.toml changes.
-              sha256 = "sha256-MFHoWVcPZKjFrLnQnodCXbUsfZcofGfo9tV9fTTvklg=";
+              sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
             };
           in
           fenix.combine (

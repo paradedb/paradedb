@@ -19,6 +19,7 @@ use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
+use std::path::Path;
 
 #[derive(Deserialize, Default, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -57,12 +58,53 @@ pub struct DatasetConfig {
     /// Index SQL references them with `{{ name }}`.
     #[serde(default)]
     pub params: HashMap<String, String>,
-    // TODO(https://github.com/paradedb/paradedb/issues/7718): add per-index layout configuration
-    // (e.g. `[indexes.<name>]` for per-layout prewarm and query capability filtering) when adding
-    // a second Stack Overflow index layout.
+    /// Settings of an index variant, keyed by its `--index` name. A variant without an entry
+    /// gets the defaults of [`IndexConfig`].
+    #[serde(default)]
+    pub indexes: HashMap<String, IndexConfig>,
+}
+
+/// The query set of a query file that has no `-- @query_set` annotation.
+pub const DEFAULT_QUERY_SET: &str = "default";
+
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct IndexConfig {
+    /// Query sets this index variant runs. A query file joins a set with `-- @query_set <name>`.
+    #[serde(default = "default_query_sets")]
+    pub query_sets: Vec<String>,
+    /// Whether `prewarm.sql` runs for this index variant.
+    #[serde(default = "default_prewarm")]
+    pub prewarm: bool,
+    /// The `statement_timeout` of each query of this index variant. A query that reaches it is
+    /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
+    #[serde(default)]
+    pub statement_timeout_ms: Option<u64>,
+}
+
+fn default_query_sets() -> Vec<String> {
+    vec![DEFAULT_QUERY_SET.to_owned()]
+}
+
+fn default_prewarm() -> bool {
+    true
+}
+
+impl Default for IndexConfig {
+    fn default() -> Self {
+        Self {
+            query_sets: default_query_sets(),
+            prewarm: default_prewarm(),
+            statement_timeout_ms: None,
+        }
+    }
 }
 
 impl DatasetConfig {
+    pub(crate) fn index(&self, name: &str) -> IndexConfig {
+        self.indexes.get(name).cloned().unwrap_or_default()
+    }
+
     /// Returns an iterator containing the root table name, then all of the other table names
     pub(crate) fn all_table_names(&self) -> impl Iterator<Item = &str> {
         let tables_iter = self.tables.iter().map(|t| t.name.as_str());
@@ -94,7 +136,25 @@ pub fn load_dataset_config(path: &str) -> Result<(DatasetConfig, Vec<usize>)> {
         toml::from_str(&content).with_context(|| format!("Failed to parse config '{path}'"))?;
     let order = validate_config_and_table_order(&config)
         .with_context(|| format!("Invalid config '{path}'"))?;
+    let dataset_dir = Path::new(path).parent().unwrap_or(Path::new("."));
+    check_index_names(&config, dataset_dir).with_context(|| format!("Invalid config '{path}'"))?;
     Ok((config, order))
+}
+
+/// A misspelled `[indexes.*]` name would leave its index variant with the defaults.
+fn check_index_names(config: &DatasetConfig, dataset_dir: &Path) -> Result<()> {
+    let mut names: Vec<&String> = config.indexes.keys().collect();
+    names.sort();
+    for name in names {
+        if !dataset_dir
+            .join("indexes")
+            .join(format!("{name}.sql"))
+            .is_file()
+        {
+            bail!("`[indexes.{name}]` has no `indexes/{name}.sql`");
+        }
+    }
+    Ok(())
 }
 
 fn validate_config_and_table_order(config: &DatasetConfig) -> Result<Vec<usize>> {
@@ -174,7 +234,44 @@ mod tests {
             pg_null_byte_replacement: None,
             parquet_load_workers: None,
             params: HashMap::new(),
+            indexes: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn index_variant_settings_default_per_field() {
+        let config: DatasetConfig = toml::from_str(
+            r#"
+            sampling_seed = 1
+            tables = []
+
+            [root_table]
+            name = "posts"
+            primary_key = "id"
+
+            [indexes.vector]
+            query_sets = ["vector"]
+            statement_timeout_ms = 60000
+            "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            config.index("vector"),
+            IndexConfig {
+                query_sets: vec!["vector".to_owned()],
+                prewarm: true,
+                statement_timeout_ms: Some(60000),
+            }
+        );
+        assert_eq!(
+            config.index("bm25"),
+            IndexConfig {
+                query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
+                prewarm: true,
+                statement_timeout_ms: None,
+            }
+        );
     }
 
     #[test]
@@ -255,5 +352,21 @@ mod tests {
             ],
         );
         assert!(validate_config_and_table_order(&config).is_err());
+    }
+
+    #[test]
+    fn index_names_need_an_index_file() {
+        let dataset_dir = Path::new("datasets/stackoverflow");
+        let mut config = make_config("posts", vec![]);
+        config
+            .indexes
+            .insert("bm25".to_string(), IndexConfig::default());
+        check_index_names(&config, dataset_dir).unwrap();
+
+        config
+            .indexes
+            .insert("bm52".to_string(), IndexConfig::default());
+        let err = check_index_names(&config, dataset_dir).unwrap_err();
+        assert!(err.to_string().contains("[indexes.bm52]"), "{err}");
     }
 }

@@ -77,7 +77,6 @@ impl SearchFieldType {
                 }
             }
             SearchFieldType::Tokenized(..) => {
-                // NB:  check `search_field_config_from_type` to make sure the tokenizer is properly represented
                 panic!("CustomText fields do not have a default config")
             }
             SearchFieldType::Uuid(_) => SearchFieldConfig::default_uuid(),

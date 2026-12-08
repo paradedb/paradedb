@@ -319,35 +319,45 @@ fn parse_tokenizer_expression(expr: &str) -> Result<(SearchTokenizer, ParsedTypm
     Ok((tokenizer, parsed))
 }
 
-pub fn search_field_config_from_type(
-    oid: pg_sys::Oid,
-    typmod: Typmod,
-    inner_typoid: pg_sys::Oid,
-) -> Option<SearchFieldConfig> {
-    let type_name = lookup_type_name(oid)?;
+impl SearchFieldConfig {
+    /// Reads the tokenizer cast and its stored options from PostgreSQL.
+    pub fn from_tokenized_type(
+        cast_oid: pg_sys::Oid,
+        typmod: Typmod,
+        source_type_oid: pg_sys::Oid,
+    ) -> Option<Self> {
+        let type_name = lookup_type_name(cast_oid)?;
+        let is_json = source_type_oid == pg_sys::JSONOID || source_type_oid == pg_sys::JSONBOID;
 
-    if type_name.as_str() == "alias" && !type_can_be_tokenized(oid) {
-        return None;
+        match type_name.as_str() {
+            "alias" if !type_can_be_tokenized(cast_oid) => None,
+            "alias" => panic!("`pdb.alias` is not allowed in index definitions"),
+            "json_dynamic" => {
+                assert!(
+                    is_json,
+                    "`pdb.json_dynamic` can only be applied to json and jsonb columns"
+                );
+                let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
+                let JsonDynamicSpec { rules, mut config } =
+                    JsonDynamicSpec::try_from(&parsed).unwrap_or_else(|e| panic!("{e}"));
+                if let Self::Json { dynamic_rules, .. } = &mut config {
+                    *dynamic_rules = rules;
+                }
+                Some(config)
+            }
+            name => {
+                let mut tokenizer = tokenizer_from_name(name)?;
+                let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
+                apply_typmod(&mut tokenizer, &parsed).unwrap_or_else(|e| e.report());
+                let kind = if is_json {
+                    FieldConfigKind::Json
+                } else {
+                    FieldConfigKind::Text
+                };
+                Some(Self::try_from((tokenizer, &parsed, kind)).unwrap_or_else(|e| panic!("{e}")))
+            }
+        }
     }
-
-    if type_name.as_str() == "alias" {
-        panic!("`pdb.alias` is not allowed in index definitions");
-    }
-
-    if type_name.as_str() == "json_dynamic" {
-        return Some(json_dynamic_field_config(typmod, inner_typoid));
-    }
-
-    let mut tokenizer = tokenizer_from_name(type_name.as_str())?;
-
-    let parsed_typmod = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
-    apply_typmod(&mut tokenizer, &parsed_typmod).unwrap_or_else(|e| e.report());
-    let kind = if inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID {
-        FieldConfigKind::Json
-    } else {
-        FieldConfigKind::Text
-    };
-    Some(search_field_config(tokenizer, &parsed_typmod, kind).unwrap_or_else(|e| panic!("{e}")))
 }
 
 enum FieldConfigKind {
@@ -356,86 +366,57 @@ enum FieldConfigKind {
     JsonRule,
 }
 
-fn search_field_config(
-    tokenizer: SearchTokenizer,
-    parsed_typmod: &ParsedTypmod,
-    kind: FieldConfigKind,
-) -> Result<SearchFieldConfig, String> {
-    if matches!(kind, FieldConfigKind::JsonRule) {
-        for key in ["alias", "b", "columnar", "pnorms"] {
-            if parsed_typmod.get(key).is_some() {
-                return Err(format!(
-                    "`{key}` is not supported inside a `pdb.json_dynamic` rule"
-                ));
+impl TryFrom<(SearchTokenizer, &ParsedTypmod, FieldConfigKind)> for SearchFieldConfig {
+    type Error = String;
+
+    fn try_from(
+        (tokenizer, parsed, kind): (SearchTokenizer, &ParsedTypmod, FieldConfigKind),
+    ) -> Result<Self, Self::Error> {
+        if matches!(kind, FieldConfigKind::JsonRule) {
+            for key in ["alias", "b", "columnar", "pnorms"] {
+                if parsed.get(key).is_some() {
+                    return Err(format!(
+                        "`{key}` is not supported inside a `pdb.json_dynamic` rule"
+                    ));
+                }
             }
         }
-    }
-    let normalizer = tokenizer.normalizer().unwrap_or_default();
-
-    let parsed_fieldnorms = parsed_typmod.get("fieldnorms").and_then(|p| p.as_bool());
-    let pnorms = parsed_typmod
-        .get("pnorms")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(false);
-    let bitmap_postings = parsed_typmod
-        .get("bitmap_postings")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(true);
-    // columnar=true/false is our renaming of Tantivy's `fast` option
-    // fast is default to true for any field that's not text or JSON
-    // if it is text or JSON, it also default to true for literal and literal_normalized
-    // otherwise the user needs to explicitly set it to true
-    let columnar_explicit = parsed_typmod.get("columnar").and_then(|p| p.as_bool());
-
-    let (fast, fieldnorms, record) = if is_single_token_tokenizer(&tokenizer) {
-        // literal and literal_normalized default to fast=true (columnar=true)
-        let fast = columnar_explicit.unwrap_or(true);
-
-        // literal and literal_normalized default to fieldnorms=false
-        let fieldnorms = parsed_fieldnorms.unwrap_or(false);
-        (fast, fieldnorms, IndexRecordOption::Basic)
-    } else {
-        // all others default to fast=false (columnar=false)
-        let fast = columnar_explicit.unwrap_or(false);
-        // all others default to fieldnorms=true
-        let fieldnorms = parsed_fieldnorms.unwrap_or(true);
-        (fast, fieldnorms, IndexRecordOption::WithFreqsAndPositions)
-    };
-
-    let search_tokenizer = parsed_typmod
-        .get("search_tokenizer")
-        .and_then(|p| p.as_str())
-        .map(|expr| {
-            tokenizer_from_expression(expr)
-                .unwrap_or_else(|| panic!("unknown search_tokenizer: {expr}"))
-        });
-
-    let k1 = parsed_typmod.get("k1").and_then(|p| p.as_f32());
-    let b = parsed_typmod.get("b").and_then(|p| p.as_f32());
-
-    Ok(
-        if matches!(kind, FieldConfigKind::Json | FieldConfigKind::JsonRule) {
-            if pnorms {
-                return Err("pnorms=true is only supported for text fields".into());
-            }
-            SearchFieldConfig::Json {
-                indexed: true,
-                fast,
-                fast_inferred_strings: false,
-                fieldnorms,
-                bitmap_postings,
-                tokenizer,
-                search_tokenizer,
-                record,
-                normalizer,
-                column: None,
-                expand_dots: true,
-                k1,
-                b,
-                dynamic_rules: Vec::new(),
-            }
+        let normalizer = tokenizer.normalizer().unwrap_or_default();
+        let single_token = is_single_token_tokenizer(&tokenizer);
+        let fast = parsed
+            .get("columnar")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(single_token);
+        let fieldnorms = parsed
+            .get("fieldnorms")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(!single_token);
+        let record = if single_token {
+            IndexRecordOption::Basic
         } else {
-            SearchFieldConfig::Text {
+            IndexRecordOption::WithFreqsAndPositions
+        };
+        let pnorms = parsed
+            .get("pnorms")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false);
+        let bitmap_postings = parsed
+            .get("bitmap_postings")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(true);
+        let search_tokenizer =
+            parsed
+                .get("search_tokenizer")
+                .and_then(|p| p.as_str())
+                .map(|expr| {
+                    tokenizer_from_expression(expr)
+                        .unwrap_or_else(|| panic!("unknown search_tokenizer: {expr}"))
+                });
+        let k1 = parsed.get("k1").and_then(|p| p.as_f32());
+        let b = parsed.get("b").and_then(|p| p.as_f32());
+
+        match kind {
+            FieldConfigKind::Text => Ok(Self::Text {
                 indexed: true,
                 fast,
                 fieldnorms,
@@ -448,24 +429,30 @@ fn search_field_config(
                 column: None,
                 k1,
                 b,
+            }),
+            FieldConfigKind::Json | FieldConfigKind::JsonRule => {
+                if pnorms {
+                    return Err("pnorms=true is only supported for text fields".into());
+                }
+                Ok(Self::Json {
+                    indexed: true,
+                    fast,
+                    fast_inferred_strings: false,
+                    fieldnorms,
+                    bitmap_postings,
+                    tokenizer,
+                    search_tokenizer,
+                    record,
+                    normalizer,
+                    column: None,
+                    expand_dots: true,
+                    k1,
+                    b,
+                    dynamic_rules: Vec::new(),
+                })
             }
-        },
-    )
-}
-
-/// The field config of a `pdb.json_dynamic` cast: a JSON field carrying the cast's rules.
-fn json_dynamic_field_config(typmod: Typmod, inner_typoid: pg_sys::Oid) -> SearchFieldConfig {
-    assert!(
-        inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID,
-        "`pdb.json_dynamic` can only be applied to json and jsonb columns"
-    );
-    let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
-    let spec = JsonDynamicSpec::try_from(&parsed).unwrap_or_else(|e| panic!("{e}"));
-    let mut config = spec.config;
-    if let SearchFieldConfig::Json { dynamic_rules, .. } = &mut config {
-        *dynamic_rules = spec.rules;
+        }
     }
-    config
 }
 
 pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> typmod::Result<()> {

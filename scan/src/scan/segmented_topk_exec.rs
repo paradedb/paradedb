@@ -44,14 +44,15 @@ use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Field, FieldRef, Schema};
 use arrow_select::take::take_record_batch;
 use datafusion::arrow::compute::{SortColumn, concat, lexsort_to_indices};
-use datafusion::common::utils::normalize_float_zero;
+use datafusion::common::float_semantics::normalize_floats;
 use datafusion::common::{DataFusionError, Result, ScalarValue};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::expressions::{Column, DynamicFilterPhysicalExpr, lit};
 use datafusion::physical_expr::{EquivalenceProperties, LexOrdering, PhysicalExpr};
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::filter_pushdown::{
-    ChildPushdownResult, FilterDescription, FilterPushdownPhase, FilterPushdownPropagation,
+    ChildFilterDescription, ChildPushdownResult, FilterDescription, FilterPushdownPhase,
+    FilterPushdownPropagation,
 };
 use datafusion::physical_plan::metrics::{
     Count, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet,
@@ -466,15 +467,10 @@ impl ExecutionPlan for SegmentedTopKExec {
             ));
         }
 
-        let schema = self.input.schema();
         // Route parent filters to our child based on column compatibility,
         // and add our own dynamic filter as a self-filter.
-        let child_desc = crate::scan::filter_pushdown::schema_preserving_child_filter_description(
-            &parent_filters,
-            &schema,
-            None,
-        )?
-        .with_self_filter(Arc::clone(&self.dynamic_filter));
+        let child_desc = ChildFilterDescription::from_child(&parent_filters, &self.input)?
+            .with_self_filter(Arc::clone(&self.dynamic_filter));
         Ok(FilterDescription::new().with_child(child_desc))
     }
 
@@ -725,7 +721,7 @@ impl SegmentedTopKState {
                     Some(field) => {
                         decode_term_ordinals(&self.ffhelper, field, candidates.column(col_pos))?
                     }
-                    None => normalize_float_zero(candidates.column(col_pos)),
+                    None => normalize_floats(candidates.column(col_pos)),
                 };
                 Ok(SortColumn { values, options })
             })

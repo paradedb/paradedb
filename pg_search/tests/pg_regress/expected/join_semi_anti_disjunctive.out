@@ -55,8 +55,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((e.pattern = i.name) OR (e.pattern = i.alt_name))
@@ -70,7 +70,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -111,8 +111,8 @@ WHERE EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id ASC
 LIMIT 10;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i SEMI e
    Join Filter: ((e.pattern = i.name) OR (e.pattern = i.alt_name))
@@ -126,7 +126,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -171,8 +171,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                           QUERY PLAN                                                                            
------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((e.pattern = i.name) OR (e.pattern = i.alt_name) OR (e.pattern = i.category))
@@ -186,7 +186,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -266,8 +266,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 5;
-                                                                         QUERY PLAN                                                                          
--------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((e.pattern = i.name) OR (length(e.pattern) > 100))
@@ -283,7 +283,7 @@ LIMIT 5;
      :             CooperativeExec
      :               PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (16 rows)
 
 SELECT i.id
@@ -322,8 +322,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: (e.id <> i.id)
@@ -337,7 +337,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -386,8 +386,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((e.id > i.id) OR (e.pattern = i.name))
@@ -401,7 +401,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -471,8 +471,8 @@ WHERE EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                         QUERY PLAN                                                                          
--------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i SEMI e
    Join Filter: ((e.pattern = i.name) OR (e.id = '42'::bigint))
@@ -488,7 +488,7 @@ LIMIT 10;
      :             CooperativeExec
      :               PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (16 rows)
 
 SELECT i.id
@@ -560,8 +560,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: (((e.pattern = i.name) AND (e.id > i.id)) OR (e.pattern = i.alt_name))
@@ -575,7 +575,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -823,8 +823,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: (((e.pattern)::text = (i.name)::text) OR ((e.pattern)::text = (i.alt_name)::text))
@@ -838,7 +838,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (14 rows)
 
 SELECT i.id
@@ -1059,8 +1059,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 5;
-                                                                         QUERY PLAN                                                                          
--------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                   QUERY PLAN                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((e.pattern = i.name) OR (e.pattern IS NULL))
@@ -1076,7 +1076,7 @@ LIMIT 5;
      :             CooperativeExec
      :               PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (16 rows)
 
 SELECT i.id
@@ -1210,8 +1210,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 5;
-                                                                        QUERY PLAN                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                  QUERY PLAN                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((e.id * 2) > i.id)
@@ -1226,7 +1226,7 @@ LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (15 rows)
 
 SELECT i.id
@@ -1303,7 +1303,7 @@ LIMIT 5;
      :             CooperativeExec
      :               PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (16 rows)
 
 SELECT i.id
@@ -1369,8 +1369,8 @@ WHERE NOT EXISTS (
 AND i.category ### 'target'
 ORDER BY i.id DESC
 LIMIT 5;
-                                                                              QUERY PLAN                                                                              
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                    QUERY PLAN                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i ANTI e
    Join Filter: ((length(e.pattern) > length(i.name)) OR (e.id <> i.id))
@@ -1387,7 +1387,7 @@ LIMIT 5;
      :               PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           ProjectionExec: expr=[ctid_0@0 as ctid_0, name@1 as name, id@2 as id, character_length(name@1) as join_proj_push_down_2]
      :             CooperativeExec
-     :               PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :               PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (17 rows)
 
 SELECT i.id
@@ -1459,7 +1459,7 @@ LIMIT 5;
      :               PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           ProjectionExec: expr=[ctid_0@0 as ctid_0, name@1 as name, id@2 as id, character_length(name@1) as join_proj_push_down_3]
      :             CooperativeExec
-     :               PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
+     :               PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target","slop":null}}}}
 (17 rows)
 
 SELECT i.id
@@ -1681,7 +1681,7 @@ LIMIT 10;
      :               PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           ProjectionExec: expr=[ctid_0@0 as ctid_0, pattern_id@1 as pattern_id, name@2 as name, id@3 as id, pdb_eval_expr_funcexpr_4b32ca6c(name@2) as join_proj_push_down_2]
      :             CooperativeExec
-     :               PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :               PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (17 rows)
 
 SELECT i.id, i.name

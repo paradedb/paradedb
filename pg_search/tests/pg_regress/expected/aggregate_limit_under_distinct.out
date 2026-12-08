@@ -68,7 +68,7 @@ LIMIT 2;
                      Aggregates: MAX(item_date)
                      DataFusion Physical Plan: 
                        : AggregateExec: mode=Single, gby=[researcher_id@0 as researcher_id], aggr=[max(w_0.item_date) as agg_0]
-                       :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+                       :   HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
                        :     CooperativeExec
                        :       PgSearchScan: table=r, segments=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                        :     CooperativeExec
@@ -110,7 +110,7 @@ LIMIT 2;
                      Aggregates: MAX(item_date)
                      DataFusion Physical Plan: 
                        : AggregateExec: mode=Single, gby=[researcher_id@0 as researcher_id], aggr=[max(w_0.item_date) as agg_0]
-                       :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+                       :   HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
                        :     CooperativeExec
                        :       PgSearchScan: table=r, segments=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                        :     CooperativeExec

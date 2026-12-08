@@ -37,7 +37,7 @@ s3://<dataset-bucket>/datasets/stackoverflow/v1/source/parquet/
 
 ## Step 2: Create the Dataset Config and Schema
 
-Create `datasets/{dataset-name}/config.toml` and `datasets/{dataset-name}/create_tables.sql` (plus `indexes/`, `queries/`, and optional `prewarm.sql` / `after_create_index.sql`). The config specifies the root table (sampled directly) and how child tables join to it:
+Create `datasets/{dataset-name}/config.toml` and `datasets/{dataset-name}/create_tables.sql` (plus `indexes/`, `queries/`, and an optional `after_create_index.sql`). The config specifies the root table (sampled directly) and how child tables join to it:
 
 ```toml
 sampling_seed = 723

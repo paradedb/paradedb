@@ -83,7 +83,7 @@ use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
 use crate::postgres::node::NodeExt;
 use crate::postgres::var::VarContext;
-use crate::postgres::{PgSearchRelation, rel_get_bm25_index};
+use crate::postgres::{PgSearchRelation, rel_get_paradedb_index};
 use crate::query::{PostgresExpression, SearchQueryInput};
 use pgrx::{PgList, pg_sys};
 use serde::{Deserialize, Serialize};
@@ -347,12 +347,12 @@ unsafe fn convert_window_func_to_aggregate_type(
     let aggregate_field = ParsedAggregateField::from_query(first_arg, context).ok()?;
     let missing = aggregate_field
         .missing_for(aggfnoid, || {
-            let (_, bm25_index) = rel_get_bm25_index(aggregate_field.heaprelid(context)?)?;
+            let (_, paradedb_index) = rel_get_paradedb_index(aggregate_field.heaprelid(context)?)?;
             // A partitioned index has no storage to read the schema from.
-            if get_rel_relkind(bm25_index.oid()) as u8 == RELKIND_PARTITIONED_INDEX {
+            if get_rel_relkind(paradedb_index.oid()) as u8 == RELKIND_PARTITIONED_INDEX {
                 return None;
             }
-            bm25_index.schema().ok()
+            paradedb_index.schema().ok()
         })
         .ok()?;
 
@@ -487,7 +487,7 @@ fn window_has_order_by(parse: *mut pg_sys::Query, order_clause: *mut pg_sys::Lis
 /// 2. At plan_custom_path time: We convert to SearchQueryInput (PlannerInfo available)
 pub fn resolve_window_aggregate_filters_at_plan_time(
     window_aggregates: &mut [WindowAggregateInfo],
-    bm25_index: &PgSearchRelation,
+    paradedb_index: &PgSearchRelation,
     root: *mut pg_sys::PlannerInfo,
     heap_rti: pg_sys::Index,
 ) {
@@ -513,7 +513,7 @@ pub fn resolve_window_aggregate_filters_at_plan_time(
                             heap_rti,
                             filter_node,
                             RestrictInfoType::BaseRelation,
-                            bm25_index,
+                            paradedb_index,
                             false, // convert_external_to_special_qual
                             &mut filter_qual_state,
                             true, // attempt_pushdown

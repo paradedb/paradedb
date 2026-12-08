@@ -24,6 +24,7 @@ mod tests {
     use crate::index::reader::index::SearchIndexReader;
     use crate::postgres::heap::VisibilityChecker as HeapVisibilityChecker;
     use crate::postgres::rel::PgSearchRelation;
+    use crate::postgres::test_support::parallel_state_for_view;
     use crate::query::SearchQueryInput;
     use crate::scan::execution_plan::{PgSearchScanPlan, ReceivedClassification};
     use crate::schema::SearchFieldType;
@@ -146,11 +147,10 @@ mod tests {
 
         let (heap_oid, _) = get_relation_oids();
         Spi::run(
-            "CREATE EXTENSION IF NOT EXISTS vector;
-             ALTER TABLE t ADD COLUMN embedding vector(3);
+            "ALTER TABLE t ADD COLUMN embedding pdb.vector(3);
              UPDATE t SET embedding = '[1,0,0]';
              DROP INDEX t_idx;
-             CREATE INDEX t_idx ON t USING paradedb (id, embedding vector_l2_ops);",
+             CREATE INDEX t_idx ON t USING paradedb (id, embedding pdb.vector_l2_ops);",
         )
         .unwrap();
         let index_oid = Spi::get_one::<pg_sys::Oid>("SELECT 't_idx'::regclass::oid")
@@ -228,7 +228,7 @@ mod tests {
             );
             let stamped = serial;
             let parallel_state =
-                crate::postgres::test_support::parallel_state_for_view(state.reader.segment_view());
+                parallel_state_for_view(state.reader.segment_view_for_parallel_workers());
             unsafe { stamped.set_parallel_state(parallel_state) };
             let mut shared_plans = vec![assigned, Arc::new(stamped)];
             if range {
@@ -1438,8 +1438,7 @@ mod tests {
         drop(unassigned);
 
         // Under the leader's parallel state the worker replays the leader's view.
-        let parallel_state =
-            crate::postgres::test_support::parallel_state_for_view(reader.segment_view());
+        let parallel_state = parallel_state_for_view(reader.segment_view_for_parallel_workers());
         let mut stale_plan = (*plan).clone();
         stale_plan.partition_segments = Some(stale);
         let stale_encoded = stale_plan

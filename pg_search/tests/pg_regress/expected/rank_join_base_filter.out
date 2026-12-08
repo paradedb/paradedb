@@ -23,8 +23,8 @@ CREATE TABLE rjf_jobs (
     body TEXT NOT NULL,
     note TEXT
 ) WITH (autovacuum_enabled = false);
-CREATE INDEX rjf_clients_bm25 ON rjf_clients USING bm25 (id, division, name);
-CREATE INDEX rjf_jobs_bm25 ON rjf_jobs USING bm25 (id, division, client_id, body);
+CREATE INDEX rjf_clients_bm25 ON rjf_clients USING paradedb (id, division, name);
+CREATE INDEX rjf_jobs_bm25 ON rjf_jobs USING paradedb (id, division, client_id, body);
 -- Term frequencies of 'zebra' decide the ranking. Division 1 rows are visible to the
 -- restricted role, division 2 rows are not.
 INSERT INTO rjf_clients VALUES
@@ -123,9 +123,9 @@ $$);
      :           PgSearchScan: table=c, segments=1, lazy_sort=20, dynamic_filters=1, query={"const_score":{"query":{"postgres_expression":{"expr":{"expr_desc":"paradedb.terms_with_operator('division'::paradedb.fieldname, '='::text, ($2)::integer[], false)"}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
      :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"const_score":{"query":{"postgres_expression":{"expr":{"expr_desc":"paradedb.terms_with_operator('division'::paradedb.fieldname, '='::text, ($1)::integer[], false)"}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
-   InitPlan 1
+   InitPlan expr_1
      ->  Result
-   InitPlan 2
+   InitPlan expr_2
      ->  Result
 (19 rows)
 
@@ -428,6 +428,7 @@ WHERE (j.body @@@ 'zebra' OR c.name @@@ 'zebra') AND j.note = 'a'
 ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10
 $$);
+WARNING:  Query on table "rjf_jobs" has predicate not covered by the index: (note = 'a'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 WARNING:  RankJoinExec not used: table "j" has a non-indexed filter alongside a cross-table OR predicate. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                explain_redact_oid                                                                                                                                                
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -580,7 +581,7 @@ $$);
      :           PgSearchScan: table=c, segments=1, lazy_sort=20, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
      :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"const_score":{"query":{"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('rjf_jobs_bm25'::regclass, paradedb.to_search_query_input('id'::paradedb.fieldname, pdb.parse($1, NULL::boolean, NULL::boolean)))"}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
-   InitPlan 1
+   InitPlan expr_1
      ->  Aggregate
            ->  Function Scan on unnest r
 (18 rows)
@@ -841,7 +842,7 @@ CREATE TABLE rjf_jobs_part (
 CREATE TABLE rjf_jobs_part_1 PARTITION OF rjf_jobs_part FOR VALUES IN (1);
 CREATE TABLE rjf_jobs_part_2 PARTITION OF rjf_jobs_part FOR VALUES IN (2);
 INSERT INTO rjf_jobs_part SELECT id, division, client_id, body FROM rjf_jobs;
-CREATE INDEX rjf_jobs_part_bm25 ON rjf_jobs_part USING bm25 (id, division, client_id, body);
+CREATE INDEX rjf_jobs_part_bm25 ON rjf_jobs_part USING paradedb (id, division, client_id, body);
 GRANT SELECT ON rjf_jobs_part TO rjf_eq_user;
 ALTER TABLE rjf_jobs_part ENABLE ROW LEVEL SECURITY;
 CREATE POLICY rjf_jobs_part_eq ON rjf_jobs_part TO rjf_eq_user USING (division = 1);
@@ -1004,10 +1005,10 @@ SELECT g, 1 + g % 2, 100 + g % 61, CASE WHEN g % 5 = 0 THEN 'zebra job' ELSE 'no
 FROM generate_series(200, 320) g;
 DROP INDEX rjf_clients_bm25, rjf_jobs_bm25;
 SET max_parallel_maintenance_workers = 0;
-CREATE INDEX rjf_clients_bm25 ON rjf_clients USING bm25 (id, division, name)
+CREATE INDEX rjf_clients_bm25 ON rjf_clients USING paradedb (id, division, name)
 WITH (target_segment_count = 3, partition_by = 'id');
 WARNING:  only 0 parallel workers were available for index build
-CREATE INDEX rjf_jobs_bm25 ON rjf_jobs USING bm25 (id, division, client_id, body)
+CREATE INDEX rjf_jobs_bm25 ON rjf_jobs USING paradedb (id, division, client_id, body)
 WITH (target_segment_count = 3, partition_by = 'client_id,id');
 WARNING:  only 0 parallel workers were available for index build
 ANALYZE rjf_clients, rjf_jobs;

@@ -15,7 +15,7 @@ DECLARE
     plan jsonb;
 BEGIN
     EXECUTE 'EXPLAIN (FORMAT JSON) SELECT count(*) FROM aggregate_worker_shortage
-             WHERE body @@@ paradedb.all()
+             WHERE body @@@ pdb.all()
                AND hash = ANY(ARRAY(SELECT hash FROM aggregate_worker_shortage LIMIT 5))'
     INTO plan;
     ASSERT jsonb_path_exists(plan, '$.**."Workers Planned" ? (@ > 0)');
@@ -23,41 +23,47 @@ BEGIN
     ASSERT plan::text LIKE '%InitPlan%';
 END
 $$;
+WARNING:  Query on table "aggregate_worker_shortage" has predicate not covered by the index: (hash = ANY ($2)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 SELECT count(*) FROM aggregate_worker_shortage
-WHERE body @@@ paradedb.all()
+WHERE body @@@ pdb.all()
   AND hash = ANY(ARRAY(SELECT hash FROM aggregate_worker_shortage LIMIT 5));
+WARNING:  Query on table "aggregate_worker_shortage" has predicate not covered by the index: (hash = ANY ($2)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
 (1 row)
 
 SELECT count(*) FROM aggregate_worker_shortage
-WHERE body @@@ paradedb.all()
+WHERE body @@@ pdb.all()
   AND hash = ANY(ARRAY(SELECT hash FROM aggregate_worker_shortage LIMIT 5));
+WARNING:  Query on table "aggregate_worker_shortage" has predicate not covered by the index: (hash = ANY ($2)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
 (1 row)
 
 SELECT count(*) FROM aggregate_worker_shortage
-WHERE body @@@ paradedb.all()
+WHERE body @@@ pdb.all()
   AND hash = ANY(ARRAY(SELECT hash FROM aggregate_worker_shortage LIMIT 5));
+WARNING:  Query on table "aggregate_worker_shortage" has predicate not covered by the index: (hash = ANY ($2)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
 (1 row)
 
 SELECT count(*) FROM aggregate_worker_shortage
-WHERE body @@@ paradedb.all()
+WHERE body @@@ pdb.all()
   AND hash = ANY(ARRAY(SELECT hash FROM aggregate_worker_shortage LIMIT 5));
+WARNING:  Query on table "aggregate_worker_shortage" has predicate not covered by the index: (hash = ANY ($2)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
 (1 row)
 
 SELECT count(*) FROM aggregate_worker_shortage
-WHERE body @@@ paradedb.all()
+WHERE body @@@ pdb.all()
   AND hash = ANY(ARRAY(SELECT hash FROM aggregate_worker_shortage LIMIT 5));
+WARNING:  Query on table "aggregate_worker_shortage" has predicate not covered by the index: (hash = ANY ($2)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5

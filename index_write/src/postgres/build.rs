@@ -33,9 +33,90 @@ use crate::postgres::utils::{ExtractedFieldAttribute, extract_field_attributes};
 use crate::schema::{MIN_QUANTIZATION_DIMENSIONS, SearchFieldConfig, SearchFieldType};
 use anyhow::Result;
 use pgrx::*;
+use std::ffi::CStr;
+use std::os::raw::c_char;
+use std::ptr::null_mut;
 use tantivy::Index;
 use tantivy::schema::Schema;
 use tantivy::schema::VectorOptions;
+
+/// The steps of an index build. A variant's number is its `pg_stat_progress_create_index`
+/// subphase, so variants are added only at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i64)]
+pub(super) enum BuildPhase {
+    Indexing = pg_sys::PROGRESS_CREATEIDX_SUBPHASE_INITIALIZE as i64 + 1,
+    Sampling,
+    Training,
+    Clustering,
+    Merging,
+    Waiting,
+    Finalizing,
+    Scanning,
+    Committing,
+}
+
+impl BuildPhase {
+    pub(super) const ALL: [Self; 9] = [
+        Self::Indexing,
+        Self::Sampling,
+        Self::Training,
+        Self::Clustering,
+        Self::Merging,
+        Self::Waiting,
+        Self::Finalizing,
+        Self::Scanning,
+        Self::Committing,
+    ];
+
+    pub(super) const COUNT: usize = Self::ALL.len();
+
+    /// The phase's position in [`Self::ALL`].
+    pub(super) fn index(self) -> usize {
+        (self as i64 - Self::Indexing as i64) as usize
+    }
+
+    /// The phase's name in `pg_stat_progress_create_index`.
+    fn name(self) -> &'static CStr {
+        match self {
+            Self::Indexing => c"indexing tuples",
+            Self::Sampling => c"sampling partition boundaries",
+            Self::Training => c"training vector partitions",
+            Self::Clustering => c"clustering/training vectors",
+            Self::Merging => c"merging segments",
+            Self::Waiting => c"waiting for workers to finish indexing/clustering",
+            Self::Finalizing => c"finalizing index",
+            Self::Scanning => c"scanning table",
+            Self::Committing => c"committing segment",
+        }
+    }
+
+    /// The phase in one word, for the process title and a worker's activity line.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Indexing => "indexing",
+            Self::Sampling => "sampling",
+            Self::Training => "training",
+            Self::Clustering => "clustering",
+            Self::Merging => "merging",
+            Self::Waiting => "waiting",
+            Self::Finalizing => "finalizing",
+            Self::Scanning => "scanning",
+            Self::Committing => "committing",
+        }
+    }
+}
+
+#[pg_guard]
+pub extern "C-unwind" fn ambuildphasename(phase: i64) -> *mut c_char {
+    if phase == pg_sys::PROGRESS_CREATEIDX_SUBPHASE_INITIALIZE as i64 {
+        return c"initializing".as_ptr().cast_mut();
+    }
+    BuildPhase::ALL
+        .into_iter()
+        .find(|candidate| *candidate as i64 == phase)
+        .map_or(null_mut(), |phase| phase.name().as_ptr().cast_mut())
+}
 
 #[pg_guard]
 pub extern "C-unwind" fn ambuild(
@@ -68,9 +149,11 @@ pub extern "C-unwind" fn ambuild(
         index_relation.refuse_second_index(&heap_relation);
     }
 
-    let heap_tuples = build_index(heap_relation, index_relation.clone(), is_concurrent)
+    let mut build = build_index(heap_relation, index_relation.clone(), is_concurrent)
         .unwrap_or_else(|e| panic!("{e}"));
+    let heap_tuples = build.reltuples();
 
+    build.leader.enter(BuildPhase::Finalizing);
     pgrx::debug1!("build_index: flushing buffers");
 
     // At the conclusion of the build, log all pages to the WAL if required.
@@ -92,6 +175,7 @@ pub extern "C-unwind" fn ambuild(
     // `emit_init_record` checks `need_wal`; restore the flag suppressed above.
     index_relation.set_need_wal(needs_wal);
     custom_rmgr::emit_init_record(&index_relation);
+    build.finish(index_relation.name()).report();
 
     let mut result = unsafe { PgBox::<pg_sys::IndexBuildResult>::alloc0() };
     result.heap_tuples = heap_tuples;
@@ -109,6 +193,10 @@ pub unsafe extern "C-unwind" fn ambuildempty(index_relation: pg_sys::Relation) {
 }
 
 unsafe fn build_empty(index_relation: &PgSearchRelation) {
+    crate::postgres::storage::mutable_cache::invalidate_index(
+        pg_sys::MyDatabaseId,
+        index_relation.oid(),
+    );
     unsafe {
         MetaPage::init(index_relation);
     }
@@ -190,7 +278,9 @@ unsafe fn validate_index_config(index_relation: &PgSearchRelation) {
             pg_sys::ereport!(
                 ERROR,
                 PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-                format!("vector field '{field_name}' must declare dimensions using vector(N)")
+                format!(
+                    "vector field '{field_name}' must declare dimensions using pdb.vector(N) or vector(N)"
+                )
             );
         }
     }
@@ -415,11 +505,8 @@ mod tests {
 
     #[pg_test]
     fn vector_index_rejects_unspecified_dimensions() {
-        Spi::run(
-            "CREATE EXTENSION IF NOT EXISTS vector;
-             CREATE TABLE unspecified_vector_dims (id BIGINT, embedding vector);",
-        )
-        .unwrap();
+        Spi::run("CREATE TABLE unspecified_vector_dims (id BIGINT, embedding pdb.vector);")
+            .unwrap();
         for rows in ["", "(1, NULL)", "(1, '[1,2,3]')"] {
             Spi::run("TRUNCATE unspecified_vector_dims").unwrap();
             if !rows.is_empty() {
@@ -442,7 +529,7 @@ mod tests {
                             CREATE INDEX ON unspecified_vector_dims USING paradedb (id, embedding)
                             WITH (target_segment_count = 4{partition_option});
                         EXCEPTION WHEN invalid_parameter_value THEN
-                            IF SQLERRM <> 'vector field ''embedding'' must declare dimensions using vector(N)' THEN
+                            IF SQLERRM <> 'vector field ''embedding'' must declare dimensions using pdb.vector(N) or vector(N)' THEN
                                 RAISE;
                             END IF;
                             RETURN;

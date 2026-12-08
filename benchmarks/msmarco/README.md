@@ -24,8 +24,8 @@ Apply a PR label to run one engine:
 
 | Engine                  | PR label                                  |
 | ----------------------- | ----------------------------------------- |
-| `pg_search`             | `benchmark-msmarco-pg_search`             |
-| `pg_vectorsearch`       | `benchmark-msmarco-pg_vectorsearch`       |
+| `pg_search`             | `benchmark-msmarco-pg-search`             |
+| `pg_vectorsearch`       | `benchmark-msmarco-pg-vectorsearch`       |
 | `vectorchord`           | `benchmark-msmarco-vectorchord`           |
 | `vectorchord-prefilter` | `benchmark-msmarco-vectorchord-prefilter` |
 
@@ -46,7 +46,11 @@ gh workflow run benchmark-pg_search-benchmarker-msmarco.yml \
 Add `-f runner_type=on-demand` for on-demand runners; Spot is the default.
 
 Set `commit` to benchmark another pg_search revision. Scheduled and manual runs
-on main update each engine's baseline unless `commit` is set.
+on main update each engine's baseline unless `commit` is set. Runs restore a
+cached indexed snapshot from `s3://paradedb-benchmark/index-cache/` when the
+index fingerprint matches, or restore the heap, build the index, and publish the
+snapshot on a miss (pass `-f rebuild_index=true` to force a rebuild; index build
+metrics are only published on misses).
 
 ## Measurements
 

@@ -888,7 +888,7 @@ INSERT INTO smoke_test (name, description, category, rating, price, in_stock) VA
     ('Bluetooth Speaker', 'Portable bluetooth speaker waterproof', 'Electronics', 4.3, 39.99, true),
     ('Tennis Racket', 'Professional tennis racket lightweight', 'Sports', 4.1, 149.99, false);
 
--- Create BM25 index on composite type
+-- Create ParadeDB index on composite type
 -- FLOAT fields (rating, price) are automatically fast
 -- category uses pdb.literal (keyword tokenizer with fast) defined in composite type
 CREATE INDEX smoke_idx ON smoke_test

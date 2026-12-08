@@ -31,6 +31,7 @@ use crate::postgres::merge::{
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::MVCCEntry;
 use crate::postgres::storage::metadata::MetaPage;
+use common::dst;
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
 use pgrx::{
     GucContext, GucFlags, GucRegistry, GucSetting, IntoDatum, PgTryBuilder, check_for_interrupts,
@@ -77,14 +78,7 @@ pub fn init() {
 }
 
 unsafe fn connect(database: Option<pg_sys::Oid>) {
-    unsafe extern "C-unwind" {
-        #[link_name = "die"]
-        fn worker_sigterm(signal: i32);
-    }
-    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
-    pg_sys::pqsignal(pg_sys::SIGTERM as i32, Some(worker_sigterm));
-    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
-    pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(worker_sigterm));
+    super::install_worker_sigterm_handler();
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
     BackgroundWorker::connect_worker_to_spi_by_oid(database, None);
     if pg_sys::synchronous_commit > pg_sys::SyncCommitLevel::SYNCHRONOUS_COMMIT_LOCAL_FLUSH as i32 {
@@ -342,10 +336,6 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     .simulate_supported(&merger)
                                     .expect("should be able to validate mutable sweep candidates");
                                 warn_unsupported_vector_merge(&index, skipped);
-                                let candidates = candidates
-                                    .into_iter()
-                                    .map(|(_, candidate)| candidate)
-                                    .collect::<Vec<_>>();
                                 let xid = pg_sys::GetCurrentFullTransactionId();
                                 merge_index(
                                     &index,

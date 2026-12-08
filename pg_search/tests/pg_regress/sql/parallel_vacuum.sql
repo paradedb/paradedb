@@ -1,6 +1,8 @@
 \i common/common_setup.sql
 
 SET max_parallel_maintenance_workers TO 2;
+-- The btrees below are small. This setting still gives VACUUM parallel workers for them.
+SET min_parallel_index_scan_size TO 0;
 DROP TABLE IF EXISTS benchmark_logs CASCADE;
 CREATE TABLE benchmark_logs (
     id SERIAL PRIMARY KEY,
@@ -55,12 +57,12 @@ SELECT
       'authentication event'
     ])[1 + MOD(s.id - 1, 10)]
   )
-FROM generate_series(1, 100000) s(id);
+FROM generate_series(1, 5000) s(id);
 
 CREATE INDEX benchmark_logs_idx ON benchmark_logs USING paradedb (id, message, (country::pdb.literal_normalized('lowercase=true')), severity, timestamp, (metadata::pdb.literal_normalized('lowercase=true')));
 CREATE INDEX ON benchmark_logs USING btree (severity);
 CREATE INDEX ON benchmark_logs USING btree (timestamp);
 
-UPDATE benchmark_logs SET severity = severity + 1 WHERE id > 90000;
+UPDATE benchmark_logs SET severity = severity + 1 WHERE id > 4500;
 VACUUM benchmark_logs;
 DROP TABLE benchmark_logs;

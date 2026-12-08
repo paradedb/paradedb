@@ -37,7 +37,7 @@ async fn recheck_replacement_row(
 ) -> Result<()> {
     let (update, matches) = concurrent_update;
     let mut writer = database.connection().await;
-    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+    "CREATE EXTENSION IF NOT EXISTS pg_search;
      CREATE TABLE epq_rows (id int PRIMARY KEY, body text, note text, anchor text);
      INSERT INTO epq_rows VALUES (1, 'alpha', 'before', NULL);"
         .execute(&mut writer);

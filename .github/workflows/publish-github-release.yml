@@ -120,10 +120,6 @@ jobs:
           cache: false
           rustflags: ""
 
-      - name: Install Determinate Nix
-        if: github.repository == 'paradedb/paradedb'
-        uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
-
       - name: Determine if Release Should be Marked as Latest
         id: release_latest
         env:
@@ -160,7 +156,7 @@ jobs:
           fi
           ./scripts/release.sh all "$RELEASE_VERSION" "${FLAGS[@]}"
 
-      - name: Update Cargo Version, Lockfile, and Nix Hash
+      - name: Update Cargo Version and Lockfile
         if: github.repository == 'paradedb/paradedb'
         env:
           INPUTS_VERSION: ${{ github.event.inputs.version }}
@@ -238,7 +234,7 @@ jobs:
       - name: Generate GitHub App Token
         id: app-token
         if: inputs.beta != true
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -325,9 +321,21 @@ jobs:
           echo "is_latest=${IS_LATEST}"
           echo "is_latest=${IS_LATEST}" >> $GITHUB_OUTPUT
 
+      # Generate notes from the reviewed source commit before publishing any refs.
+      - name: Generate Release Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: v${{ github.event.inputs.version }}
+        run: |
+          python3 .github/scripts/generate_release_notes.py \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --target-commitish "$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/release-notes.md"
+
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -391,16 +399,6 @@ jobs:
       - name: Remove Bot Signing Key
         if: always()
         run: rm -f "$RUNNER_TEMP/github-bot-signing-key" "$RUNNER_TEMP/github-bot-signing-key.allowed-signers"
-
-      - name: Generate Release Notes
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: v${{ github.event.inputs.version }}
-        run: |
-          python3 .github/scripts/generate_release_notes.py \
-            --repository "$GITHUB_REPOSITORY" \
-            --tag "$RELEASE_TAG" \
-            --output "$RUNNER_TEMP/release-notes.md"
 
       # The tag_name will have "-rc.X" suffix and be marked as a prerelease for beta releases,
       # and no suffix and marked as a full release for prod releases. The tag has already been
@@ -470,7 +468,7 @@ jobs:
       - name: Record Cargo Tree Fingerprint
         id: cargo_fingerprint
         run: |
-          FINGERPRINT=$(git rev-parse HEAD:Cargo.toml HEAD:Cargo.lock HEAD:nix/pg_search.nix | tr '\n' ' ')
+          FINGERPRINT=$(git rev-parse HEAD:Cargo.toml HEAD:Cargo.lock | tr '\n' ' ')
           echo "fingerprint=${FINGERPRINT% }" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust
@@ -479,10 +477,6 @@ jobs:
         with:
           cache: false
           rustflags: ""
-
-      - name: Install Determinate Nix
-        if: needs.prepare-release.outputs.is_latest == 'true'
-        uses: DeterminateSystems/determinate-nix-action@92957199488000b908fdad19f63711000965d8f3 # v3.24.1
 
       - name: Stage Release Artifacts on Main
         env:
@@ -549,7 +543,7 @@ jobs:
             ./scripts/release.sh changelog "${CLEAN_VERSION}" --register-only --no-is-latest
           fi
 
-      - name: Update Cargo Version, Lockfile, and Nix Hash on Main
+      - name: Update Cargo Version and Lockfile on Main
         if: needs.prepare-release.outputs.is_latest == 'true'
         env:
           RELEASE_VERSION: ${{ github.event.inputs.version }}
@@ -596,10 +590,10 @@ jobs:
         env:
           EXPECTED_FINGERPRINT: ${{ needs.prepare-main-sync.outputs.cargo_tree_fingerprint }}
         run: |
-          CURRENT_FINGERPRINT=$(git rev-parse HEAD:Cargo.toml HEAD:Cargo.lock HEAD:nix/pg_search.nix | tr '\n' ' ')
+          CURRENT_FINGERPRINT=$(git rev-parse HEAD:Cargo.toml HEAD:Cargo.lock | tr '\n' ' ')
           CURRENT_FINGERPRINT="${CURRENT_FINGERPRINT% }"
           if [[ "$CURRENT_FINGERPRINT" != "$EXPECTED_FINGERPRINT" ]]; then
-            echo "::error::Cargo.toml, Cargo.lock, or nix/pg_search.nix changed on main while preparing the sync patch. Re-sync main with the updated Nix cargoHash."
+            echo "::error::Cargo.toml or Cargo.lock changed on main while preparing the sync patch. Prepare a new sync patch."
             exit 1
           fi
 
@@ -612,7 +606,7 @@ jobs:
 
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}

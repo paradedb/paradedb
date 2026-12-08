@@ -16,14 +16,16 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::cell::{OnceCell, UnsafeCell};
+use std::cell::{OnceCell, RefCell, UnsafeCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::api::{FieldName, HashMap, OrderByFeature, OrderByInfo, Varno};
 use crate::customscan::CustomScanState;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
+use crate::index::reader::vector_scan_stats::{VectorScanStats, VectorScanSummary};
 use crate::postgres::customscan::basescan::cost::WorkerDecisionReason;
 use crate::postgres::customscan::basescan::exec_methods::ExecMethod;
 use crate::postgres::customscan::basescan::parallel::{ParallelRole, ParallelScanHandle};
@@ -33,6 +35,7 @@ use crate::postgres::customscan::basescan::projections::window_agg::WindowAggreg
 use crate::postgres::customscan::basescan::telemetry::ScanTelemetry;
 use crate::postgres::customscan::bitmap_intersection::BitmapExec;
 use crate::postgres::customscan::builders::custom_path::ExecMethodType;
+use crate::postgres::customscan::mpp::interrupt::{PgTokioRuntime, PgTokioRuntimeShutdownHandle};
 use crate::postgres::customscan::projections::{PlaceholderColumn, PlaceholderProjection};
 use crate::postgres::customscan::qual_inspect::Qual;
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
@@ -49,7 +52,6 @@ use crate::postgres::customscan::basescan::privdat::VectorFilterPlan;
 use pgrx::heap_tuple::PgHeapTuple;
 use pgrx::{JsonB, PgTupleDesc, pg_sys};
 use tantivy::DocAddress;
-use tantivy::index::SegmentId;
 use tantivy::query::Weight;
 use tantivy::snippet::SnippetGenerator;
 
@@ -66,6 +68,10 @@ pub struct BaseScanState {
     pub telemetry: ScanTelemetry,
     /// Set when this scan is parallel-aware (DSM attached).
     pub parallel: Option<ParallelScanHandle>,
+    /// Shared slot populated with this scan's [`PgTokioRuntimeShutdownHandle`] while an async exec
+    /// method (`TopKScanExecState` or `ColumnarExecState`) holds a `PgTokioRuntime` under a `Gather`
+    /// DSM segment, so `on_basescan_dsm_detach` shuts down only this scan's runtime on abort.
+    dsm_runtime_shutdown: Option<Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>>>,
     /// Workers wait for the leader to publish this plan when they first need it.
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_routing_pending: bool,
@@ -87,6 +93,8 @@ pub struct BaseScanState {
     pub runtime_context: Option<NonNull<pg_sys::ExprContext>>,
     pub visibility_checker: Option<VisibilityChecker>,
     pub doc_from_heap_state: Option<HeapFetchState>,
+    /// Preserve the scan's read-only hint when rescans recreate heap fetch states.
+    pub rel_read_only: bool,
     pub search_reader: Option<SearchIndexReader>,
     /// Executor startup before `SearchIndexReader::open`; consumed into the
     /// reader's flat `scan_init_ns` metric on first execution.
@@ -176,6 +184,26 @@ impl CustomScanState for BaseScanState {
 }
 
 impl BaseScanState {
+    pub(super) fn alloc_dsm_runtime_shutdown_slot(
+        &mut self,
+    ) -> Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>> {
+        let slot = Rc::new(RefCell::new(None));
+        self.dsm_runtime_shutdown = Some(Rc::clone(&slot));
+        slot
+    }
+
+    pub(super) fn register_runtime_for_dsm_detach(&self, runtime: &PgTokioRuntime) {
+        if let Some(slot) = &self.dsm_runtime_shutdown {
+            *slot.borrow_mut() = Some(runtime.shutdown_handle());
+        }
+    }
+
+    pub(super) fn clear_runtime_for_dsm_detach(&self) {
+        if let Some(slot) = &self.dsm_runtime_shutdown {
+            *slot.borrow_mut() = None;
+        }
+    }
+
     pub fn open_relations(&mut self, lockmode: pg_sys::LOCKMODE) {
         self.lockmode = lockmode;
         if self.heaprel.is_none() {
@@ -263,7 +291,7 @@ impl BaseScanState {
             .search_reader
             .as_ref()
             .expect("search reader must be initialized to build parallel serialization data")
-            .segment_view();
+            .segment_view_for_parallel_workers();
 
         let with_aggregates = !self.window_aggregates.is_empty();
 
@@ -518,15 +546,49 @@ impl BaseScanState {
         }
     }
 
-    /// Merge per-segment JSON info. Last-write-wins per segment id (re-queries
-    /// replace rather than append).
-    pub fn accumulate_segment_info(&mut self, info: BTreeMap<SegmentId, serde_json::Value>) {
-        self.telemetry.accumulate_segment_info(info);
+    /// Adds another Top-K collection's vector statistics.
+    pub fn extend_vector_stats(&mut self, stats: VectorScanStats) {
+        self.telemetry.extend_vector_stats(stats);
     }
 
     /// EXPLAIN-friendly view: segment short UUID → JSON value.
     pub fn segment_info_for_explain(&self) -> BTreeMap<String, serde_json::Value> {
         self.telemetry.segment_info_for_explain()
+    }
+
+    /// What EXPLAIN shows for a scan ordered by vector distance: the summed probe counters, the
+    /// filter plan unless the query matches everything, and the field's quantization schedule.
+    pub fn vector_scan_summary(&self) -> Option<VectorScanSummary> {
+        let plan = self.vector_filter_plan?;
+        let filtering = self
+            .search_reader
+            .as_ref()
+            .and_then(|reader| reader.vector_filter_strategy)
+            .map(VectorFilterPlan::Planned)
+            .unwrap_or(plan);
+        let layers = self
+            .orderby_info()
+            .as_ref()
+            .and_then(|orders| orders.first())
+            .and_then(|order| match &order.feature {
+                OrderByFeature::VectorDistance { name, .. } => Some(name),
+                _ => None,
+            })
+            .and_then(|field| {
+                self.indexrel()
+                    .options()
+                    .field_config_or_default(field)
+                    .quantization_layers()
+            });
+        Some(VectorScanSummary {
+            probe: self.telemetry.vector_stats().summary(),
+            filtering: if self.base_search_query_input().is_match_all() {
+                Vec::new()
+            } else {
+                vec![(filtering.label(), 1)]
+            },
+            layers,
+        })
     }
 
     /// DSM pointer when this scan is parallel-aware.
@@ -552,16 +614,19 @@ impl BaseScanState {
         self.telemetry.reset();
         self.virtual_tuple_count = 0;
         if self.visibility_checker.is_some() {
-            let mut checker = VisibilityChecker::with_rel_and_snap(self.heaprel(), unsafe {
-                pg_sys::GetActiveSnapshot()
-            });
+            let mut checker = VisibilityChecker::for_scan(
+                self.heaprel(),
+                unsafe { pg_sys::GetActiveSnapshot() },
+                self.rel_read_only,
+            );
             if let Some(reader) = &self.search_reader {
                 checker.set_ffhelper(Arc::new(FFHelper::for_ctid(reader)));
             }
             self.visibility_checker = Some(checker);
         }
         if self.doc_from_heap_state.is_some() {
-            self.doc_from_heap_state = Some(HeapFetchState::new(self.heaprel()));
+            self.doc_from_heap_state =
+                Some(HeapFetchState::for_scan(self.heaprel(), self.rel_read_only));
         }
         self.window_aggregate_results = None;
         self.exec_method_mut().reset(self);
@@ -781,6 +846,10 @@ mod tests {
             );",
         )
         .unwrap();
+        // Keep the rows uncompressed, so the table spans several blocks whatever
+        // `default_toast_compression` is.
+        Spi::run("ALTER TABLE basescan_reset_refresh ALTER COLUMN value SET STORAGE PLAIN;")
+            .unwrap();
         Spi::run(
             "INSERT INTO basescan_reset_refresh (value)
              SELECT repeat('beer ', 1500)
@@ -833,8 +902,12 @@ mod tests {
 
         state.reset();
 
-        let slot =
-            unsafe { pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsBufferHeapTuple) };
+        let slot = unsafe {
+            crate::postgres::utils::make_tuple_table_slot(
+                heaprel.rd_att,
+                &pg_sys::TTSOpsBufferHeapTuple,
+            )
+        };
         let visible = state
             .visibility_checker()
             .exec_if_visible(stale_ctid, slot, |_| true);
@@ -931,12 +1004,12 @@ mod tests {
                  SET enable_seqscan = off;
                  SET paradedb.global_mutable_segment_rows = 0;
                  SET paradedb.vector_stats = on;
-                 CREATE TABLE io_accounting (id int PRIMARY KEY, body text, embedding vector(3));
+                 CREATE TABLE io_accounting (id int PRIMARY KEY, body text, embedding pdb.vector(3));
                  INSERT INTO io_accounting
-                 SELECT i, 'search engine ' || i, ARRAY[i::real, 1, 0]::vector
+                 SELECT i, 'search engine ' || i, ARRAY[i::real, 1, 0]::pdb.vector
                  FROM generate_series(1, 1000) AS i;
                  CREATE INDEX io_accounting_idx ON io_accounting
-                 USING paradedb (id, body, embedding vector_l2_ops);",
+                 USING paradedb (id, body, embedding pdb.vector_l2_ops);",
         )
         .unwrap();
 

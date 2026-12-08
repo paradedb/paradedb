@@ -9,12 +9,12 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
     paths:
+      - ".cargo/config.toml"
       - ".github/actions/setup-pg-search-toolchain/**"
       - ".github/actions/setup-postgres/**"
       - ".github/scripts/*snippet*"
-      - ".github/scripts/smoke_test_getting_started.py"
       - ".github/scripts/release.py"
-      - "scripts/release.sh"
+      - ".github/scripts/smoke_test_getting_started.py"
       - ".github/workflows/test-paradedb-docs.yml"
       - "basescan/**"
       - "common/**"
@@ -22,12 +22,14 @@ on:
       - "index_read/**"
       - "index_write/**"
       - "joinscan/**"
+      - "macros/**"
       - "pg_search/**"
       - "planner/**"
       - "scan/**"
       - "storage/**"
-      - "Cargo.lock"
+      - "tokenizers/**"
       - "Cargo.toml"
+      - "rust-toolchain.toml"
   workflow_dispatch:
 
 concurrency:
@@ -167,7 +169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg_version: [18]
+        pg_version: [19]
 
     steps:
       - name: Checkout Git Repository
@@ -175,7 +177,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # Reuse the shared cache without saving entries from this workflow.
       - name: Set Up pg_search Toolchain
@@ -191,12 +193,12 @@ jobs:
           packages: libsecret-1-dev libopenblas-dev lld
 
       - name: Install Ruby
-        uses: ruby/setup-ruby@de492cf36cbab201753d720ce4f4e336cd688c94 # v1
+        uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1
         with:
           ruby-version: "3.4"
 
       - name: Install .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: 11.0.x
 

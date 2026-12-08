@@ -7,7 +7,7 @@
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 //
-// This program is distributed in the hope that it will be useful
+// This program is distributed in the hope that it will be useful,
 // but WITHOUT ANY WARRANTY; without even the implied warranty of
 // MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
 // GNU Affero General Public License for more details.
@@ -15,77 +15,259 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use crate::fingerprint::{
+    ClosureMode, FingerprintManifest, FingerprintRequest, compute_fingerprint, normalize_arch,
+    resolve_repo_root, safe_key_component, split_multiline_entries,
+};
 use anyhow::{Context, Result, bail};
 use clap::{ArgAction, Parser};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const AUTO_CONF_FILENAME: &str = "postgresql.auto.conf";
+
+#[derive(Parser, Clone)]
+pub struct BackrestRepoArgs {
+    /// Benchmark dataset name (e.g. "stackoverflow", "cohere", "hackernews/vector").
+    #[arg(long, default_value = "stackoverflow")]
+    pub dataset: String,
+
+    /// Size label for the snapshot (e.g. "100k", "1m", "20m").
+    #[arg(long)]
+    pub size: String,
+
+    /// PostgreSQL data directory to snapshot or restore. Defaults to PGDATA when set.
+    #[arg(long, env = "PGDATA")]
+    pub pgdata: Option<PathBuf>,
+
+    /// Existing pgBackRest config. When set, generated S3 options are ignored.
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+
+    /// pgBackRest stanza name.
+    #[arg(long, default_value = "bench")]
+    pub stanza: String,
+
+    /// S3 bucket holding benchmark snapshots and index cache.
+    #[arg(long, default_value = "paradedb-benchmark")]
+    pub repo_bucket: String,
+
+    /// PostgreSQL major version for heap snapshots and index cache keys.
+    #[arg(long, default_value = "18")]
+    pub pg_major: String,
+
+    /// Override the default heap snapshot prefix for this PostgreSQL major.
+    #[arg(long)]
+    pub repo_path_prefix: Option<String>,
+
+    /// S3 region.
+    #[arg(long, default_value = "us-east-1")]
+    pub repo_region: String,
+
+    /// S3 endpoint.
+    #[arg(long, default_value = "s3.us-east-1.amazonaws.com")]
+    pub repo_endpoint: String,
+
+    /// S3 credential mode for generated pgBackRest configs.
+    #[arg(long, value_parser = ["shared", "auto", "web-id"], default_value = "shared")]
+    pub repo_s3_key_type: String,
+
+    /// Max pgBackRest worker processes. Defaults to available CPUs.
+    #[arg(long)]
+    pub process_max: Option<usize>,
+}
 
 #[derive(Parser)]
 pub struct SnapshotHeapArgs {
     #[command(flatten)]
-    options: PgBackRestOptions,
+    pub repo: BackrestRepoArgs,
+
+    /// Print the repository path without running pgBackRest.
+    #[arg(long)]
+    pub print_repo_path: bool,
 }
 
 #[derive(Parser)]
-pub struct RestoreHeapArgs {
+pub struct RestoreSnapshotArgs {
     #[command(flatten)]
-    options: PgBackRestOptions,
+    pub repo: BackrestRepoArgs,
 
     /// Restore without pgBackRest's --delta option.
     #[arg(long = "no-delta", action = ArgAction::SetFalse, default_value_t = true)]
-    delta: bool,
+    pub delta: bool,
+
+    /// Optional explicit pgBackRest heap backup label (e.g. "20261102-224214F").
+    #[arg(long, env = "PGBACKREST_SET")]
+    pub backup: Option<String>,
+
+    /// Index layout / engine identifier (e.g. "bm25", "pg_search", "vectorchord").
+    /// When provided (without --heap-only), attempts S3 index cache restore before falling back
+    /// to restoring the heap snapshot.
+    #[arg(long)]
+    pub index: Option<String>,
+
+    /// Restore the heap snapshot directly, skipping index cache lookup.
+    #[arg(long, default_value_t = false)]
+    pub heap_only: bool,
+
+    /// Force an index cache miss and restore the heap snapshot (still writes cache state so the
+    /// caller can publish the freshly built index).
+    #[arg(long, default_value_t = false)]
+    pub force_rebuild: bool,
+
+    /// CPU architecture label (normalized to arm64 / amd64 by default).
+    #[arg(long)]
+    pub arch: Option<String>,
+
+    /// S3 path prefix for cached indexed snapshots.
+    #[arg(long, default_value = "/index-cache")]
+    pub cache_prefix: String,
+
+    /// Index cache layout version.
+    #[arg(long, default_value = "v1")]
+    pub cache_version: String,
+
+    /// Repository root for fingerprinting `index_write`. Auto-detected when omitted.
+    #[arg(long)]
+    pub repo_root: Option<PathBuf>,
+
+    /// Optional runner/container class tag included in the fingerprint.
+    #[arg(long)]
+    pub runner_class: Option<String>,
+
+    /// Skip ParadeDB's `index_write` Rust closure (for comparison engines).
+    #[arg(long, default_value_t = false)]
+    pub no_paradedb_closure: bool,
+
+    /// Backfill mode for older commits: gracefully disable index caching if `index_write` does not
+    /// exist and allow `index_read` in `index_write`'s closure.
+    #[arg(long, default_value_t = false)]
+    pub backfill: bool,
+
+    /// Index-affecting files or directories (repeatable; each value may be newline-separated).
+    #[arg(long = "index-input")]
+    pub index_inputs: Vec<String>,
+
+    /// KEY=VALUE build settings (repeatable; each value may be newline-separated).
+    #[arg(long = "build-setting")]
+    pub build_settings: Vec<String>,
+
+    /// Optional JSON file path to persist cache state for `snapshot-index`.
+    #[arg(long)]
+    pub state_file: Option<PathBuf>,
+
+    /// Optional GitHub Actions output file (`$GITHUB_OUTPUT`) to append restore outputs to.
+    #[arg(long)]
+    pub github_output: Option<PathBuf>,
 }
 
 #[derive(Parser)]
-struct PgBackRestOptions {
-    /// Benchmark dataset name.
-    #[arg(long, default_value = "stackoverflow")]
-    dataset: String,
-
-    /// Size label for the snapshot, e.g. "100k", "1m", or "20m".
+pub struct SnapshotIndexArgs {
+    /// Cache state JSON produced by `restore-snapshot --state-file`.
     #[arg(long)]
-    size: String,
+    pub state_file: PathBuf,
 
-    /// PostgreSQL data directory to snapshot or restore. Defaults to PGDATA when set.
+    /// Stopped PostgreSQL data directory to snapshot. Defaults to PGDATA when set.
     #[arg(long, env = "PGDATA")]
-    pgdata: Option<PathBuf>,
+    pub pgdata: Option<PathBuf>,
 
-    /// Existing pgBackRest config. When set, repo and pgdata options are ignored.
-    /// The stanza must still be provided with --stanza.
+    /// Commit SHA that built this index snapshot.
+    #[arg(long, env = "GITHUB_SHA")]
+    pub builder_commit: Option<String>,
+
+    /// Optional JSON file of build metrics to embed in ready.json for diagnostics.
     #[arg(long)]
-    config: Option<PathBuf>,
+    pub build_metrics: Option<PathBuf>,
 
-    /// pgBackRest stanza name.
-    #[arg(long)]
-    stanza: Option<String>,
+    /// Max pgBackRest worker processes. Defaults to 8.
+    #[arg(long, default_value_t = 8)]
+    pub process_max: usize,
 
-    /// S3 bucket for generated pgBackRest configs.
-    #[arg(long)]
-    repo_bucket: Option<String>,
+    /// Fail instead of warning if S3 write permissions are unavailable.
+    #[arg(long, default_value_t = false)]
+    pub require_publish: bool,
+}
 
-    /// Path prefix inside the S3 bucket. Appends {dataset}/v1/{size}/pg_backrest.
-    #[arg(long)]
-    repo_path_prefix: Option<String>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CacheState {
+    pub cache_active: bool,
+    pub hit: bool,
+    pub reason: String,
+    pub dataset: String,
+    pub size: String,
+    pub index: String,
+    pub pg_major: String,
+    pub arch: String,
+    pub cache_version: String,
+    pub cache_prefix: String,
+    pub stanza: String,
+    pub repo_bucket: String,
+    pub repo_region: String,
+    pub repo_endpoint: String,
+    pub repo_s3_key_type: String,
+    pub fingerprint: String,
+    pub ready_key: String,
+    pub builder_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<FingerprintManifest>,
+}
 
-    /// S3 region for generated pgBackRest configs.
-    #[arg(long)]
-    repo_region: Option<String>,
+impl CacheState {
+    pub fn s3_key_prefix(&self) -> String {
+        index_cache_s3_prefix(
+            &self.cache_prefix,
+            &self.cache_version,
+            &self.dataset,
+            &self.size,
+            &self.index,
+            &self.pg_major,
+            &self.arch,
+            &self.fingerprint,
+        )
+    }
 
-    /// S3 endpoint for generated pgBackRest configs.
-    #[arg(long)]
-    repo_endpoint: Option<String>,
+    pub fn needs_snapshot(&self) -> bool {
+        self.cache_active && !self.hit
+    }
 
-    /// S3 credential mode for generated pgBackRest configs.
-    #[arg(long, value_parser = ["shared", "auto", "web-id"])]
-    repo_s3_key_type: Option<String>,
+    pub fn summary_markdown(&self) -> String {
+        if !self.cache_active {
+            return format!(
+                "Index cache (`{}` / `{}` / `{}`): `DISABLED` (reason: `{}`)",
+                self.dataset, self.size, self.index, self.reason
+            );
+        }
+        let status = if self.hit { "HIT" } else { "MISS" };
+        let builder = self
+            .builder_commit
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|sha| format!(", built by `{}`", &sha[..sha.len().min(12)]))
+            .unwrap_or_default();
+        format!(
+            "Index cache (`{}` / `{}` / `{}`): `{status}` (reason: `{}`, fingerprint: `{}`{builder})",
+            self.dataset, self.size, self.index, self.reason, self.fingerprint
+        )
+    }
+}
 
-    /// Max pgBackRest worker processes. Defaults to available CPUs.
-    #[arg(long)]
-    process_max: Option<usize>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct ReadyManifest {
+    schema_version: u32,
+    repo_subpath: String,
+    backup_label: Option<String>,
+    builder_commit: Option<String>,
+    created_at_unix: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest: Option<FingerprintManifest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    build_metrics: Option<Value>,
 }
 
 struct PreparedConfig {
@@ -108,56 +290,783 @@ struct AwsCredentials {
     session_token: Option<String>,
 }
 
-struct GeneratedConfig<'a> {
-    pgdata: &'a Path,
-    repo_bucket: &'a str,
-    repo_endpoint: &'a str,
-    repo_path: String,
-    repo_region: &'a str,
-    repo_s3_key_type: &'a str,
-    stanza: &'a str,
-    log_path: PathBuf,
-    spool_path: PathBuf,
-    process_max: usize,
-    credentials: Option<AwsCredentials>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AwsErrorKind {
+    NotFound,
+    AccessDenied,
+    PreconditionFailed,
+    Other,
 }
 
-const AUTO_CONF_FILENAME: &str = "postgresql.auto.conf";
-
 pub fn run_snapshot_heap(args: SnapshotHeapArgs) -> Result<()> {
-    let config = prepare_config(&args.options)?;
+    if args.print_repo_path {
+        println!("{}", heap_repo_path(&args.repo));
+        return Ok(());
+    }
+    let config = prepare_heap_config(&args.repo)?;
     run_pgbackrest(&config, &["--no-online", "stanza-create"])?;
     run_pgbackrest(&config, &["--type=full", "--no-online", "backup"])?;
     run_pgbackrest(&config, &["info"])?;
     Ok(())
 }
 
-pub fn run_restore_heap(args: RestoreHeapArgs) -> Result<()> {
-    let config = prepare_config(&args.options)?;
-    let backup_count = backup_count(&config)?;
-    if backup_count == 0 {
+pub fn run_restore_snapshot(args: RestoreSnapshotArgs) -> Result<()> {
+    let explicit_backup = args
+        .backup
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let Some(index) = args.index.as_deref().filter(|s| !s.is_empty()) else {
+        return restore_heap_inner(&args.repo, args.delta, explicit_backup);
+    };
+    if args.heap_only {
+        return restore_heap_inner(&args.repo, args.delta, explicit_backup);
+    }
+
+    let arch = normalize_arch(args.arch.as_deref().unwrap_or(std::env::consts::ARCH));
+    let repo_root = resolve_repo_root(args.repo_root.as_deref())?;
+
+    if !args.no_paradedb_closure
+        && args.backfill
+        && !repo_root.join("index_write/Cargo.toml").is_file()
+    {
+        println!(
+            "::notice::index_write crate not present in {}; disabling index cache for backfill.",
+            repo_root.display()
+        );
+        let state = build_cache_state(
+            &args,
+            index,
+            &arch,
+            CacheOutcome::Disabled {
+                reason: "legacy_backfill".to_string(),
+            },
+        );
+        restore_heap_inner(&args.repo, args.delta, explicit_backup)?;
+        return persist_cache_state(
+            &state,
+            args.state_file.as_deref(),
+            args.github_output.as_deref(),
+        );
+    }
+
+    let heap_id = resolve_heap_id(&args.repo, explicit_backup)?;
+    let closure = if args.no_paradedb_closure {
+        ClosureMode::ComparisonEngine
+    } else {
+        ClosureMode::ParadeDb {
+            allow_index_read: args.backfill,
+        }
+    };
+    let manifest = compute_fingerprint(&FingerprintRequest {
+        repo_root: Some(repo_root),
+        dataset: args.repo.dataset.clone(),
+        size: args.repo.size.clone(),
+        index: index.to_string(),
+        pg_major: args.repo.pg_major.clone(),
+        arch: Some(arch.clone()),
+        heap_id: Some(heap_id),
+        runner_class: args.runner_class.clone(),
+        cache_version: args.cache_version.clone(),
+        closure,
+        index_inputs: split_multiline_entries(&args.index_inputs)
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+        build_settings: split_multiline_entries(&args.build_settings),
+    })?;
+
+    let outcome = if args.force_rebuild {
+        println!(
+            "Index cache bypass requested (--force-rebuild) for fingerprint {}.",
+            manifest.fingerprint
+        );
+        CacheOutcome::Miss {
+            manifest,
+            reason: "rebuild_requested".to_string(),
+        }
+    } else {
+        match attempt_index_restore(&args, index, &arch, &manifest.fingerprint)? {
+            (true, _, builder_commit) => CacheOutcome::Hit {
+                manifest,
+                builder_commit,
+            },
+            (false, reason, _) => CacheOutcome::Miss { manifest, reason },
+        }
+    };
+
+    if !matches!(outcome, CacheOutcome::Hit { .. }) {
+        restore_heap_inner(&args.repo, args.delta, explicit_backup)?;
+    }
+
+    let state = build_cache_state(&args, index, &arch, outcome);
+    persist_cache_state(
+        &state,
+        args.state_file.as_deref(),
+        args.github_output.as_deref(),
+    )
+}
+
+pub fn run_snapshot_index(args: SnapshotIndexArgs) -> Result<()> {
+    let state_json = fs::read_to_string(&args.state_file)
+        .with_context(|| format!("Failed to read '{}'", args.state_file.display()))?;
+    let state: CacheState = serde_json::from_str(&state_json)
+        .with_context(|| format!("Failed to parse '{}'", args.state_file.display()))?;
+
+    if !state.cache_active {
+        println!("Index cache disabled for this run; skipping upload.");
+        return Ok(());
+    }
+
+    let key_prefix = state.s3_key_prefix();
+    let ready_key = format!("{key_prefix}/ready.json");
+
+    match s3_check_exists(
+        &state.repo_bucket,
+        &ready_key,
+        &state.repo_region,
+        &state.repo_endpoint,
+    )? {
+        Some(true) => {
+            println!(
+                "Index snapshot already published at s3://{}/{}; skipping upload.",
+                state.repo_bucket, ready_key
+            );
+            return Ok(());
+        }
+        Some(false) => {}
+        None => {
+            return handle_publish_denied(
+                args.require_publish,
+                &format!("checking s3://{}/{ready_key}", state.repo_bucket),
+            );
+        }
+    }
+
+    let upload_id = default_upload_id();
+    let repo_subpath = format!("runs/{}/pg_backrest", safe_key_component(&upload_id));
+    let full_repo_path = format!("/{key_prefix}/{repo_subpath}");
+
+    let repo = BackrestRepoArgs {
+        dataset: state.dataset.clone(),
+        size: state.size.clone(),
+        pgdata: args.pgdata.clone(),
+        config: None,
+        stanza: state.stanza.clone(),
+        repo_bucket: state.repo_bucket.clone(),
+        pg_major: state.pg_major.clone(),
+        repo_path_prefix: None,
+        repo_region: state.repo_region.clone(),
+        repo_endpoint: state.repo_endpoint.clone(),
+        repo_s3_key_type: state.repo_s3_key_type.clone(),
+        process_max: Some(args.process_max),
+    };
+    let config = match prepare_config_for_repo_path(&repo, full_repo_path) {
+        Ok(cfg) => cfg,
+        Err(err) if !args.require_publish => {
+            eprintln!("::warning::Skipping index snapshot upload: {err:#}");
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+
+    for backrest_args in [
+        &["--no-online", "stanza-create"][..],
+        &["--type=full", "--no-online", "backup"][..],
+    ] {
+        let output = pgbackrest_command(&config)
+            .args(backrest_args)
+            .output()
+            .with_context(|| format!("Failed to execute pgbackrest {}", backrest_args.join(" ")))?;
+        if !output.status.success() {
+            let details = command_output(&output);
+            if classify_aws_error(&details) == AwsErrorKind::AccessDenied {
+                return handle_publish_denied(
+                    args.require_publish,
+                    &format!("pgbackrest {}", backrest_args.join(" ")),
+                );
+            }
+            bail!("pgbackrest {} failed: {details}", backrest_args.join(" "));
+        }
+        print!("{}", String::from_utf8_lossy(&output.stdout));
+    }
+
+    let backup_label = latest_backup_label_from_info_json(&pgbackrest_info_json(&config)?);
+    let build_metrics = match &args.build_metrics {
+        Some(path) if path.is_file() => Some(
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(path)
+                    .with_context(|| format!("Failed to read '{}'", path.display()))?,
+            )
+            .with_context(|| format!("Failed to parse '{}'", path.display()))?,
+        ),
+        _ => None,
+    };
+
+    let ready = ReadyManifest {
+        schema_version: 1,
+        repo_subpath: repo_subpath.clone(),
+        backup_label,
+        builder_commit: args.builder_commit.clone(),
+        created_at_unix: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        manifest: state.manifest.clone(),
+        build_metrics,
+    };
+
+    let tmp_ready = env::temp_dir().join(format!(
+        "paradedb-ready-{}-{}.json",
+        safe_key_component(&state.fingerprint),
+        std::process::id()
+    ));
+    fs::write(&tmp_ready, serde_json::to_vec_pretty(&ready)?)
+        .with_context(|| format!("Failed to write '{}'", tmp_ready.display()))?;
+
+    let put = run_aws_s3api(
+        &state.repo_region,
+        &state.repo_endpoint,
+        &[
+            "put-object",
+            "--bucket",
+            &state.repo_bucket,
+            "--key",
+            &ready_key,
+            "--content-type",
+            "application/json",
+            "--if-none-match",
+            "*",
+            "--body",
+            &tmp_ready.to_string_lossy(),
+        ],
+    );
+    let _ = fs::remove_file(&tmp_ready);
+
+    match put {
+        Ok(()) => {
+            println!(
+                "Published index snapshot s3://{}/{ready_key} (repo_subpath={repo_subpath})",
+                state.repo_bucket
+            );
+            Ok(())
+        }
+        Err((AwsErrorKind::PreconditionFailed, _)) => {
+            println!(
+                "Index snapshot s3://{}/{ready_key} was already published by a concurrent run.",
+                state.repo_bucket
+            );
+            Ok(())
+        }
+        Err((AwsErrorKind::AccessDenied, _)) => handle_publish_denied(
+            args.require_publish,
+            &format!("writing s3://{}/{ready_key}", state.repo_bucket),
+        ),
+        Err((_, details)) => bail!(
+            "`aws s3api put-object` failed for s3://{}/{ready_key}: {details}",
+            state.repo_bucket
+        ),
+    }
+}
+
+fn handle_publish_denied(require_publish: bool, action: &str) -> Result<()> {
+    if require_publish {
+        bail!("AccessDenied while {action}");
+    }
+    eprintln!("::warning::Skipping index snapshot publish: AccessDenied while {action}");
+    Ok(())
+}
+
+fn attempt_index_restore(
+    args: &RestoreSnapshotArgs,
+    index: &str,
+    arch: &str,
+    fingerprint: &str,
+) -> Result<(bool, String, Option<String>)> {
+    let key_prefix = index_cache_s3_prefix(
+        &args.cache_prefix,
+        &args.cache_version,
+        &args.repo.dataset,
+        &args.repo.size,
+        index,
+        &args.repo.pg_major,
+        arch,
+        fingerprint,
+    );
+    let ready_key = format!("{key_prefix}/ready.json");
+    let tmp_ready = env::temp_dir().join(format!(
+        "paradedb-fetch-ready-{}-{}.json",
+        safe_key_component(fingerprint),
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&tmp_ready);
+
+    let fetch = run_aws_s3api(
+        &args.repo.repo_region,
+        &args.repo.repo_endpoint,
+        &[
+            "get-object",
+            "--bucket",
+            &args.repo.repo_bucket,
+            "--key",
+            &ready_key,
+            &tmp_ready.to_string_lossy(),
+        ],
+    );
+    let ready_bytes = match fetch {
+        Ok(()) => {
+            let bytes = fs::read(&tmp_ready)
+                .with_context(|| format!("Failed to read '{}'", tmp_ready.display()))?;
+            let _ = fs::remove_file(&tmp_ready);
+            bytes
+        }
+        Err((AwsErrorKind::NotFound | AwsErrorKind::AccessDenied, _)) => {
+            let _ = fs::remove_file(&tmp_ready);
+            println!(
+                "Index cache MISS at s3://{}/{ready_key}",
+                args.repo.repo_bucket
+            );
+            return Ok((false, "cache_miss".to_string(), None));
+        }
+        Err((_, details)) => {
+            let _ = fs::remove_file(&tmp_ready);
+            bail!(
+                "`aws s3api get-object` failed for s3://{}/{ready_key}: {details}",
+                args.repo.repo_bucket
+            );
+        }
+    };
+
+    let ready: ReadyManifest = match serde_json::from_slice(&ready_bytes) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            eprintln!(
+                "::warning::Corrupt ready.json at s3://{}/{ready_key}: {err}; falling back to heap",
+                args.repo.repo_bucket
+            );
+            return Ok((false, "corrupt_ready_manifest".to_string(), None));
+        }
+    };
+
+    let repo_subpath = ready.repo_subpath.trim_matches('/');
+    if repo_subpath.is_empty() || repo_subpath.contains("..") {
+        eprintln!(
+            "::warning::Invalid repo_subpath '{}' in s3://{}/{ready_key}; falling back to heap",
+            ready.repo_subpath, args.repo.repo_bucket
+        );
+        return Ok((false, "invalid_repo_subpath".to_string(), None));
+    }
+
+    let full_repo_path = format!("/{key_prefix}/{repo_subpath}");
+    let config = prepare_config_for_repo_path(&args.repo, full_repo_path.clone())?;
+    let count = match backup_count(&config) {
+        Ok(n) if n > 0 => n,
+        Ok(_) => {
+            eprintln!(
+                "::warning::Cached index snapshot at s3://{}{full_repo_path} has 0 backups; falling back to heap",
+                args.repo.repo_bucket
+            );
+            return Ok((false, "missing_or_corrupt_backup".to_string(), None));
+        }
+        Err(err) => {
+            eprintln!(
+                "::warning::Failed to inspect cached backup at s3://{}{full_repo_path}: {err:#}; falling back to heap",
+                args.repo.repo_bucket
+            );
+            return Ok((false, "missing_or_corrupt_backup".to_string(), None));
+        }
+    };
+
+    println!(
+        "Index cache HIT at s3://{}/{ready_key} (builder={}, backups={count}). Restoring...",
+        args.repo.repo_bucket,
+        ready.builder_commit.as_deref().unwrap_or("unknown")
+    );
+
+    if let Err(err) = restore_from_config(&config, args.repo.pgdata.as_deref(), args.delta, None) {
+        eprintln!(
+            "::warning::Failed to restore cached index snapshot s3://{}/{ready_key}: {err:#}; falling back to heap",
+            args.repo.repo_bucket
+        );
+        return Ok((false, "restore_failed".to_string(), None));
+    }
+
+    Ok((true, "cache_hit".to_string(), ready.builder_commit))
+}
+
+enum CacheOutcome {
+    Disabled {
+        reason: String,
+    },
+    Hit {
+        manifest: FingerprintManifest,
+        builder_commit: Option<String>,
+    },
+    Miss {
+        manifest: FingerprintManifest,
+        reason: String,
+    },
+}
+
+fn build_cache_state(
+    args: &RestoreSnapshotArgs,
+    index: &str,
+    arch: &str,
+    outcome: CacheOutcome,
+) -> CacheState {
+    let (cache_active, hit, reason, builder_commit, manifest) = match outcome {
+        CacheOutcome::Disabled { reason } => (false, false, reason, None, None),
+        CacheOutcome::Hit {
+            manifest,
+            builder_commit,
+        } => (
+            true,
+            true,
+            "cache_hit".to_string(),
+            builder_commit,
+            Some(manifest),
+        ),
+        CacheOutcome::Miss { manifest, reason } => (true, false, reason, None, Some(manifest)),
+    };
+    let fingerprint = manifest
+        .as_ref()
+        .map(|m| m.fingerprint.clone())
+        .unwrap_or_default();
+    let ready_key = if cache_active {
+        format!(
+            "{}/ready.json",
+            index_cache_s3_prefix(
+                &args.cache_prefix,
+                &args.cache_version,
+                &args.repo.dataset,
+                &args.repo.size,
+                index,
+                &args.repo.pg_major,
+                arch,
+                &fingerprint,
+            )
+        )
+    } else {
+        String::new()
+    };
+    CacheState {
+        cache_active,
+        hit,
+        reason,
+        dataset: args.repo.dataset.clone(),
+        size: args.repo.size.clone(),
+        index: index.to_string(),
+        pg_major: args.repo.pg_major.clone(),
+        arch: arch.to_string(),
+        cache_version: args.cache_version.clone(),
+        cache_prefix: args.cache_prefix.clone(),
+        stanza: args.repo.stanza.clone(),
+        repo_bucket: args.repo.repo_bucket.clone(),
+        repo_region: args.repo.repo_region.clone(),
+        repo_endpoint: args.repo.repo_endpoint.clone(),
+        repo_s3_key_type: args.repo.repo_s3_key_type.clone(),
+        fingerprint,
+        ready_key,
+        builder_commit,
+        manifest,
+    }
+}
+
+fn persist_cache_state(
+    state: &CacheState,
+    state_file: Option<&Path>,
+    github_output: Option<&Path>,
+) -> Result<()> {
+    if let Some(path) = state_file {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create '{}'", parent.display()))?;
+        }
+        fs::write(path, serde_json::to_string_pretty(state)?)
+            .with_context(|| format!("Failed to write '{}'", path.display()))?;
+    }
+    if let Some(path) = github_output {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("Failed to open '{}'", path.display()))?;
+        writeln!(file, "cache_active={}", state.cache_active)?;
+        writeln!(file, "cache_hit={}", state.hit)?;
+        writeln!(file, "needs_snapshot={}", state.needs_snapshot())?;
+        writeln!(file, "cache_reason={}", state.reason)?;
+        writeln!(file, "fingerprint={}", state.fingerprint)?;
+        writeln!(file, "cache_summary={}", state.summary_markdown())?;
+    }
+    Ok(())
+}
+
+fn resolve_heap_id(repo: &BackrestRepoArgs, explicit_backup: Option<&str>) -> Result<String> {
+    if let Some(backup) = explicit_backup {
+        return Ok(backup.to_string());
+    }
+    let mut query_repo = repo.clone();
+    if query_repo.pgdata.is_none() && query_repo.config.is_none() {
+        query_repo.pgdata = Some(env::temp_dir());
+    }
+    let config = prepare_heap_config(&query_repo)?;
+    let info = pgbackrest_info_json(&config)?;
+    latest_backup_label_from_info_json(&info).with_context(|| {
+        format!(
+            "No pgBackRest backup found for '{}' ({})",
+            repo.dataset, repo.size
+        )
+    })
+}
+
+fn restore_heap_inner(repo: &BackrestRepoArgs, delta: bool, backup: Option<&str>) -> Result<()> {
+    let config = prepare_heap_config(repo)?;
+    let count = backup_count(&config)?;
+    if count == 0 {
         bail!(
             "No pgBackRest snapshot found for '{}' ({})",
-            args.options.dataset,
-            args.options.size
+            repo.dataset,
+            repo.size
         );
     }
     println!(
-        "Found {backup_count} snapshot backup(s) for '{}' ({}).",
-        args.options.dataset, args.options.size
+        "Found {count} heap snapshot backup(s) for '{}' ({}). Restoring...",
+        repo.dataset, repo.size
     );
+    restore_from_config(&config, repo.pgdata.as_deref(), delta, backup)
+}
 
-    let mut restore_args = Vec::new();
-    if args.delta {
-        restore_args.push("--delta");
+fn restore_from_config(
+    config: &PreparedConfig,
+    pgdata: Option<&Path>,
+    delta: bool,
+    backup: Option<&str>,
+) -> Result<()> {
+    let mut args: Vec<String> = Vec::new();
+    if delta {
+        args.push("--delta".to_string());
     }
-    restore_args.push("restore");
-    // pgBackRest restores the whole PGDATA directory, including the snapshot's old
-    // postgresql.auto.conf. Preserve the local cluster's postgresql.auto.conf so GUC changes in
-    // setup-benchmark-cluster take effect without regenerating snapshots.
-    restore_preserving_auto_conf(args.options.pgdata.as_deref(), || {
-        run_pgbackrest(&config, &restore_args)
+    if let Some(label) = backup {
+        args.push(format!("--set={label}"));
+    }
+    args.push("restore".to_string());
+    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    restore_preserving_auto_conf(pgdata, || run_pgbackrest(config, &arg_refs))
+}
+
+fn heap_repo_path(repo: &BackrestRepoArgs) -> String {
+    let default_prefix = format!("/snapshots/pg{}", repo.pg_major);
+    let prefix = repo
+        .repo_path_prefix
+        .as_deref()
+        .unwrap_or(&default_prefix)
+        .trim_end_matches('/');
+    format!("{prefix}/{}/v1/{}/pg_backrest", repo.dataset, repo.size)
+}
+
+fn prepare_heap_config(repo: &BackrestRepoArgs) -> Result<PreparedConfig> {
+    prepare_config_for_repo_path(repo, heap_repo_path(repo))
+}
+
+fn prepare_config_for_repo_path(
+    repo: &BackrestRepoArgs,
+    full_repo_path: String,
+) -> Result<PreparedConfig> {
+    if let Some(config) = &repo.config {
+        return Ok(PreparedConfig {
+            path: config.clone(),
+            stanza: repo.stanza.clone(),
+            generated: false,
+        });
+    }
+    let pgdata = repo
+        .pgdata
+        .as_deref()
+        .with_context(|| "Provide --pgdata, set PGDATA, or pass --config")?;
+    let temp_dir = env::temp_dir();
+    let log_path = temp_dir.join("pgbackrest-log");
+    let spool_path = temp_dir.join("pgbackrest-spool");
+    fs::create_dir_all(&log_path)
+        .with_context(|| format!("Failed to create '{}'", log_path.display()))?;
+    fs::create_dir_all(&spool_path)
+        .with_context(|| format!("Failed to create '{}'", spool_path.display()))?;
+
+    let unique_suffix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let config_path = temp_dir.join(format!(
+        "pgbackrest-{}-{}-{}-{unique_suffix}.conf",
+        safe_key_component(&repo.dataset),
+        safe_key_component(&repo.size),
+        std::process::id()
+    ));
+    let credentials = match repo.repo_s3_key_type.as_str() {
+        "shared" => Some(load_aws_credentials()?),
+        "auto" | "web-id" => None,
+        _ => unreachable!("clap validates repo_s3_key_type"),
+    };
+    let process_max = repo.process_max.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    });
+
+    let mut rendered = format!(
+        "[global]\n\
+         repo1-type=s3\n\
+         repo1-s3-bucket={}\n\
+         repo1-s3-region={}\n\
+         repo1-s3-endpoint={}\n",
+        repo.repo_bucket, repo.repo_region, repo.repo_endpoint
+    );
+    match &credentials {
+        Some(creds) => {
+            rendered.push_str(&format!(
+                "repo1-s3-key={}\nrepo1-s3-key-secret={}\n",
+                creds.access_key_id, creds.secret_access_key
+            ));
+            if let Some(token) = &creds.session_token {
+                rendered.push_str(&format!("repo1-s3-token={token}\n"));
+            }
+        }
+        None => rendered.push_str(&format!("repo1-s3-key-type={}\n", repo.repo_s3_key_type)),
+    }
+    rendered.push_str(&format!(
+        "repo1-path={full_repo_path}\n\
+         repo1-cipher-type=none\n\
+         repo1-retention-full=1\n\
+         repo1-bundle=y\n\
+         log-path={}\n\
+         spool-path={}\n\
+         log-level-console=info\n\
+         start-fast=y\n\
+         process-max={process_max}\n\
+         compress-type=lz4\n\
+         \n\
+         [{}]\n\
+         pg1-path={}\n",
+        log_path.display(),
+        spool_path.display(),
+        repo.stanza,
+        pgdata.display(),
+    ));
+
+    write_private_config(&config_path, rendered.as_bytes())
+        .with_context(|| format!("Failed to write '{}'", config_path.display()))?;
+    Ok(PreparedConfig {
+        path: config_path,
+        stanza: repo.stanza.clone(),
+        generated: true,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn index_cache_s3_prefix(
+    cache_prefix: &str,
+    cache_version: &str,
+    dataset: &str,
+    size: &str,
+    index: &str,
+    pg_major: &str,
+    arch: &str,
+    fingerprint: &str,
+) -> String {
+    let prefix = cache_prefix.trim_matches('/');
+    let suffix = format!(
+        "{}/{}/{}/{}/pg{}-{}/{}",
+        safe_key_component(cache_version),
+        safe_key_component(dataset),
+        safe_key_component(size),
+        safe_key_component(index),
+        safe_key_component(pg_major),
+        safe_key_component(arch),
+        safe_key_component(fingerprint),
+    );
+    if prefix.is_empty() {
+        suffix
+    } else {
+        format!("{prefix}/{suffix}")
+    }
+}
+
+fn default_upload_id() -> String {
+    if let Ok(run_id) = env::var("GITHUB_RUN_ID") {
+        let attempt = env::var("GITHUB_RUN_ATTEMPT").unwrap_or_else(|_| "1".to_string());
+        return format!("{run_id}-{attempt}-{}", std::process::id());
+    }
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format!("local-{secs}-{}", std::process::id())
+}
+
+fn s3_check_exists(bucket: &str, key: &str, region: &str, endpoint: &str) -> Result<Option<bool>> {
+    match run_aws_s3api(
+        region,
+        endpoint,
+        &["head-object", "--bucket", bucket, "--key", key],
+    ) {
+        Ok(()) => Ok(Some(true)),
+        Err((AwsErrorKind::NotFound, _)) => Ok(Some(false)),
+        Err((AwsErrorKind::AccessDenied, _)) => Ok(None),
+        Err((_, details)) => {
+            bail!("`aws s3api head-object` failed for s3://{bucket}/{key}: {details}")
+        }
+    }
+}
+
+fn run_aws_s3api(
+    region: &str,
+    endpoint: &str,
+    args: &[&str],
+) -> std::result::Result<(), (AwsErrorKind, String)> {
+    let mut cmd = Command::new("aws");
+    cmd.arg("s3api").arg("--region").arg(region);
+    let default_endpoint = format!("s3.{region}.amazonaws.com");
+    if !endpoint.is_empty() && endpoint != default_endpoint && endpoint != "s3.amazonaws.com" {
+        let url = if endpoint.starts_with("http://") || endpoint.starts_with("https://") {
+            endpoint.to_string()
+        } else {
+            format!("https://{endpoint}")
+        };
+        cmd.arg("--endpoint-url").arg(url);
+    }
+    let output = cmd.args(args).output().map_err(|err| {
+        (
+            AwsErrorKind::Other,
+            format!("Failed to run aws s3api: {err}"),
+        )
+    })?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let details = command_output(&output);
+        Err((classify_aws_error(&details), details))
+    }
+}
+
+fn classify_aws_error(details: &str) -> AwsErrorKind {
+    if details.contains("PreconditionFailed") || details.contains("(412)") {
+        AwsErrorKind::PreconditionFailed
+    } else if details.contains("NoSuchKey")
+        || details.contains("(404)")
+        || details.contains("Not Found")
+    {
+        AwsErrorKind::NotFound
+    } else if details.contains("AccessDenied")
+        || details.contains("(403)")
+        || details.contains("Forbidden")
+        || details.contains("Unable to locate credentials")
+    {
+        AwsErrorKind::AccessDenied
+    } else {
+        AwsErrorKind::Other
+    }
 }
 
 fn restore_preserving_auto_conf(
@@ -165,8 +1074,8 @@ fn restore_preserving_auto_conf(
     restore: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let auto_conf = match pgdata {
-        Some(pgdata) => {
-            let path = pgdata.join(AUTO_CONF_FILENAME);
+        Some(dir) => {
+            let path = dir.join(AUTO_CONF_FILENAME);
             match fs::read(&path) {
                 Ok(contents) => Some((path, contents)),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
@@ -188,92 +1097,6 @@ fn restore_preserving_auto_conf(
     Ok(())
 }
 
-fn prepare_config(options: &PgBackRestOptions) -> Result<PreparedConfig> {
-    let stanza = options
-        .stanza
-        .as_deref()
-        .with_context(|| "Provide --stanza")?;
-    if let Some(config) = &options.config {
-        return Ok(PreparedConfig {
-            path: config.clone(),
-            stanza: stanza.to_string(),
-            generated: false,
-        });
-    }
-
-    let pgdata = options
-        .pgdata
-        .as_deref()
-        .with_context(|| "Provide --pgdata, set PGDATA, or pass --config")?;
-    let temp_dir = env::temp_dir();
-    let log_path = temp_dir.join("pgbackrest-log");
-    let spool_path = temp_dir.join("pgbackrest-spool");
-    fs::create_dir_all(&log_path)
-        .with_context(|| format!("Failed to create '{}'", log_path.display()))?;
-    fs::create_dir_all(&spool_path)
-        .with_context(|| format!("Failed to create '{}'", spool_path.display()))?;
-
-    let config_path = temp_dir.join(format!(
-        "pgbackrest-{}-{}-{}.conf",
-        safe_path_component(&options.dataset),
-        safe_path_component(&options.size),
-        std::process::id()
-    ));
-    let repo_bucket = options
-        .repo_bucket
-        .as_deref()
-        .with_context(|| "Provide --repo-bucket or pass --config")?;
-    let repo_path_prefix = options
-        .repo_path_prefix
-        .as_deref()
-        .with_context(|| "Provide --repo-path-prefix or pass --config")?;
-    let repo_region = options
-        .repo_region
-        .as_deref()
-        .with_context(|| "Provide --repo-region or pass --config")?;
-    let repo_endpoint = options
-        .repo_endpoint
-        .as_deref()
-        .with_context(|| "Provide --repo-endpoint or pass --config")?;
-    let repo_s3_key_type = options
-        .repo_s3_key_type
-        .as_deref()
-        .with_context(|| "Provide --repo-s3-key-type or pass --config")?;
-    let repo_path = repo_path(repo_path_prefix, &options.dataset, &options.size);
-    let credentials = match repo_s3_key_type {
-        "shared" => Some(load_aws_credentials()?),
-        "auto" | "web-id" => None,
-        _ => unreachable!("clap validates repo_s3_key_type"),
-    };
-    let process_max = options.process_max.unwrap_or_else(|| {
-        std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1)
-    });
-
-    let config = render_config(&GeneratedConfig {
-        pgdata,
-        repo_bucket,
-        repo_endpoint,
-        repo_path,
-        repo_region,
-        repo_s3_key_type,
-        stanza,
-        log_path,
-        spool_path,
-        process_max,
-        credentials,
-    });
-    write_private_config(&config_path, config.as_bytes())
-        .with_context(|| format!("Failed to write '{}'", config_path.display()))?;
-
-    Ok(PreparedConfig {
-        path: config_path,
-        stanza: stanza.to_string(),
-        generated: true,
-    })
-}
-
 fn write_private_config(path: &Path, contents: &[u8]) -> Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -282,8 +1105,7 @@ fn write_private_config(path: &Path, contents: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(path)?;
-    file.write_all(contents)?;
+    options.open(path)?.write_all(contents)?;
     Ok(())
 }
 
@@ -292,110 +1114,48 @@ fn load_aws_credentials() -> Result<AwsCredentials> {
         .with_context(|| "Set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or pass --config")?;
     let secret_access_key = env::var("AWS_SECRET_ACCESS_KEY")
         .with_context(|| "Set AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or pass --config")?;
-    let session_token = env::var("AWS_SESSION_TOKEN").ok();
     Ok(AwsCredentials {
         access_key_id,
         secret_access_key,
-        session_token,
+        session_token: env::var("AWS_SESSION_TOKEN").ok(),
     })
 }
 
-fn render_config(config: &GeneratedConfig<'_>) -> String {
-    let mut rendered = format!(
-        "[global]\n\
-         repo1-type=s3\n\
-         repo1-s3-bucket={repo_bucket}\n\
-         repo1-s3-region={repo_region}\n\
-         repo1-s3-endpoint={repo_endpoint}\n",
-        repo_bucket = config.repo_bucket,
-        repo_region = config.repo_region,
-        repo_endpoint = config.repo_endpoint,
-    );
-
-    match &config.credentials {
-        Some(credentials) => {
-            rendered.push_str(&format!(
-                "repo1-s3-key={}\nrepo1-s3-key-secret={}\n",
-                credentials.access_key_id, credentials.secret_access_key
-            ));
-            if let Some(token) = &credentials.session_token {
-                rendered.push_str(&format!("repo1-s3-token={token}\n"));
-            }
-        }
-        None => {
-            rendered.push_str(&format!("repo1-s3-key-type={}\n", config.repo_s3_key_type));
-        }
-    }
-
-    rendered.push_str(&format!(
-        "repo1-path={repo_path}\n\
-         repo1-cipher-type=none\n\
-         repo1-retention-full=1\n\
-         repo1-bundle=y\n\
-         log-path={log_path}\n\
-         spool-path={spool_path}\n\
-         log-level-console=info\n\
-         start-fast=y\n\
-         process-max={process_max}\n\
-         compress-type=lz4\n\
-         \n\
-         [{stanza}]\n\
-         pg1-path={pgdata}\n",
-        repo_path = config.repo_path,
-        log_path = config.log_path.display(),
-        spool_path = config.spool_path.display(),
-        process_max = config.process_max,
-        stanza = config.stanza,
-        pgdata = config.pgdata.display(),
-    ));
-
-    rendered
-}
-
-fn repo_path(prefix: &str, dataset: &str, size: &str) -> String {
-    let prefix = prefix.trim_end_matches('/');
-    format!("{prefix}/{dataset}/v1/{size}/pg_backrest")
-}
-
-fn safe_path_component(component: &str) -> String {
-    component
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
-fn backup_count(config: &PreparedConfig) -> Result<usize> {
+fn pgbackrest_info_json(config: &PreparedConfig) -> Result<Value> {
     let output = pgbackrest_command(config)
-        .arg("--output=json")
-        .arg("info")
+        .args(["--output=json", "info"])
         .output()
-        .with_context(|| "Failed to execute pgbackrest info")?;
+        .context("Failed to execute pgbackrest info")?;
     if !output.status.success() {
         bail!(
             "Failed to inspect pgBackRest repository: {}",
             command_output(&output)
         );
     }
+    serde_json::from_slice(&output.stdout).context("Failed to parse pgbackrest info JSON")
+}
 
-    let info: Value = serde_json::from_slice(&output.stdout)
-        .with_context(|| "Failed to parse pgbackrest info JSON")?;
+fn latest_backup_label_from_info_json(info: &Value) -> Option<String> {
+    info.as_array()?
+        .iter()
+        .filter_map(|stanza| stanza.get("backup").and_then(Value::as_array))
+        .flat_map(|backups| backups.iter())
+        .filter_map(|backup| backup.get("label").and_then(Value::as_str))
+        .next_back()
+        .map(ToOwned::to_owned)
+}
+
+fn backup_count(config: &PreparedConfig) -> Result<usize> {
+    let info = pgbackrest_info_json(config)?;
     let Some(stanzas) = info.as_array() else {
         return Ok(0);
     };
     Ok(stanzas
         .iter()
-        .map(|stanza| {
-            stanza
-                .get("backup")
+        .map(|s| {
+            s.get("backup")
                 .and_then(Value::as_array)
-                .map(Vec::len)
-                .unwrap_or(0)
+                .map_or(0, Vec::len)
         })
         .sum())
 }
@@ -404,7 +1164,7 @@ fn run_pgbackrest(config: &PreparedConfig, args: &[&str]) -> Result<()> {
     let status = pgbackrest_command(config)
         .args(args)
         .status()
-        .with_context(|| "Failed to execute pgbackrest")?;
+        .context("Failed to execute pgbackrest")?;
     if !status.success() {
         bail!("pgbackrest {} failed", args.join(" "));
     }
@@ -412,19 +1172,19 @@ fn run_pgbackrest(config: &PreparedConfig, args: &[&str]) -> Result<()> {
 }
 
 fn pgbackrest_command(config: &PreparedConfig) -> Command {
-    let mut command = Command::new("pgbackrest");
-    command
-        .arg(format!("--config={}", config.path.display()))
+    let mut cmd = Command::new("pgbackrest");
+    cmd.arg(format!("--config={}", config.path.display()))
         .arg(format!("--stanza={}", config.stanza));
-    command
+    cmd
 }
 
 fn command_output(output: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !stderr.is_empty() {
-        return stderr;
+        stderr
+    } else {
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
     }
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
 #[cfg(test)]
@@ -433,61 +1193,51 @@ mod tests {
 
     #[test]
     fn generated_config_targets_versioned_snapshot_repository() {
-        for (dataset, size, prefix, expected) in [
+        for (dataset, size, version_flag, value, expected) in [
             (
                 "stackoverflow",
                 "100k",
-                "/snapshots",
-                "/snapshots/stackoverflow/v1/100k/pg_backrest",
-            ),
-            (
-                "stackoverflow",
-                "1m",
-                "/snapshots",
-                "/snapshots/stackoverflow/v1/1m/pg_backrest",
+                "--pg-major",
+                "18",
+                "/snapshots/pg18/stackoverflow/v1/100k/pg_backrest",
             ),
             (
                 "stackoverflow",
                 "20m",
+                "--repo-path-prefix",
                 "/snapshots/",
                 "/snapshots/stackoverflow/v1/20m/pg_backrest",
             ),
             (
                 "cohere",
-                "1m",
-                "/snapshots",
-                "/snapshots/cohere/v1/1m/pg_backrest",
+                "10m",
+                "--pg-major",
+                "18",
+                "/snapshots/pg18/cohere/v1/10m/pg_backrest",
             ),
             (
                 "cohere",
                 "10m",
-                "/snapshots",
-                "/snapshots/cohere/v1/10m/pg_backrest",
+                "--pg-major",
+                "19",
+                "/snapshots/pg19/cohere/v1/10m/pg_backrest",
             ),
         ] {
-            let args = RestoreHeapArgs::try_parse_from([
-                "restore-heap",
+            let args = RestoreSnapshotArgs::try_parse_from([
+                "restore-snapshot",
                 "--dataset",
                 dataset,
                 "--size",
                 size,
                 "--pgdata",
                 "/tmp/benchmark-pgdata",
-                "--stanza",
-                "bench",
-                "--repo-bucket",
-                "paradedb-benchmark",
-                "--repo-path-prefix",
-                prefix,
-                "--repo-region",
-                "us-east-1",
-                "--repo-endpoint",
-                "s3.us-east-1.amazonaws.com",
+                version_flag,
+                value,
                 "--repo-s3-key-type",
                 "auto",
             ])
             .unwrap();
-            let config = prepare_config(&args.options).unwrap();
+            let config = prepare_heap_config(&args.repo).unwrap();
             let contents = fs::read_to_string(&config.path).unwrap();
             assert!(
                 contents
@@ -502,6 +1252,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cache_state_prefix_summary_and_aws_error_classification() {
+        let state = CacheState {
+            cache_active: true,
+            hit: true,
+            reason: "cache_hit".to_string(),
+            dataset: "hackernews/vector".to_string(),
+            size: "28m/39152428323-1".to_string(),
+            index: "pg_search".to_string(),
+            pg_major: "18".to_string(),
+            arch: "arm64".to_string(),
+            cache_version: "v1".to_string(),
+            cache_prefix: "/index-cache/".to_string(),
+            stanza: "bench".to_string(),
+            repo_bucket: "paradedb-benchmark".to_string(),
+            repo_region: "us-east-1".to_string(),
+            repo_endpoint: "s3.us-east-1.amazonaws.com".to_string(),
+            repo_s3_key_type: "shared".to_string(),
+            fingerprint: "0123456789abcdef0123456789abcdef".to_string(),
+            ready_key: "ready.json".to_string(),
+            builder_commit: Some("abcdef0123456789".to_string()),
+            manifest: None,
+        };
+        assert_eq!(
+            state.s3_key_prefix(),
+            "index-cache/v1/hackernews-vector/28m-39152428323-1/pg_search/pg18-arm64/0123456789abcdef0123456789abcdef"
+        );
+        assert!(!state.needs_snapshot());
+        assert!(state.summary_markdown().contains("`HIT`"));
+        assert!(state.summary_markdown().contains("`abcdef012345`"));
+
+        let info = serde_json::json!([
+            { "name": "bench", "backup": [{"label": "20261018-214625F"}, {"label": "20261102-224214F"}] }
+        ]);
+        assert_eq!(
+            latest_backup_label_from_info_json(&info).as_deref(),
+            Some("20261102-224214F")
+        );
+        assert_eq!(
+            classify_aws_error("An error occurred (PreconditionFailed) when calling PutObject"),
+            AwsErrorKind::PreconditionFailed
+        );
+        assert_eq!(
+            classify_aws_error("An error occurred (404) when calling HeadObject: Not Found"),
+            AwsErrorKind::NotFound
+        );
+        assert_eq!(
+            classify_aws_error("An error occurred (AccessDenied) when calling PutObject"),
+            AwsErrorKind::AccessDenied
+        );
+    }
+
     fn test_path(name: &str) -> PathBuf {
         env::temp_dir().join(format!(
             "paradedb-benchmarks-{name}-{}-{}",
@@ -511,41 +1313,29 @@ mod tests {
     }
 
     #[test]
-    fn generated_config_is_removed_on_drop() {
+    fn generated_config_permissions_cleanup_and_auto_conf_preservation() {
         let path = test_path("cleanup");
         let _ = fs::remove_file(&path);
         write_private_config(&path, b"secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let config = PreparedConfig {
             path: path.clone(),
             stanza: "bench".to_string(),
             generated: true,
         };
-        assert!(path.exists());
         drop(config);
         assert!(!path.exists());
-    }
 
-    #[cfg(unix)]
-    #[test]
-    fn generated_config_is_private() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let path = test_path("permissions");
-        let _ = fs::remove_file(&path);
-        write_private_config(&path, b"secret").unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        fs::remove_file(path).unwrap();
-        assert_eq!(mode, 0o600);
-    }
-
-    #[test]
-    fn restore_preserves_existing_auto_conf_or_keeps_snapshot_default() {
         let dir = test_path("auto-conf");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let auto_conf = dir.join(AUTO_CONF_FILENAME);
 
-        // When no local postgresql.auto.conf exists before restore, the snapshot's file remains.
         restore_preserving_auto_conf(Some(&dir), || {
             fs::write(&auto_conf, "max_worker_processes = '8'\n")?;
             Ok(())
@@ -556,7 +1346,6 @@ mod tests {
             "max_worker_processes = '8'\n"
         );
 
-        // When setup-benchmark-cluster has already written postgresql.auto.conf, restore preserves it.
         fs::write(&auto_conf, "max_worker_processes = '32'\n").unwrap();
         restore_preserving_auto_conf(Some(&dir), || {
             fs::write(&auto_conf, "max_worker_processes = '8'\n")?;
@@ -567,7 +1356,6 @@ mod tests {
             fs::read_to_string(&auto_conf).unwrap(),
             "max_worker_processes = '32'\n"
         );
-
         fs::remove_dir_all(dir).unwrap();
     }
 }

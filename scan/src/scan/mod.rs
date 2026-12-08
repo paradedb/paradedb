@@ -32,11 +32,13 @@ pub mod propagate_empty_unnest_rule;
 pub mod range_partitioning;
 pub mod rank_join_exec;
 pub mod rank_join_rule;
+pub mod segmented_topk;
 pub mod segmented_topk_exec;
 pub mod segmented_topk_rule;
 pub mod table_provider;
 pub mod tantivy_decode_exec;
 pub mod tantivy_fetch_exec;
+pub mod vector_metrics;
 pub mod visibility_ctid_resolver_rule;
 
 pub use batch_scanner::Scanner;

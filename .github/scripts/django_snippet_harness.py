@@ -21,7 +21,7 @@ DATABASES = {
         "USER": os.environ.get("PARADEDB_USER", getpass.getuser()),
         "PASSWORD": os.environ.get("PARADEDB_PASSWORD", ""),
         "HOST": os.environ.get("PARADEDB_HOST", "localhost"),
-        "PORT": int(os.environ.get("PARADEDB_PORT", "28818")),
+        "PORT": int(os.environ.get("PARADEDB_PORT", "28819")),
     }
 }
 

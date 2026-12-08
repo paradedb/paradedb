@@ -12,7 +12,7 @@ workspace = true
 crate-type = ["rlib"]
 
 [features]
-# Antithesis build (docker/Dockerfile.proptests): proptest draws entropy from the SDK and the dst
+# DST build (docker/Dockerfile.proptests): proptest draws entropy from the SDK and the dst
 # assert macros go live. Off for normal `cargo test`.
 dst = ["proptest/antithesis", "dst/enabled"]
 
@@ -23,7 +23,7 @@ bigdecimal = { version = "0.4.11", features = ["serde"] }
 bytes = "1.11.1"
 chrono = { version = "0.4.44", features = ["clock", "alloc"] }
 dotenvy = "0.15.7"
-# Antithesis hooks; the macros are type-checked no-ops until `dst/enabled`.
+# DST hooks; the macros are type-checked no-ops until `dst/enabled`.
 dst = { path = "../dst" }
 env_logger = "0.11.10"
 futures = "0.3.34"
@@ -33,7 +33,7 @@ proptest = { git = "https://github.com/antithesishq/proptest", rev = "6061eb48d6
 # Stays on crates.io: the antithesis feature does not touch the derive crate.
 proptest-derive = "0.9.0"
 rand = "0.10.3"
-rstest = "0.28.0"
+rstest = "0.29.0"
 serde_json = "1.0.149"
 sqlx = { version = "0.9.0", features = [
   "postgres",

@@ -20,6 +20,7 @@ INSERT INTO jsonb_exists_test (description, data) VALUES ('Intern', '{"address":
 CREATE INDEX idx_jsonb_exists_test ON jsonb_exists_test USING paradedb (id, description, (data::pdb.literal));
 -- Test 1: Basic JSONB ? operator - should return rows where data has 'first_name' key
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'first_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                        QUERY PLAN                                                                                                        
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -35,6 +36,7 @@ EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND id @@@ pdb
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'first_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    description    |                     data                      
 ----+-------------------+-----------------------------------------------
   1 | Marketing manager | {"last_name": "Smith", "first_name": "John"}
@@ -44,6 +46,7 @@ SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND id @@@ pdb.all() O
 
 -- Test 2: JSONB ? operator with OR condition
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'last_name' OR description ||| 'CEO' ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                QUERY PLAN                                                                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -59,6 +62,7 @@ EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'last_name' OR description 
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data ? 'last_name' OR description ||| 'CEO' ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    description    |                     data                      
 ----+-------------------+-----------------------------------------------
   1 | Marketing manager | {"last_name": "Smith", "first_name": "John"}
@@ -69,6 +73,7 @@ SELECT * FROM jsonb_exists_test WHERE data ? 'last_name' OR description ||| 'CEO
 
 -- Test 3: JSONB ? operator with AND condition
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND data ? 'last_name'  AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicates not covered by the index: (data ? 'first_name'::text), (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                         QUERY PLAN                                                                                                                                                         
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -84,6 +89,7 @@ EXPLAIN SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND data ? 'la
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND data ? 'last_name'  AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicates not covered by the index: (data ? 'first_name'::text), (data ? 'last_name'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    description    |                     data                      
 ----+-------------------+-----------------------------------------------
   1 | Marketing manager | {"last_name": "Smith", "first_name": "John"}
@@ -93,6 +99,7 @@ SELECT * FROM jsonb_exists_test WHERE data ? 'first_name' AND data ? 'last_name'
 -- Test 5: JSONB ? with nested path using -> operator
 -- data->'address' ? 'city' checks if 'city' key exists in data.address
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE data->'address' ? 'city' AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: ((data -> 'address'::text) ? 'city'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                QUERY PLAN                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -108,6 +115,7 @@ EXPLAIN SELECT * FROM jsonb_exists_test WHERE data->'address' ? 'city' AND id @@
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE data->'address' ? 'city' AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: ((data -> 'address'::text) ? 'city'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description |                       data                        
 ----+-------------+---------------------------------------------------
   6 | Intern      | {"address": {"zip": "10001", "city": "New York"}}
@@ -115,6 +123,7 @@ SELECT * FROM jsonb_exists_test WHERE data->'address' ? 'city' AND id @@@ pdb.al
 
 -- Test 7: NOT EXISTS using JSONB ? operator
 EXPLAIN SELECT * FROM jsonb_exists_test WHERE NOT (data ? 'first_name') AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (NOT (data ? 'first_name'::text)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                           QUERY PLAN                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort  (cost=10.02..10.03 rows=1 width=68)
@@ -130,6 +139,7 @@ EXPLAIN SELECT * FROM jsonb_exists_test WHERE NOT (data ? 'first_name') AND id @
 (10 rows)
 
 SELECT * FROM jsonb_exists_test WHERE NOT (data ? 'first_name') AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "jsonb_exists_test" has predicate not covered by the index: (NOT (data ? 'first_name'::text)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description |                       data                        
 ----+-------------+---------------------------------------------------
   3 | Engineer    | {"last_name": "Wilson"}
@@ -150,8 +160,7 @@ INSERT INTO jsonb_exists_shapes VALUES
   (8, 'nested dot', '{"a":{"b":1}}'),
   (9, 'null value', '{"foo":null}'),
   (10, 'array of objects', '[{"foo":1}]');
-CREATE INDEX jsonb_exists_shapes_idx ON jsonb_exists_shapes USING paradedb (id, body, data)
-  WITH (json_fields = '{"data": {"fast": true}}');
+CREATE INDEX jsonb_exists_shapes_idx ON jsonb_exists_shapes USING paradedb (id, body, (data::pdb.unicode_words('columnar=true')));
 SET paradedb.planner_warnings = 'off';
 EXPLAIN (COSTS OFF) SELECT id FROM jsonb_exists_shapes WHERE data ? 'foo' AND id @@@ pdb.all();
                                                                                                  QUERY PLAN                                                                                                 

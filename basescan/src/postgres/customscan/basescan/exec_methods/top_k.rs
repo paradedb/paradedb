@@ -256,7 +256,7 @@ impl TopKScanExecState {
             crate::postgres::customscan::mpp::MainThread::new(LazySortTelemetryState {
                 first_pull_aux_collector,
                 queries_executed: 0,
-                segment_info: Default::default(),
+                vector_stats: Default::default(),
                 first_pull_aggregation: None,
             }),
         ));
@@ -336,13 +336,13 @@ impl TopKScanExecState {
         let Some(ref telemetry) = self.telemetry else {
             return;
         };
-        let (queries_delta, segment_info, first_pull_aggregation) =
+        let (queries_delta, vector_stats, first_pull_aggregation) =
             crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                 let mut guard = telemetry.lock().unwrap();
                 let telem = guard.get_mut(token);
                 (
                     std::mem::take(&mut telem.queries_executed),
-                    std::mem::take(&mut telem.segment_info),
+                    std::mem::take(&mut telem.vector_stats),
                     telem.first_pull_aggregation.take(),
                 )
             });
@@ -350,8 +350,8 @@ impl TopKScanExecState {
         for _ in 0..queries_delta {
             state.increment_query_count();
         }
-        if !segment_info.is_empty() {
-            state.accumulate_segment_info(segment_info);
+        if !vector_stats.is_empty() {
+            state.extend_vector_stats(vector_stats);
         }
 
         if let Some((prepared, agg_limits)) = self.pending_aggregations.take() {
@@ -440,10 +440,10 @@ impl ExecMethod for TopKScanExecState {
         }
 
         if self.runtime.is_none() {
-            self.runtime = Some(
-                PgTokioRuntime::new()
-                    .expect("Failed to create tokio runtime for DataFusion stream execution"),
-            );
+            let runtime = PgTokioRuntime::new()
+                .expect("Failed to create tokio runtime for DataFusion stream execution");
+            state.register_runtime_for_dsm_detach(&runtime);
+            self.runtime = Some(runtime);
         }
 
         loop {
@@ -534,6 +534,7 @@ impl ExecMethod for TopKScanExecState {
         self.current_record_batch = None;
         self.current_batch_row_idx = 0;
         self.runtime = None;
+        state.clear_runtime_for_dsm_detach();
         self.found = 0;
 
         // Get window aggregates from state if available

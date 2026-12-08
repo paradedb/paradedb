@@ -7,10 +7,10 @@
 # base image is used in the builder stage so the .deb's ABI matches the common
 # extension-image runtime used by Postgres operators.
 #
-ARG BASE=ghcr.io/cloudnative-pg/postgresql:18-minimal-trixie
+ARG BASE=ghcr.io/cloudnative-pg/postgresql:19-minimal-trixie
 FROM $BASE AS builder
 
-ARG PG_VERSION_MAJOR=18
+ARG PG_VERSION_MAJOR=19
 ARG PG_SEARCH_VERSION
 ARG PG_SEARCH_DEB_AMD64_SHA256
 ARG PG_SEARCH_DEB_ARM64_SHA256
@@ -63,7 +63,7 @@ USER 65532:65532
 # /share/extension content through extension_control_path.
 FROM scratch
 
-ARG PG_VERSION_MAJOR=18
+ARG PG_VERSION_MAJOR=19
 
 # Licenses
 COPY --from=builder /usr/share/doc/postgresql-${PG_VERSION_MAJOR}-pg-search/copyright /licenses/postgresql-${PG_VERSION_MAJOR}-pg-search/

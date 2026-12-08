@@ -256,6 +256,7 @@ WHERE f.content ||| 'Section'
   AND length(f.title) > 6
 ORDER BY f.title, p.size_bytes
 LIMIT 10;
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > 6). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                                                            
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -293,6 +294,7 @@ WHERE f.content ||| 'Section'
   AND length(f.title) > 6
 ORDER BY f.title, p.size_bytes
 LIMIT 10;
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > 6). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   title   | size_bytes 
 ----------+------------
  file-10  |        153
@@ -320,6 +322,7 @@ WHERE f.content ||| 'Section'
   AND length(f.title) > 6
 ORDER BY f.title, p.size_bytes
 LIMIT 10;
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > 6). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -346,6 +349,7 @@ WHERE f.content ||| 'Section'
   AND length(f.title) > 6
 ORDER BY f.title, p.size_bytes
 LIMIT 10;
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > 6). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   title   | size_bytes 
 ----------+------------
  file-10  |        153
@@ -594,6 +598,7 @@ ORDER BY f.title, p.size_bytes
 LIMIT 10;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 EXECUTE mpp_join_heapfilter_param(6);
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                                                             
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -697,6 +702,7 @@ WHERE f.content ||| 'Section'
   AND length(f.title) > 6
 ORDER BY f.title, p.size_bytes
 LIMIT 10;
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > 6). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   title   | size_bytes 
 ----------+------------
  file-10  |        153
@@ -717,6 +723,7 @@ WHERE f.content ||| 'Section'
   AND length(f.title) > 7
 ORDER BY f.title, p.size_bytes
 LIMIT 10;
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > 7). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   title   | size_bytes 
 ----------+------------
  file-100 |        291
@@ -832,6 +839,8 @@ WHERE f.content ||| 'Section'
 ORDER BY f.id, p.id
 LIMIT 5;
 EXECUTE mpp_join_two_source_params(6, 6);
+WARNING:  Query on table "mpp_join_files" has predicate not covered by the index: (length(title) > $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "mpp_join_pages" has predicate not covered by the index: (length(page_text) > $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  file_id | page_id 
 ---------+---------
       10 |       9

@@ -40,13 +40,15 @@ WHERE description @@@ ('sleek' ## 1 ## 'shoes');
 
 ## Vector Operators
 
-Vector search uses `pgvector` distance operators in `ORDER BY ... LIMIT` queries. ParadeDB can accelerate these when the vector column is in the ParadeDB index and the query also contains a ParadeDB predicate such as `id @@@ pdb.all()`.
+Vector search uses distance operators on `pdb.vector` or pgvector `vector` columns in `ORDER BY ... LIMIT` queries. ParadeDB can accelerate these when the vector column is in the ParadeDB index and the query also contains a ParadeDB predicate such as `id @@@ pdb.all()`.
 
-| Operator | Distance      | ParadeDB vector operator class |
-| -------- | ------------- | ------------------------------ |
-| `<->`    | L2            | `vector_l2_ops`                |
-| `<=>`    | Cosine        | `vector_cosine_ops`            |
-| `<#>`    | Inner product | `vector_ip_ops`                |
+| Operator | Returns                       | Operator class for `pdb.vector` | Operator class for pgvector `vector` |
+| -------- | ----------------------------- | ------------------------------- | ------------------------------------ |
+| `<->`    | Euclidean (L2) distance       | `pdb.vector_l2_ops`             | `vector_l2_ops`                      |
+| `<=>`    | Cosine distance, `1 - cosine` | `pdb.vector_cosine_ops`         | `vector_cosine_ops`                  |
+| `<#>`    | Negative inner product        | `pdb.vector_ip_ops`             | `vector_ip_ops`                      |
+
+The operator in the query must match the operator class of the index.
 
 See [Querying Vectors](/reference/vector/querying) for examples and [Tuning Recall and Latency](/reference/vector/tuning) for recall controls.
 
@@ -95,4 +97,4 @@ Use ordinary Postgres predicates for scalar filters. ParadeDB can push many of t
 WHERE description ||| 'shoes' AND rating >= 4 AND in_stock IS TRUE
 ```
 
-See [Filtering](/reference/filtering/overview) for supported filter pushdown behavior.
+See [Filtering](/reference/filtering-and-sorting/filtering/overview) for supported filter pushdown behavior.

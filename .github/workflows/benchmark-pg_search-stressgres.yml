@@ -9,7 +9,8 @@ name: Benchmark pg_search (Stressgres)
 # Run Stressgres nightly on main, on labeled PRs, or manually.
 on:
   schedule:
-    - cron: "30 7 * * *" # Daily at 07:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 18 * * Tue,Thu" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -63,23 +64,20 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
       # We deliberately do not enable EBS and instead rely on the on-machine NVMe drives to avoid the variance
       # using EBS would cause
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'benchmarks') || (github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres')
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres')
     env:
-      pg_version: 18
+      pg_version: 19
 
     steps:
-      # The job can be triggered manually by attaching the `benchmarks` label to a PR. This step
+      # The job can be triggered manually by attaching the `benchmark-stressgres` label to a PR. This step
       # removes the label once the job has started, so it can be applied again if needed.
       - name: Maybe Remove Label
-        if: github.event_name == 'pull_request' && (github.event.label.name == 'benchmarks' || github.event.label.name == 'benchmark-stressgres')
+        if: github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh pr edit "${PR_NUMBER}" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --remove-label benchmarks \
-            --remove-label benchmark-stressgres || true
+          BENCHMARK_LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$BENCHMARK_LABEL" || true
 
       - name: Determine Ref to Benchmark
         id: determine-ref
@@ -124,10 +122,10 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Fetch Latest Benchmark Code, Suites
-        if: ${{ !inputs.use_benchmarks_from_ref && github.event.label.name != 'benchmarks' && github.event.label.name != 'benchmark-stressgres' }}
+        if: ${{ !inputs.use_benchmarks_from_ref && github.event.label.name != 'benchmark-stressgres' }}
         uses: ./.github/actions/benchmarks-from-main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}

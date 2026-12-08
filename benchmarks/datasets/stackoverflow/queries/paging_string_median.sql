@@ -1,4 +1,5 @@
 -- A paging query with a string paging token, roughly halfway through the dataset.
+-- @cache_sensitive
 SELECT
     *
 FROM

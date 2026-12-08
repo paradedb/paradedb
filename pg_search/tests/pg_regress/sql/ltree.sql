@@ -1,4 +1,4 @@
--- Test ltree type support in BM25 indexes
+-- Test ltree type support in ParadeDB indexes
 -- ltree is a PostgreSQL extension type for hierarchical tree-like structures
 -- NOTE: @@@ on an ltree (Facet) field is PREFIX/HIERARCHICAL matching, not exact matching.
 -- Querying 'Top.Science.Biology' returns all rows whose path starts with that prefix,
@@ -28,7 +28,7 @@ INSERT INTO tbl_ltree (category) VALUES
     ('Top.Hobbies.Photography'),
     (NULL);
 
--- Test equality query via BM25 index
+-- Test equality query via ParadeDB index
 SELECT id, category FROM tbl_ltree WHERE category @@@ pdb.term('Top.Science.Astronomy') ORDER BY id;
 
 -- Test count aggregation with ltree filter
@@ -65,9 +65,9 @@ RESET paradedb.enable_columnar_exec;
 -- Test &&& operator with ltree (ltree is intentionally incompatible with &&&)
 SELECT id, category FROM tbl_ltree WHERE category &&& 'Top.Science.Biology' ORDER BY id;
 
--- Test paradedb.term() query with ltree (exercises value_to_term facet branch)
+-- Test pdb.term() query with ltree (exercises value_to_term facet branch)
 SELECT id, category FROM tbl_ltree
-WHERE tbl_ltree @@@ paradedb.term(field => 'category', value => 'Top.Hobbies.Photography')
+WHERE category @@@ pdb.term(value => 'Top.Hobbies.Photography')
 ORDER BY id;
 
 RESET paradedb.enable_aggregate_custom_scan;

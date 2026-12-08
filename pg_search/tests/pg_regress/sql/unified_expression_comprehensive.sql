@@ -1,5 +1,5 @@
 -- Test case for demonstrating the issue where BM25 scores return null 
--- when not all predicates are indexed in the BM25 index
+-- when not all predicates are indexed in the ParadeDB index
 -- This is a simpler reproduction case than join scenarios
 
 -- Load the pg_search extension
@@ -42,8 +42,8 @@ INSERT INTO products (name, description, price, category_id, category_name, in_s
 ('Budget Tablet', 'Affordable tablet for basic needs', 199.99, 1, 'Garbage', false, 3.5, NULL);
 
 
--- Create BM25 index that only includes some columns (name, description)
--- Note: price, category_id, category_name, in_stock, rating, tags are NOT in the BM25 index
+-- Create ParadeDB index that only includes some columns (name, description)
+-- Note: price, category_id, category_name, in_stock, rating, tags are NOT in the ParadeDB index
 CREATE INDEX products_bm25_idx ON products USING paradedb (
     id,
     name,
@@ -623,7 +623,7 @@ SELECT
   products.id
 FROM products
 WHERE
-  (products.id @@@ paradedb.all())
+  (products.id @@@ pdb.all())
   AND (products.name ILIKE ANY (array['%Socks%']))
   AND (products.created_at < (SELECT created_at FROM products WHERE products.id = 1978) OR products.id < 1978 AND products.created_at = (SELECT created_at FROM products WHERE products.id = 1978))
 ORDER BY products.created_at DESC, products.id DESC
@@ -634,7 +634,7 @@ SELECT
   products.id
 FROM products
 WHERE
-  (products.id @@@ paradedb.all())
+  (products.id @@@ pdb.all())
   AND (products.name ILIKE ANY (array['%Socks%']))
   AND (products.created_at < (SELECT created_at FROM products WHERE products.id = 7) OR products.id < 7 AND products.created_at = (SELECT created_at FROM products WHERE products.id = 7))
 ORDER BY products.created_at DESC, products.id DESC
@@ -646,7 +646,7 @@ SELECT
   products.id
 FROM products
 WHERE
-  (products.id @@@ paradedb.all())
+  (products.id @@@ pdb.all())
   AND (products.name ILIKE ANY (array['%Nike%', '%Adidas%']))
   AND (products.created_at < (SELECT created_at FROM products WHERE products.id = 8) OR products.id < 8 AND products.created_at = (SELECT created_at FROM products WHERE products.id = 8))
 ORDER BY products.created_at DESC, products.id DESC
@@ -657,7 +657,7 @@ SELECT
   products.id
 FROM products
 WHERE
-  (products.id @@@ paradedb.all())
+  (products.id @@@ pdb.all())
   AND (products.name ILIKE ANY (array['%Apple%', '%Samsung%']))
   AND (products.created_at < (SELECT created_at FROM products WHERE products.id = 8) OR products.id < 8 AND products.created_at = (SELECT created_at FROM products WHERE products.id = 8))
 ORDER BY products.created_at DESC, products.id DESC
@@ -669,7 +669,7 @@ SELECT
   products.id
 FROM products
 WHERE
-  (products.id @@@ paradedb.all())
+  (products.id @@@ pdb.all())
   AND (products.name ILIKE ANY (array['%Apple%', '%Samsung%']))
   AND (products.created_at < (SELECT created_at FROM products WHERE products.id = 99999) OR products.id < 5)
 ORDER BY products.created_at DESC, products.id DESC
@@ -681,7 +681,7 @@ SELECT
   products.id
 FROM products
 WHERE
-  (products.id @@@ paradedb.all())
+  (products.id @@@ pdb.all())
   AND (products.category_id = (SELECT category_id FROM products WHERE products.id = 8))
   AND (products.description NOT LIKE (SELECT description FROM products WHERE products.id = 88888))
 ORDER BY products.created_at DESC, products.id DESC

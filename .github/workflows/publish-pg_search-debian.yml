@@ -107,10 +107,26 @@ jobs:
           - name: Debian 12 (Bookworm)
             cpu: 8
             ram: 16
+            runner_family: c8a+c8i
+            runner_image: ubuntu26-full-x64
+            image: debian:12-slim
+            pg_version: 19
+            arch: amd64
+          - name: Debian 12 (Bookworm)
+            cpu: 8
+            ram: 16
             runner_family: c7g+c8g
             runner_image: ubuntu26-full-arm64
             image: debian:12-slim
             pg_version: 18
+            arch: arm64
+          - name: Debian 12 (Bookworm)
+            cpu: 8
+            ram: 16
+            runner_family: c7g+c8g
+            runner_image: ubuntu26-full-arm64
+            image: debian:12-slim
+            pg_version: 19
             arch: arm64
           # Debian 13 (Trixie)
           - name: Debian 13 (Trixie)
@@ -172,10 +188,26 @@ jobs:
           - name: Debian 13 (Trixie)
             cpu: 8
             ram: 16
+            runner_family: c8a+c8i
+            runner_image: ubuntu26-full-x64
+            image: debian:13-slim
+            pg_version: 19
+            arch: amd64
+          - name: Debian 13 (Trixie)
+            cpu: 8
+            ram: 16
             runner_family: c7g+c8g
             runner_image: ubuntu26-full-arm64
             image: debian:13-slim
             pg_version: 18
+            arch: arm64
+          - name: Debian 13 (Trixie)
+            cpu: 8
+            ram: 16
+            runner_family: c7g+c8g
+            runner_image: ubuntu26-full-arm64
+            image: debian:13-slim
+            pg_version: 19
             arch: arm64
 
     steps:
@@ -191,7 +223,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # Used to upload the release to GitHub Releases
       - name: Configure GitHub CLI Repository
@@ -345,7 +377,7 @@ jobs:
     steps:
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}

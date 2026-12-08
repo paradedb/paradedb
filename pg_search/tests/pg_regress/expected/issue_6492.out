@@ -13,7 +13,7 @@ SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
 SET paradedb.enable_columnar_exec = false;
 CREATE TABLE issue_6492 (id int PRIMARY KEY, body text, lib text);
-CREATE INDEX issue_6492_idx ON issue_6492 USING bm25 (id, body);
+CREATE INDEX issue_6492_idx ON issue_6492 USING paradedb (id, body);
 -- each insert adds a segment
 INSERT INTO issue_6492
 SELECT g,
@@ -40,11 +40,11 @@ SELECT count(*) > 1 AS several_segments FROM paradedb.index_info('issue_6492_idx
 (1 row)
 
 PREPARE scored(text, text) AS
-SELECT id, paradedb.score(id) > 0 AS scored
+SELECT id, pdb.score(id) > 0 AS scored
 FROM issue_6492 WHERE body @@@ $1 AND lib = $2
 ORDER BY id;
 PREPARE snippets(text, text) AS
-SELECT id, paradedb.snippet(body) IS NOT NULL AS has_snippet, paradedb.score(id) > 0 AS scored
+SELECT id, pdb.snippet(body) IS NOT NULL AS has_snippet, pdb.score(id) > 0 AS scored
 FROM issue_6492 WHERE body @@@ $1 AND lib = $2
 ORDER BY id;
 PREPARE filtered(text, text) AS
@@ -91,6 +91,7 @@ BEGIN
 END $$ LANGUAGE plpgsql;
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE scored('contrato', 'lib1');
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                            QUERY PLAN                                                                                                                                                            
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -184,6 +185,7 @@ EXECUTE scored('contrato', 'lib1');
 (75 rows)
 
 EXECUTE snippets('contrato', 'lib1');
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id  | has_snippet | scored 
 ------+-------------+--------
    16 | t           | t
@@ -264,6 +266,7 @@ EXECUTE snippets('contrato', 'lib1');
 (75 rows)
 
 EXPLAIN (COSTS OFF) EXECUTE filtered('servicos OR prestacao', 'lib1');
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                         QUERY PLAN                                                                                                                                                         
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on issue_6492
@@ -286,6 +289,7 @@ EXECUTE filtered('servicos OR prestacao', 'lib2');
 (1 row)
 
 SELECT * FROM issue_6492_explain_analyze($$EXECUTE wrapped('servicos OR prestacao', 'lib1')$$);
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
              issue_6492_explain_analyze              
 -----------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on issue_6492
@@ -312,6 +316,7 @@ SELECT issue_6492_wrapped_summary($$EXECUTE wrapped('servicos OR prestacao', 'li
 -- the same results from custom plans
 SET plan_cache_mode = force_custom_plan;
 EXECUTE snippets('contrato', 'lib1');
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = 'lib1'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id  | has_snippet | scored 
 ------+-------------+--------
    16 | t           | t
@@ -392,24 +397,28 @@ EXECUTE snippets('contrato', 'lib1');
 (75 rows)
 
 EXECUTE filtered('servicos OR prestacao', 'lib1');
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = 'lib1'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | contrato 
 -------+----------
    300 |       75
 (1 row)
 
 EXECUTE filtered('servicos OR prestacao', 'lib2');
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = 'lib2'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | contrato 
 -------+----------
    300 |       75
 (1 row)
 
 SELECT issue_6492_wrapped_summary($$EXECUTE wrapped('servicos OR prestacao', 'lib1')$$);
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = 'lib1'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
               issue_6492_wrapped_summary               
 -------------------------------------------------------
  300 rows, id sum 224550, id-weighted count sum 224550
 (1 row)
 
 SELECT issue_6492_wrapped_summary($$EXECUTE wrapped('servicos OR prestacao', 'lib2')$$);
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = 'lib2'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
               issue_6492_wrapped_summary               
 -------------------------------------------------------
  300 rows, id sum 224850, id-weighted count sum 224850
@@ -429,11 +438,12 @@ SELECT l.lib, count(x.id) AS total, count(x.snippet) AS snippets,
        count(*) FILTER (WHERE x.score > 0) AS scored
 FROM (VALUES ('lib1'), ('nolib'), ('lib3')) l(lib)
 LEFT JOIN LATERAL (
-    SELECT id, paradedb.snippet(body) AS snippet, paradedb.score(id) AS score
+    SELECT id, pdb.snippet(body) AS snippet, pdb.score(id) AS score
     FROM issue_6492 WHERE body @@@ 'contrato' AND issue_6492.lib = l.lib
     OFFSET 0
 ) x ON true
 GROUP BY l.lib ORDER BY l.lib$$);
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                     issue_6492_explain_analyze                    
 ------------------------------------------------------------------
                ->  Custom Scan (ParadeDB Base Scan) on issue_6492
@@ -443,11 +453,12 @@ SELECT l.lib, count(x.id) AS total, count(x.snippet) AS snippets,
        count(*) FILTER (WHERE x.score > 0) AS scored
 FROM (VALUES ('lib1'), ('nolib'), ('lib3')) l(lib)
 LEFT JOIN LATERAL (
-    SELECT id, paradedb.snippet(body) AS snippet, paradedb.score(id) AS score
+    SELECT id, pdb.snippet(body) AS snippet, pdb.score(id) AS score
     FROM issue_6492 WHERE body @@@ 'contrato' AND issue_6492.lib = l.lib
     OFFSET 0
 ) x ON true
 GROUP BY l.lib ORDER BY l.lib;
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   lib  | total | snippets | scored 
 -------+-------+----------+--------
  lib1  |    75 |       75 |     75
@@ -463,6 +474,7 @@ CROSS JOIN LATERAL (
     SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE body @@@ 'contrato') AS contrato
     FROM issue_6492 WHERE body @@@ 'servicos OR prestacao' AND issue_6492.lib = l.lib
 ) x ORDER BY l.lib$$);
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                    issue_6492_explain_analyze                    
 -----------------------------------------------------------------
          ->  Custom Scan (ParadeDB Aggregate Scan) on issue_6492
@@ -474,6 +486,7 @@ CROSS JOIN LATERAL (
     SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE body @@@ 'contrato') AS contrato
     FROM issue_6492 WHERE body @@@ 'servicos OR prestacao' AND issue_6492.lib = l.lib
 ) x ORDER BY l.lib;
+WARNING:  Query on table "issue_6492" has predicate not covered by the index: (lib = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   lib  | total | contrato 
 -------+-------+----------
  lib1  |   300 |       75
@@ -484,7 +497,7 @@ CROSS JOIN LATERAL (
 -- The same with a parallel scan: each process solves the query once and reads it
 -- for every segment it claims. Without workers, the leader claims them all.
 CREATE TABLE issue_6492_parallel (id int PRIMARY KEY, body text, lib text);
-CREATE INDEX issue_6492_parallel_idx ON issue_6492_parallel USING bm25 (id, body);
+CREATE INDEX issue_6492_parallel_idx ON issue_6492_parallel USING paradedb (id, body);
 INSERT INTO issue_6492_parallel SELECT * FROM issue_6492;
 INSERT INTO issue_6492_parallel
 SELECT g,
@@ -506,12 +519,13 @@ SET paradedb.min_rows_per_worker = 0;
 -- keep the counts from replacing the Base Scan
 SET paradedb.enable_aggregate_custom_scan = false;
 PREPARE parallel_snippets(text, text) AS
-SELECT count(*) AS total, count(paradedb.snippet(body)) AS snippets,
-       count(*) FILTER (WHERE paradedb.score(id) > 0) AS scored, sum(id) AS id_sum
+SELECT count(*) AS total, count(pdb.snippet(body)) AS snippets,
+       count(*) FILTER (WHERE pdb.score(id) > 0) AS scored, sum(id) AS id_sum
 FROM issue_6492_parallel WHERE body @@@ $1 AND lib = $2;
 SET plan_cache_mode = force_generic_plan;
 -- the scan line only: the worker count follows the segment count
 SELECT * FROM issue_6492_explain_analyze($$EXECUTE parallel_snippets('contrato', 'lib1')$$);
+WARNING:  Query on table "issue_6492_parallel" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                           issue_6492_explain_analyze                          
 ------------------------------------------------------------------------------
          ->  Parallel Custom Scan (ParadeDB Base Scan) on issue_6492_parallel
@@ -532,12 +546,14 @@ EXECUTE parallel_snippets('contrato', 'lib3');
 -- the same results from custom plans
 SET plan_cache_mode = force_custom_plan;
 EXECUTE parallel_snippets('contrato', 'lib1');
+WARNING:  Query on table "issue_6492_parallel" has predicate not covered by the index: (lib = 'lib1'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | snippets | scored | id_sum 
 -------+----------+--------+--------
    150 |      150 |    150 | 225900
 (1 row)
 
 EXECUTE parallel_snippets('contrato', 'lib3');
+WARNING:  Query on table "issue_6492_parallel" has predicate not covered by the index: (lib = 'lib3'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | snippets | scored | id_sum 
 -------+----------+--------+--------
    150 |      150 |    150 | 224700

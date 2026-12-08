@@ -70,7 +70,7 @@ INSERT INTO jlu_stores (brand_id, store_name, regions) VALUES
     (5, 'KeyPro Online', ARRAY['global']);
 
 -- =====================================================================
--- BM25 Index Creation with Array Fast Fields
+-- ParadeDB index Creation with Array Fast Fields
 -- =====================================================================
 
 CREATE INDEX jlu_products_idx ON jlu_products

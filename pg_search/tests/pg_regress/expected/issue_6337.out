@@ -31,7 +31,7 @@ ORDER BY u.id, p.id, o.id LIMIT 27 OFFSET 2;
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (u INNER p) INNER o
-   Join Cond: p.id = o.id, u.id = o.id, u.id = p.id
+   Join Cond: p.id = o.id, u.id = p.id
    Join Predicate: heap:((u.id < 4) OR (p.uuid <> '550e8400-e29b-41d4-a716-446655440000'::uuid))
    Limit: 27
    Offset: 2
@@ -39,13 +39,13 @@ ORDER BY u.id, p.id, o.id LIMIT 27 OFFSET 2;
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@3 as col_3, id@5 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@4 as ctid_2]
      :   GlobalLimitExec: skip=2, fetch=27
-     :     SortExec: TopK(fetch=29), expr=[id@3 ASC NULLS LAST], preserve_partitioning=[false]
+     :     SortExec: TopK(fetch=29), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :       VisibilityFilterExec: tables=[u, p, o]
-     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@3, id@1), (id@1, id@1)]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@3, id@1)]
      :           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, id@1)], filter=id@0 < 4 OR pdb_eval_expr_opexpr_bcf2dc22(uuid@1), projection=[ctid_0@3, id@4, ctid_1@0, id@1]
      :             FilterExec: id@1 < 4 OR pdb_eval_expr_opexpr_bcf2dc22(uuid@2)
      :               CooperativeExec
-     :                 PgSearchScan: table=p, segments=1, query="all"
+     :                 PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
      :             CooperativeExec
      :               PgSearchScan: table=u, segments=1, dynamic_filters=2, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec

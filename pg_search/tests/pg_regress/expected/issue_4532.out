@@ -87,7 +87,7 @@ LIMIT 10;
      :         VisibilityFilterExec: tables=[c], pruned=[c]
      :           HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(company_id@0, id@0)]
      :             CooperativeExec
-     :               PgSearchScan: table=d, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=d, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
      :               PgSearchScan: table=c, segments=1, dynamic_filters=2, query="all"
 (18 rows)
@@ -209,7 +209,7 @@ LIMIT 10;
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: p SEMI ((c SEMI d) ANTI d)
-   Join Cond: c.id = p.company_id, p.company_id = c.id, d.company_id = c.id, d.company_id = c.id
+   Join Cond: c.id = p.company_id, d.company_id = c.id, d.company_id = c.id
    Limit: 10
    Order By: p.id asc
    DataFusion Physical Plan: 
@@ -225,7 +225,7 @@ LIMIT 10;
      :               PgSearchScan: table=d, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Marketing","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(company_id@0, id@0)]
      :               CooperativeExec
-     :                 PgSearchScan: table=d, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                 PgSearchScan: table=d, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
      :                 PgSearchScan: table=c, segments=1, dynamic_filters=2, query="all"
 (21 rows)
@@ -347,7 +347,7 @@ LIMIT 10;
      :         VisibilityFilterExec: tables=[c], pruned=[c]
      :           HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(company_id@0, id@0)]
      :             CooperativeExec
-     :               PgSearchScan: table=d, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=d, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, region_id@1)], projection=[id@0, ctid_1@2]
      :               CooperativeExec
      :                 PgSearchScan: table=r, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"name","value":"America","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}

@@ -645,7 +645,7 @@ ORDER BY id;
  Sort
    Output: id
    Sort Key: id
-   InitPlan 1
+   InitPlan array_1
      ->  Gather
            Output: mpp_files.id
            Workers Planned: 1
@@ -729,7 +729,7 @@ ORDER BY f.title;
  Sort
    Output: title, (count(*)), (sum(size_bytes))
    Sort Key: title
-   InitPlan 1
+   InitPlan array_1
      ->  Gather
            Output: mpp_files.id
            Workers Planned: 1
@@ -808,7 +808,7 @@ ORDER BY f.title;
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: title
-   InitPlan 1
+   InitPlan array_1
      ->  Custom Scan (ParadeDB Base Scan) on mpp_files
            Table: mpp_files
            Index: mpp_files_idx
@@ -915,6 +915,7 @@ SELECT DISTINCT title
 FROM mpp_files
 WHERE content ||| 'Section' AND nested_scan(id) AND id <= 2
 ORDER BY title;
+WARNING:  Query on table "mpp_files" has predicate not covered by the index: nested_scan(id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  title  
 --------
  file-1

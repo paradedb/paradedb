@@ -71,7 +71,7 @@ VALUES (201, 'Wireless Mouse', 'Ergonomic wireless mouse with Bluetooth connecti
        (208, 'Cable Organizer', 'Desktop cable organizer for clean setup', 153, 303, 14.99),
        (209, 'Wireless Charger', 'Fast wireless charging pad for smartphones', 151, 301, 34.99),
        (210, 'USB Hub', 'Multi-port USB hub for data transfer connectivity', 152, 302, 24.99);
--- Create BM25 indexes with fast fields on join keys and ORDER BY columns
+-- Create ParadeDB indexes with fast fields on join keys and ORDER BY columns
 -- All columns that appear in DISTINCT target lists must be fast fields
 CREATE INDEX dist_products_bm25_idx ON dist_products
     USING paradedb (id, (name::pdb.unicode_words('columnar=true')), description, supplier_id, category_id, price);
@@ -220,21 +220,21 @@ SET paradedb.enable_join_custom_scan = on;
 -- =============================================================================
 -- TEST 4: DISTINCT with score column
 -- =============================================================================
--- paradedb.score() in a DISTINCT query. Score values may differ across rows
+-- pdb.score() in a DISTINCT query. Score values may differ across rows
 -- in the same "output group", so DISTINCT on (name, score) may or may not
 -- collapse rows depending on score precision.
 EXPLAIN
 (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT DISTINCT p.name, paradedb.score(p.id) AS score
+SELECT DISTINCT p.name, pdb.score(p.id) AS score
 FROM dist_products p
          JOIN dist_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
-ORDER BY paradedb.score(p.id) DESC, p.name
+ORDER BY pdb.score(p.id) DESC, p.name
     LIMIT 10;
                                                                                                                            QUERY PLAN                                                                                                                            
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
-   Output: p.name, (paradedb.score(p.id))
+   Output: p.name, (pdb.score(p.id))
    Relation Tree: p INNER s
    Join Cond: p.supplier_id = s.id
    Limit: 10
@@ -248,14 +248,14 @@ ORDER BY paradedb.score(p.id) DESC, p.name
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (16 rows)
 
-SELECT DISTINCT p.name, paradedb.score(p.id) AS score
+SELECT DISTINCT p.name, pdb.score(p.id) AS score
 FROM dist_products p
          JOIN dist_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
-ORDER BY paradedb.score(p.id) DESC, p.name
+ORDER BY pdb.score(p.id) DESC, p.name
     LIMIT 10;
        name       |   score   
 ------------------+-----------
@@ -465,6 +465,7 @@ FROM dist_products p
 WHERE p.description ||| 'wireless' AND s.name = 'TechCorp'
 ORDER BY p.name
     LIMIT 10;
+WARNING:  Query on table "dist_suppliers" has predicate not covered by the index: (name = 'TechCorp'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                              QUERY PLAN                                                                                                                              
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -669,7 +670,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT DISTINCT
     p.id,
     p.name,
-    paradedb.score(p.id) as score
+    pdb.score(p.id) as score
 FROM dist_products p
 JOIN dist_suppliers s ON p.supplier_id = s.id
 WHERE
@@ -685,7 +686,7 @@ LIMIT 10;
                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                        
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
-   Output: p.id, p.name, (paradedb.score(p.id))
+   Output: p.id, p.name, (pdb.score(p.id))
    Relation Tree: p INNER s
    Join Cond: p.supplier_id = s.id
    Join Predicate: (p:{"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}} OR s:{"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}})
@@ -700,13 +701,13 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query={"with_index":{"query":{"match":{"field":"country","value":"USA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_0={"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, tag_0={"with_index":{"query":{"match":{"field":"name","value":"Wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (17 rows)
 
 SELECT DISTINCT
     p.id,
     p.name,
-    paradedb.score(p.id) as score
+    pdb.score(p.id) as score
 FROM dist_products p
 JOIN dist_suppliers s ON p.supplier_id = s.id
 WHERE
@@ -859,11 +860,11 @@ EXPLAIN (COSTS OFF)
 SELECT DISTINCT p.id, p.name
 FROM persons p
 JOIN jobs j ON j.person_id = p.id
-WHERE j.id @@@ paradedb.parse('title:developer')
+WHERE j.id @@@ pdb.parse('title:developer')
   AND p.id NOT IN (
     SELECT j2.person_id
     FROM jobs j2
-    WHERE j2.id @@@ paradedb.parse('title:recruiter')
+    WHERE j2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY p.id
 LIMIT 50;
@@ -882,21 +883,21 @@ LIMIT 50;
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(person_id@0, id@1)], projection=[ctid_0@2, id@3, name@4, ctid_2@1]
      :         CooperativeExec
      :           PgSearchScan: table=j, segments=1, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
-     :         HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@1, person_id@0)], null_aware
-     :           CooperativeExec
-     :             PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+     :         HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(person_id@0, id@1)], null_aware
      :           CooperativeExec
      :             PgSearchScan: table=j2, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
 (18 rows)
 
 SELECT DISTINCT p.id, p.name
 FROM persons p
 JOIN jobs j ON j.person_id = p.id
-WHERE j.id @@@ paradedb.parse('title:developer')
+WHERE j.id @@@ pdb.parse('title:developer')
   AND p.id NOT IN (
     SELECT j2.person_id
     FROM jobs j2
-    WHERE j2.id @@@ paradedb.parse('title:recruiter')
+    WHERE j2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY p.id
 LIMIT 50;
@@ -910,16 +911,16 @@ EXPLAIN (COSTS OFF)
 SELECT DISTINCT p.id, p.name
 FROM persons p
 JOIN jobs j ON j.person_id = p.id
-WHERE j.id @@@ paradedb.parse('title:developer')
+WHERE j.id @@@ pdb.parse('title:developer')
   AND p.id NOT IN (
     SELECT j2.person_id
     FROM jobs j2
-    WHERE j2.id @@@ paradedb.parse('title:recruiter')
+    WHERE j2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY p.id
 LIMIT 50;
-                                                                                           QUERY PLAN                                                                                           
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                   QUERY PLAN                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -930,22 +931,22 @@ LIMIT 50;
            :   AggregateExec: mode=Single, gby=[id@0 as id, name@1 as name], aggr=[]
            :     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(person_id@0, id@0)]
            :       CooperativeExec
-           :         PgSearchScan: table=j, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
-           :       HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@0, person_id@0)], null_aware
-           :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, dynamic_filters=2, visibility=eager, query="all"
+           :         PgSearchScan: table=j, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
+           :       HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(person_id@0, id@0)], null_aware
            :         CooperativeExec
            :           PgSearchScan: table=j2, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}
+           :         CooperativeExec
+           :           PgSearchScan: table=p, segments=1, dynamic_filters=2, visibility=eager, query="all"
 (16 rows)
 
 SELECT DISTINCT p.id, p.name
 FROM persons p
 JOIN jobs j ON j.person_id = p.id
-WHERE j.id @@@ paradedb.parse('title:developer')
+WHERE j.id @@@ pdb.parse('title:developer')
   AND p.id NOT IN (
     SELECT j2.person_id
     FROM jobs j2
-    WHERE j2.id @@@ paradedb.parse('title:recruiter')
+    WHERE j2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY p.id
 LIMIT 50;
@@ -977,17 +978,18 @@ SELECT DISTINCT profile_id
 FROM profiles_positions pp
 WHERE deleted_at IS NULL
   AND group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'
-  AND id @@@ paradedb.parse('title:developer')
+  AND id @@@ pdb.parse('title:developer')
   AND NOT EXISTS (
     SELECT 1
     FROM profiles_positions pp2
     WHERE pp2.deleted_at IS NULL
       AND pp2.group_id = pp.group_id
       AND pp2.profile_id = pp.profile_id
-      AND pp2.id @@@ paradedb.parse('title:recruiter')
+      AND pp2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                                
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -1002,7 +1004,7 @@ LIMIT 50;
      :     VisibilityFilterExec: tables=[pp]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(profile_id@1, profile_id@0)]
      :         CooperativeExec
-     :           PgSearchScan: table=pp, segments=1, query={"boolean":{"must":[{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"deleted_at"}}]}},{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"(group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text)"}]}}]}}
+     :           PgSearchScan: table=pp, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"deleted_at"}}]}},{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"(group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text)"}]}}]}}
      :         CooperativeExec
      :           PgSearchScan: table=pp2, segments=1, dynamic_filters=1, visibility=eager, query={"boolean":{"must":[{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"deleted_at"}}]}},{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"(group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text)"}]}}]}}
 (15 rows)
@@ -1011,17 +1013,18 @@ SELECT DISTINCT profile_id
 FROM profiles_positions pp
 WHERE deleted_at IS NULL
   AND group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'
-  AND id @@@ paradedb.parse('title:developer')
+  AND id @@@ pdb.parse('title:developer')
   AND NOT EXISTS (
     SELECT 1
     FROM profiles_positions pp2
     WHERE pp2.deleted_at IS NULL
       AND pp2.group_id = pp.group_id
       AND pp2.profile_id = pp.profile_id
-      AND pp2.id @@@ paradedb.parse('title:recruiter')
+      AND pp2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  profile_id 
 ------------
           1
@@ -1033,17 +1036,18 @@ SELECT DISTINCT profile_id
 FROM profiles_positions pp
 WHERE deleted_at IS NULL
   AND group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'
-  AND id @@@ paradedb.parse('title:developer')
+  AND id @@@ pdb.parse('title:developer')
   AND NOT EXISTS (
     SELECT 1
     FROM profiles_positions pp2
     WHERE pp2.deleted_at IS NULL
       AND pp2.group_id = pp.group_id
       AND pp2.profile_id = pp.profile_id
-      AND pp2.id @@@ paradedb.parse('title:recruiter')
+      AND pp2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                  
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -1065,17 +1069,18 @@ SELECT DISTINCT profile_id
 FROM profiles_positions pp
 WHERE deleted_at IS NULL
   AND group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'
-  AND id @@@ paradedb.parse('title:developer')
+  AND id @@@ pdb.parse('title:developer')
   AND NOT EXISTS (
     SELECT 1
     FROM profiles_positions pp2
     WHERE pp2.deleted_at IS NULL
       AND pp2.group_id = pp.group_id
       AND pp2.profile_id = pp.profile_id
-      AND pp2.id @@@ paradedb.parse('title:recruiter')
+      AND pp2.id @@@ pdb.parse('title:recruiter')
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  profile_id 
 ------------
           1
@@ -1162,8 +1167,8 @@ WHERE p.description ||| 'wireless'
   AND p.category_id = 301
 ORDER BY p.name
 LIMIT 10;
-                                                                                                                                                    QUERY PLAN                                                                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                             QUERY PLAN                                                                                                                                                              
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.name, p.category_id
    Relation Tree: p INNER s
@@ -1177,7 +1182,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[p, s], pruned=[s]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(supplier_id@1, id@0)], projection=[ctid_0@0, name@2, category_id@3, ctid_1@5]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"term":{"field":"category_id","value":301}}]}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"term":{"field":"category_id","value":301}}]}}
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query="all"
 (16 rows)
@@ -1217,7 +1222,7 @@ SET paradedb.enable_join_custom_scan = on;
 SET paradedb.enable_aggregate_custom_scan = on;
 -- =============================================================================
 -- TEST 21: JOIN + DISTINCT without search operator — declines gracefully to native PG
--- Queries joining BM25-indexed tables without ParadeDB search operators must NOT
+-- Queries joining ParadeDB-indexed tables without ParadeDB search operators must NOT
 -- be intercepted by JoinScan or AggregateScan unless enable_custom_scan_without_operator is on.
 -- All columns (join keys, distinct targets, and category_id filter) are fast fields
 -- to ensure no other gate (e.g. non-fast-field) causes the decline.

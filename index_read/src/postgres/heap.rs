@@ -21,79 +21,93 @@
     unsafe_op_in_unsafe_fn
 )]
 
-use std::collections::VecDeque;
 use std::io;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 use crate::api::HashMap;
-use crate::api::version::Version;
 use crate::gucs::enable_visibility_map_shortcuts;
 use crate::index::ctid_map::BlockToDocIdMap;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
-use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::{BorrowedBuffer, BufferManager, PinnedBuffer};
 use crate::postgres::utils;
 use crate::scan::deferred_encode::DeferredCtid;
-use crate::schema::{CategorizedFieldData, FieldSource, SearchField};
 use parking_lot::Mutex;
+use pgrx::check_for_interrupts;
 use pgrx::pg_sys::{self, BlockNumber};
-use pgrx::{PgList, PgTupleDesc, check_for_interrupts};
 use tantivy::SegmentReader;
 use tantivy::index::SegmentId;
-use tantivy::{DocId, Order, SegmentOrdinal, TantivyDocument};
+use tantivy::{DocId, Order, SegmentOrdinal};
 use tantivy_common::TinySet;
+
+pub use storage::postgres::heap::*;
 
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
-/// A pinned heap buffer that releases its pin on drop. It stays off the index block tracker
-/// that `PinnedBuffer` feeds. That tracker keys blocks by number with no relation, so a heap
-/// pin would collide with the index's tracked blocks under the `block_tracker` feature, and a
-/// `CREATE INDEX` reads the heap while its own index buffers are tracked.
-pub struct HeapBufferPin(pg_sys::Buffer);
+/// Heap blocks at most this far apart share one prefetch request. Reading the few blocks between
+/// them costs less than a separate request, and the volume's IOPS limit counts requests.
+const PREFETCH_MAX_GAP: BlockNumber = 4;
 
-impl HeapBufferPin {
-    /// Reads and pins `blockno` of `heaprel`'s main fork.
-    ///
-    /// # Safety
-    /// `heaprel` must stay open for the lifetime of the returned pin.
-    pub unsafe fn read(heaprel: &PgSearchRelation, blockno: BlockNumber) -> Self {
-        Self(pg_sys::ReadBufferExtended(
-            heaprel.as_ptr(),
-            pg_sys::ForkNumber::MAIN_FORKNUM,
-            blockno,
-            pg_sys::ReadBufferMode::RBM_NORMAL,
-            std::ptr::null_mut(),
-        ))
-    }
+/// The most blocks one prefetch request covers. This is the default `io_combine_limit`.
+const PREFETCH_MAX_BLOCKS: BlockNumber = 16;
 
-    pub fn buffer(&self) -> pg_sys::Buffer {
-        self.0
+/// Prefetches `blocks`, which are sorted and fewer than [`PREFETCH_MAX_BLOCKS`] apart, with one
+/// request from the first to the last.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+unsafe fn prefetch_range(
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &[BlockNumber],
+) {
+    unsafe {
+        let first = blocks[0];
+        let result = pg_sys::PrefetchBuffer(heaprel, forknum, first);
+        // A first block in shared buffers means the range was likely read recently, so the
+        // rest of it is not worth a system call.
+        if result.initiated_io && blocks.len() > 1 {
+            let last = blocks[blocks.len() - 1];
+            pg_sys::smgrprefetch(
+                pg_sys::RelationGetSmgr(heaprel),
+                forknum,
+                first + 1,
+                (last - first) as std::ffi::c_int,
+            );
+        }
     }
 }
 
-struct ReleaseHeapBufferOnMainThread(pg_sys::Buffer);
-
-crate::impl_safe_drop!(ReleaseHeapBufferOnMainThread, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            pg_sys::ReleaseBuffer(self.0);
-        }
+/// Prefetches `blocks` only when it is one block. Advice for a block of a range leaves it in the
+/// page cache, and the kernel then reads the rest of the range as random reads.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+unsafe fn prefetch_range(
+    heaprel: pg_sys::Relation,
+    forknum: pg_sys::ForkNumber::Type,
+    blocks: &[BlockNumber],
+) {
+    if let [block] = blocks {
+        unsafe { pg_sys::PrefetchBuffer(heaprel, forknum, *block) };
     }
-});
+}
 
-// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only forwards the inner
-// buffer pin to `drop_on_main_thread`, where `ReleaseHeapBufferOnMainThread` uses
-// `impl_safe_drop!`.
-impl Drop for HeapBufferPin {
-    fn drop(&mut self) {
-        crate::postgres::customscan::mpp::drop_on_main_thread(ReleaseHeapBufferOnMainThread(
-            self.0,
-        ));
+/// The look-ahead of a Postgres 18 read stream. One request covers up to
+/// [`PREFETCH_MAX_BLOCKS`] blocks, so a look-ahead of `io_concurrency` blocks would keep fewer
+/// requests in flight than `io_concurrency`. Unlike a stream, nothing limits the requests in
+/// flight, so even `io_concurrency = 1` keeps up to 32 isolated blocks in flight.
+#[cfg(not(any(feature = "pg15", feature = "pg16")))]
+fn prefetch_distance(io_concurrency: usize) -> usize {
+    match io_concurrency {
+        0 => 0,
+        n => (n + 1) * PREFETCH_MAX_BLOCKS as usize,
     }
+}
+
+/// The look-ahead of a bitmap heap scan on these versions, which advise one block per request.
+#[cfg(any(feature = "pg15", feature = "pg16"))]
+fn prefetch_distance(io_concurrency: usize) -> usize {
+    io_concurrency
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -211,8 +225,10 @@ impl VisibilityStats {
 ///    resolving the CTID only when necessary (e.g. in cardinality aggregations).
 pub struct VisibilityChecker {
     scan: *mut pg_sys::IndexFetchTableData,
+    rel_read_only: bool,
     snapshot: pg_sys::Snapshot,
     tid: pg_sys::ItemPointerData,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
 
     // we hold onto this b/c `scan` points to the relation this does
     heaprel: PgSearchRelation,
@@ -231,6 +247,10 @@ pub struct VisibilityChecker {
     /// calls since consecutive checks tend to hit the same block.
     cached_heap_block: BlockNumber,
     cached_heap_pin: Option<PinnedBuffer>,
+
+    /// How many heap blocks a batch check prefetches ahead of the block it reads, from the
+    /// tablespace's `effective_io_concurrency`.
+    prefetch_distance: usize,
 
     pub heap_tuple_check_count: usize,
     pub invisible_tuple_count: usize,
@@ -253,7 +273,7 @@ pub struct VisibilityChecker {
 // TODO: Use of clone results in new metrics in the clone. Should put them in `Rc<RefCell<usize>>`.
 impl Clone for VisibilityChecker {
     fn clone(&self) -> Self {
-        let mut checker = Self::with_rel_and_snap(&self.heaprel, self.snapshot);
+        let mut checker = Self::for_scan(&self.heaprel, self.snapshot, self.rel_read_only);
         checker.check_visibility = self.check_visibility;
         checker.ffhelper = self.ffhelper.clone();
         checker.visibility_stats = self.visibility_stats.clone();
@@ -264,20 +284,21 @@ impl Clone for VisibilityChecker {
 struct VisibilityCheckerCleanupOnMainThread {
     vmbuff: pg_sys::Buffer,
     scan: usize,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
     _heaprel: PgSearchRelation,
 }
 
 crate::impl_safe_drop!(VisibilityCheckerCleanupOnMainThread, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            if self.vmbuff != pg_sys::InvalidBuffer as pg_sys::Buffer {
-                pg_sys::ReleaseBuffer(self.vmbuff);
-            }
-            if self.scan != 0 {
-                pg_sys::table_index_fetch_end(self.scan as *mut pg_sys::IndexFetchTableData);
-            }
+    let vmbuff = self.vmbuff;
+    let scan = self.scan;
+    self.owner.run_if_live(|| unsafe {
+        if vmbuff != pg_sys::InvalidBuffer as pg_sys::Buffer {
+            pg_sys::ReleaseBuffer(vmbuff);
         }
-    }
+        if scan != 0 {
+            pg_sys::table_index_fetch_end(scan as *mut pg_sys::IndexFetchTableData);
+        }
+    });
 });
 
 // NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only forwards the cleanup
@@ -291,6 +312,7 @@ impl Drop for VisibilityChecker {
             VisibilityCheckerCleanupOnMainThread {
                 vmbuff,
                 scan,
+                owner: self.owner,
                 _heaprel: self.heaprel.clone(),
             },
         );
@@ -394,13 +416,26 @@ impl VisibilityChecker {
     /// Construct a new [`VisibilityChecker`] that can validate ctid visibility against the specified
     /// `relation` and `snapshot`
     pub fn with_rel_and_snap(heaprel: &PgSearchRelation, snapshot: pg_sys::Snapshot) -> Self {
+        Self::for_scan(heaprel, snapshot, false)
+    }
+
+    /// As [`Self::with_rel_and_snap`], for a scan node that knows whether its query modifies
+    /// `heaprel`. See [`utils::table_index_fetch_begin`] for `rel_read_only`.
+    pub fn for_scan(
+        heaprel: &PgSearchRelation,
+        snapshot: pg_sys::Snapshot,
+        rel_read_only: bool,
+    ) -> Self {
+        let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         unsafe {
             let nblocks =
                 pg_sys::RelationGetNumberOfBlocksInFork(heaprel.as_ptr(), heaprel.fork_number());
             Self {
-                scan: pg_sys::table_index_fetch_begin(heaprel.as_ptr()),
+                scan: utils::table_index_fetch_begin(heaprel.as_ptr(), rel_read_only),
+                rel_read_only,
                 snapshot,
                 tid: pg_sys::ItemPointerData::default(),
+                owner,
                 heaprel: Clone::clone(heaprel),
                 bman: BufferManager::new(heaprel),
                 vm_block_no: None,
@@ -409,6 +444,10 @@ impl VisibilityChecker {
                 nblocks,
                 cached_heap_block: pg_sys::InvalidBlockNumber,
                 cached_heap_pin: None,
+                prefetch_distance: prefetch_distance(
+                    pg_sys::get_tablespace_io_concurrency((*heaprel.rd_rel).reltablespace).max(0)
+                        as usize,
+                ),
                 heap_tuple_check_count: 0,
                 invisible_tuple_count: 0,
                 check_visibility: true,
@@ -950,6 +989,48 @@ impl VisibilityChecker {
         }
     }
 
+    /// Spans of `doc_ids` that need heap checks. Every doc needs one when the segment's dirty
+    /// doc ranges are unknown.
+    fn spans_needing_checks(
+        ranges: Option<&[Range<DocId>]>,
+        doc_ids: &[DocId],
+    ) -> Vec<Range<usize>> {
+        let Some(ranges) = ranges else {
+            return std::iter::once(0..doc_ids.len()).collect();
+        };
+        let mut spans = Vec::new();
+        Self::for_each_dirty_doc_range(ranges, doc_ids, |start, end| spans.push(start..end));
+        spans
+    }
+
+    /// Checks all `spans` in one heap pass, so the prefetch also reads blocks of later spans.
+    /// `results` gets one visible ctid or `None` per checked doc, in span order.
+    fn check_doc_spans(
+        &mut self,
+        segment_ord: SegmentOrdinal,
+        doc_ids: &[DocId],
+        spans: &[Range<usize>],
+        results: &mut Vec<Option<u64>>,
+    ) -> bool {
+        let docs: Vec<DocId> = spans
+            .iter()
+            .flat_map(|span| doc_ids[span.clone()].iter().copied())
+            .collect();
+        let ffhelper = self
+            .ffhelper
+            .clone()
+            .expect("FFHelper must be configured to check segment doc visibility");
+        let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
+        raw_ctids.clear();
+        raw_ctids.resize(docs.len(), None);
+        ffhelper.ctid(segment_ord).as_u64s(&docs, &mut raw_ctids);
+        results.clear();
+        results.resize(docs.len(), None);
+        let all_visible = self.check_raw_ctids_impl(&raw_ctids, results, false);
+        self.raw_ctids_scratch = raw_ctids;
+        all_visible
+    }
+
     /// Checks if a slice of `DocId`s within a segment are visible and sets bits in `mask`.
     ///
     /// `doc_ids` must be sorted in ascending order:
@@ -983,36 +1064,14 @@ impl VisibilityChecker {
         mask.clear();
         mask.resize(doc_ids.len(), true);
 
-        let ffhelper = self
-            .ffhelper
-            .clone()
-            .expect("FFHelper must be configured to check segment doc visibility");
-        let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
+        let spans = Self::spans_needing_checks(ranges.as_deref(), doc_ids);
         let mut ctids = Vec::new();
-        let mut all_visible = true;
-        {
-            let mut check = |start: usize, end: usize| {
-                raw_ctids.resize(end - start, None);
-                ctids.resize(end - start, None);
-                ffhelper
-                    .ctid(segment_ord)
-                    .as_u64s(&doc_ids[start..end], &mut raw_ctids);
-                if !self.check_raw_ctids_impl(&raw_ctids, &mut ctids, false) {
-                    all_visible = false;
-                }
-                for (visible, ctid) in mask[start..end].iter_mut().zip(&ctids) {
-                    if ctid.is_none() {
-                        *visible = false;
-                    }
-                }
-            };
-            if let Some(ranges) = ranges {
-                Self::for_each_dirty_doc_range(&ranges, doc_ids, check);
-            } else {
-                check(0, doc_ids.len());
+        let all_visible = self.check_doc_spans(segment_ord, doc_ids, &spans, &mut ctids);
+        for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(&ctids) {
+            if ctid.is_none() {
+                mask[pos] = false;
             }
         }
-        self.raw_ctids_scratch = raw_ctids;
         debug_assert_eq!(all_visible, mask.iter().all(|&v| v));
         if all_visible {
             VisibilityMask::All {
@@ -1095,40 +1154,17 @@ impl VisibilityChecker {
             return VisibilityCtids::All(results.as_slice());
         }
 
-        let ffhelper = self
-            .ffhelper
-            .clone()
-            .expect("FFHelper must be configured to check segment doc visibility");
-
-        let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
-        let mut all_visible = true;
-
-        if let Some(ranges) = ranges {
+        if ranges.is_some() {
             for (i, &doc_id) in doc_ids.iter().enumerate() {
                 results[i] = Some(DeferredCtid::from_doc_address(segment_ord, doc_id).as_u64());
             }
-
-            Self::for_each_dirty_doc_range(&ranges, doc_ids, |start, end| {
-                let chunk_len = end - start;
-                raw_ctids.clear();
-                raw_ctids.resize(chunk_len, None);
-                ffhelper
-                    .ctid(segment_ord)
-                    .as_u64s(&doc_ids[start..end], &mut raw_ctids);
-                if !self.check_raw_ctids_impl(&raw_ctids, &mut results[start..end], false) {
-                    all_visible = false;
-                }
-            });
-        } else {
-            raw_ctids.clear();
-            raw_ctids.resize(doc_ids.len(), None);
-            ffhelper.ctid(segment_ord).as_u64s(doc_ids, &mut raw_ctids);
-            if !self.check_raw_ctids_impl(&raw_ctids, results, false) {
-                all_visible = false;
-            }
         }
-
-        self.raw_ctids_scratch = raw_ctids;
+        let spans = Self::spans_needing_checks(ranges.as_deref(), doc_ids);
+        let mut ctids = Vec::new();
+        let all_visible = self.check_doc_spans(segment_ord, doc_ids, &spans, &mut ctids);
+        for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(ctids) {
+            results[pos] = ctid;
+        }
         debug_assert_eq!(all_visible, results.iter().all(|r| r.is_some()));
         if all_visible {
             VisibilityCtids::All(results.as_slice())
@@ -1214,17 +1250,17 @@ impl VisibilityChecker {
             && let Some(ranges) = &ranges
         {
             results.copy_from_slice(&raw_ctids);
-            let mut all_vis = results.iter().all(|r| r.is_some());
-            Self::for_each_dirty_doc_range(ranges, doc_ids, |start, end| {
-                if !self.check_raw_ctids_impl(
-                    &raw_ctids[start..end],
-                    &mut results[start..end],
-                    false,
-                ) {
-                    all_vis = false;
-                }
-            });
-            all_vis
+            let spans = Self::spans_needing_checks(Some(ranges), doc_ids);
+            let dirty_ctids: Vec<Option<u64>> = spans
+                .iter()
+                .flat_map(|span| raw_ctids[span.clone()].iter().copied())
+                .collect();
+            let mut checked = vec![None; dirty_ctids.len()];
+            self.check_raw_ctids_impl(&dirty_ctids, &mut checked, false);
+            for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(checked) {
+                results[pos] = ctid;
+            }
+            results.iter().all(|r| r.is_some())
         } else {
             self.check_raw_ctids_impl(&raw_ctids, results, resolve_hot)
         };
@@ -1261,26 +1297,60 @@ impl VisibilityChecker {
         }
         sorted_indices.sort_unstable_by_key(|(_, ctid)| *ctid);
 
+        // Listing the heap blocks to read up front lets each read overlap with the ones after it.
+        let mut heap_blocks: Vec<BlockNumber> = Vec::new();
+        for &(_, ctid) in &sorted_indices {
+            let blockno = (ctid >> 16) as BlockNumber;
+            if heap_blocks.last() != Some(&blockno)
+                && blockno < self.nblocks
+                && (resolve_hot || !self.is_block_all_visible(blockno))
+            {
+                heap_blocks.push(blockno);
+            }
+        }
+        let heaprel = self.heaprel.as_ptr();
+        let forknum = self.heaprel.fork_number();
+        let distance = self.prefetch_distance;
+        let mut prefetched = 0;
+        let mut prefetch_ahead_of = |reading: usize| {
+            let end = heap_blocks.len().min(reading + 1 + distance);
+            while prefetched < end {
+                let first = heap_blocks[prefetched];
+                let mut next = prefetched + 1;
+                while let Some(&block) = heap_blocks.get(next)
+                    && block <= heap_blocks[next - 1].saturating_add(PREFETCH_MAX_GAP)
+                    && block < first.saturating_add(PREFETCH_MAX_BLOCKS)
+                {
+                    next += 1;
+                }
+                // The kernel already reads ahead in a range that the reads have reached, and
+                // advice there only splits its requests.
+                if prefetched > reading {
+                    unsafe { prefetch_range(heaprel, forknum, &heap_blocks[prefetched..next]) };
+                }
+                prefetched = next;
+            }
+        };
+
         let mut current_buffer: Option<crate::postgres::storage::buffer::Buffer> = None;
         let mut current_block = pg_sys::InvalidBlockNumber;
+        let mut next_read = 0;
 
         for (idx, ctid) in sorted_indices {
             let blockno = (ctid >> 16) as BlockNumber;
             // acquire the block's buffer once per run of same-block ctids and
-            // hold its lock across the run; resolve_visible's own VM re-check
-            // hits the blockvis cache
-            let needs_heap_check =
-                blockno < self.nblocks && (resolve_hot || !self.is_block_all_visible(blockno));
-            let locked_buffer = if needs_heap_check {
-                if current_block != blockno {
-                    drop(current_buffer.take());
-                    current_buffer = Some(self.bman.get_buffer(blockno));
-                    current_block = blockno;
-                }
-                Some(*current_buffer.as_ref().unwrap().deref())
-            } else {
-                None
-            };
+            // hold its lock across the run
+            if blockno != current_block && heap_blocks.get(next_read) == Some(&blockno) {
+                drop(current_buffer.take());
+                prefetch_ahead_of(next_read);
+                next_read += 1;
+                current_buffer = Some(self.bman.get_buffer(blockno));
+                current_block = blockno;
+            }
+            let locked_buffer = current_buffer
+                .as_ref()
+                .filter(|_| blockno == current_block)
+                .map(|buffer| *buffer.deref());
             let vis = self.resolve_visible(ctid, locked_buffer, resolve_hot);
             if vis.is_none() {
                 all_visible = false;
@@ -1355,574 +1425,6 @@ impl VisibilityChecker {
     }
 }
 
-/// A wrapper for an owned scan and slot for repeated use with table_index_fetch_tuple.
-///
-/// TODO: Similar to `VisibilityChecker`, but uses an owned slot in the shape of the table, rather
-/// than borrowing a slot in the shape of the custom scan.
-#[derive(Debug)]
-pub struct HeapFetchState {
-    pub scan: *mut pg_sys::IndexFetchTableData,
-    slot: *mut pg_sys::BufferHeapTupleTableSlot,
-    // A virtual view of the fetched tuple, handed to expression evaluation by
-    // `fetch_eval_slot`. See that method for why a virtual slot is required.
-    virtual_slot: *mut pg_sys::TupleTableSlot,
-    // Hold a reference to the heap relation to keep it open for the lifetime of the scan.
-    // The scan stores an internal pointer to the relation, so it must not be closed early.
-    _heaprel: PgSearchRelation,
-
-    /// Cached relation size (in blocks) at scan start. Used to cheaply skip
-    /// stale ctids pointing to pages truncated by a previous VACUUM.
-    nblocks: BlockNumber,
-}
-
-impl HeapFetchState {
-    /// Create a HeapFetchState which will fetch the entire content of the given relation.
-    pub fn new(heaprel: &PgSearchRelation) -> Self {
-        unsafe {
-            let scan = pg_sys::table_index_fetch_begin(heaprel.as_ptr());
-            let slot = pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsBufferHeapTuple);
-            let virtual_slot = pg_sys::MakeTupleTableSlot(heaprel.rd_att, &pg_sys::TTSOpsVirtual);
-            let nblocks =
-                pg_sys::RelationGetNumberOfBlocksInFork(heaprel.as_ptr(), heaprel.fork_number());
-            Self {
-                scan,
-                slot: slot.cast(),
-                virtual_slot,
-                _heaprel: heaprel.clone(),
-                nblocks,
-            }
-        }
-    }
-
-    /// The slot that holds the most recently fetched tuple, as the generic
-    /// `TupleTableSlot` type that executor APIs accept.
-    ///
-    /// This is the raw storage slot: it is the target of the heap fetch and keeps
-    /// the heap buffer pinned. [`Self::buffer_heap_slot`] returns the *same* slot
-    /// as its concrete `BufferHeapTupleTableSlot` type, for reading
-    /// buffer-heap-only fields. To evaluate a PostgreSQL expression against a
-    /// fetched tuple, use [`Self::fetch_eval_slot`] instead, which presents the
-    /// tuple as a virtual slot the executor can always consume.
-    pub fn slot(&self) -> *mut pg_sys::TupleTableSlot {
-        self.slot.cast()
-    }
-
-    /// The same slot as [`Self::slot`], but as its concrete
-    /// `BufferHeapTupleTableSlot` type so callers can read buffer-heap-only fields
-    /// such as `buffer` and `base.tuple`. (Rust raw pointers don't upcast
-    /// implicitly, so we expose both rather than casting at every call site.)
-    pub fn buffer_heap_slot(&self) -> *mut pg_sys::BufferHeapTupleTableSlot {
-        self.slot
-    }
-
-    /// Fetch the tuple at `ctid` and return it as a virtual slot ready for
-    /// PostgreSQL expression evaluation, or `None` if it is not visible.
-    ///
-    /// The executor may compile a scan `Var` into the `ExecJustScanVarVirt` fast
-    /// path (which requires a virtual slot) when the owning plan node advertises
-    /// virtual scan-slot ops, as the aggregate custom scan does. Handing it the
-    /// buffer-heap fetch slot there trips `Assert(TTS_IS_VIRTUAL(slot))`. A
-    /// virtual slot is accepted by both the fast and generic evaluation paths, so
-    /// we always present one here.
-    pub unsafe fn fetch_eval_slot(
-        &self,
-        ctid: &mut pg_sys::ItemPointerData,
-        snapshot: pg_sys::Snapshot,
-    ) -> Option<*mut pg_sys::TupleTableSlot> {
-        // `call_again`/`all_dead` are only meaningful when walking a HOT chain
-        // for every matching tuple (e.g. a SnapshotAny scan). Callers pass an MVCC
-        // snapshot, for which `table_index_fetch_tuple` returns the single visible
-        // version directly, so we take that one and ignore both -- as the
-        // query-visible path in `mvcc.rs` does.
-        let mut call_again = false;
-        let mut all_dead = false;
-        if !self.fetch_tuple(ctid, snapshot, &mut call_again, &mut all_dead) {
-            return None;
-        }
-
-        // Present the fetched tuple through the virtual slot. Deform it and
-        // shallow-copy the resulting value/null arrays into the virtual slot --
-        // byref values still point into the pinned heap buffer, which is sound
-        // because the caller evaluates the expression immediately, while this
-        // `HeapFetchState` still holds the buffer pin. We deliberately avoid
-        // `ExecCopySlot`, which would materialize (palloc + copy) every varlena
-        // column on every row.
-        let src = self.slot();
-        let dst = self.virtual_slot;
-
-        pg_sys::ExecClearTuple(dst);
-        pg_sys::slot_getallattrs(src);
-
-        let natts = (*src).tts_nvalid as usize;
-        std::ptr::copy_nonoverlapping((*src).tts_values, (*dst).tts_values, natts);
-        std::ptr::copy_nonoverlapping((*src).tts_isnull, (*dst).tts_isnull, natts);
-
-        // `slot_getsysattr` reads `ctid` and `tableoid` from the slot itself, not
-        // from a tuple. Clearing the virtual slot set its `ctid` to an invalid
-        // item pointer, so give it the fetched tuple's identity.
-        (*dst).tts_tid = (*src).tts_tid;
-        (*dst).tts_tableOid = (*src).tts_tableOid;
-
-        Some(pg_sys::ExecStoreVirtualTuple(dst))
-    }
-
-    /// Wrapper around `table_index_fetch_tuple` that guards against stale ctids
-    /// referencing heap blocks truncated by VACUUM.
-    ///
-    /// The BM25 `ambulkdelete` correctly removes dead ctids from the index, but only
-    /// when VACUUM actually runs. Between VACUUM cycles, the index may still contain
-    /// ctids pointing to pages that a *previous* VACUUM truncated. The normal scan path
-    /// (top-K) rarely hits these because it fetches few results, but the heap_filter
-    /// path fetches ALL matching documents, making truncated-block hits likely.
-    ///
-    /// Returns `false` if the block has been truncated or the tuple is not visible.
-    pub unsafe fn fetch_tuple(
-        &self,
-        ctid: &mut pg_sys::ItemPointerData,
-        snapshot: pg_sys::Snapshot,
-        call_again: &mut bool,
-        all_dead: &mut bool,
-    ) -> bool {
-        let (blockno, _) = pgrx::itemptr::item_pointer_get_both(*ctid);
-        if blockno >= self.nblocks {
-            return false;
-        }
-        pg_sys::table_index_fetch_tuple(
-            self.scan,
-            ctid,
-            snapshot,
-            self.slot(),
-            call_again,
-            all_dead,
-        )
-    }
-}
-
-struct HeapFetchStateCleanupOnMainThread {
-    slot: usize,
-    virtual_slot: usize,
-    scan: usize,
-    _heaprel: PgSearchRelation,
-}
-
-crate::impl_safe_drop!(HeapFetchStateCleanupOnMainThread, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            if self.slot != 0 {
-                pg_sys::ExecDropSingleTupleTableSlot(self.slot as *mut pg_sys::TupleTableSlot);
-            }
-            if self.virtual_slot != 0 {
-                pg_sys::ExecDropSingleTupleTableSlot(
-                    self.virtual_slot as *mut pg_sys::TupleTableSlot,
-                );
-            }
-            if self.scan != 0 {
-                pg_sys::table_index_fetch_end(self.scan as *mut pg_sys::IndexFetchTableData);
-            }
-        }
-    }
-});
-
-// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only forwards the cleanup
-// payload to `drop_on_main_thread`, where `HeapFetchStateCleanupOnMainThread` uses
-// `impl_safe_drop!`.
-impl Drop for HeapFetchState {
-    fn drop(&mut self) {
-        let slot = std::mem::replace(&mut self.slot, std::ptr::null_mut()) as usize;
-        let virtual_slot = std::mem::replace(&mut self.virtual_slot, std::ptr::null_mut()) as usize;
-        let scan = std::mem::replace(&mut self.scan, std::ptr::null_mut()) as usize;
-        crate::postgres::customscan::mpp::drop_on_main_thread(HeapFetchStateCleanupOnMainThread {
-            slot,
-            virtual_slot,
-            scan,
-            _heaprel: self._heaprel.clone(),
-        });
-    }
-}
-
-/// A wrapper for expression evaluation state.
-#[derive(Debug)]
-pub struct ExpressionState {
-    econtext: *mut pg_sys::ExprContext,
-    expr_states: Vec<*mut pg_sys::ExprState>,
-}
-
-impl ExpressionState {
-    /// Create an ExpressionState for the given index relation.
-    pub fn new(indexrel: &PgSearchRelation) -> Self {
-        unsafe {
-            Self::new_in_context(indexrel, &mut pgrx::PgMemoryContexts::TopTransactionContext)
-        }
-    }
-
-    /// The memory context must outlive the returned expression state.
-    pub unsafe fn new_in_context(
-        indexrel: &PgSearchRelation,
-        memory_context: &mut pgrx::PgMemoryContexts,
-    ) -> Self {
-        memory_context.switch_to(|_| {
-            let index_exprs = pg_sys::RelationGetIndexExpressions(indexrel.as_ptr());
-            let mut econtext = std::ptr::null_mut();
-            let expr_states = if !index_exprs.is_null() {
-                econtext = pg_sys::CreateStandaloneExprContext();
-                let expr_list: PgList<pg_sys::Node> = PgList::from_pg(index_exprs);
-                expr_list
-                    .iter_ptr()
-                    .map(|expr_node| pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut()))
-                    .collect()
-            } else {
-                vec![]
-            };
-
-            Self {
-                econtext,
-                expr_states,
-            }
-        })
-    }
-
-    /// Evaluate expressions for the tuple in the given slot.
-    pub fn evaluate(&self, slot: *mut pg_sys::TupleTableSlot) -> Vec<(pg_sys::Datum, bool)> {
-        self.evaluate_selected(slot, |_| true)
-    }
-
-    pub fn evaluate_selected(
-        &self,
-        slot: *mut pg_sys::TupleTableSlot,
-        mut required: impl FnMut(usize) -> bool,
-    ) -> Vec<(pg_sys::Datum, bool)> {
-        let mut expr_results = Vec::new();
-        if !self.econtext.is_null() {
-            unsafe {
-                (*self.econtext).ecxt_scantuple = slot;
-            }
-            for (index, expr_state) in self.expr_states.iter().enumerate() {
-                if !required(index) {
-                    expr_results.push((pg_sys::Datum::from(0), true));
-                    continue;
-                }
-                let mut is_null = false;
-                let datum =
-                    unsafe { pg_sys::ExecEvalExpr(*expr_state, self.econtext, &mut is_null) };
-                expr_results.push((datum, is_null));
-            }
-        }
-        expr_results
-    }
-}
-
-/// Rebuilds the index document for individual ctids by re-fetching their rows from the heap.
-///
-/// Bundles the per-relation state needed to turn one ctid into the `TantivyDocument` the index
-/// holds for it. Fetches reuse the [`HeapFetchState`]'s buffer pins, so feeding ctids in heap
-/// order keeps same-block fetches on a pinned buffer.
-///
-/// Query-visible mode (`query_visible: true`) fetches each ctid with the active MVCC snapshot
-/// so that detoasting is safe: that registered snapshot holds back the global xmin horizon,
-/// preventing a concurrent VACUUM from reclaiming the external TOAST chunks we read. Fetching
-/// such rows with `SnapshotAny` could instead select DEAD / RECENTLY_DEAD versions whose TOAST
-/// has already been (or is being) freed, raising spurious "missing/unexpected chunk number ...
-/// in pg_toast_*" errors.
-///
-/// Maintenance mode (`query_visible: false`) must index every live ctid regardless of any
-/// single snapshot, since the resulting segment may serve future snapshots, so it fetches with
-/// `SnapshotAny` and filters dead tuples with `HeapTupleSatisfiesVacuum`, walking HOT chains
-/// for a live member. See: <https://github.com/paradedb/paradedb/issues/5365>
-pub struct HeapDocFetcher<'a> {
-    fetch_state: &'a HeapFetchState,
-    expression_state: &'a ExpressionState,
-    heaprel: &'a PgSearchRelation,
-    heaptupdesc: &'a PgTupleDesc<'a>,
-    categorized_fields: &'a [(SearchField, CategorizedFieldData)],
-    created_by_version: Option<Version>,
-    oldest_xmin: pg_sys::TransactionId,
-    snapshot_conflict_horizon: pg_sys::TransactionId,
-    query_visible: bool,
-    root_ctids: bool,
-    values: Vec<pg_sys::Datum>,
-    isnull: Vec<bool>,
-}
-
-impl<'a> HeapDocFetcher<'a> {
-    pub fn new(
-        fetch_state: &'a HeapFetchState,
-        expression_state: &'a ExpressionState,
-        heaprel: &'a PgSearchRelation,
-        heaptupdesc: &'a PgTupleDesc<'a>,
-        categorized_fields: &'a [(SearchField, CategorizedFieldData)],
-        created_by_version: Option<Version>,
-        query_visible: bool,
-    ) -> Self {
-        let oldest_xmin = unsafe { pg_sys::GetOldestNonRemovableTransactionId(heaprel.as_ptr()) };
-        Self {
-            fetch_state,
-            expression_state,
-            heaprel,
-            heaptupdesc,
-            categorized_fields,
-            created_by_version,
-            oldest_xmin,
-            snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
-            query_visible,
-            root_ctids: false,
-            values: vec![pg_sys::Datum::null(); heaptupdesc.len()],
-            isnull: vec![false; heaptupdesc.len()],
-        }
-    }
-
-    /// The ctids this fetcher will receive are HOT chain roots from a table scan (what an index
-    /// build callback hands over), not exact member ctids. In maintenance mode the fetch must
-    /// then walk past superseded chain members to the live tail: the member whose values the
-    /// inline build callback delivered for the root. Without this, a chain whose root is still
-    /// RECENTLY_DEAD, or DELETE_IN_PROGRESS in this transaction, would have the superseded
-    /// version's values indexed under the root ctid.
-    ///
-    /// Exact-ctid callers (rebuilding docs for ctids that an index entry points at) must NOT
-    /// set this: with the index in place, HOT guarantees the chain members agree on indexed
-    /// columns, and the first surviving member is the version the entry was made for.
-    pub fn with_root_ctids(mut self) -> Self {
-        self.root_ctids = true;
-        self
-    }
-
-    /// Snapshot-conflict horizon for dead heap versions omitted during materialization.
-    pub fn snapshot_conflict_horizon(&self) -> pg_sys::TransactionId {
-        self.snapshot_conflict_horizon
-    }
-
-    /// Fetch `ctid` and build the document the index would hold for it, or `None` when there is
-    /// nothing to index at `ctid`: its block was truncated by a previous VACUUM, the tuple is
-    /// not visible to the active snapshot (query-visible mode), or every version in its HOT
-    /// chain is dead (maintenance mode).
-    pub unsafe fn fetch_doc(&mut self, ctid: u64) -> Option<TantivyDocument> {
-        unsafe {
-            // Guard against stale ctids referencing heap blocks truncated by VACUUM.
-            if !utils::ctid_satisfies_nblocks(
-                ctid,
-                self.heaprel.as_ptr(),
-                self.heaprel.fork_number(),
-            ) {
-                return None;
-            }
-
-            let mut ipd = pg_sys::ItemPointerData::default();
-            utils::u64_to_item_pointer(ctid, &mut ipd);
-
-            // See the struct docs for why the two modes fetch with different snapshots.
-            let fetch_snapshot = if self.query_visible {
-                pg_sys::GetActiveSnapshot()
-            } else {
-                &raw mut pg_sys::SnapshotAnyData
-            };
-            let mut call_again = false;
-            'next_hot_chain: loop {
-                let fetched = pg_sys::table_index_fetch_tuple(
-                    self.fetch_state.scan,
-                    &mut ipd,
-                    fetch_snapshot,
-                    self.fetch_state.slot(),
-                    // call_again: This parameter will be set to true if this `ctid` points to multiple
-                    // tuples as part of a HOT chain. We must attempt to find one live version of the
-                    // tuple, and it may not be the first one in the chain.
-                    &mut call_again,
-                    // all_dead: Can hypothetically signal that a `ctid` is dead in all
-                    // transactions: in practice, never actually seems to be anything but false
-                    // when used with `SnapshotAnyData`.
-                    &mut false,
-                );
-
-                if !fetched {
-                    // Either the tuple is not visible to `fetch_snapshot` (query-visible mode) or
-                    // heap page pruning removed it (SnapshotAny mode). In both cases there is no
-                    // content to index for this ctid.
-                    return None;
-                }
-
-                if self.query_visible {
-                    // Visible to the snapshot: skip the SnapshotAny dead-tuple filtering below and
-                    // index it.
-                    break;
-                }
-
-                let (mut htsv_result, hot_updated) = {
-                    let buffer = (*self.fetch_state.buffer_heap_slot()).buffer;
-                    let _lock = BorrowedBuffer::from_pg(buffer);
-                    let tuple = (*self.fetch_state.buffer_heap_slot()).base.tuple;
-                    (
-                        pg_sys::HeapTupleSatisfiesVacuum(tuple, self.oldest_xmin, buffer),
-                        u32::from((*(*tuple).t_data).t_infomask2) & pg_sys::HEAP_HOT_UPDATED != 0,
-                    )
-                };
-
-                if htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD {
-                    // Our `oldest_xmin` might be stale compared to a concurrent VACUUM.
-                    // If VACUUM saw this tuple as DEAD and deleted its TOAST chunks, we
-                    // must also see it as DEAD, otherwise we'll crash trying to read them.
-                    //
-                    // A single re-check is sufficient (no loop needed) because
-                    // `GetOldestNonRemovableTransactionId` returns the current global
-                    // XID horizon. If the tuple is still RECENTLY_DEAD under this fresh
-                    // horizon, then no concurrent VACUUM could have considered it DEAD
-                    // (VACUUM uses the same or an older horizon), so its TOAST data is
-                    // guaranteed to still exist.
-                    let fresh_oldest_xmin =
-                        pg_sys::GetOldestNonRemovableTransactionId(self.heaprel.as_ptr());
-                    if fresh_oldest_xmin != self.oldest_xmin {
-                        let buffer = (*self.fetch_state.buffer_heap_slot()).buffer;
-                        let _lock = BorrowedBuffer::from_pg(buffer);
-                        htsv_result = pg_sys::HeapTupleSatisfiesVacuum(
-                            (*self.fetch_state.buffer_heap_slot()).base.tuple,
-                            fresh_oldest_xmin,
-                            buffer,
-                        );
-                    }
-                }
-
-                if htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_DEAD {
-                    // Dropping indexed content needs the same standby snapshot conflict
-                    // as dropping the heap tuple, even if a buffer pin prevented pruning.
-                    {
-                        let buffer = (*self.fetch_state.buffer_heap_slot()).buffer;
-                        let _lock = BorrowedBuffer::from_pg(buffer);
-                        let tuple = (*self.fetch_state.buffer_heap_slot()).base.tuple;
-                        #[cfg(feature = "pg15")]
-                        pg_sys::HeapTupleHeaderAdvanceLatestRemovedXid(
-                            (*tuple).t_data,
-                            &mut self.snapshot_conflict_horizon,
-                        );
-                        #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
-                        pg_sys::HeapTupleHeaderAdvanceConflictHorizon(
-                            (*tuple).t_data,
-                            &mut self.snapshot_conflict_horizon,
-                        );
-                    }
-                    // table_index_fetch_tuple stored this dead tuple in a buffer-backed slot. Since
-                    // this branch skips the tuple, clear the slot before any HOT-chain retry or ctid
-                    // skip so the slot releases its buffer pin.
-                    pg_sys::ExecClearTuple(self.fetch_state.slot());
-
-                    // This copy of the tuple is no longer visible to any transaction. Are there
-                    // more in the HOT chain?
-                    if call_again {
-                        // There are more entries in the hot chain: find the first one that is
-                        // visible.
-                        continue 'next_hot_chain;
-                    } else {
-                        // There are no more entries in the HOT chain, so no copy of the tuple is
-                        // visible in any transaction.
-                        return None;
-                    }
-                }
-
-                // The raw HOT bit is enough here. `HeapTupleHeaderIsHotUpdated` also wants a
-                // valid xmax and xmin, and under the visibility check taken in the same locked
-                // block an aborted updater reads as LIVE and an aborted inserter as DEAD, so
-                // neither reaches this branch.
-                if self.root_ctids
-                    && hot_updated
-                    && (htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD
-                        || htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_DELETE_IN_PROGRESS)
-                {
-                    // This member survives for old snapshots, but a newer HOT member carries
-                    // the values the build callback delivered for this root. Skip forward so
-                    // the segment holds the live version, matching what
-                    // heapam_index_build_range_scan indexes for a broken HOT chain. A member
-                    // that was deleted outright (not HOT-updated) is indexed below instead,
-                    // as heapam does: a pre-existing snapshot may still need to see it. Under
-                    // SnapshotAny `call_again` is set after every fetch, so it says nothing
-                    // about whether the chain goes on; the tuple's own HOT flag does.
-                    pg_sys::ExecClearTuple(self.fetch_state.slot());
-                    continue 'next_hot_chain;
-                }
-
-                // We successfully fetched a tuple. Break out to fetch and deform it.
-                break;
-            }
-
-            // We have a completely valid tuple to index: fetch and deform it.
-            //
-            // NOTE: We intentionally pass `false` (don't materialize) to keep the
-            // buffer pin held by the BufferHeapTupleTableSlot. This pin blocks
-            // VACUUM's LockBufferForCleanup, which prevents it from removing the
-            // heap tuple and deleting its TOAST chunks while we read them below.
-            // See: https://github.com/paradedb/paradedb/issues/5076
-            let htup = pg_sys::ExecFetchSlotHeapTuple(
-                self.fetch_state.slot(),
-                false,
-                std::ptr::null_mut(),
-            );
-
-            pg_sys::heap_deform_tuple(
-                htup,
-                self.heaptupdesc.as_ptr(),
-                self.values.as_mut_ptr(),
-                self.isnull.as_mut_ptr(),
-            );
-
-            // Eagerly detoast all variable-length (varlena) datums while the
-            // buffer pin is still held. Without this, the lazy detoasting in
-            // row_to_search_document can race with VACUUM deleting TOAST chunks
-            // after we release the pin (the "missing chunk number 0" crash).
-            // pg_detoast_datum is a no-op for already-inline / non-TOASTed data.
-            for i in 0..self.heaptupdesc.len() {
-                if !self.isnull[i] {
-                    let att = self.heaptupdesc.get(i).expect("valid attribute");
-                    if att.attlen == -1 {
-                        self.values[i] = pg_sys::Datum::from(pg_sys::pg_detoast_datum(
-                            self.values[i].cast_mut_ptr(),
-                        ));
-                    }
-                }
-            }
-
-            let expr_results = self.expression_state.evaluate(self.fetch_state.slot());
-
-            let mut doc = TantivyDocument::new();
-
-            // Unpack all composites upfront from expr_results
-            let unpacked_composites = CompositeSlotValues::from_composites(
-                self.categorized_fields.iter().filter_map(|(_, cat)| {
-                    if let FieldSource::CompositeField {
-                        expression_idx,
-                        composite_type_oid,
-                        ..
-                    } = cat.source
-                    {
-                        let (datum, is_null) = expr_results[expression_idx];
-                        Some((expression_idx, datum, is_null, composite_type_oid))
-                    } else {
-                        None
-                    }
-                }),
-            );
-
-            utils::row_to_search_document(
-                self.categorized_fields.iter().map(|(field, categorized)| {
-                    let (datum, is_null) = utils::resolve_field_value(
-                        &categorized.source,
-                        &self.values,
-                        &self.isnull,
-                        &expr_results,
-                        &unpacked_composites,
-                    );
-                    (datum, is_null, field, categorized)
-                }),
-                &mut doc,
-                self.created_by_version,
-            );
-
-            // Eagerly release the buffer pin now that all datum values have
-            // been detoasted into palloc'd memory. Without this, the pin would
-            // stay held until the next table_index_fetch_tuple call (which
-            // replaces the slot contents) or until HeapFetchState is dropped at
-            // end-of-query, unnecessarily blocking VACUUM on this buffer.
-            pg_sys::ExecClearTuple(self.fetch_state.slot());
-
-            Some(doc)
-        }
-    }
-}
-
 /// Direct `extern "C"` bindings for Postgres functions that bypass the pgrx `pg_guard` wrapper.
 ///
 /// Functions declared here MUST only be called when the caller has independently established
@@ -1969,74 +1471,6 @@ mod util {
             heapBlk: BlockNumber,
             buf: *mut Buffer,
         ) -> u8;
-    }
-}
-
-/// Streams ctids in the order given and prefetches their heap blocks `distance` blocks ahead,
-/// so that a block miss overlaps with the work on the blocks before it rather than stalling on
-/// it. The ctids are expected in heap order: a block's rows then arrive together and the block
-/// is prefetched once, when its first row enters the window.
-pub struct PrefetchWindow<'a, I: Iterator<Item = u64>> {
-    heaprel: &'a PgSearchRelation,
-    source: I,
-    window: VecDeque<u64>,
-    distance: usize,
-    /// Distinct blocks among the ctids in `window`.
-    blocks_in_window: usize,
-}
-
-impl<'a, I: Iterator<Item = u64>> PrefetchWindow<'a, I> {
-    /// `distance` is in blocks; `maintenance_io_concurrency` is the usual choice for a build.
-    pub fn new(heaprel: &'a PgSearchRelation, source: I, distance: usize) -> Self {
-        Self {
-            heaprel,
-            source,
-            window: VecDeque::new(),
-            distance,
-            blocks_in_window: 0,
-        }
-    }
-}
-
-impl<I: Iterator<Item = u64>> Iterator for PrefetchWindow<'_, I> {
-    type Item = u64;
-
-    fn next(&mut self) -> Option<u64> {
-        // Keep the block being read plus `distance` more in the window.
-        while self.blocks_in_window <= self.distance {
-            let Some(ctid) = self.source.next() else {
-                break;
-            };
-            let block = utils::u64_ctid_block_number(ctid);
-            if self
-                .window
-                .back()
-                .map(|&last| utils::u64_ctid_block_number(last))
-                != Some(block)
-            {
-                self.blocks_in_window += 1;
-                if self.distance > 0 {
-                    unsafe {
-                        pg_sys::PrefetchBuffer(
-                            self.heaprel.as_ptr(),
-                            pg_sys::ForkNumber::MAIN_FORKNUM,
-                            block,
-                        );
-                    }
-                }
-            }
-            self.window.push_back(ctid);
-        }
-        let ctid = self.window.pop_front()?;
-        if self
-            .window
-            .front()
-            .map(|&next| utils::u64_ctid_block_number(next))
-            != Some(utils::u64_ctid_block_number(ctid))
-        {
-            self.blocks_in_window -= 1;
-        }
-        Some(ctid)
     }
 }
 

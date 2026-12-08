@@ -45,27 +45,19 @@ fn fuzzy_term(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.fuzzy_term(field => 'category', value => 'elector', prefix => true)
+    WHERE category @@@ pdb.fuzzy_term(value => 'elector', prefix => true)
     ORDER BY id"#
-    .fetch_collect(&mut conn);
+        .fetch_collect(&mut conn);
     assert_eq!(columns.id, vec![1, 2, 12, 22, 32], "wrong results");
 
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-    paradedb.term(field => 'category', value => 'electornics')
+    SELECT * FROM paradedb.bm25_search WHERE category === 'electornics'
     ORDER BY id"#
         .fetch_collect(&mut conn);
     assert!(columns.is_empty(), "without fuzzy field should be empty");
 
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.fuzzy_term(
-            field => 'description',
-            value => 'keybaord',
-            transposition_cost_one => false,
-            distance => 1,
-            prefix => true
-        ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.fuzzy_term(value => 'keybaord', transposition_cost_one => false, distance => 1, prefix => true) ORDER BY id"#
         .fetch_collect(&mut conn);
     assert!(
         columns.is_empty(),
@@ -73,14 +65,7 @@ fn fuzzy_term(mut conn: PgConnection) {
     );
 
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.fuzzy_term(
-            field => 'description',
-            value => 'keybaord',
-            transposition_cost_one => true,
-            distance => 1,
-            prefix => true
-        ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.fuzzy_term(value => 'keybaord', transposition_cost_one => true, distance => 1, prefix => true) ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(
         columns.id,
@@ -89,12 +74,7 @@ fn fuzzy_term(mut conn: PgConnection) {
     );
 
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.fuzzy_term(
-            field => 'description',
-            value => 'keybaord',
-            prefix => true
-        ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.fuzzy_term(value => 'keybaord', prefix => true) ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.id, vec![1, 2], "incorrect defaults");
 }
@@ -187,14 +167,14 @@ fn single_queries(mut conn: PgConnection) {
     // All
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-    paradedb.all() ORDER BY id"#
+    pdb.all() ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 41);
 
     // Boost
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-    paradedb.boost(query => paradedb.all(), factor => 1.5)
+    pdb.all()::pdb.boost(1.5)
     ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 41);
@@ -202,7 +182,7 @@ fn single_queries(mut conn: PgConnection) {
     // ConstScore
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.const_score(query => paradedb.all(), score => 3.9)
+    WHERE bm25_search @@@ pdb.all()::pdb.const(3.9)
     ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 41);
@@ -217,41 +197,33 @@ fn single_queries(mut conn: PgConnection) {
 
     // Empty
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.empty() ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ pdb.empty() ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 0);
 
     // FuzzyTerm
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.fuzzy_term(
-        field => 'description',
-        value => 'wolo',
-        transposition_cost_one => false,
-        distance => 1,
-        prefix => true
-    ) ORDER BY ID"#
+    SELECT * FROM paradedb.bm25_search WHERE description === 'wolo'::pdb.fuzzy(1, t, f) ORDER BY ID"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 4);
 
     // Parse
     let columns: SimpleProductsTableVec = r#"
         SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.parse('description:teddy') ORDER BY id"#
+        pdb.parse('description:teddy') ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 1);
 
     // PhrasePrefix
     let columns: SimpleProductsTableVec = r#"
-        SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.phrase_prefix(field => 'description', phrases => ARRAY['har'])
+        SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.phrase_prefix(ARRAY['har'])
         ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 1);
 
     // Phrase with invalid term list
     match r#"
-        SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.phrase(field => 'description', phrases => ARRAY['robot'])
+        SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.phrase(ARRAY['robot'])
         ORDER BY id"#
         .fetch_result::<SimpleProductsTable>(&mut conn)
     {
@@ -264,36 +236,26 @@ fn single_queries(mut conn: PgConnection) {
 
     // Phrase
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.phrase(
-        field => 'description',
-        phrases => ARRAY['robot', 'building', 'kit']
-    ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.phrase(ARRAY['robot', 'building', 'kit']) ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 1);
 
     // Range
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.range(field => 'last_updated_date', range => '[2023-05-01,2023-05-03]'::daterange)
+    SELECT * FROM paradedb.bm25_search WHERE last_updated_date @@@ pdb.range('[2023-05-01,2023-05-03]'::daterange)
     ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 7);
 
     // Regex
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.regex(
-        field => 'description',
-        pattern => '(hardcover|plush|leather|running|wireless)'
-    ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.regex('(hardcover|plush|leather|running|wireless)') ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 5);
 
     // Test regex anchors
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.regex(
-        field => 'description',
-        pattern => '^running'
-    ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.regex('^running') ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(
         columns.len(),
@@ -302,41 +264,13 @@ fn single_queries(mut conn: PgConnection) {
     );
 
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.regex(
-        field => 'description',
-        pattern => 'keyboard$'
-    ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.regex('keyboard$') ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 2, "end anchor $ should match two items");
 
     // Regex Phrase
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.regex_phrase(
-        field => 'description',
-        regexes => ARRAY['.*bot', '.*ing', 'kit']
-    ) ORDER BY id"#
-        .fetch_collect(&mut conn);
-    assert_eq!(columns.len(), 1);
-
-    let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-    '{
-        "regex_phrase": {
-            "field": "description",
-            "regexes": [".*eek", "shoes"],
-            "slop": 1,
-            "max_expansion": 10
-        }
-    }'::jsonb;"#
-        .fetch_collect(&mut conn);
-    assert_eq!(columns.len(), 1);
-
-    // Regex Phrase
-    let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@ paradedb.regex_phrase(
-        field => 'description',
-        regexes => ARRAY['.*bot', '.*ing', 'kit']
-    ) ORDER BY id"#
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.regex_phrase(ARRAY['.*bot', '.*ing', 'kit']) ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 1);
 
@@ -356,22 +290,10 @@ fn single_queries(mut conn: PgConnection) {
     // Term
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.term(field => 'description', value => 'shoes')
+    WHERE description === 'shoes'
     ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 3);
-
-    //
-    // NB:  This once worked, but the capability was removed when the new "pdb.*" builder functions
-    //      were added.  The general problem is that there's no longer a clean way to indicate
-    //      the desire to "search all column"
-    //
-    // // Term with no field (should search all columns)
-    // let columns: SimpleProductsTableVec = r#"
-    // SELECT * FROM paradedb.bm25_search
-    // WHERE bm25_search @@@ paradedb.term(value => 'shoes') ORDER BY id"#
-    //     .fetch_collect(&mut conn);
-    // assert_eq!(columns.len(), 3);
 
     // TermSet with invalid term list
     match r#"
@@ -392,12 +314,7 @@ fn single_queries(mut conn: PgConnection) {
     // TermSet
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.term_set(
-        terms => ARRAY[
-            paradedb.term(field => 'description', value => 'shoes'),
-            paradedb.term(field => 'description', value => 'novel')
-        ]
-    ) ORDER BY id"#
+    WHERE description === ARRAY['shoes', 'novel'] ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 5);
 }
@@ -408,16 +325,14 @@ fn exists_query(mut conn: PgConnection) {
 
     // Simple exists query
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.exists('rating')
+    SELECT * FROM paradedb.bm25_search WHERE rating @@@ pdb.exists()
     "#
     .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 41);
 
     // Non-columnar field should fail
     match r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.exists('description')
+    SELECT * FROM paradedb.bm25_search WHERE description @@@ pdb.exists()
     "#
     .execute_result(&mut conn)
     {
@@ -432,13 +347,7 @@ fn exists_query(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-        paradedb.boolean(
-            must => ARRAY[
-                paradedb.exists('rating'),
-                paradedb.parse('description:shoes')
-            ]
-        )
+    SELECT * FROM paradedb.bm25_search WHERE rating @@@ pdb.exists() AND description ||| 'shoes'
     "#
     .fetch_collect(&mut conn);
     assert_eq!(columns.len(), 3);
@@ -1044,27 +953,22 @@ fn match_query(mut conn: PgConnection) {
 
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.match(field => 'description', value => 'ruling shoeez', distance => 2)
+    WHERE description ||| 'ruling shoeez'::pdb.fuzzy(2)
     ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.id, vec![3, 4, 5]);
 
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.match(
-        field => 'description',
-        value => 'ruling shoeez',
-        distance => 2,
-        conjunction_mode => true
-    ) ORDER BY id"#
+    WHERE description &&& 'ruling shoeez'::pdb.fuzzy(2) ORDER BY id"#
         .fetch_collect(&mut conn);
     assert_eq!(columns.id, vec![3]);
 
     let columns: SimpleProductsTableVec = r#"
     SELECT * FROM paradedb.bm25_search
-    WHERE bm25_search @@@ paradedb.match(field => 'description', value => 'ruling shoeez', distance => 1)
+    WHERE description ||| 'ruling shoeez'::pdb.fuzzy(1)
     ORDER BY id"#
-    .fetch_collect(&mut conn);
+        .fetch_collect(&mut conn);
     assert_eq!(columns.id.len(), 0);
 }
 
@@ -1077,7 +981,7 @@ fn parse_lenient(mut conn: PgConnection) {
     // A query with valid terms should work in both modes
     let rows_strict: Vec<(i32,)> = r#"
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.parse('shoes')
+    WHERE bm25_search @@@ pdb.parse('shoes')
     ORDER BY id;
     "#
     .fetch(&mut conn);
@@ -1086,7 +990,7 @@ fn parse_lenient(mut conn: PgConnection) {
     // With lenient enabled, mixed valid/invalid terms should also work
     let rows_lenient: Vec<(i32,)> = r#"
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.parse('shoes keyboard', lenient => true)
+    WHERE bm25_search @@@ pdb.parse('shoes keyboard', lenient => true)
     ORDER BY id;
     "#
     .fetch(&mut conn);
@@ -1100,9 +1004,10 @@ fn parse_conjunction(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = r#"
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.parse('description:(shoes running)', conjunction_mode => true)
+    WHERE bm25_search @@@ pdb.parse('description:(shoes running)', conjunction_mode => true)
     ORDER BY id;
-    "#.fetch(&mut conn);
+    "#
+    .fetch(&mut conn);
     assert_eq!(rows, vec![(3,)]);
 }
 
@@ -1112,9 +1017,10 @@ fn parse_with_field_conjunction(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = r#"
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.parse_with_field('description', 'shoes running', conjunction_mode => true)
+    WHERE description @@@ pdb.parse_with_field('shoes running', conjunction_mode => true)
     ORDER BY id;
-    "#.fetch(&mut conn);
+    "#
+    .fetch(&mut conn);
     assert_eq!(rows, vec![(3,)]);
 }
 
@@ -1136,54 +1042,54 @@ fn range_term(mut conn: PgConnection) {
     let expected: Vec<(i32,)> =
         "SELECT delivery_id FROM deliveries WHERE weights @> 1 ORDER BY delivery_id"
             .fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('weights', 1) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE weights @@@ pdb.range_term(1) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     let expected: Vec<(i32,)> =
         "SELECT delivery_id FROM deliveries WHERE weights @> 13 ORDER BY delivery_id"
             .fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('weights', 13) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE weights @@@ pdb.range_term(13) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     // int8range
     let expected: Vec<(i32,)> =
         "SELECT delivery_id FROM deliveries WHERE quantities @> 17000::int8 ORDER BY delivery_id"
             .fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('quantities', 17000) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE quantities @@@ pdb.range_term(17000) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     // numrange
     let expected: Vec<(i32,)> =
         "SELECT delivery_id FROM deliveries WHERE prices @> 3.5 ORDER BY delivery_id"
             .fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('prices', 3.5) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE prices @@@ pdb.range_term(3.5) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     // daterange
     let expected: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE ship_dates @> '2023-03-07'::date ORDER BY delivery_id".fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('ship_dates', '2023-03-07'::date) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE ship_dates @@@ pdb.range_term('2023-03-07'::date) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     let expected: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE ship_dates @> '2023-03-06'::date ORDER BY delivery_id".fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('ship_dates', '2023-03-06'::date) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE ship_dates @@@ pdb.range_term('2023-03-06'::date) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     // tsrange
     let expected: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE facility_arrival_times @> '2024-05-01 14:00:00'::timestamp ORDER BY delivery_id".fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('facility_arrival_times', '2024-05-01 14:00:00'::timestamp) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE facility_arrival_times @@@ pdb.range_term('2024-05-01 14:00:00'::timestamp) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     let expected: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE facility_arrival_times @> '2024-05-01 15:00:00'::timestamp ORDER BY delivery_id".fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('facility_arrival_times', '2024-05-01 15:00:00'::timestamp) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE facility_arrival_times @@@ pdb.range_term('2024-05-01 15:00:00'::timestamp) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     // tstzrange
     let expected: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_times @> '2024-05-01 06:31:00-04'::timestamptz ORDER BY delivery_id".fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('delivery_times', '2024-05-01 06:31:00-04'::timestamptz) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_times @@@ pdb.range_term('2024-05-01 06:31:00-04'::timestamptz) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 
     let expected: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_times @> '2024-05-01T11:30:00Z'::timestamptz ORDER BY delivery_id".fetch(&mut conn);
-    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_id @@@ paradedb.range_term('delivery_times', '2024-05-01T11:30:00Z'::timestamptz) ORDER BY delivery_id".fetch(&mut conn);
+    let result: Vec<(i32,)> = "SELECT delivery_id FROM deliveries WHERE delivery_times @@@ pdb.range_term('2024-05-01T11:30:00Z'::timestamptz) ORDER BY delivery_id".fetch(&mut conn);
     assert_eq!(result, expected);
 }
 
@@ -1194,7 +1100,7 @@ async fn prepared_statement_replanning(mut conn: PgConnection) {
 
     // ensure our plan doesn't change into a sequential scan after the 5th execution
     for _ in 0..10 {
-        let _: Vec<i32> = sqlx::query("SELECT id FROM paradedb.bm25_search WHERE id @@@ paradedb.term('rating', $1) ORDER BY id")
+        let _: Vec<i32> = sqlx::query("SELECT id FROM paradedb.bm25_search WHERE rating @@@ pdb.term($1::integer) ORDER BY id")
             .bind(2)
             .fetch_all(&mut conn)
             .await
@@ -1518,4 +1424,109 @@ fn term_set_size_cap(mut conn: PgConnection) {
          description @@@ pdb.term_set(ARRAY['shoes', 'novel', 'keyboard']) ORDER BY id"
         .fetch_collect(&mut conn);
     assert!(columns.len() >= 5);
+}
+
+#[rstest]
+fn autocomplete(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, description, category, rating, in_stock, created_at, metadata);
+    "#
+    .execute(&mut conn);
+
+    let expected = vec![
+        ("Sleek running shoes".into(), 5, "Footwear".into()),
+        ("Generic shoes".into(), 4, "Footwear".into()),
+        ("White jogging shoes".into(), 3, "Footwear".into()),
+    ];
+
+    // Fuzzy term
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description === 'shoez'::pdb.fuzzy(2, t, f) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    // Match
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'ruining shoez'::pdb.fuzzy(2) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description &&& 'ruining shoez'::pdb.fuzzy(2)
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, vec![expected[0].clone()]);
+
+    // Multiple fuzzy fields
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'ruining shoez'::pdb.fuzzy(2)
+       OR category ||| 'ruining shoez'::pdb.fuzzy(2) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    r#"
+    DROP INDEX search_idx;
+    CREATE INDEX ngrams_idx ON public.mock_items
+    USING paradedb (id, (description::pdb.ngram(3, 3, 'prefix_only=false')));
+    "#
+    .execute(&mut conn);
+
+    // Ngram term
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'sho'
+    ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+
+    // Ngram term set
+    let rows: Vec<(String, i32, String)> = r#"
+    SELECT description, rating, category FROM mock_items
+    WHERE description ||| 'hsoes'::pdb.fuzzy(0) ORDER BY rating DESC
+    "#
+    .fetch(&mut conn);
+    assert_eq!(rows, expected);
+}
+
+#[rstest]
+fn parse_text_and_numeric_fields(mut conn: PgConnection) {
+    r#"
+    CALL paradedb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'mock_items'
+    );
+
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (id, description, category, rating, in_stock, created_at, metadata);
+    "#
+    .execute(&mut conn);
+
+    let mut rows: Vec<(i32, String)> = r#"
+    SELECT id, description
+    FROM mock_items
+    WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3');
+    "#
+    .fetch(&mut conn);
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        vec![
+            (3, "Sleek running shoes".into()),
+            (5, "Generic shoes".into())
+        ]
+    );
 }

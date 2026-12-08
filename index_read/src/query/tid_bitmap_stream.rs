@@ -117,11 +117,11 @@ impl std::fmt::Debug for BitmapCursorSource {
 pub unsafe fn create_area() -> *mut pg_sys::dsa_area {
     unsafe {
         let tranche = pg_sys::BuiltinTrancheIds::LWTRANCHE_PARALLEL_QUERY_DSA as i32;
-        #[cfg(not(any(feature = "pg17", feature = "pg18")))]
+        #[cfg(any(feature = "pg15", feature = "pg16"))]
         {
             pg_sys::dsa_create(tranche)
         }
-        #[cfg(any(feature = "pg17", feature = "pg18"))]
+        #[cfg(not(any(feature = "pg15", feature = "pg16")))]
         {
             pg_sys::dsa_create_ext(tranche, 1024 * 1024, 1 << 40)
         }
@@ -232,7 +232,7 @@ impl SharedPages {
         }
     }
 
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     unsafe fn iterate(&mut self) -> Option<CachedPage> {
         unsafe {
             let mut res = pg_sys::TBMIterateResult::default();
@@ -260,7 +260,7 @@ impl SharedPages {
         }
     }
 
-    #[cfg(not(feature = "pg18"))]
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
     unsafe fn iterate(&mut self) -> Option<CachedPage> {
         unsafe {
             let res = pg_sys::tbm_shared_iterate(self.iter);
@@ -307,6 +307,7 @@ enum BitmapCursorSourceInner {
         area: *mut pg_sys::dsa_area,
         table: pg_sys::dsa_pointer,
         slot: u32,
+        owner: crate::postgres::resowner::ResourceOwnerStamp,
         pages: RefCell<SharedPages>,
     },
 }
@@ -325,11 +326,13 @@ impl BitmapCursorSource {
     /// Attach a published claim table as participant `slot` (the owner is slot 0,
     /// a parallel worker is its worker number plus one).
     pub fn shared(area: *mut pg_sys::dsa_area, table: pg_sys::dsa_pointer, slot: u32) -> Self {
+        let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         Self(crate::postgres::customscan::mpp::MainThread::new(
             BitmapCursorSourceInner::Shared {
                 area,
                 table,
                 slot,
+                owner,
                 pages: RefCell::new(SharedPages {
                     iter: std::ptr::null_mut(),
                     pages: Vec::new(),
@@ -407,9 +410,13 @@ impl BitmapCursorSource {
                     let mut claims = claims.lock().unwrap_or_else(PoisonError::into_inner);
                     claims.retain(|claim| *claim != (consumer_id, segment));
                 }
-                (BitmapCursorSourceInner::Shared { .. }, StreamClaim::Shared(entry)) => unsafe {
-                    (*entry).live.store(0, Ordering::Release);
-                },
+                (BitmapCursorSourceInner::Shared { owner, .. }, StreamClaim::Shared(entry)) => {
+                    // Once the participant's `ResourceOwner` has released its `dsa_area` mapping,
+                    // `entry` points into unmapped shared memory and must not be touched.
+                    owner.run_if_live(|| unsafe {
+                        (*entry).live.store(0, Ordering::Release);
+                    });
+                }
                 _ => unreachable!("a cursor releases the source it was claimed from"),
             }
         });
@@ -506,9 +513,9 @@ pub unsafe fn free_shared_table(area: *mut pg_sys::dsa_area, table: pg_sys::dsa_
 /// Where a cursor's pages come from.
 enum CursorIter {
     /// A private iterator the cursor owns.
-    #[cfg(not(feature = "pg18"))]
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
     Private(*mut pg_sys::TBMIterator),
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     Private(*mut pg_sys::TBMPrivateIterator),
     /// The next page to read from the source's page cache.
     Cached { next: usize },
@@ -536,6 +543,7 @@ enum PageState {
 /// A forward-only merge cursor over one bitmap iteration stream.
 pub struct BitmapCursor {
     iter: CursorIter,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
     state: PageState,
     offsets: [pg_sys::OffsetNumber; OFFSETS_CAP],
     counters: *const CursorCounters,
@@ -548,9 +556,9 @@ pub struct BitmapCursor {
 impl BitmapCursor {
     unsafe fn private(tbm: *mut pg_sys::TIDBitmap, counters: *const CursorCounters) -> Self {
         unsafe {
-            #[cfg(not(feature = "pg18"))]
+            #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
             let iter = CursorIter::Private(pg_sys::tbm_begin_iterate(tbm));
-            #[cfg(feature = "pg18")]
+            #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
             let iter = CursorIter::Private(pg_sys::tbm_begin_private_iterate(tbm));
             Self::new(iter, counters)
         }
@@ -563,6 +571,7 @@ impl BitmapCursor {
     fn new(iter: CursorIter, counters: *const CursorCounters) -> Self {
         Self {
             iter,
+            owner: crate::postgres::resowner::ResourceOwnerStamp::current(),
             state: PageState::NotStarted,
             offsets: [0; OFFSETS_CAP],
             counters,
@@ -662,6 +671,7 @@ impl BitmapCursor {
                 table,
                 slot,
                 pages,
+                ..
             } = source.0.get(token)
             else {
                 unreachable!("a cached cursor comes from a shared source");
@@ -686,7 +696,7 @@ impl BitmapCursor {
         });
     }
 
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     unsafe fn next_private_page(&mut self) {
         unsafe {
             let mut res = pg_sys::TBMIterateResult::default();
@@ -718,7 +728,7 @@ impl BitmapCursor {
         }
     }
 
-    #[cfg(not(feature = "pg18"))]
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
     unsafe fn next_private_page(&mut self) {
         let res = match &mut self.iter {
             CursorIter::Private(iter) => unsafe { pg_sys::tbm_iterate(*iter) },
@@ -752,29 +762,30 @@ impl BitmapCursor {
 }
 
 crate::impl_safe_drop!(BitmapCursor, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            match self.iter {
-                #[cfg(not(feature = "pg18"))]
-                CursorIter::Private(iter) => pg_sys::tbm_end_iterate(iter),
-                #[cfg(feature = "pg18")]
-                CursorIter::Private(iter) => pg_sys::tbm_end_private_iterate(iter),
-                CursorIter::Cached { .. } => {}
-            }
+    let owner = self.owner;
+    owner.run_if_live(|| unsafe {
+        match self.iter {
+            #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+            CursorIter::Private(iter) => pg_sys::tbm_end_iterate(iter),
+            #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
+            CursorIter::Private(iter) => pg_sys::tbm_end_private_iterate(iter),
+            CursorIter::Cached { .. } => {}
         }
-        if let Some((source, claim)) = self.claim.take() {
-            source.release(claim);
-        }
+    });
+    if let Some((source, claim)) = self.claim.take() {
+        source.release(claim);
     }
 });
 
 // The attached slot iterator is this process's own allocation, ended once the
 // last cursor is gone with the source.
 crate::impl_safe_drop!(BitmapCursorSourceInner, |self| {
-    if let Self::Shared { pages, .. } = self {
+    if let Self::Shared { pages, owner, .. } = self {
         let iter = pages.get_mut().iter;
-        if !iter.is_null() && unsafe { crate::postgres::utils::IsTransactionState() } {
-            unsafe { pg_sys::tbm_end_shared_iterate(iter) };
+        if !iter.is_null() {
+            owner.run_if_live(|| unsafe {
+                pg_sys::tbm_end_shared_iterate(iter);
+            });
         }
     }
 });

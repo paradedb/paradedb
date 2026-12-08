@@ -27,7 +27,6 @@ use crate::api::builder_fns::{
 };
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::{pdb, to_search_query_input};
-use crate::query::proximity::ProximityClause;
 use pgrx::{IntoDatum, PgList, direct_function_call, pg_sys};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -168,9 +167,7 @@ impl SearchOperator {
                 let query = match rhs {
                     RHSValue::Text(text) => return parse(text, None, None),
                     RHSValue::PdbQuery(query) => query,
-                    RHSValue::ProximityClause(prox @ ProximityClause::Proximity { .. }) => {
-                        proximity(prox)
-                    }
+                    RHSValue::ProximityClause(prox) if prox.is_query() => proximity(prox),
                     RHSValue::ProximityClause(_) | RHSValue::TextArray(_) => self.invalid_rhs(),
                 };
                 return SearchQueryInput::from_unfielded(query);

@@ -219,8 +219,8 @@ await dbContext
 
 </CodeGroup>
 
-By default, `pdb.prox_regex` will expand to the first `50` regex matches in each document. This limit can be overridden
-by providing a second argument:
+By default, `pdb.prox_regex` will expand to the first `50` matching terms of each index segment, in dictionary order.
+Documents that only contain later matches are not found, so the results can change when segments are merged. This limit can be overridden by providing a second argument:
 
 <CodeGroup>
 ```sql SQL
@@ -503,3 +503,65 @@ await dbContext
 ```
 
 </CodeGroup>
+
+A nested clause is measured from its first and last tokens. With `##>`, the next clause starts after the last token of the previous one.
+With `##`, a clause that overlaps or contains the other one is also near it.
+From each position, a clause only keeps its shortest match, like Lucene's span queries: in `a b x b`, `'a' ##>5##> 'b'` matches `a b`, not `a b x b`.
+
+## Proximity Exclusion
+
+`pdb.prox_not(include, exclude, pre_distance, post_distance)` matches the occurrences of `include` that no occurrence of `exclude` overlaps or comes close to.
+A document matches as long as one occurrence survives. A boolean `NOT` cannot express this: it drops the whole document.
+
+The following query finds documents that mention `shoes`, except where `shoes` directly follows `running`:
+
+```sql
+SELECT description, rating, category
+FROM mock_items
+WHERE description @@@ pdb.prox_not('shoes', 'running', pre_distance => 0);
+```
+
+`pre_distance` and `post_distance` count the tokens allowed between the exclusion and the occurrence, before and after it, like the distance of `##`:
+
+| Value            | Meaning                                    |
+| ---------------- | ------------------------------------------ |
+| `NULL` (default) | The exclusion must overlap the occurrence. |
+| `0`              | The exclusion may also be adjacent.        |
+| `n`              | Up to `n` tokens may sit between the two.  |
+
+An occurrence is excluded when the exclusion ends at most `pre_distance` tokens before it **and** starts at most `post_distance` tokens after it.
+`pre_distance => 2` alone therefore looks two tokens back, and setting both looks both ways.
+This is Lucene's `span_not` with `pre = pre_distance + 1` and `post = post_distance + 1`, a `NULL` distance being Lucene's `0`.
+
+Both sides accept any proximity clause. A multi-token `include` is excluded as a whole, and an `exclude` with a gap covers the tokens inside its shortest match:
+
+```sql
+-- `running shoes`, unless it sits inside a `sleek ... shoes` span
+SELECT description, rating, category
+FROM mock_items
+WHERE description @@@ pdb.prox_not(('running' ##>0##> 'shoes'), ('sleek' ##>2##> 'shoes'));
+```
+
+Each element of a `pdb.prox_array` exclusion applies on its own, and an empty array excludes nothing. To give exclusions different windows, nest `pdb.prox_not`:
+
+```sql
+SELECT description, rating, category
+FROM mock_items
+WHERE description @@@ pdb.prox_not(pdb.prox_not('shoes', 'running', pre_distance => 0), 'white', pre_distance => 2);
+```
+
+`pdb.prox_not` can also be used on either side of `##` and `##>`. Only the surviving occurrences are paired:
+
+```sql
+SELECT description, rating, category
+FROM mock_items
+WHERE description @@@ (pdb.prox_not('shoes', 'running', pre_distance => 0) ## 1 ## 'white');
+```
+
+<Note>
+  Only `include` contributes to the score, and the terms of `exclude` are not
+  highlighted. Highlighting does not follow the exclusion: the excluded
+  occurrences of `include` are highlighted too. A text exclusion is a single
+  token: use `('no' ##>0##> 'shoes')` rather than `'no shoes'` to exclude a
+  phrase.
+</Note>

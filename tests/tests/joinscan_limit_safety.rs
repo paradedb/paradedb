@@ -115,7 +115,7 @@ fn limit_pushdown_safety(
             let query = r#"
                 SELECT p.id, count(*) OVER () AS total
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                 ORDER BY p.id, c.id
                 LIMIT 5
             "#;
@@ -132,7 +132,7 @@ fn limit_pushdown_safety(
             let query = r#"
                 SELECT p.id, unnest(CASE WHEN p.id % 2 = 0 THEN ARRAY[1] ELSE '{}'::int[] END) AS u
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                 ORDER BY p.id, c.id
                 LIMIT 5
             "#;
@@ -154,7 +154,7 @@ fn limit_pushdown_safety(
             let query = r#"
                 SELECT p.id
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                 GROUP BY p.id
                 ORDER BY p.id
                 LIMIT 5
@@ -171,7 +171,7 @@ fn limit_pushdown_safety(
             let query = r#"
                 SELECT p.id
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                 ORDER BY p.id
                 LIMIT 5
             "#;
@@ -189,7 +189,7 @@ fn limit_pushdown_safety(
             PREPARE ls_page AS
                 SELECT p.id
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                 ORDER BY p.id
                 LIMIT $1;
             "#
@@ -209,7 +209,7 @@ fn limit_pushdown_safety(
                 FROM (
                     SELECT p.id
                     FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                    WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                    WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                     ORDER BY p.id, c.id
                     LIMIT 10
                 ) sub
@@ -228,7 +228,7 @@ fn limit_pushdown_safety(
             let query = r#"
                 SELECT DISTINCT p.id
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                 ORDER BY p.id
                 LIMIT 5
             "#;
@@ -260,7 +260,7 @@ fn limit_pushdown_safety(
             let join_udf_limit = r#"
                 SELECT p.id, upper(p.kind) || '_' || (c.id + 1)::text
                 FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                WHERE p.kind @@@ pdb.term('manga')
+                WHERE p.kind === 'manga'
                   AND c.id @@@ pdb.all()
                   AND length(p.kind) >= 5
                   AND (c.id + 1) > 0
@@ -272,7 +272,7 @@ fn limit_pushdown_safety(
             let agg_group_limit = r#"
                 SELECT p.id, count(*)
                 FROM ls_parent p
-                WHERE p.kind @@@ pdb.term('manga')
+                WHERE p.kind === 'manga'
                 GROUP BY p.id
                 LIMIT 1
             "#;
@@ -284,7 +284,7 @@ fn limit_pushdown_safety(
             let base_topk_limit = r#"
                 SELECT p.id
                 FROM ls_parent p
-                WHERE p.kind @@@ pdb.term('manga')
+                WHERE p.kind === 'manga'
                 ORDER BY p.id DESC
                 LIMIT 1
             "#;
@@ -296,7 +296,7 @@ fn limit_pushdown_safety(
                 SELECT EXISTS (
                     SELECT 1
                     FROM ls_parent p
-                    WHERE p.kind @@@ pdb.term('manga')
+                    WHERE p.kind === 'manga'
                       AND p.id + 0 > 10
                 )
             "#;
@@ -311,7 +311,7 @@ fn limit_pushdown_safety(
                 CROSS JOIN LATERAL (
                     SELECT p.id
                     FROM ls_parent p
-                    WHERE p.kind @@@ pdb.term('manga')
+                    WHERE p.kind === 'manga'
                       AND p.id >= g.v
                     ORDER BY p.id ASC
                     LIMIT 1
@@ -340,7 +340,7 @@ fn limit_pushdown_safety(
                 DECLARE early_join_cur NO SCROLL CURSOR FOR
                     SELECT p.id, upper(p.kind)
                     FROM ls_parent p JOIN ls_child c ON c.parent_id = p.id
-                    WHERE p.kind @@@ pdb.term('manga') AND c.id @@@ pdb.all()
+                    WHERE p.kind === 'manga' AND c.id @@@ pdb.all()
                     ORDER BY p.id
                     LIMIT 100;
                 FETCH 1 FROM early_join_cur;

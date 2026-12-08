@@ -25,12 +25,13 @@ use crate::api::version::Version;
 use crate::nodecast;
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::datetime::PostgresDateTime;
-use crate::postgres::node::NodeExt;
+use crate::postgres::node::{MutateControl, NodeExt};
 use crate::postgres::types::{TantivyValue, TantivyValueError};
 
 use crate::schema::{CategorizedFieldData, SearchFieldType};
 use anyhow::Result;
 use pgrx::itemptr::item_pointer_get_both;
+use pgrx::pg_sys::PgNode;
 use pgrx::*;
 
 use std::collections::BTreeMap;
@@ -80,6 +81,72 @@ pub fn vacuum_delay_point() {
     }
 }
 
+/// Create a tuple slot with PostgreSQL's default flags.
+///
+/// # Safety
+///
+/// `desc` and `ops` must be valid for `MakeTupleTableSlot`.
+pub unsafe fn make_tuple_table_slot(
+    desc: pg_sys::TupleDesc,
+    ops: *const pg_sys::TupleTableSlotOps,
+) -> *mut pg_sys::TupleTableSlot {
+    unsafe {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        return pg_sys::MakeTupleTableSlot(desc, ops);
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        return pg_sys::MakeTupleTableSlot(desc, ops, 0);
+    }
+}
+
+/// Begin heap fetching with the read-only hint from [`scan_rel_is_read_only`].
+/// Pass `false` outside a single-relation scan. PG19+ may use the hint to mark
+/// pruned pages all-visible.
+///
+/// # Safety
+///
+/// `rel` must be an open heap relation.
+pub unsafe fn table_index_fetch_begin(
+    rel: pg_sys::Relation,
+    rel_read_only: bool,
+) -> *mut pg_sys::IndexFetchTableData {
+    unsafe {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        {
+            let _ = rel_read_only;
+            pg_sys::table_index_fetch_begin(rel)
+        }
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        {
+            let flags = if rel_read_only {
+                pg_sys::ScanOptions::SO_HINT_REL_READ_ONLY
+            } else {
+                pg_sys::ScanOptions::SO_NONE
+            };
+            pg_sys::table_index_fetch_begin(rel, flags)
+        }
+    }
+}
+
+/// Read-only classification from `ScanRelIsReadOnly`; false before PG19.
+///
+/// Only for single-relation scans: `scanrelid = 0` is reported read-only even
+/// when the query writes to a relation.
+///
+/// # Safety
+///
+/// `ss` must be a scan state whose plan and executor state are set.
+pub unsafe fn scan_rel_is_read_only(ss: *mut pg_sys::ScanState) -> bool {
+    debug_assert!(unsafe { (*(*ss).ps.plan.cast::<pg_sys::Scan>()).scanrelid } != 0);
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+    {
+        false
+    }
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+    unsafe {
+        pg_sys::ScanRelIsReadOnly(ss)
+    }
+}
+
 /// Implements `Drop` for a Postgres resource that must be cleaned up on the Postgres main thread,
 /// skipping cleanup during panic unwinding or process exit.
 ///
@@ -92,8 +159,14 @@ pub fn vacuum_delay_point() {
 /// Postgres resource in `crate::postgres::customscan::mpp::MainThread` or forward their cleanup
 /// payload via `crate::postgres::customscan::mpp::drop_on_main_thread` from a plain `impl Drop`.
 ///
-/// PostgreSQL's transaction abort mechanism will clean up resources (buffers, relations, etc.)
-/// when the transaction is aborted due to the error.
+/// PostgreSQL's transaction and subtransaction abort mechanisms release `ResourceOwner`-managed
+/// resources (buffers, relations, locks, temp files, tuple descriptors) before a scan state's
+/// `MemoryContext` callback necessarily runs (for example, a failed outer cursor dropped later at
+/// `CLOSE` or `COMMIT`, or an SPI query failing inside an inner PL/pgSQL `EXCEPTION` block while
+/// `IsTransactionState()` is `true`). Wrappers that can live inside a `MemoryContext` should
+/// capture [`crate::postgres::resowner::ResourceOwnerStamp::current`] at acquisition time and gate
+/// C cleanup through [`crate::postgres::resowner::ResourceOwnerStamp::run_if_live`] rather than
+/// checking `IsTransactionState()` alone.
 ///
 /// Cleanup is also skipped once `proc_exit` has started: a FATAL doesn't unwind, so `panicking()`
 /// can't see it, and the abort that `proc_exit` runs releases those resources too. Skipping the body
@@ -103,11 +176,10 @@ pub fn vacuum_delay_point() {
 /// # Example
 /// ```ignore
 /// impl_safe_drop!(MyStruct, |self| {
-///     unsafe {
-///         if crate::postgres::utils::IsTransactionState() {
-///             pg_sys::some_cleanup_function(self.handle);
-///         }
-///     }
+///     let handle = self.handle;
+///     self.owner.run_if_live(|| unsafe {
+///         pg_sys::some_cleanup_function(handle);
+///     });
 /// });
 /// ```
 ///
@@ -226,25 +298,35 @@ pub fn proc_exit_in_progress() -> bool {
 /// // Use context_guard.as_ptr() to get the raw pointer
 /// // Context is automatically freed when context_guard goes out of scope
 #[derive(Debug)]
-pub struct ExprContextGuard(*mut pg_sys::ExprContext);
+pub struct ExprContextGuard {
+    econtext: *mut pg_sys::ExprContext,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
+}
 
 impl ExprContextGuard {
     /// Creates a new standalone expression context
     pub fn new() -> Self {
-        unsafe { Self(pg_sys::CreateStandaloneExprContext()) }
+        let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
+        unsafe {
+            Self {
+                econtext: pg_sys::CreateStandaloneExprContext(),
+                owner,
+            }
+        }
     }
 
     /// Returns the raw pointer to the expression context
     pub fn as_ptr(&self) -> *mut pg_sys::ExprContext {
-        self.0
+        self.econtext
     }
 }
 
 impl_safe_drop!(ExprContextGuard, |self| {
-    unsafe {
-        if IsTransactionState() && !self.0.is_null() {
-            pg_sys::FreeExprContext(self.0, true);
-        }
+    if !self.econtext.is_null() {
+        let econtext = self.econtext;
+        self.owner.run_if_live(|| unsafe {
+            pg_sys::FreeExprContext(econtext, true);
+        });
     }
 });
 
@@ -472,6 +554,16 @@ pub fn format_u64_ctid(value: u64) -> String {
     format!("({blockno},{offno})")
 }
 
+/// `bytes` as `pg_size_pretty` prints it.
+pub fn format_bytes(bytes: u64) -> String {
+    let bytes = bytes.min(i64::MAX as u64) as i64;
+    // SAFETY: `pg_size_pretty` takes one `int8` datum, which `bytes` is, and returns text.
+    unsafe {
+        direct_function_call::<String>(pg_sys::pg_size_pretty, &[bytes.into_datum()])
+            .expect("pg_size_pretty should not return NULL")
+    }
+}
+
 /// Returns `true` if the block referenced by `ctid` (u64-packed form) exists
 /// in `rel`. A `false` result means VACUUM has truncated the page.
 #[inline(always)]
@@ -639,39 +731,28 @@ pub struct ExtractedFieldAttribute {
     pub normalizer: Option<SearchNormalizer>,
 }
 
-/// Recursively strips tokenizer casts (e.g. `pdb.literal`, `pdb.alias`) from an expression.
-///
-/// This is used both for schema building (determining the inner type of an indexed expression)
-/// and for Top-K query planning (canonicalizing an indexed expression to match against an ORDER BY clause).
-pub fn strip_tokenizer_cast(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
-    if node.is_null() {
-        return node;
-    }
-
-    if let Some(func) = unsafe { nodecast!(FuncExpr, node) } {
-        let func = unsafe { &*func };
-        if type_is_tokenizer(func.funcresulttype) {
-            let args = unsafe { PgList::<pg_sys::Node>::from_pg(func.args) };
-            if let Some(arg) = args.get_ptr(0) {
-                return strip_tokenizer_cast(arg);
+/// Schema lookup and sort planning must agree on the input to a tokenizer cast.
+pub fn strip_tokenizer_cast(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+    unsafe {
+        loop {
+            if let Some(func) = nodecast!(FuncExpr, node)
+                && type_is_tokenizer((*func).funcresulttype)
+                && let Some(arg) = PgList::<pg_sys::Node>::from_pg((*func).args).get_ptr(0)
+            {
+                node = arg;
+            } else if let Some(relabel) = nodecast!(RelabelType, node) {
+                node = (*relabel).arg.cast();
+            } else if let Some(domain) = nodecast!(CoerceToDomain, node) {
+                node = (*domain).arg.cast();
+            } else if let Some(coerce) = nodecast!(CoerceViaIO, node)
+                && type_is_tokenizer((*coerce).resulttype)
+            {
+                node = (*coerce).arg.cast();
+            } else {
+                return node;
             }
         }
-    } else if let Some(relabel) = unsafe { nodecast!(RelabelType, node) } {
-        // RelabelType doesn't change physical datum representation, so it is safe to strip.
-        return strip_tokenizer_cast(unsafe { (*relabel).arg }.cast());
-    } else if let Some(coerce) = unsafe { nodecast!(CoerceToDomain, node) } {
-        // CoerceToDomain doesn't change physical datum representation, so it is safe to strip.
-        return strip_tokenizer_cast(unsafe { (*coerce).arg }.cast());
-    } else if let Some(coerce) = unsafe { nodecast!(CoerceViaIO, node) } {
-        // CoerceViaIO (e.g. `text::int`) CAN change the underlying physical representation.
-        // We must only strip it if it explicitly targets a tokenizer type.
-        let coerce = unsafe { &*coerce };
-        if type_is_tokenizer(coerce.resulttype) {
-            return strip_tokenizer_cast(coerce.arg.cast());
-        }
     }
-
-    node
 }
 
 /// The one-based heap attribute that `node` reads, when `node` is a column, plain or under a
@@ -689,6 +770,20 @@ pub fn heap_attno_read_by(node: *mut pg_sys::Node) -> Option<pg_sys::AttrNumber>
 pub unsafe fn strip_relabel(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     while !node.is_null() && (*node).type_ == pg_sys::NodeTag::T_RelabelType {
         node = (*node.cast::<pg_sys::RelabelType>()).arg.cast();
+    }
+    node
+}
+
+/// Strips the `RelabelType` and `CoerceViaIO` wrappers from an expression.
+///
+/// A field lookup needs the column under a cast, so a cast that changes the value is safe to strip.
+///
+/// # Safety
+/// `node` must be null or point to a valid node.
+pub unsafe fn strip_field_casts(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+    let mut node = strip_relabel(node);
+    while let Some(cast) = node.as_ref().and_then(pg_sys::CoerceViaIO::try_cast) {
+        node = strip_relabel(cast.arg.cast());
     }
     node
 }
@@ -1035,7 +1130,7 @@ pub fn pg_search_extension_installed() -> bool {
 }
 
 /// True in a backend of a hot standby that is still replaying WAL. ParadeDB Community does not
-/// serve its indexes there: `rel_get_bm25_index` and `amcanreturn` answer "no index" so the
+/// serve its indexes there: `rel_get_paradedb_index` and `amcanreturn` answer "no index" so the
 /// planner never opens one for a query that does not need it, and `RelationBufferAccess::open`
 /// refuses for the statements that do.
 pub fn in_hot_standby() -> bool {
@@ -1269,47 +1364,13 @@ pub fn strip_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
 /// nested `PlaceHolderVar` nodes (such as those introduced by `paradedb.placeholder_support`
 /// around `pdb.score(...)` in join/aggregate queries) unwrapped to their `phexpr` first.
 pub unsafe fn strip_placeholder_vars_deep(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
-    #[pgrx::pg_guard]
-    unsafe extern "C-unwind" fn contains_phv_walker(
-        node: *mut pg_sys::Node,
-        context: *mut core::ffi::c_void,
-    ) -> bool {
-        if node.is_null() {
-            return false;
-        }
-        if (*node).type_ == pg_sys::NodeTag::T_PlaceHolderVar {
-            return true;
-        }
-        pg_sys::expression_tree_walker(node, Some(contains_phv_walker), context)
-    }
-
-    #[pgrx::pg_guard]
-    unsafe extern "C-unwind" fn strip_phv_mutator(
-        node: *mut pg_sys::Node,
-        context: *mut core::ffi::c_void,
-    ) -> *mut pg_sys::Node {
-        if node.is_null() {
-            return std::ptr::null_mut();
-        }
-        if let Some(phv) = crate::nodecast!(PlaceHolderVar, node) {
-            return strip_phv_mutator((*phv).phexpr.cast(), context);
-        }
-
-        #[cfg(not(any(feature = "pg16", feature = "pg17", feature = "pg18")))]
-        {
-            pg_sys::expression_tree_mutator(node, Some(strip_phv_mutator), context)
-        }
-
-        #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
-        {
-            pg_sys::expression_tree_mutator_impl(node, Some(strip_phv_mutator), context)
-        }
-    }
-
-    if !contains_phv_walker(node, std::ptr::null_mut()) {
+    if !node.contains_type(pg_sys::NodeTag::T_PlaceHolderVar) {
         return node;
     }
-    strip_phv_mutator(node, std::ptr::null_mut())
+    node.mutate(|node| match crate::nodecast!(PlaceHolderVar, node) {
+        Some(phv) => MutateControl::VisitChild((*phv).phexpr.cast()),
+        None => MutateControl::Continue,
+    })
 }
 
 /// Unwraps `PlaceHolderVar` nodes (if any) and checks if the underlying node is a `FuncExpr`

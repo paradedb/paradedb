@@ -32,6 +32,8 @@ use anyhow::{Result, bail};
 use std::ptr::addr_of_mut;
 use std::sync::Arc;
 
+use crate::postgres::build::BuildPhase;
+use crate::postgres::build_status::BuildStatus;
 use crate::postgres::utils::item_pointer_set_all;
 use pgrx::cmacros::c::Pointer;
 use pgrx::{FromDatum, PgMemoryContexts, check_for_interrupts, pg_sys};
@@ -326,8 +328,9 @@ impl VectorPartitioning {
 /// `snapshot` is the one the build scan itself uses: `SnapshotAny` for a plain build, or the
 /// registered MVCC snapshot of a `CONCURRENTLY` build. The sample then covers the same rows the
 /// workers are about to index. `target_partitions` is the number of leaves to aim for (see
-/// [`KdTree::from_sample`]).
+/// [`KdTree::from_sample`]). The leader's `status` enters Sampling and Training.
 pub(super) fn plan_partition_boundaries(
+    status: &mut BuildStatus,
     heaprel: &PgSearchRelation,
     indexrel: &PgSearchRelation,
     snapshot: pg_sys::Snapshot,
@@ -352,6 +355,7 @@ pub(super) fn plan_partition_boundaries(
         }));
     }
 
+    status.enter(BuildPhase::Sampling);
     let sample_rows = vector.map_or(MAX_SAMPLE_ROWS, |(dimensions, _)| {
         let budget = (unsafe { pg_sys::maintenance_work_mem } as usize).saturating_mul(1024);
         vector_training_sample_rows(dimensions, target_partitions, budget)
@@ -370,6 +374,7 @@ pub(super) fn plan_partition_boundaries(
                 |row, vector, _| sample.insert(row, vector),
             )?
         };
+        status.enter(BuildPhase::Training);
         return Ok(Some(BuildPartitioning::Vector(VectorPartitioning::train(
             partition_by[0].clone(),
             metric,
@@ -459,7 +464,7 @@ fn vector_training_sample_rows(
 /// Whether `dim` has a columnar field at all, whatever order that column is in.
 fn dim_fast(schema: &Schema, field: Field) -> bool {
     match schema.get_field_entry(field).field_type() {
-        FieldType::Str(options) => options.get_fast_field_tokenizer_name().is_some(),
+        FieldType::Str(options) => options.is_fast(),
         FieldType::U64(options) | FieldType::I64(options) | FieldType::F64(options) => {
             options.is_fast()
         }
@@ -717,7 +722,10 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
     let mut rng = StdRng::seed_from_u64(SAMPLE_SEED as u64);
     let mut per_block_context = PgMemoryContexts::new("pg_search partition sampling");
     let slot = unsafe {
-        pg_sys::MakeTupleTableSlot(heaprel.rd_att, &raw const pg_sys::TTSOpsBufferHeapTuple)
+        crate::postgres::utils::make_tuple_table_slot(
+            heaprel.rd_att,
+            &raw const pg_sys::TTSOpsBufferHeapTuple,
+        )
     };
     let natts = unsafe { (*heaprel.rd_att).natts as usize };
     let created_by_version = indexrel.created_by_version();
@@ -944,16 +952,22 @@ mod tests {
 
     #[pg_test]
     fn vector_partitions_group_neighbors_and_keep_nulls() {
-        Spi::run(
+        const PARTITIONS: usize = 2;
+        const ROWS_PER_PARTITION: usize = VECTOR_MIN_SAMPLES_PER_PARTITION * 2;
+        const SOURCE_ROWS: usize = PARTITIONS * ROWS_PER_PARTITION;
+        const TOTAL_ROWS: i64 = SOURCE_ROWS as i64 + 2;
+        const CLUSTERING_THRESHOLD: usize = ROWS_PER_PARTITION / 2;
+
+        Spi::run(&format!(
             r#"
-            CREATE EXTENSION IF NOT EXISTS vector;
-            CREATE TABLE vector_partition_src (id BIGINT, region INTEGER, emb vector(2));
+            SET paradedb.vector_clustering_threshold = {CLUSTERING_THRESHOLD};
+            CREATE TABLE vector_partition_src (id BIGINT, region INTEGER, emb pdb.vector(2));
             INSERT INTO vector_partition_src
-            SELECT i, i % 2, ARRAY[CASE WHEN i % 2 = 0 THEN -10 ELSE 10 END, (i % 7) * 0.01]::vector
-            FROM generate_series(1, 4000) i;
-            INSERT INTO vector_partition_src VALUES (4001, NULL, NULL), (4002, NULL, '[0,0]');
+            SELECT i, i % 2, ARRAY[CASE WHEN i % 2 = 0 THEN -10 ELSE 10 END, (i % 7) * 0.01]::real[]::pdb.vector
+            FROM generate_series(1, {SOURCE_ROWS}) i;
+            INSERT INTO vector_partition_src VALUES ({SOURCE_ROWS} + 1, NULL, NULL), ({TOTAL_ROWS}, NULL, '[0,0]');
         "#,
-        )
+        ))
         .unwrap();
         for workers in [0, 2] {
             Spi::run("SET parallel_leader_participation = false").unwrap();
@@ -962,12 +976,16 @@ mod tests {
             ))
             .unwrap();
             for partition_option in ["", ", partition_by = 'emb'"] {
-                for metric in ["vector_l2_ops", "vector_cosine_ops", "vector_ip_ops"] {
+                for metric in [
+                    "pdb.vector_l2_ops",
+                    "pdb.vector_cosine_ops",
+                    "pdb.vector_ip_ops",
+                ] {
                     Spi::run(&format!(
                         r#"
                     CREATE INDEX vector_partition_idx ON vector_partition_src
                     USING paradedb (id, region, emb {metric})
-                    WITH (target_segment_count = 2{partition_option});
+                    WITH (target_segment_count = {PARTITIONS}{partition_option});
                 "#
                     ))
                     .unwrap();
@@ -980,14 +998,20 @@ mod tests {
                                 "SELECT count(*) FROM paradedb.index_info('vector_partition_idx')"
                             )
                             .unwrap(),
-                            Some(2)
+                            Some(PARTITIONS as i64)
                         );
                         assert_eq!(
                             Spi::get_one::<i64>(
                                 "SELECT count(*) FROM vector_partition_src WHERE id @@@ pdb.all()"
                             )
                             .unwrap(),
-                            Some(4002)
+                            Some(TOTAL_ROWS)
+                        );
+                        assert_eq!(
+                            Spi::get_one::<bool>(
+                                "SELECT bool_and(vector_format = 'ivf') FROM paradedb.vector_info('vector_partition_idx', 'emb')"
+                            ).unwrap(),
+                            Some(true)
                         );
                         let (_, indexrel) =
                             open_rels("vector_partition_src", "vector_partition_idx");
@@ -1021,8 +1045,7 @@ mod tests {
     #[pg_test]
     fn vector_partition_default_respects_explicit_options() {
         Spi::run(
-            "CREATE EXTENSION IF NOT EXISTS vector;
-             CREATE TABLE vector_partition_options (id BIGINT, emb vector(2), other vector(2));",
+            "CREATE TABLE vector_partition_options (id BIGINT, emb pdb.vector(2), other pdb.vector(2));",
         )
         .unwrap();
         for (option, expected) in [
@@ -1039,7 +1062,14 @@ mod tests {
             let (heaprel, indexrel) =
                 open_rels("vector_partition_options", "vector_partition_options_idx");
             assert_eq!(indexrel.options().partition_by(), expected);
-            let model = plan_partition_boundaries(&heaprel, &indexrel, snapshot_any(), 4).unwrap();
+            let model = plan_partition_boundaries(
+                &mut BuildStatus::leader(),
+                &heaprel,
+                &indexrel,
+                snapshot_any(),
+                4,
+            )
+            .unwrap();
             match expected.first() {
                 Some(field) if field.as_ref() == "emb" => {
                     assert!(matches!(model, Some(BuildPartitioning::Vector(_))));
@@ -1056,8 +1086,7 @@ mod tests {
     #[pg_test(error = "a ParadeDB index may only index one vector field")]
     fn vector_index_rejects_multiple_fields() {
         Spi::run(
-            "CREATE EXTENSION IF NOT EXISTS vector;
-             CREATE TABLE multi_vector_src (id BIGINT, emb vector(2), other vector(3));
+            "CREATE TABLE multi_vector_src (id BIGINT, emb pdb.vector(2), other pdb.vector(3));
              CREATE INDEX ON multi_vector_src USING paradedb (id, emb, other);",
         )
         .unwrap();
@@ -1066,10 +1095,9 @@ mod tests {
     #[pg_test(error = "a ParadeDB index may only index one vector field")]
     fn vector_index_rejects_multiple_fields_with_scalar_partition() {
         Spi::run(
-            "CREATE EXTENSION IF NOT EXISTS vector;
-             CREATE TABLE multi_vector_src (id BIGINT, emb vector(2), other vector(3));
+            "CREATE TABLE multi_vector_src (id BIGINT, emb pdb.vector(2), other pdb.vector(3));
              CREATE INDEX ON multi_vector_src USING paradedb
-             (id, emb vector_l2_ops, other vector_cosine_ops) WITH (partition_by = 'id');",
+             (id, emb pdb.vector_l2_ops, other pdb.vector_cosine_ops) WITH (partition_by = 'id');",
         )
         .unwrap();
     }
@@ -1078,8 +1106,7 @@ mod tests {
     fn vector_partition_rejects_mixed_fields() {
         Spi::run(
             r#"
-            CREATE EXTENSION IF NOT EXISTS vector;
-            CREATE TABLE mixed_partition_src (id BIGINT, emb vector(2));
+            CREATE TABLE mixed_partition_src (id BIGINT, emb pdb.vector(2));
             CREATE INDEX ON mixed_partition_src USING paradedb (id, emb)
             WITH (partition_by = 'id, emb');
         "#,
@@ -1108,11 +1135,15 @@ mod tests {
     /// Plans range partitioning for `index` on `table` the way a plain build would.
     fn plan_tree(table: &str, index: &str, target_partitions: usize) -> KdTree {
         let (heaprel, indexrel) = open_rels(table, index);
-        let BuildPartitioning::Range(tree) =
-            plan_partition_boundaries(&heaprel, &indexrel, snapshot_any(), target_partitions)
-                .unwrap()
-                .expect("index declares partition_by")
-        else {
+        let BuildPartitioning::Range(tree) = plan_partition_boundaries(
+            &mut BuildStatus::leader(),
+            &heaprel,
+            &indexrel,
+            snapshot_any(),
+            target_partitions,
+        )
+        .unwrap()
+        .expect("index declares partition_by") else {
             panic!("expected range partitioning")
         };
         tree
@@ -1201,8 +1232,8 @@ mod tests {
         assert_eq!(tree.partition_count(), 4, "{tree}");
 
         // Split values come from the expression, so they are even numbers inside its range.
-        let rp = tree.to_range_partitioning().unwrap();
-        for sp in &rp.split_points {
+        let split_points = tree.single_dim_split_points().unwrap();
+        for sp in &split_points {
             let PdbOwnedValue::I64(v) = sp else {
                 panic!("expected an I64 split point, got {sp:?}");
             };
@@ -1229,9 +1260,15 @@ mod tests {
 
         let (heaprel, indexrel) = open_rels("sample_plain", "sample_plain_idx");
         assert!(
-            plan_partition_boundaries(&heaprel, &indexrel, snapshot_any(), 8)
-                .unwrap()
-                .is_none()
+            plan_partition_boundaries(
+                &mut BuildStatus::leader(),
+                &heaprel,
+                &indexrel,
+                snapshot_any(),
+                8
+            )
+            .unwrap()
+            .is_none()
         );
 
         let tree = plan_tree("sample_empty", "sample_empty_idx", 8);

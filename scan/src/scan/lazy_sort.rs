@@ -24,7 +24,6 @@
 //! [`PgSearchScanPlan`]: crate::scan::execution_plan::PgSearchScanPlan
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +34,7 @@ use datafusion::common::{DataFusionError, Result, ScalarValue};
 use datafusion::physical_expr::expressions::{DynamicFilterPhysicalExpr, Literal};
 use datafusion::physical_expr::{DynamicFilterTracking, LexOrdering, PhysicalExpr};
 use datafusion::physical_plan::expressions::InListExpr;
+use datafusion::physical_plan::joins::HashTableLookupExpr;
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, RecordOutput,
 };
@@ -48,6 +48,8 @@ use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
     TopKLimit, TopKOffset, TopKSearch, TopKWindow, VectorRouting,
 };
+use crate::index::reader::vector::VectorFilterPlan;
+use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::mpp::interrupt::{
@@ -64,6 +66,7 @@ use crate::scan::pre_filter::{
     InListLinearFallback, PreFilter, PreFilters, RankLookupPhysicalExpr,
 };
 use crate::scan::range_partitioning::RangePartitioning;
+use crate::scan::vector_metrics::VectorScanMetrics;
 
 /// Controls how a non-range-partitioned (`ExecutionState::Shared`) lazy-sorted
 /// `PgSearchScanPlan` interacts with `ParallelScanState`.
@@ -146,7 +149,7 @@ impl TopKSelectivity {
 pub struct LazySortTelemetryState {
     pub first_pull_aux_collector: Option<TopKAuxiliaryCollector>,
     pub queries_executed: usize,
-    pub segment_info: BTreeMap<SegmentId, serde_json::Value>,
+    pub vector_stats: VectorScanStats,
     pub first_pull_aggregation: Option<(IntermediateAggregationResults, Option<usize>)>,
 }
 
@@ -187,9 +190,10 @@ pub struct LazySortConfig {
     pub initial_window: f64,
     /// Combined build-side selectivity of upstream `HashJoinExec` nodes along a `lazy_sort` probe
     /// spine. Used at stream initialization to scale `initial_window` when a join dynamic filter
-    /// was not pushed into the Tantivy reader (`HashTableLookupExpr` or unpushable join key), and
-    /// to scale `estimate_vector_matches` when re-planning `VectorFilterStrategy` after pushing an
-    /// `InList` (`TermSetQuery`) into a vector scan.
+    /// was not pushed into the Tantivy reader (e.g. a multi-column `HashTableLookupExpr` or
+    /// unpushable join key), and to scale `estimate_vector_matches` when re-planning
+    /// `VectorFilterStrategy` after pushing an `InList` (`TermSetQuery`) or `HashTableLookupExpr`
+    /// (`TermPredicateQuery`) into a vector scan.
     pub unpushed_join_selectivity: TopKSelectivity,
     /// Controls how a non-range-partitioned (`ExecutionState::Shared`) scan interacts with
     /// `ParallelScanState` for segment claiming and first-pull cross-worker threshold sharing.
@@ -646,10 +650,10 @@ fn record_pull_telemetry(
             let mut guard = telemetry.lock().unwrap();
             let telem = guard.get_mut(token);
             telem.queries_executed += 1;
-            if !top_k_search.segment_info.is_empty() {
+            if !top_k_search.vector_stats.is_empty() {
                 telem
-                    .segment_info
-                    .extend(std::mem::take(&mut top_k_search.segment_info));
+                    .vector_stats
+                    .extend(std::mem::take(&mut top_k_search.vector_stats));
             }
             if let Some(agg_result) = top_k_search.aggregation_results.take() {
                 telem.first_pull_aggregation =
@@ -660,16 +664,16 @@ fn record_pull_telemetry(
 }
 
 /// Returns `true` when an upstream `HashJoinExec` filter was not pushed into the Tantivy reader
-/// (e.g. `HashTableLookupExpr`, an unpushable `InListExpr`, or an expression join key with no
-/// dynamic filter), excluding empty build sides (`lit(false)`).
+/// (e.g. a multi-column `HashTableLookupExpr`, an unpushable `InListExpr`, or an expression join
+/// key with no dynamic filter), excluding empty build sides (`lit(false)`).
 ///
 /// Every entry in `PgSearchScanPlan::dynamic_filters` starts as a `DynamicFilterPhysicalExpr` and
 /// only becomes `DynamicFilterTracking::Static` when `try_dynamic_filter_pushdown` pushes at least
-/// one `InListExpr` into `reader` and replaces it with `lit(true)`. DataFusion wraps `InList` join
-/// filters with min/max bounds (`col >= min AND col <= max AND col IN (...)`), leaving a redundant
-/// static `col >= min AND col <= max AND true` expression after pushdown; that rewritten static
-/// expression only represents an unpushed filter if a sibling `InListExpr` returned
-/// `InListPushdown::Keep`.
+/// one `InListExpr` or `HashTableLookupExpr` into `reader` and replaces it with `lit(true)`.
+/// DataFusion wraps join dynamic filters with min/max bounds (`col >= min AND col <= max AND ...`),
+/// leaving a redundant static `col >= min AND col <= max AND true` expression after pushdown; that
+/// rewritten static expression only represents an unpushed filter if a sibling `InListExpr` or
+/// `HashTableLookupExpr` remained unpushed.
 fn has_unpushed_join_filter(pushed: bool, dynamic_filters: &[Arc<dyn PhysicalExpr>]) -> bool {
     let mut saw_unpushed_completed = false;
     for df in dynamic_filters {
@@ -695,7 +699,7 @@ fn has_unpushed_join_filter(pushed: bool, dynamic_filters: &[Arc<dyn PhysicalExp
                     return false;
                 }
                 if df
-                    .exists(|node| Ok(node.is::<InListExpr>()))
+                    .exists(|node| Ok(node.is::<InListExpr>() || node.is::<HashTableLookupExpr>()))
                     .unwrap_or(false)
                 {
                     saw_unpushed_completed = true;
@@ -734,6 +738,8 @@ struct LazySortStreamState {
     rows_pruned: Option<Count>,
     emitted_docs: crate::api::HashSet<tantivy::DocAddress>,
     exhaustion_behavior: ExhaustionBehavior,
+    /// The vector statistics of this partition's pulls and where they are published.
+    vector: Option<(VectorScanMetrics, VectorScanStats)>,
 }
 
 impl LazySortStreamState {
@@ -746,6 +752,8 @@ impl LazySortStreamState {
         token: crate::postgres::customscan::mpp::MainThreadToken,
     ) -> Result<Self> {
         let ScanStreamContext {
+            vector_metrics,
+            vector_filtered,
             vector_routing,
             mut scan_state,
             parallel_state,
@@ -769,6 +777,9 @@ impl LazySortStreamState {
             visibility,
             mut reader,
         } = scan_state.take(token).expect("ScanState initialized once");
+        if vector_metrics.is_some() {
+            reader.vector_segment_info = true;
+        }
         let parallel_state = parallel_state.map(|p| *p.get(token));
         let score_column_schema_idx = scanner_config
             .which_fast_fields
@@ -788,16 +799,18 @@ impl LazySortStreamState {
             .map(|_| reader.clone());
         let filter_metrics = FilterStepMetrics::init(
             &mut reader,
+            &schema,
             &mut dynamic_filters,
             InListLinearFallback::PushToIndex,
         );
-        if filter_metrics.pushed
+        let any_pushed = filter_metrics.any_pushed();
+        if any_pushed
             && let (Some(field), Some(base_reader)) = (&vector_order_field, pre_push_reader)
         {
-            // Re-plan `VectorFilterStrategy` after `AND`-ing `TermSetQuery`: `TermSetQuery`
-            // does not implement `QueryEstimate`, so scale the pre-push match estimate by the
-            // join's `unpushed_join_selectivity` while inspecting the updated `reader.weight()`
-            // (`uses_fast_fields()`).
+            // Re-plan `VectorFilterStrategy` after `AND`-ing `TermSetQuery` /
+            // `TermPredicateQuery`: neither implements `QueryEstimate`, so scale the pre-push
+            // match estimate by the join's `unpushed_join_selectivity` while inspecting the
+            // updated `reader.weight()` (`uses_fast_fields()`).
             let estimated_matches = (base_reader.estimate_vector_matches()
                 * lazy_sort.unpushed_join_selectivity.0)
                 .ceil() as usize;
@@ -818,7 +831,7 @@ impl LazySortStreamState {
         let (mut sa_reader, ra_weights, is_disjunctive_sa) = prepare_sa_and_ra(
             &reader,
             &scanner_config.scan_mode,
-            filter_metrics.pushed,
+            any_pushed,
             segment_target.range_target(),
         );
         if is_disjunctive_sa && let Some(field) = &vector_order_field {
@@ -829,6 +842,12 @@ impl LazySortStreamState {
             );
         }
         let scanner = init_lazy_sort_scanner(&reader, scanner_config, &scan_fetched_fields)?;
+        if let Some(metrics) = &vector_metrics
+            && (vector_filtered || any_pushed)
+            && let Some(strategy) = sa_reader.vector_filter_strategy
+        {
+            metrics.publish_filtering(VectorFilterPlan::Planned(strategy));
+        }
 
         // `RankJoinRule` sets `LazyParallelMode::Unpartitioned`, and `RankJoinExec` pushes its
         // incomplete (`Watching`) lookup `DynamicFilterPhysicalExpr` to every child that can be
@@ -844,7 +863,7 @@ impl LazySortStreamState {
             });
         let effective_initial_window = if !is_rank_join_leaf
             && lazy_sort.unpushed_join_selectivity.0 < 1.0
-            && has_unpushed_join_filter(filter_metrics.pushed, &dynamic_filters)
+            && has_unpushed_join_filter(any_pushed, &dynamic_filters)
         {
             lazy_sort
                 .unpushed_join_selectivity
@@ -885,6 +904,7 @@ impl LazySortStreamState {
             rows_pruned,
             emitted_docs: crate::api::HashSet::default(),
             exhaustion_behavior,
+            vector: vector_metrics.map(|metrics| (metrics, VectorScanStats::default())),
         })
     }
 
@@ -933,7 +953,7 @@ impl LazySortStreamState {
                 &self.schema,
                 self.reader.schema(),
                 self.reader.index_created_by_version(),
-                Some(self.filter_metrics.strategy_sink.clone()),
+                Some(self.filter_metrics.inlist_sink()),
             ) {
             let ra_results = self.reader.search_ra_lookup(
                 &self.ra_weights,
@@ -1023,6 +1043,10 @@ impl LazySortStreamState {
             &self.vector_routing,
         );
         check_for_cancel()?;
+        if let Some((metrics, stats)) = &mut self.vector {
+            stats.extend(std::mem::take(&mut top_k_search.vector_stats));
+            metrics.publish(&stats.summary());
+        }
         record_pull_telemetry(
             &self.lazy_sort,
             &self.segment_target,
@@ -1183,5 +1207,65 @@ pub(super) fn build_lazy_sort_stream(
         crate::postgres::customscan::mpp::run_on_main_thread(|token| {
             state.get(token).finish();
         });
+    }
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use datafusion::physical_plan::metrics::Count;
+    use pgrx::prelude::*;
+    use tantivy::index::SegmentId;
+    use tantivy::vector::ProbeStats;
+
+    use super::{
+        LazyParallelMode, LazySegmentTarget, LazySortConfig, LazySortTelemetryState,
+        TopKSelectivity, record_pull_telemetry,
+    };
+    use crate::index::reader::index::TopKSearch;
+    use crate::postgres::customscan::mpp::{MainThread, run_on_main_thread};
+
+    /// Pulls that search a segment before telemetry is drained add their statistics.
+    #[pg_test]
+    fn pulls_before_a_drain_add_segment_stats() {
+        let telemetry = Arc::new(Mutex::new(MainThread::new(
+            LazySortTelemetryState::default(),
+        )));
+        let lazy_sort = LazySortConfig {
+            orderby_info: None,
+            ordering: None,
+            initial_window: 1.0,
+            unpushed_join_selectivity: TopKSelectivity::ALL,
+            parallel_mode: LazyParallelMode::Unpartitioned,
+            telemetry: Some(Arc::clone(&telemetry)),
+        };
+        let target = LazySegmentTarget::Dynamic {
+            parallel_state: None,
+            source_idx: None,
+            claimed_segments: Default::default(),
+            all_segments_claimed: Default::default(),
+        };
+        let segment = SegmentId::from_bytes([1; 16]);
+        let queries = Count::new();
+        for scored in [10, 7] {
+            let mut probe = ProbeStats::default();
+            probe.candidates_scored = scored;
+            let mut search = TopKSearch::new(Vec::new(), None);
+            search.vector_stats.record(segment, probe);
+            record_pull_telemetry(&lazy_sort, &target, &mut search, &queries);
+        }
+
+        let info = run_on_main_thread(|token| {
+            telemetry
+                .lock()
+                .unwrap()
+                .get_mut(token)
+                .vector_stats
+                .segment_info()
+        });
+        assert_eq!(info[&segment]["candidates_scored"], 17);
+        assert_eq!(queries.value(), 2);
     }
 }

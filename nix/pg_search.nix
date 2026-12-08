@@ -1,6 +1,7 @@
 {
   self,
   buildPgrxExtension,
+  callPackage,
   cargo-pgrx,
   fetchurl,
   lib,
@@ -18,38 +19,37 @@ let
   # Attribute set representing the Cargo.toml file in the root
   rootCargoToml = builtins.fromTOML (builtins.readFile ../Cargo.toml);
 
-  # Get the current Lindera version from the root Cargo.lock
-  linderaVersion =
-    (builtins.head (
-      builtins.filter (p: p.name == "lindera")
-        (builtins.fromTOML (builtins.readFile ../Cargo.lock)).package
-    )).version;
+  cargoPackages = (builtins.fromTOML (builtins.readFile ../Cargo.lock)).package;
+  linderaVersion = (builtins.head (builtins.filter (p: p.name == "lindera") cargoPackages)).version;
+
+  # Lindera keys its dictionary cache by crate and dictionary format version.
+  linderaCacheKey = "${linderaVersion}-fmt3";
 
   linderaWebsite = "https://lindera.dev";
 
   # pg_search's tokenizer uses several language dictionaries used by the Lindera crate
   dictionaries = {
-    # https://github.com/lindera/lindera/blob/v6.2.0/lindera-ko-dic/build.rs#L15-L22
+    # https://github.com/lindera/lindera/blob/v7.2.0/lindera-ko-dic/build.rs
     lindera-ko-dic = rec {
       language = "Korean";
       filename = "mecab-ko-dic-2.1.1-20180720.tar.gz";
       source = fetchurl {
-        url = "${linderaWebsite}/${filename}";
-        hash = "sha256-cCztIcYWfp2a68Z0q17lSvWNREOXXylA030FZ8AgWRo=";
+        url = "https://bitbucket.org/eunjeon/mecab-ko-dic/downloads/${filename}";
+        hash = "sha256-/WLT1tj6hRRVKAZfq61NfLIPayIB5xvkCBpOlwGlszA=";
       };
     };
 
-    # https://github.com/lindera/lindera/blob/v6.2.0/lindera-cc-cedict/build.rs#L15-L22
+    # https://github.com/lindera/lindera/blob/v7.2.0/lindera-cc-cedict/build.rs
     lindera-cc-cedict = rec {
       language = "Chinese";
-      filename = "CC-CEDICT-MeCab-0.1.0-20200409.tar.gz";
+      filename = "CC-CEDICT-MeCab-0.1.0-20261021.tar.gz";
       source = fetchurl {
         url = "${linderaWebsite}/${filename}";
-        hash = "sha256-7Tz54+yKgGR/DseD3Ana1DuMytLplPXqtv8TpB0JFsg=";
+        hash = "sha256-grp5b8l7ZsrpeVeFWlg/3tB2+c2+CtDJl/gpP+G9en8=";
       };
     };
 
-    # https://github.com/lindera/lindera/blob/v6.2.0/lindera-ipadic/build.rs#L15-L22
+    # https://github.com/lindera/lindera/blob/v7.2.0/lindera-ipadic/build.rs
     lindera-ipadic = rec {
       language = "Japanese";
       filename = "mecab-ipadic-2.7.0-20250920.tar.gz";
@@ -66,11 +66,7 @@ buildPgrxExtension (finalAttrs: {
   version = rootCargoToml.workspace.package.version;
   src = self;
 
-  # This hash needs to change any time the Rust dependencies are updated.
-  # If maintainers forget to do so, Nix will throw an error message that begins
-  # like this and then provides the correct new hash:
-  # error: hash mismatch in fixed-output derivation '...'
-  cargoHash = "sha256-tRkaiMmqETX3LIiUgBE7GJeGU6k5koZ34XfuFaWXX7E=";
+  cargoDeps = callPackage ./vendor-proptests.nix { } ../Cargo.lock;
 
   inherit postgresql;
   # The Nix builder also passes cargoPgrxFlags to `stop`, which does not accept
@@ -82,20 +78,25 @@ buildPgrxExtension (finalAttrs: {
     exec ${cargo-pgrx}/bin/cargo-pgrx "$@"
   '';
 
-  # Lindera dictionaries are copied to a temporary directory and the
-  # LINDERA_BUILD_DICTIONARY_CACHE_DIR environment variable prevents the
-  # build.rs files in the Lindera crates from downloading their dictionary
-  # from an external URL, which doesn't work in the Nix sandbox.
+  # Build from the pinned source archives staged below so Lindera can run
+  # inside the Nix sandbox without network access.
   preConfigure = ''
+    export LINDERA_BUILD_DICTIONARY_FROM_SOURCE=1
     export LINDERA_BUILD_DICTIONARY_CACHE_DIR=$TMPDIR/lindera-cache
-    mkdir -p $LINDERA_BUILD_DICTIONARY_CACHE_DIR/${linderaVersion}
+    mkdir -p $LINDERA_BUILD_DICTIONARY_CACHE_DIR/${linderaCacheKey}
 
     ${lib.concatMapStringsSep "\n" (dict: ''
       echo "Copying ${dict.language} dictionary to Lindera cache"
-      cp ${dict.source} $LINDERA_BUILD_DICTIONARY_CACHE_DIR/${linderaVersion}/${dict.filename}
+      cp ${dict.source} $LINDERA_BUILD_DICTIONARY_CACHE_DIR/${linderaCacheKey}/${dict.filename}
     '') (lib.attrValues dictionaries)}
 
     echo "Lindera cache prepared at $LINDERA_BUILD_DICTIONARY_CACHE_DIR"
+  '';
+
+  # Use the zstd version bundled with zstd-sys. The compiler environment can
+  # set this variable even when libzstd is absent from the pkg-config path.
+  preBuild = ''
+    unset ZSTD_SYS_USE_PKG_CONFIG
   '';
 
   cargoPgrxFlags = [
@@ -107,6 +108,15 @@ buildPgrxExtension (finalAttrs: {
 
   LIBCLANG_PATH = "${llvmPackages.libclang.lib}/lib";
   CLANG_PATH = "${llvmPackages.clang}/bin/clang";
+
+  # Nix injects a deterministic compiler seed. It only affects code generation,
+  # so allow it in pgrx 0.20.1's C macro audit without removing it from Clang.
+  prePatch = ''
+    substituteInPlace "$cargoDepsCopy/pgrx-c-macros-${cargo-pgrx.version}/src/frontend.rs" \
+      --replace-fail '&& !is_packaging_codegen_option(argument)' \
+        '&& !is_packaging_codegen_option(argument)
+            && !argument.starts_with("-frandom-seed=")'
+  '';
 
   # Keep the compiler, libclang and archiver on the same LLVM release.
   nativeBuildInputs = [

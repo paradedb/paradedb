@@ -64,13 +64,13 @@ For large tables joined in parallel, partitioning both indexes on their equi-joi
 
 Keeping data in a single table is still preferable in a few cases:
 
-- Multi-valued attributes owned by one entity: When values do not have their own lifecycle or foreign-key references, store them on the parent row using [text arrays](/reference/indexing/indexing-arrays) (such as `tags TEXT[]`) or [JSONB](/reference/indexing/indexing-json) (such as `metadata JSONB`) instead of a separate join table.
+- Multi-valued attributes owned by one entity: When values do not have their own lifecycle or foreign-key references, store them on the parent row using [text arrays](/reference/indexing/field-types/arrays) (such as `tags TEXT[]`) or [JSONB](/reference/indexing/field-types/json) (such as `metadata JSONB`) instead of a separate join table.
 - Queries outside join pushdown or rank-join limits: Score-ordered rank joins support `INNER` and single-sided `SEMI` joins up to `LIMIT 1000` (see [Score-Ordered Joins](/reference/joins/overview#score-ordered-joins)). Read-heavy workloads that rely on deep pagination or outer joins ordered by combined relevance may run faster against a denormalized table or `MATERIALIZED VIEW`.
 
 <Note>
   If keeping columns on a single table exceeds Postgres's 32-column index limit,
   pack related fields into a named composite type. See [Indexing 32+
-  Columns](/reference/indexing/indexing-composite).
+  Columns](/reference/indexing/32-plus-columns).
 </Note>
 
 ## How Schema Shape Affects BM25 Scoring

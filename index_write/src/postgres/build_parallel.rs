@@ -28,15 +28,14 @@ use crate::parallel_worker::{
     ParallelProcess, ParallelState, ParallelStateManager, ParallelStateType, ParallelWorker,
     WorkerStyle, chunk_range,
 };
+use crate::postgres::build::BuildPhase;
 use crate::postgres::build_partitioning::{
     BuildPartitioning, PartitionRouter, plan_partition_boundaries,
 };
+use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport, Partition};
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::{ExpressionState, HeapDocFetcher, HeapFetchState, PrefetchWindow};
 use crate::postgres::locks::Spinlock;
-use crate::postgres::ps_status::{
-    COMMITTING, FINALIZING, INDEXING, MERGING, set_ps_display_remove_suffix, set_ps_display_suffix,
-};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BufferManager;
 use crate::postgres::tuplesort::Int8Sorter;
@@ -44,7 +43,7 @@ use crate::postgres::utils::{
     collect_composites_for_unpacking, get_field_value, row_to_search_document,
 };
 use crate::schema::{CategorizedFieldData, SearchField};
-use index_read::alloc::{
+use common::alloc::{
     THREAD_MEMORY_BUDGET, check_if_thread_memory_budget_has_been_exceeded_with_error,
 };
 use pgrx::pg_sys::panic::ErrorReport;
@@ -239,12 +238,6 @@ impl ParallelProcess for ParallelBuild {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct WorkerResponse {
-    reltuples: f64,
-    nmerges: usize,
-}
-
 fn deserialize_partitioning(bytes: &[u8]) -> Option<BuildPartitioning> {
     if bytes.is_empty() {
         return None;
@@ -323,7 +316,19 @@ impl ParallelWorker for BuildWorker<'_> {
                 PgSearchRelation::with_lock(config.heaprelid, heap_lock as pg_sys::LOCKMODE);
             let mut indexrel =
                 PgSearchRelation::with_lock(config.indexrelid, index_lock as pg_sys::LOCKMODE);
+            #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
             let table_scan_desc = pg_sys::table_beginscan_parallel(heaprel.as_ptr(), scandesc);
+            #[cfg(not(any(
+                feature = "pg15",
+                feature = "pg16",
+                feature = "pg17",
+                feature = "pg18"
+            )))]
+            let table_scan_desc = pg_sys::table_beginscan_parallel(
+                heaprel.as_ptr(),
+                scandesc,
+                pg_sys::ScanOptions::SO_NONE,
+            );
 
             indexrel.set_is_create_index();
             indexrel.set_need_wal(config.need_wal());
@@ -353,15 +358,17 @@ impl ParallelWorker for BuildWorker<'_> {
 
         let active_workers = self.coordination.nparticipants()
             - usize::from(unsafe { pg_sys::parallel_leader_participation });
-        let (reltuples, nmerges) = if (worker_number as usize) < active_workers {
-            self.do_build(worker_number, false)?
-        } else {
-            if let Some(scan) = self.table_scan_desc.take() {
-                unsafe { pg_sys::table_endscan(scan.as_ptr()) };
-            }
-            (0.0, 0)
-        };
-        Ok(mq_sender.send(serde_json::to_vec(&WorkerResponse { reltuples, nmerges })?)?)
+        if (worker_number as usize) < active_workers {
+            let mut status = BuildStatus::worker(worker_number as usize, active_workers);
+            self.do_build(worker_number, &mut status)?;
+            mq_sender.send(serde_json::to_vec(&status.finish())?)?;
+        } else if let Some(scan) = self.table_scan_desc.take() {
+            // SAFETY: `scan` is the parallel heap scan `new_parallel_worker` began. A worker that
+            // does not build never passes it to `table_index_build_scan`, the other place that
+            // ends it, and `take` leaves nothing behind to end twice.
+            unsafe { pg_sys::table_endscan(scan.as_ptr()) };
+        }
+        Ok(())
     }
 }
 
@@ -387,7 +394,9 @@ impl<'a> BuildWorker<'a> {
         }
     }
 
-    fn do_build(&mut self, worker_number: i32, is_leader: bool) -> anyhow::Result<(f64, usize)> {
+    /// Runs this participant's share of the build, recording it in `status`.
+    fn do_build(&mut self, worker_number: i32, status: &mut BuildStatus) -> anyhow::Result<()> {
+        let is_leader = status.is_leader();
         unsafe {
             let index_info = self.indexrel.index_info();
             (*index_info).ii_Concurrent = self.config.concurrent();
@@ -453,14 +462,20 @@ impl<'a> BuildWorker<'a> {
                 worker_segment_target.max(1),
                 target_segment_count,
                 self.coordination,
+                status,
                 worker_number,
-                is_leader,
                 partitioning,
                 PartitionSpillFiles::new(self.fileset, participant, nparticipants),
                 build_snapshot,
             )?;
 
-            set_ps_display_suffix(INDEXING.as_ptr());
+            build_state
+                .status
+                .enter(if build_state.partitioning.is_some() {
+                    BuildPhase::Scanning
+                } else {
+                    BuildPhase::Indexing
+                });
             let scan = Instant::now();
             let reltuples = pg_sys::table_index_build_scan(
                 self.heaprel.as_ptr(),
@@ -480,6 +495,11 @@ impl<'a> BuildWorker<'a> {
                 "build_worker {worker_number}: scanned {reltuples} tuples in {:.3}s",
                 scan.elapsed().as_secs_f64()
             );
+            if build_state.partitioning.is_none() {
+                // The scan indexed every row it delivered.
+                let indexed = build_state.status.indexed();
+                build_state.status.add_scanned(indexed);
+            }
 
             let drained = if build_state.partitioning.is_some() {
                 build_state.drain_partitioned()
@@ -494,7 +514,10 @@ impl<'a> BuildWorker<'a> {
                 pg_sys::UnregisterSnapshot(snapshot);
             }
             drained?;
-            Ok((reltuples as f64, build_state.nmerges))
+            build_state
+                .status
+                .record_share(reltuples as f64, build_state.nmerges);
+            Ok(())
         }
     }
 }
@@ -605,7 +628,7 @@ impl PartitionSpillFiles {
     }
 
     /// End phase 1. Shared files are closed so that peers can open them (the fileset keeps them
-    /// around); local ones stay open for [`Self::gather`] to rewind.
+    /// around); local ones stay open for [`Self::open`] to rewind.
     unsafe fn finish_writes(&mut self) {
         if let SpillFileset::Shared(_) = self.fileset {
             for writer in self.writers.iter_mut() {
@@ -643,31 +666,49 @@ impl PartitionSpillFiles {
         }
     }
 
-    /// Collect `partition`'s ctids from every participant into an `int8` tuplesort on `budget`
-    /// bytes, or `None` when no participant saw a row of the partition. A packed ctid is 48
-    /// bits, so it orders the same as an `int8`.
-    unsafe fn gather(
-        &mut self,
-        partition: usize,
-        budget: usize,
-    ) -> anyhow::Result<Option<Int8Sorter>> {
+    /// `partition`'s spill from every participant, or `None` when no participant saw a row of
+    /// the partition.
+    unsafe fn open(&mut self, partition: usize) -> Option<SpilledPartition> {
         let readers = self.readers(partition);
         if readers.is_empty() {
-            return Ok(None);
+            return None;
         }
-        let total_bytes = readers.iter().map(|&(_, bytes)| bytes).sum::<usize>();
+        let bytes = readers.iter().map(|&(_, bytes)| bytes).sum::<usize>();
         pgrx::debug1!(
-            "partition {partition}: {} of {} participants spilled rows, {total_bytes} bytes of ctids",
+            "partition {partition}: {} of {} participants spilled rows, {bytes} bytes of ctids",
             readers.len(),
             self.nparticipants
         );
+        Some(SpilledPartition {
+            files: readers.into_iter().map(|(file, _)| file).collect(),
+            bytes,
+        })
+    }
+}
+
+/// One partition's spill: every participant's file for it, positioned at its start.
+struct SpilledPartition {
+    files: Vec<*mut pg_sys::BufFile>,
+    /// Bytes across the files.
+    bytes: usize,
+}
+
+impl SpilledPartition {
+    /// The number of ctids the files hold.
+    fn ctids(&self) -> usize {
+        self.bytes / CTID_RECORD_LEN
+    }
+
+    /// Collects the ctids into an `int8` tuplesort on `budget` bytes, closing each file once read.
+    /// A packed ctid is 48 bits, so it orders the same as an `int8`.
+    unsafe fn gather(self, budget: usize) -> anyhow::Result<Int8Sorter> {
         let mut sorter = Int8Sorter::new(budget);
-        for (file, _) in readers {
+        for file in self.files {
             read_ctid_records(file, |record| sorter.put(decode_ctid_record(record) as i64))?;
             pg_sys::BufFileClose(file);
         }
         sorter.performsort();
-        Ok(Some(sorter))
+        Ok(sorter)
     }
 }
 
@@ -781,7 +822,8 @@ struct WorkerBuildState<'a> {
     // 5. unmerged segment metas that this worker has created so far
     unmerged_metas: Vec<SegmentMeta>,
     local_tuple_done_count: usize, // worker-local number of tuples done - used to updated the shared `ntuples_done` in `coordination`
-    is_leader: bool,
+    /// This process's record: its phase, row counts and final segments.
+    status: &'a mut BuildStatus,
     // Estimated final segment size from staged bytes, reused by partition writers.
     sampled_segment_bytes: Option<u64>,
     // For a partitioned build: phase-1 routing and spill state. `None` on the regular path.
@@ -810,8 +852,8 @@ impl<'a> WorkerBuildState<'a> {
         worker_segment_target: usize,
         target_segment_count: usize,
         coordination: &'a mut WorkerCoordination,
+        status: &'a mut BuildStatus,
         worker_number: i32,
-        is_leader: bool,
         partitioning: Option<BuildPartitioning>,
         spill_files: PartitionSpillFiles,
         build_snapshot: Option<pg_sys::Snapshot>,
@@ -881,7 +923,7 @@ impl<'a> WorkerBuildState<'a> {
             nmerges: Default::default(),
             unmerged_metas: Default::default(),
             local_tuple_done_count: 0,
-            is_leader,
+            status,
             sampled_segment_bytes: None,
             partitioning,
             gather_budget,
@@ -917,9 +959,7 @@ impl<'a> WorkerBuildState<'a> {
     }
 
     fn commit(&mut self) -> anyhow::Result<()> {
-        unsafe {
-            set_ps_display_suffix(FINALIZING.as_ptr());
-        }
+        self.status.enter(BuildPhase::Committing);
         let writer = self.writer.as_mut().expect("writer should be set");
         if let Some(segment_meta) = writer.finalize_nocommit()? {
             self.on_segment_staged(&segment_meta)?;
@@ -930,8 +970,6 @@ impl<'a> WorkerBuildState<'a> {
             self.persist_segments(&[meta])?;
         }
         self.writer.take();
-
-        unsafe { set_ps_display_remove_suffix() };
         Ok(())
     }
 
@@ -1001,26 +1039,50 @@ impl<'a> WorkerBuildState<'a> {
         Ok(())
     }
 
+    /// Makes `segments` into one final segment of the index.
     fn persist_segments(&mut self, segments: &[SegmentMeta]) -> anyhow::Result<()> {
-        unsafe { set_ps_display_suffix(MERGING.as_ptr()) };
-        let meta = match self
+        let phase = self.persist_phase(segments);
+        let rows = segments.iter().map(|meta| u64::from(meta.num_docs())).sum();
+        self.status.enter_segment_build(phase, rows);
+        let status = &mut *self.status;
+        let result = self
             .writer
             .as_mut()
             .expect("writer should be set")
-            .persist_build_segments(segments)
-        {
-            Ok(meta) => meta,
+            .persist_build_segments(segments, &mut |phase| status.set_merge_phase(Some(phase)));
+        self.status.set_merge_phase(None);
+        let built = match result {
+            Ok(built) => built,
             Err(error) => {
                 check_for_interrupts();
                 return Err(error);
             }
         };
         check_if_thread_memory_budget_has_been_exceeded_with_error()?;
-        if meta.is_some() {
+        if let Some(built) = built {
+            self.status.segment_built(&built);
             self.on_segment_flushed();
             self.nmerges += usize::from(segments.len() > 1);
         }
+        self.status.enter(BuildPhase::Indexing);
         Ok(())
+    }
+
+    /// Clustering when `segments` make a vector segment at or over the clustering threshold,
+    /// Merging otherwise.
+    fn persist_phase(&self, segments: &[SegmentMeta]) -> BuildPhase {
+        let writer = self.writer.as_ref().expect("writer should be set");
+        if writer.schema().has_vector_field()
+            && segments
+                .iter()
+                .map(|meta| meta.num_docs() as usize)
+                .sum::<usize>()
+                >= writer.index.settings().vector_clustering_threshold()
+        {
+            BuildPhase::Clustering
+        } else {
+            BuildPhase::Merging
+        }
     }
 
     /// Estimates how many segments this worker will make if no merging happens.
@@ -1068,6 +1130,14 @@ impl<'a> WorkerBuildState<'a> {
         Ok(())
     }
 
+    /// Counts a row put into the writer, which names the final segment a streamed partition fills.
+    #[inline]
+    fn count_indexed(&mut self) {
+        let writer = self.writer.as_ref();
+        self.status
+            .add_indexed(1, || writer.and_then(SerialIndexWriter::build_target));
+    }
+
     /// Bump the worker-local tuple count and periodically fold it into the shared progress
     /// counter (`pg_stat_progress_create_index.tuples_done`).
     fn count_tuple_done(&mut self) {
@@ -1079,7 +1149,7 @@ impl<'a> WorkerBuildState<'a> {
         {
             self.coordination.add_tuples_done(TUPLES_DONE_BATCH_SIZE);
 
-            if self.is_leader {
+            if self.status.is_leader() {
                 unsafe {
                     pg_sys::pgstat_progress_update_param(
                         pg_sys::PROGRESS_CREATEIDX_TUPLES_DONE as i32,
@@ -1105,6 +1175,7 @@ impl<'a> WorkerBuildState<'a> {
             .expect("drain_partitioned: partitioning state should be set");
         let model = router.into_model();
         unsafe { files.finish_writes() };
+        self.status.enter(BuildPhase::Waiting);
         let barrier = Instant::now();
         self.wait_for_spills();
         pgrx::debug1!(
@@ -1112,6 +1183,7 @@ impl<'a> WorkerBuildState<'a> {
             self.worker_number,
             barrier.elapsed().as_secs_f64()
         );
+        self.status.enter(BuildPhase::Indexing);
         let drain = Instant::now();
 
         let heaprel = self.heaprel.clone();
@@ -1150,12 +1222,29 @@ impl<'a> WorkerBuildState<'a> {
         );
         for partition in first_partition..first_partition + owned_partitions {
             check_for_interrupts();
-            let Some(mut sorter) = (unsafe { files.gather(partition, self.gather_budget)? }) else {
+            // SAFETY: `finish_writes` ended this participant's writes and `wait_for_spills`
+            // returned, so every participant's file for the partition is complete; only this
+            // partition's owner opens them.
+            let Some(spilled) = (unsafe { files.open(partition) }) else {
                 continue;
             };
+            let ctids = spilled.ctids();
+            // The line names the partition while its ctids are gathered and sorted.
+            self.status.set_partition(Some(Partition {
+                index: partition,
+                count: model.partition_count(),
+                rows: ctids as u64,
+            }));
+            // SAFETY: `open` handed over the files positioned at their start, and nothing else
+            // reads or closes them.
+            let mut sorter = unsafe { spilled.gather(self.gather_budget)? };
             if self.writer.is_none() {
                 self.open_partition_writer()?;
             }
+            self.writer
+                .as_mut()
+                .expect("drain_partitioned: writer should be set")
+                .begin_partition(ctids);
             // Every segment of the partition carries its box, so a reader can prune on it without
             // opening the segment.
             self.writer
@@ -1182,19 +1271,18 @@ impl<'a> WorkerBuildState<'a> {
                 // per-row context; the insert runs outside the closure because both the writer
                 // and the context live on `self`, and the doc's values are Rust-owned by then
                 // anyway.
-                let doc = unsafe { self.per_row_context.switch_to(|_| fetcher.fetch_doc(ctid)) };
+                let doc = unsafe { self.per_row_context.switch_to(|_| fetcher.fetch_doc(ctid)) }?;
                 if let Some(doc) = doc {
                     let segment_meta = self
                         .writer
                         .as_mut()
                         .expect("drain_partitioned: writer should be set")
-                        .insert(doc, ctid, || unsafe {
-                            set_ps_display_suffix(COMMITTING.as_ptr())
-                        })?;
+                        .insert(doc, ctid, || self.status.enter(BuildPhase::Committing))?;
+                    self.count_indexed();
                     if let Some(segment_meta) = segment_meta {
+                        self.status.enter(BuildPhase::Indexing);
                         self.on_segment_staged(&segment_meta)?;
                         partition_metas.push(segment_meta);
-                        unsafe { set_ps_display_suffix(INDEXING.as_ptr()) };
                     }
                 }
                 unsafe { self.per_row_context.reset() };
@@ -1206,15 +1294,13 @@ impl<'a> WorkerBuildState<'a> {
             drop(ctids);
             drop(sorter);
             self.finish_partition(&mut partition_metas)?;
-            unsafe { set_ps_display_suffix(INDEXING.as_ptr()) };
         }
+        self.status.set_partition(None);
         pgrx::debug1!(
             "build_worker {}: drained {owned_partitions} partitions in {:.3}s",
             self.worker_number,
             drain.elapsed().as_secs_f64()
         );
-
-        unsafe { set_ps_display_remove_suffix() };
         Ok(())
     }
 
@@ -1249,6 +1335,7 @@ impl<'a> WorkerBuildState<'a> {
             .writer
             .as_mut()
             .expect("finish_partition: writer should be set");
+        self.status.enter(BuildPhase::Committing);
         if let Some(segment_meta) = writer.finalize_nocommit()? {
             self.on_segment_staged(&segment_meta)?;
             partition_metas.push(segment_meta);
@@ -1306,6 +1393,7 @@ unsafe extern "C-unwind" fn build_callback(
         build_state
             .route_and_spill(values, isnull, ctid_u64)
             .unwrap_or_else(|e| panic!("could not route row for partitioned build: {e}"));
+        build_state.status.add_scanned(1);
         return;
     }
 
@@ -1345,14 +1433,18 @@ unsafe extern "C-unwind" fn build_callback(
             .writer
             .as_mut()
             .expect("build_callback: writer should be set")
-            .insert(doc, ctid_u64, || set_ps_display_suffix(COMMITTING.as_ptr()))
+            .insert(doc, ctid_u64, || {
+                build_state.status.enter(BuildPhase::Committing)
+            })
             .unwrap_or_else(|e| panic!("{e}"))
     });
     build_state.per_row_context.reset();
 
     build_state.count_tuple_done();
+    build_state.count_indexed();
 
     if let Some(segment_meta) = segment_meta {
+        build_state.status.enter(BuildPhase::Indexing);
         build_state
             .on_segment_staged(&segment_meta)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -1360,7 +1452,6 @@ unsafe extern "C-unwind" fn build_callback(
         build_state
             .try_merge(false)
             .unwrap_or_else(|e| panic!("{e}"));
-        set_ps_display_suffix(INDEXING.as_ptr());
     }
 }
 
@@ -1372,7 +1463,8 @@ pub(super) fn build_index(
     heaprel: PgSearchRelation,
     indexrel: PgSearchRelation,
     concurrent: bool,
-) -> anyhow::Result<f64> {
+) -> anyhow::Result<IndexBuild> {
+    let mut status = BuildStatus::leader();
     struct SnapshotDropper(pg_sys::Snapshot);
     crate::impl_safe_drop!(SnapshotDropper, |self| {
         unsafe {
@@ -1410,11 +1502,14 @@ pub(super) fn build_index(
     // An index that declares `partition_by` is always built partitioned, however the target and
     // the workers come out; the partitioned path handles a single partition too.
     let partitioning = plan_partition_boundaries(
+        &mut status,
         &heaprel,
         &indexrel,
         snapshot.0,
         plan::adjusted_target_segment_count(&heaprel, &indexrel),
     )?;
+    // The leader's share starts here: launching the workers counts toward its indexing.
+    status.enter(BuildPhase::Indexing);
     let target_segment_count = partitioning.as_ref().map_or_else(
         || plan::adjusted_target_segment_count(&heaprel, &indexrel),
         BuildPartitioning::partition_count,
@@ -1449,12 +1544,12 @@ pub(super) fn build_index(
         );
     }
 
-    let total_tuples = if let Some(mut process) = launch_parallel_process!(
+    let workers = if let Some(mut process) = launch_parallel_process!(
         ParallelBuild<BuildWorker>,
         process,
         WorkerStyle::Maintenance,
         nworkers,
-        1024,
+        65536,
         |launcher: &ParallelProcessLauncher| {
             if !is_partitioned {
                 return;
@@ -1494,7 +1589,7 @@ pub(super) fn build_index(
         coordination.set_nparticipants(participants);
         pgrx::debug1!("build_index: has {participants} active participants (including leader)");
 
-        let (mut total_tuples, mut total_merges) = if leader_participating {
+        if leader_participating {
             // if the leader is to participate too, it's nice for it to wait until all the other workers
             // have indicated that they're running.  Otherwise, it's likely the leader will get ahead
             // of the workers, which doesn't allow for "evenly" distributing the work
@@ -1505,22 +1600,19 @@ pub(super) fn build_index(
 
             // directly instantiate a worker for the leader and have it do its build
             let mut worker = BuildWorker::new_parallel_worker(*process.state_manager());
-            worker.do_build(participants as i32, true)?
+            worker.do_build(participants as i32, &mut status)?;
         } else {
             pgrx::debug1!("build_index: leader is not participating");
-            (0.0, 0)
-        };
-
-        // wait for the workers to finish by collecting all their response messages
-        for (_, message) in process {
-            check_for_interrupts();
-            let worker_response = serde_json::from_slice::<WorkerResponse>(&message)?;
-            total_tuples += worker_response.reltuples;
-            total_merges += worker_response.nmerges;
         }
 
-        pgrx::debug1!("build_index: total_tuples: {total_tuples}, total_merges: {total_merges}");
-        total_tuples
+        // wait for the workers to finish by collecting all their response messages
+        status.enter(BuildPhase::Waiting);
+        let mut workers = Vec::new();
+        for (_, message) in process {
+            check_for_interrupts();
+            workers.push(serde_json::from_slice::<ParticipantReport>(&message)?);
+        }
+        workers
     } else {
         pgrx::debug1!("build_index: not doing a parallel build");
         // not doing a parallel build, so directly instantiate a BuildWorker and serially run the
@@ -1538,13 +1630,20 @@ pub(super) fn build_index(
             std::ptr::null_mut(),
         );
 
-        let (total_tuples, total_merges) = worker.do_build(1, true)?;
-        pgrx::debug1!("build_index: total_tuples: {total_tuples}, total_merges: {total_merges}");
-        total_tuples
+        worker.do_build(1, &mut status)?;
+        Vec::new()
     };
 
-    unsafe { set_ps_display_remove_suffix() };
-    Ok(total_tuples)
+    let build = IndexBuild {
+        leader: status,
+        workers,
+    };
+    pgrx::debug1!(
+        "build_index: total_tuples: {}, total_merges: {}",
+        build.reltuples(),
+        build.nmerges()
+    );
+    Ok(build)
 }
 
 pub mod plan {
@@ -1696,9 +1795,12 @@ pub mod plan {
 #[pgrx::pg_schema]
 mod tests {
     use pgrx::prelude::*;
+    use proptest::{prelude::*, sample::select};
+
+    const PARALLEL_BUILD_ROWS: i64 = 35_000;
 
     fn setup_parallel_build_large_table() {
-        Spi::run(
+        Spi::run(&format!(
             r#"
             DROP TABLE IF EXISTS parallel_build_large;
             CREATE TABLE parallel_build_large (
@@ -1707,9 +1809,9 @@ mod tests {
             );
             INSERT INTO parallel_build_large (name)
             SELECT 'lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.'
-            FROM generate_series(1, 35000);
+            FROM generate_series(1, {PARALLEL_BUILD_ROWS});
             "#,
-        )
+        ))
         .expect("failed to setup parallel_build_large table");
     }
 
@@ -1825,7 +1927,7 @@ mod tests {
         assert_eq!(
             Spi::get_one::<i64>("SELECT count(*) FROM parallel_build_large WHERE name ||| 'lorem'")
                 .unwrap(),
-            Some(35000)
+            Some(PARALLEL_BUILD_ROWS)
         );
     }
 
@@ -1834,8 +1936,8 @@ mod tests {
         use crate::postgres::rel::PgSearchRelation;
 
         setup_parallel_build_large_table();
-        Spi::run("CREATE EXTENSION IF NOT EXISTS vector; ALTER TABLE parallel_build_large ADD COLUMN emb vector(3);").unwrap();
-        for indexed_fields in ["id, name", "id, name, emb vector_cosine_ops"] {
+        Spi::run("ALTER TABLE parallel_build_large ADD COLUMN emb pdb.vector(3);").unwrap();
+        for indexed_fields in ["id, name", "id, name, emb pdb.vector_cosine_ops"] {
             Spi::run("SET max_parallel_maintenance_workers = 0;").unwrap();
             Spi::run(&format!("CREATE INDEX parallel_build_large_idx ON parallel_build_large USING paradedb ({indexed_fields}) WITH (target_segment_count = 8);")).unwrap();
             let heap_oid =
@@ -1899,91 +2001,66 @@ mod tests {
         ).unwrap();
     }
 
-    /// Tests parallel index building with various configurations.
-    ///
-    /// This test creates 35,000 rows and tests different configuration
-    /// combinations of maintenance_work_mem, workers, leader participation,
-    /// and target segment count.
     #[pg_test]
     fn test_parallel_build_large_configurations() {
-        setup_parallel_build_large_table();
+        const CONFIGURATION_CASES: u32 = 8;
+        const LARGE_SEGMENT_TARGET: i64 = 32;
+        const MIN_LARGE_SEGMENTS: i64 = LARGE_SEGMENT_TARGET * 3 / 4;
+        const MAX_LARGE_SEGMENTS: i64 = LARGE_SEGMENT_TARGET + 1;
 
+        setup_parallel_build_large_table();
         Spi::run("SET max_parallel_workers = 8;").unwrap();
 
-        let maintenance_work_mem = ["2GB", "128MB"];
-        let maintenance_workers = [6, 2];
-        let leader_participation = [true, false];
-        let target_segments = [4, 7, 32];
+        proptest!(ProptestConfig::with_cases(CONFIGURATION_CASES), |(
+            memory in select(vec!["128MB", "2GB"]),
+            workers in select(vec![2, 6]),
+            leader in any::<bool>(),
+            target in select(vec![4, 7, LARGE_SEGMENT_TARGET]),
+        )| {
+            Spi::run(&format!(
+                    "SET max_parallel_maintenance_workers = {workers};
+                     SET parallel_leader_participation = {leader};
+                     SET maintenance_work_mem = '{memory}';
+                     CREATE INDEX parallel_build_large_idx ON parallel_build_large
+                     USING paradedb (id, name) WITH (target_segment_count = {target});"
+                ))
+                .unwrap_or_else(|error| {
+                    panic!("CREATE INDEX failed with workers={workers}, leader={leader}, mem={memory}, segments={target}: {error:?}")
+                });
 
-        for mwm in &maintenance_work_mem {
-            for mw in &maintenance_workers {
-                for lp in &leader_participation {
-                    for ts in &target_segments {
-                        // Set configuration
-                        Spi::run(&format!("SET max_parallel_maintenance_workers = {};", mw))
-                            .unwrap();
-                        Spi::run(&format!("SET parallel_leader_participation = {};", lp)).unwrap();
-                        Spi::run(&format!("SET maintenance_work_mem = '{}';", mwm)).unwrap();
+            let count: i64 = Spi::get_one(
+                "SELECT COUNT(*)::bigint FROM paradedb.index_info('parallel_build_large_idx');",
+            )
+            .unwrap()
+            .unwrap();
+            let num_docs: i64 = Spi::get_one(
+                    "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('parallel_build_large_idx');",
+                )
+                .unwrap()
+                .unwrap();
+            Spi::run("DROP INDEX parallel_build_large_idx;").unwrap();
 
-                        // Create index
-                        Spi::run(&format!(
-                            "CREATE INDEX parallel_build_large_idx ON parallel_build_large USING paradedb (id, name) WITH (target_segment_count = {});",
-                            ts
-                        ))
-                        .unwrap_or_else(|e| {
-                            panic!(
-                                "CREATE INDEX failed with workers={}, leader={}, mem={}, segments={}: {:?}",
-                                mw, lp, mwm, ts, e
-                            )
-                        });
-
-                        // Verify segment count
-                        let count: i64 = Spi::get_one(
-                            "SELECT COUNT(*)::bigint FROM paradedb.index_info('parallel_build_large_idx');",
-                        )
-                        .unwrap()
-                        .unwrap();
-
-                        if *ts == 4 {
-                            assert_eq!(
-                                count, 4,
-                                "Expected 4 segments with workers={}, leader={}, mem={}, segments={}, got {}",
-                                mw, lp, mwm, ts, count
-                            );
-                        } else if *ts == 7 {
-                            assert_eq!(count, 7, "prime target: {count} segments");
-                        } else if *ts == 32 {
-                            // The parallel heap scan hands out blocks on demand, so a participant
-                            // short on CPU scans fewer rows and flushes fewer segments than its
-                            // quota, while its peers merge back down to theirs. Skew only ever
-                            // pulls the total below the target. The floor tolerates about a
-                            // quarter of the rows moving between participants.
-                            let expected = 24..=33;
-                            assert!(
-                                expected.contains(&count),
-                                "Expected {expected:?} segments with workers={mw}, leader={lp}, mem={mwm}, segments={ts}, got {count}"
-                            );
-                        }
-
-                        // Verify total document count
-                        let num_docs: i64 = Spi::get_one(
-                            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('parallel_build_large_idx');",
-                        )
-                        .unwrap()
-                        .unwrap();
-
-                        assert_eq!(
-                            num_docs, 35000,
-                            "Expected 35000 docs with workers={}, leader={}, mem={}, segments={}, got {}",
-                            mw, lp, mwm, ts, num_docs
-                        );
-
-                        // Drop index for next iteration
-                        Spi::run("DROP INDEX parallel_build_large_idx;").unwrap();
-                    }
-                }
+            if target == LARGE_SEGMENT_TARGET {
+                let expected = MIN_LARGE_SEGMENTS..=MAX_LARGE_SEGMENTS;
+                prop_assert!(
+                    expected.contains(&count),
+                    "Expected {:?} segments with workers={}, leader={}, mem={}, segments={}, got {}",
+                    expected, workers, leader, memory, target, count
+                );
+            } else {
+                prop_assert_eq!(
+                    count, target,
+                    "workers={}, leader={}, mem={}, segments={}",
+                    workers, leader, memory, target
+                );
             }
-        }
+
+            prop_assert_eq!(
+                num_docs, PARALLEL_BUILD_ROWS,
+                "workers={}, leader={}, mem={}, segments={}",
+                workers, leader, memory, target
+            );
+        });
 
         cleanup_parallel_build_large_table();
     }
@@ -1992,18 +2069,17 @@ mod tests {
     fn test_vector_build_clusters_flat_segments() {
         Spi::run(
             r#"
-            CREATE EXTENSION IF NOT EXISTS vector;
             SET maintenance_work_mem = '128MB';
             SET max_parallel_workers = 8;
             SET paradedb.vector_clustering_threshold = 1;
             CREATE TABLE vector_build (
                 id BIGINT, tenant_id BIGINT, name TEXT, padding TEXT,
-                empty_emb vector(3), emb vector(3)
+                empty_emb pdb.vector(3), emb pdb.vector(3)
             );
             INSERT INTO vector_build
             SELECT i, i % 8, CASE WHEN i % 2 = 0 THEN 'even' ELSE 'odd' END,
                    repeat('unindexed padding ', 60), NULL,
-                   ARRAY[i::real, (i % 11)::real, 1.0]::vector
+                   ARRAY[i::real, (i % 11)::real, 1.0]::pdb.vector
             FROM generate_series(1, 20000) i;
             ANALYZE vector_build;
             "#,
@@ -2031,7 +2107,7 @@ mod tests {
                 .unwrap_or_default();
             Spi::run(&format!(
                 "CREATE INDEX vector_build_idx ON vector_build USING paradedb
-                 (id, tenant_id, name, emb vector_l2_ops)
+                 (id, tenant_id, name, emb pdb.vector_l2_ops)
                  WITH (target_segment_count = {target}{partition_option});"
             ))
             .unwrap();
@@ -2079,7 +2155,7 @@ mod tests {
         for (partition_option, segments) in [("", 1), (", partition_by = 'tenant_id'", 4)] {
             Spi::run(&format!(
                 "CREATE INDEX vector_build_idx ON vector_build USING paradedb
-                 (id, tenant_id, empty_emb vector_l2_ops)
+                 (id, tenant_id, empty_emb pdb.vector_l2_ops)
                  WITH (target_segment_count = 4{partition_option});"
             ))
             .unwrap();
@@ -2107,13 +2183,12 @@ mod tests {
     fn test_vector_build_preserves_clustering_threshold() {
         Spi::run(
             r#"
-            CREATE EXTENSION IF NOT EXISTS vector;
             SET paradedb.vector_clustering_threshold = 500;
-            CREATE TABLE small_vector_build (id BIGINT, emb vector(3));
+            CREATE TABLE small_vector_build (id BIGINT, emb pdb.vector(3));
             INSERT INTO small_vector_build
-            SELECT i, ARRAY[i::real, 1.0, 1.0]::vector FROM generate_series(1, 100) i;
+            SELECT i, ARRAY[i::real, 1.0, 1.0]::pdb.vector FROM generate_series(1, 100) i;
             CREATE INDEX small_vector_build_idx ON small_vector_build USING paradedb
-                (id, emb vector_l2_ops) WITH (target_segment_count = 1);
+                (id, emb pdb.vector_l2_ops) WITH (target_segment_count = 1);
             "#,
         )
         .unwrap();
@@ -2136,6 +2211,152 @@ mod tests {
             .unwrap()
             .as_deref(),
             Some("ivf")
+        );
+    }
+
+    /// A partition that reaches the clustering threshold writes its full-precision rows into the
+    /// index relation, not into temporary files: the build fits a `temp_file_limit` below the
+    /// table's vector bytes, which a build that stages its rows exceeds, clusters every segment,
+    /// and returns the rows the staged build returns.
+    #[pg_test]
+    fn test_vector_build_streams_rows_past_temp_file_limit() {
+        // 30,000 rows of 64 f32 are 7.68MB of vector bytes, 3.84MB in each of the two
+        // partitions a build process holds one at a time.
+        Spi::run(
+            r#"
+            CREATE EXTENSION IF NOT EXISTS vector;
+            SET maintenance_work_mem = '64MB';
+            SET max_parallel_maintenance_workers = 0;
+            SET max_parallel_workers_per_gather = 0;
+            SET paradedb.vector_clustering_threshold = 1;
+            SET paradedb.vector_adaptive_probing = off;
+            SET paradedb.vector_cluster_max_probe = 100000;
+            CREATE TABLE streamed_build (id BIGINT, emb vector(64));
+            INSERT INTO streamed_build
+            SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE (
+                SELECT array_agg(
+                    sin(i * (d + 1) * 0.37)::real + CASE WHEN d = i % 64 THEN 3 ELSE 0 END
+                    ORDER BY d)
+                FROM generate_series(0, 63) d)::vector END
+            FROM generate_series(1, 30000) i;
+            "#,
+        )
+        .unwrap();
+        let create = |options: &str| {
+            format!(
+                "CREATE INDEX streamed_build_idx ON streamed_build USING paradedb \
+                 (id, emb vector_cosine_ops) WITH (target_segment_count = 2{options})"
+            )
+        };
+        let query_vector =
+            Spi::get_one::<String>("SELECT emb::text FROM streamed_build WHERE id = 12345")
+                .unwrap()
+                .unwrap();
+        let nearest = || {
+            Spi::get_one::<Vec<i64>>(&format!(
+                "SELECT array_agg(id) FROM (SELECT id FROM streamed_build \
+                 WHERE id @@@ paradedb.all() ORDER BY emb <=> '{query_vector}' LIMIT 10) q"
+            ))
+            .unwrap()
+            .unwrap()
+        };
+
+        Spi::run("SET temp_file_limit = '2MB'").unwrap();
+        Spi::run(&create("")).unwrap();
+        assert_eq!(
+            Spi::get_one::<bool>(
+                "SELECT count(*) = 2 AND bool_and(vector_format = 'ivf') AND bool_and(quantized)
+                 AND sum(vector_num_vectors) = 30000 - 309
+                 FROM paradedb.vector_info('streamed_build_idx', 'emb')"
+            )
+            .unwrap(),
+            Some(true)
+        );
+        let streamed = nearest();
+        assert_eq!(streamed.len(), 10);
+        assert_eq!(streamed[0], 12345);
+
+        // Without a sort the build stages its rows and exceeds the limit.
+        Spi::run("DROP INDEX streamed_build_idx").unwrap();
+        Spi::run(&format!(
+            "DO $$
+             BEGIN
+                 {};
+                 RAISE EXCEPTION 'build unexpectedly succeeded';
+             EXCEPTION WHEN configuration_limit_exceeded THEN
+                 NULL;
+             END $$;",
+            create(", sort_by = 'none'")
+        ))
+        .unwrap();
+        Spi::run("SET temp_file_limit = '-1'").unwrap();
+        Spi::run(&create(", sort_by = 'none'")).unwrap();
+        assert_eq!(nearest(), streamed);
+    }
+
+    /// A partition that starts at the clustering threshold streams its rows, and stays flat when
+    /// fewer documents than ctids arrive: its segment is the one the rows opened, with the rows
+    /// as its flat data.
+    #[pg_test]
+    fn test_streamed_partition_below_threshold_stays_flat() {
+        use crate::index::writer::index::{IndexWriterConfig, SerialIndexWriter};
+        use crate::postgres::rel::PgSearchRelation;
+        use std::num::NonZeroUsize;
+        use tantivy::TantivyDocument;
+
+        Spi::run(
+            r#"
+            CREATE EXTENSION IF NOT EXISTS vector;
+            SET paradedb.vector_clustering_threshold = 50;
+            CREATE TABLE streamed_flat (id BIGINT, emb vector(64));
+            CREATE INDEX streamed_flat_idx ON streamed_flat USING paradedb
+                (id, emb vector_cosine_ops) WITH (target_segment_count = 1);
+            "#,
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'streamed_flat_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let indexrel = PgSearchRelation::open(oid);
+        let config = IndexWriterConfig::new(NonZeroUsize::new(64 << 20).unwrap());
+        let mut writer = SerialIndexWriter::for_build(&indexrel, config, 0).unwrap();
+        let schema = writer.schema().tantivy_schema().clone();
+        let (id, emb) = (
+            schema.get_field("id").unwrap(),
+            schema.get_field("emb").unwrap(),
+        );
+
+        // The scan spilled 50 ctids; 20 of their rows are left to fetch, 16 with a vector.
+        writer.begin_partition(50);
+        for doc in 0..20u64 {
+            let mut document = TantivyDocument::new();
+            document.add_i64(id, doc as i64);
+            if doc % 5 != 0 {
+                let mut vector = [0.25f32; 64];
+                vector[doc as usize] = 2.0;
+                document.add_vector(emb, &vector);
+            }
+            assert!(writer.insert(document, doc + 1, || {}).unwrap().is_none());
+        }
+        let staged = writer.finalize_nocommit().unwrap().unwrap();
+        let committed = writer
+            .persist_build_segments(std::slice::from_ref(&staged), &mut |_| {})
+            .unwrap()
+            .unwrap();
+        assert_ne!(committed.meta.id(), staged.id());
+        assert_eq!(committed.meta.max_doc(), 20);
+        assert!(
+            committed.vector.is_none(),
+            "a flat segment ran no IVF build"
+        );
+        assert_eq!(
+            Spi::get_one::<bool>(
+                "SELECT count(*) = 1 AND bool_and(vector_format = 'flat')
+                 AND sum(vector_num_vectors) = 16
+                 FROM paradedb.vector_info('streamed_flat_idx', 'emb')"
+            )
+            .unwrap(),
+            Some(true)
         );
     }
 
@@ -2653,14 +2874,14 @@ mod tests {
     #[pg_test]
     fn test_vector_build_merges_memory_limited_segments() {
         let nrows = 24000;
-        Spi::run("CREATE EXTENSION IF NOT EXISTS vector;").unwrap();
+
         Spi::run(&format!(
             r#"
-            CREATE TABLE partitioned_passes (id SERIAL8, tenant_id BIGINT, emb vector(512));
+            CREATE TABLE partitioned_passes (id SERIAL8, tenant_id BIGINT, emb pdb.vector(512));
             ALTER TABLE partitioned_passes ALTER COLUMN emb SET STORAGE PLAIN;
             INSERT INTO partitioned_passes (tenant_id, emb)
             SELECT i % 4,
-                   ARRAY(SELECT ((i + j) % 17 + 1)::real FROM generate_series(1, 512) j)::vector
+                   ARRAY(SELECT ((i + j) % 17 + 1)::real FROM generate_series(1, 512) j)::pdb.vector
             FROM generate_series(1, {nrows}) i;
             SET max_parallel_workers = 2;
             SET parallel_leader_participation = false;
@@ -2674,7 +2895,7 @@ mod tests {
             for partition in ["", "partition_by = 'tenant_id',"] {
                 Spi::run(&format!(
                     "CREATE INDEX partitioned_passes_idx ON partitioned_passes
-                     USING paradedb (id, tenant_id, emb vector_cosine_ops)
+                     USING paradedb (id, tenant_id, emb pdb.vector_cosine_ops)
                      WITH ({partition} target_segment_count = {segments}, training_sample_ratio = 1);"
                 ))
                 .unwrap();

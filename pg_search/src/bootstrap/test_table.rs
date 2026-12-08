@@ -104,7 +104,7 @@ fn create_paradedb_test_table(
                                 last_updated_date DATE,
                                 latest_available_time TIME,
                                 weight_range INT4RANGE,
-                                embedding VECTOR(8)
+                                embedding pdb.vector(8)
                             )"
                         ),
                         None,

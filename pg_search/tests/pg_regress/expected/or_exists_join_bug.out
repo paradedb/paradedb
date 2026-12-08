@@ -56,7 +56,7 @@ INSERT INTO details (content, metadata) VALUES
 ('test content 1', '{"processed": true}'),
 ('test content 2', '{"processed": false}'),
 ('test content 3', NULL);
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX ON users USING paradedb (id, org_id, name);
 CREATE INDEX ON tasks USING paradedb (id, user_id, status, priority);
 CREATE INDEX ON task_items USING paradedb (id, task_id, item_type);
@@ -65,7 +65,7 @@ CREATE INDEX ON details USING paradedb (id, content, (metadata::pdb.unicode_word
 -- Test 1: Simple query without EXISTS - should work
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 1)
+WHERE u.org_id @@@ pdb.term(1)
 ORDER BY u.id;
  id | name  
 ----+-------
@@ -76,12 +76,12 @@ ORDER BY u.id;
 -- Test 2: Query with simple EXISTS - should work
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 1)
+WHERE u.org_id @@@ pdb.term(1)
 AND EXISTS(
     SELECT t.id
     FROM tasks t
     WHERE u.id = t.user_id
-    AND t.id @@@ paradedb.term('status', 'completed')
+    AND t.status === 'completed'
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: t, u)
@@ -93,20 +93,20 @@ WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: t,
 -- Test 3: Query with AND EXISTS and multiple JOINs - should work
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 1)
+WHERE u.org_id @@@ pdb.term(1)
 AND EXISTS(
     SELECT t.id
     FROM tasks t
     WHERE u.id = t.user_id
-    AND t.id @@@ paradedb.term('status', 'completed')
+    AND t.status === 'completed'
     AND EXISTS (
         SELECT ti.id
         FROM task_items ti
         JOIN item_details id ON ti.id = id.task_item_id
         JOIN details d ON id.detail_id = d.id
         WHERE t.id = ti.task_id
-        AND ti.id @@@ paradedb.term('item_type', 'typeA')
-        AND d.id @@@ paradedb.exists('metadata.processed')
+        AND ti.item_type === 'typeA'
+        AND (d.metadata -> 'processed') @@@ pdb.exists()
     )
 )
 ORDER BY u.id;
@@ -119,26 +119,27 @@ WARNING:  JoinScan not used: search operators in join ON clause are not supporte
 -- This previously caused rt_fetch out-of-bounds error
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 1)
+WHERE u.org_id @@@ pdb.term(1)
 AND EXISTS(
     SELECT t.id
     FROM tasks t
     WHERE u.id = t.user_id
     AND (
-        t.id @@@ paradedb.term('status', 'completed')
+        t.status === 'completed'
         OR EXISTS (
             SELECT ti.id
             FROM task_items ti
             JOIN item_details id ON ti.id = id.task_item_id
             JOIN details d ON id.detail_id = d.id
             WHERE t.id = ti.task_id
-            AND ti.id @@@ paradedb.term('item_type', 'typeA')
-            AND d.id @@@ paradedb.exists('metadata.processed')
+            AND ti.item_type === 'typeA'
+            AND (d.metadata -> 'processed') @@@ pdb.exists()
         )
     )
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($1 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name  
 ----+-------
   1 | Alice
@@ -147,26 +148,28 @@ WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (t
 -- Test 5: Workaround - Using native PostgreSQL clause
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 1)
+WHERE u.org_id @@@ pdb.term(1)
 AND EXISTS(
     SELECT t.id
     FROM tasks t
     WHERE u.id = t.user_id
     AND (
-        t.id @@@ paradedb.term('status', 'completed')
+        t.status === 'completed'
         OR EXISTS (
             SELECT ti.id
             FROM task_items ti
             JOIN item_details id ON ti.id = id.task_item_id
             JOIN details d ON id.detail_id = d.id
             WHERE t.id = ti.task_id
-            AND ti.id @@@ paradedb.term('item_type', 'typeA')
+            AND ti.item_type === 'typeA'
             AND d.metadata->>'processed' = 'true'  -- Native PostgreSQL instead of ParadeDB
         )
     )
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "details" has predicate not covered by the index: ((metadata ->> 'processed'::text) = 'true'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($1 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name  
 ----+-------
   1 | Alice
@@ -175,25 +178,26 @@ WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (t
 -- Test 6: Another variation with different join order
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 2)
+WHERE u.org_id @@@ pdb.term(2)
 AND EXISTS(
     SELECT t.id
     FROM tasks t
     WHERE u.id = t.user_id
     AND (
-        t.id @@@ paradedb.term('priority', 3)
+        t.priority @@@ pdb.term(3)
         OR EXISTS (
             SELECT d.id
             FROM details d
             JOIN item_details id ON d.id = id.detail_id
             JOIN task_items ti ON id.task_item_id = ti.id
             WHERE t.id = ti.task_id
-            AND d.id @@@ paradedb.term('content', 'test')
+            AND d.content === 'test'
         )
     )
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($1 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  name   
 ----+---------
   3 | Charlie
@@ -210,7 +214,7 @@ WHERE EXISTS(
             FROM task_items ti
             JOIN item_details id ON ti.id = id.task_item_id
             JOIN details d ON id.detail_id = d.id
-            WHERE d.id @@@ paradedb.exists('metadata.processed')
+            WHERE (d.metadata -> 'processed') @@@ pdb.exists()
         )
     )
 );
@@ -222,25 +226,25 @@ WHERE EXISTS(
 -- Test 8: Edge case - deeply nested OR EXISTS
 SELECT u.id, u.name
 FROM users u
-WHERE u.id @@@ paradedb.term('org_id', 1)
+WHERE u.org_id @@@ pdb.term(1)
 AND EXISTS(
     SELECT t.id
     FROM tasks t
     WHERE u.id = t.user_id
     AND (
-        t.id @@@ paradedb.term('status', 'completed')
+        t.status === 'completed'
         OR EXISTS (
             SELECT ti.id
             FROM task_items ti
             WHERE t.id = ti.task_id
             AND (
-                ti.id @@@ paradedb.term('item_type', 'typeA')
+                ti.item_type === 'typeA'
                 OR EXISTS (
                     SELECT d.id
                     FROM details d
                     JOIN item_details id ON d.id = id.detail_id
                     WHERE ti.id = id.task_item_id
-                    AND d.id @@@ paradedb.exists('metadata.processed')
+                    AND (d.metadata -> 'processed') @@@ pdb.exists()
                 )
             )
         )
@@ -248,6 +252,9 @@ AND EXISTS(
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "item_details" has predicate not covered by the index: ($1 = task_item_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "item_details" has predicate not covered by the index: ($5 = task_item_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($3 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name  
 ----+-------
   1 | Alice

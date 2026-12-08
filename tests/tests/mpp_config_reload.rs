@@ -22,7 +22,7 @@ use tests::fixtures::*;
 
 // Two bulk inserts per table give each index two segments, which an MPP launch needs.
 const SETUP_SQL: &str = r#"
-CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+CREATE EXTENSION IF NOT EXISTS pg_search;
 
 CREATE TABLE reload_users (id bigserial PRIMARY KEY, name text, age int);
 CREATE TABLE reload_products (id bigserial PRIMARY KEY, name text, age int);

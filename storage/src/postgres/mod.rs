@@ -17,8 +17,8 @@
 
 pub use common::postgres::{
     IsLogicalWorker, buffile, catalog, composite, condition_variable, datetime, jsonb_support,
-    locks, node, pdb_owned_value, planner_warnings, ps_status, range, sequentialscan, tuplesort,
-    types, types_arrow, validate,
+    locks, node, pdb_owned_value, planner_warnings, ps_status, range, resowner, sequentialscan,
+    tuplesort, types, types_arrow, validate,
 };
 
 pub mod customscan {
@@ -31,6 +31,7 @@ pub mod customscan {
 pub mod access;
 pub mod cost;
 pub mod deparse;
+pub mod heap;
 pub mod index;
 pub mod options;
 pub mod pgstat;

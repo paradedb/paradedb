@@ -37,7 +37,6 @@ use crate::scan::deferred_lookup::{
 };
 use crate::scan::execution_plan::UnsafeSendStream;
 
-use crate::scan::filter_pushdown::schema_preserving_child_filter_description;
 use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::DataType;
 use datafusion::common::{DataFusionError, Result};
@@ -45,7 +44,8 @@ use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_plan::execution_plan::{Boundedness, EmissionType};
 use datafusion::physical_plan::filter_pushdown::{
-    ChildPushdownResult, FilterDescription, FilterPushdownPhase, FilterPushdownPropagation,
+    ChildFilterDescription, ChildPushdownResult, FilterDescription, FilterPushdownPhase,
+    FilterPushdownPropagation,
 };
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, ExecutionPlanMetricsSet, MetricsSet, RecordOutput,
@@ -270,11 +270,7 @@ impl ExecutionPlan for TantivyFetchExec {
                 &self.children(),
             ));
         }
-        let child_desc = schema_preserving_child_filter_description(
-            &parent_filters,
-            &self.input.schema(),
-            None,
-        )?;
+        let child_desc = ChildFilterDescription::from_child(&parent_filters, &self.input)?;
         Ok(FilterDescription::new().with_child(child_desc))
     }
 
@@ -309,7 +305,7 @@ fn fetch_batch(
 
 /// Resolves a deferred column's doc addresses to term ordinals. A column with no State 0
 /// rows is returned as is.
-fn fetch_term_ordinals(
+pub(crate) fn fetch_term_ordinals(
     ffhelper: &FFHelper,
     field: &PhysicalDeferredField,
     column: &ArrayRef,
@@ -376,6 +372,7 @@ mod tests {
     use super::*;
     use crate::index::fast_fields_helper::CanonicalColumn;
     use crate::scan::deferred_encode::deferred_field;
+    use crate::scan::deferred_lookup::DecodeTarget;
     use arrow_schema::Schema;
     use datafusion::physical_plan::empty::EmptyExec;
     use pgrx::prelude::*;
@@ -391,6 +388,7 @@ mod tests {
             )]))));
         let field = |cardinality| PhysicalDeferredField {
             col_idx: 0,
+            target: DecodeTarget::Column,
             display_name: "tags".into(),
             is_bytes: false,
             cardinality,

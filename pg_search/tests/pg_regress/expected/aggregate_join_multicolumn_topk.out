@@ -14,9 +14,9 @@ CREATE TABLE multicolumn_topk_work_items (
     abstract_text TEXT NOT NULL
 );
 CREATE INDEX multicolumn_topk_researchers_idx ON multicolumn_topk_researchers
-USING bm25 (researcher_id, bio);
+USING paradedb (researcher_id, bio);
 CREATE INDEX multicolumn_topk_work_items_idx ON multicolumn_topk_work_items
-USING bm25 (
+USING paradedb (
     work_id,
     researcher_id,
     (category::pdb.literal),
@@ -67,7 +67,7 @@ LIMIT 3;
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=3), expr=[agg_0@1 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[researcher_id@0 as researcher_id], aggr=[min(w_0.item_date) as agg_0], lim=[3]
-           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+           :     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
@@ -110,7 +110,7 @@ LIMIT 3;
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=3), expr=[agg_0@1 DESC NULLS LAST, researcher_id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[researcher_id@0 as researcher_id], aggr=[max(w_0.item_date) as agg_0]
-           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+           :     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
@@ -153,7 +153,7 @@ LIMIT 1;
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=1), expr=[agg_0@1 DESC NULLS LAST, researcher_id@0 DESC], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[researcher_id@0 as researcher_id], aggr=[max(w_0.item_date) as agg_0]
-           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+           :     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
@@ -291,7 +291,7 @@ LIMIT 1;
                Aggregates: MAX(item_date)
                DataFusion Physical Plan: 
                  : AggregateExec: mode=Single, gby=[researcher_id@0 as researcher_id], aggr=[max(w_0.item_date) as agg_0]
-                 :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+                 :   HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
                  :     CooperativeExec
                  :       PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                  :     CooperativeExec
@@ -401,7 +401,7 @@ LIMIT 1;
            :     ┌───── Stage 2 ── tasks=2, partitions=6
            :     │ RepartitionExec: partitioning=Hash([researcher_id@0], 6), input_partitions=1
            :     │   AggregateExec: mode=Partial, gby=[researcher_id@0 as researcher_id], aggr=[max(w_0.item_date) as agg_0]
-           :     │     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@2, item_date@3]
+           :     │     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(researcher_id@0, researcher_id@0)], filter=__w_0_tag_0@0 OR __r_1_tag_0@1, projection=[researcher_id@0, item_date@1]
            :     │       CoalescePartitionsExec
            :     │         [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
            :     │       DistributedLeafExec:

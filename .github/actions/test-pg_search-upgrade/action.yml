@@ -166,9 +166,19 @@ runs:
     - name: Assemble SQL Upgrade Scripts
       shell: bash
       run: |
+        set -euo pipefail
         SYNTHETIC_VERSION="999.0.0"
+        # Extend the checked-out SQL chain so tags from newer branches cannot select the predecessor.
+        PREV_VERSION=$(PYTHONPATH=.github/scripts python3 - <<'PYTHON'
+        from pathlib import Path
+        from release import get_existing_sql_targets, parse_semver
+
+        targets = get_existing_sql_targets(Path("pg_search/sql"))
+        print(max(targets, key=parse_semver))
+        PYTHON
+        )
         ./scripts/release.sh set-version "$SYNTHETIC_VERSION" --skip-nix
-        ./scripts/release.sh sql "$SYNTHETIC_VERSION" --preserve-fragments
+        ./scripts/release.sh sql "$SYNTHETIC_VERSION" --prev-version "$PREV_VERSION" --preserve-fragments
 
     - name: Compile & install pg_search
       working-directory: pg_search/

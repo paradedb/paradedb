@@ -465,6 +465,7 @@ FROM dist_products p
 WHERE p.description ||| 'wireless' AND s.name = 'TechCorp'
 ORDER BY p.name
     LIMIT 10;
+WARNING:  Query on table "dist_suppliers" has predicate not covered by the index: (name = 'TechCorp'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                              QUERY PLAN                                                                                                                              
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -988,6 +989,7 @@ WHERE deleted_at IS NULL
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                                
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -1022,6 +1024,7 @@ WHERE deleted_at IS NULL
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  profile_id 
 ------------
           1
@@ -1044,6 +1047,7 @@ WHERE deleted_at IS NULL
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                  
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -1076,6 +1080,7 @@ WHERE deleted_at IS NULL
   )
 ORDER BY profile_id
 LIMIT 50;
+WARNING:  Query on table "profiles_positions" has predicate not covered by the index: (group_id = 'c624233d-2c2c-43ab-976e-0847bfd58387'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  profile_id 
 ------------
           1

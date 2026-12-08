@@ -59,7 +59,7 @@ use datafusion::physical_plan::{ChildrenPropertiesMode, ExecutionPlan, ReplaceCh
 
 use crate::gucs;
 use crate::index::fast_fields_helper::FieldCardinality;
-use crate::scan::deferred_lookup::PhysicalDeferredField;
+use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField};
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
 use crate::scan::segmented_topk_exec::SegmentedTopKExec;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
@@ -238,7 +238,11 @@ pub fn deferred_sort_keys<'o, 'd>(
         let Some(idx) = resolve_physical_index(col, input_schema) else {
             continue;
         };
-        let Some(field) = decode.deferred_fields().iter().find(|d| d.col_idx == idx) else {
+        let Some(field) = decode
+            .deferred_fields()
+            .iter()
+            .find(|d| d.target == DecodeTarget::Column && d.col_idx == idx)
+        else {
             continue;
         };
         if field.cardinality == FieldCardinality::List {
@@ -301,25 +305,20 @@ fn try_inject_below_lookup(
                                 col.name()
                             ))
                         })?;
-                    deferred_columns.push(crate::scan::segmented_topk_exec::DeferredSortColumn {
-                        sort_col_idx,
-                        canonical: field.canonical.clone(),
-                        rebuild: field.rebuild.clone(),
-                    });
+                    let mut field = (*field).clone();
+                    field.col_idx = sort_col_idx;
+                    deferred_columns.push(field);
                 }
 
-                // If the sort requires deferred columns from multiple different indexes (tables),
-                // we cannot push the threshold down, because a single segment scanner cannot evaluate
-                // the threshold across multiple tables (it only sees its own base table).
-                // E.g. `ORDER BY f.title ASC, d.category DESC` is a multi-dimensional bound that
-                // spans across the HashJoin. We must gracefully fall back to a standard SortExec.
+                // All deferred sort columns must come from a single scan (`heap_rti`), so
+                // per-segment bucketing stays O(segments) and every deferred sort key on a
+                // row shares one segment ordinal. Multi-table and self-join compound sorts
+                // across different scans fall back to a standard SortExec.
                 // TODO: Add support for SegmentedTopK executing the TopK, but without pushing down
                 // thresholds: see https://github.com/paradedb/paradedb/issues/4347
-                let first_indexrelid = deferred_columns.first().map(|d| d.canonical.indexrelid);
-                if let Some(id) = first_indexrelid
-                    && deferred_columns
-                        .iter()
-                        .any(|d| d.canonical.indexrelid != id)
+                let first_rti = deferred_columns.first().map(|d| d.heap_rti);
+                if let Some(rti) = first_rti
+                    && deferred_columns.iter().any(|d| d.heap_rti != rti)
                 {
                     pgrx::warning!(
                         "SegmentedTopK: ORDER BY includes string columns from multiple tables, which is not currently supported. Falling back to default execution."
@@ -327,7 +326,10 @@ fn try_inject_below_lookup(
                     return Ok(None);
                 }
 
-                let target_indexrelid = first_indexrelid.unwrap_or(0);
+                let target_indexrelid = deferred_columns
+                    .first()
+                    .map(|d| d.canonical.indexrelid)
+                    .unwrap_or(0);
                 let ffhelper = match lookup.ffhelper(target_indexrelid) {
                     Some(helper) => Arc::clone(helper),
                     None => return Ok(None),

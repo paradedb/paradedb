@@ -18,8 +18,11 @@
 
 use std::fmt::{Debug, Formatter};
 
+use crate::gucs::{self, PlannerWarnings};
 use crate::node_to_string;
 use crate::postgres::customscan::CustomScan;
+use crate::postgres::rel::PgSearchRelation;
+use crate::query::SearchQueryInput;
 use pgrx::{PgList, pg_sys};
 
 pub struct Args {
@@ -137,8 +140,35 @@ impl<CS: CustomScan> CustomScanBuilder<CS> {
     }
 
     pub fn build(self) -> pg_sys::CustomScan {
+        warn_uncovered_heap_filters::<CS>(&self.custom_private);
         let mut node = self.custom_scan_node;
         node.custom_private = self.custom_private.into();
         node
+    }
+}
+
+/// One warning per heap relation, after the scan's queries are final.
+fn warn_uncovered_heap_filters<CS: CustomScan>(private_data: &CS::PrivateData) {
+    if gucs::planner_warnings() == PlannerWarnings::Off {
+        return;
+    }
+
+    let mut heaprelids = Vec::new();
+    CS::visit_plan_queries(private_data, &mut |heaprelid, _| {
+        if !heaprelids.contains(&heaprelid) {
+            heaprelids.push(heaprelid);
+        }
+    });
+    for heaprelid in heaprelids {
+        SearchQueryInput::warn_uncovered_heap_filters(
+            || PgSearchRelation::open(heaprelid).name().to_string(),
+            |collect| {
+                CS::visit_plan_queries(private_data, &mut |oid, query| {
+                    if oid == heaprelid {
+                        collect(query);
+                    }
+                });
+            },
+        );
     }
 }

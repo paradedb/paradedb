@@ -25,7 +25,7 @@ ERROR:  infinite value not allowed in vector
 -- proving the rejections above happened before pg_search rather than inside a
 -- broken index.
 INSERT INTO nonfinite_vec VALUES (3, '[1, 0, 0]'), (4, '[0.5, 0.5, 0]');
-SELECT id FROM nonfinite_vec WHERE id @@@ pdb.all() ORDER BY vec <=> '[1, 0, 0]' LIMIT 2;
+SELECT id FROM nonfinite_vec ORDER BY vec <=> '[1, 0, 0]' LIMIT 2;
  id 
 ----
   3

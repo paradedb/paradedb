@@ -957,6 +957,7 @@ WHERE (dp.name ||| 'laptop' OR dp.name ||| 'jacket' OR dp.name ||| 'shoes')
 ORDER BY dp.category
 LIMIT 10;
 WARNING:  JoinScan not used: LIMIT pushdown is unsafe due to volatile functions (tables: dp, dr)
+WARNING:  Query on table "dist_products" has predicate not covered by the index: (((id)::double precision + random()) > '0'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -982,6 +983,7 @@ WHERE (dp.name ||| 'laptop' OR dp.name ||| 'jacket' OR dp.name ||| 'shoes')
 ORDER BY dp.category
 LIMIT 10;
 WARNING:  JoinScan not used: LIMIT pushdown is unsafe due to volatile functions (tables: dp, dr)
+WARNING:  Query on table "dist_products" has predicate not covered by the index: (((id)::double precision + random()) > '0'::double precision). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   category   
 -------------
  Clothing

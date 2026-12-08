@@ -907,6 +907,13 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
             .batch_execute(&format!("VACUUM {table}"))
             .unwrap();
         fixture.assert_rows(50);
+        // Wake the launcher on one pass only. The other pass waits for its 30-second check.
+        if terminate {
+            fixture
+                .controller
+                .simple_query("SELECT pg_reload_conf()")
+                .unwrap();
+        }
         let deadline = Instant::now() + Duration::from_secs(45);
         while !fixture.value::<bool>(&format!(
             "SELECT NOT EXISTS(SELECT FROM paradedb.index_info('{}') WHERE visible AND mutable)",

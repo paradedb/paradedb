@@ -139,6 +139,7 @@ AND EXISTS(
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($1 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name  
 ----+-------
   1 | Alice
@@ -167,6 +168,8 @@ AND EXISTS(
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "details" has predicate not covered by the index: ((metadata ->> 'processed'::text) = 'true'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($1 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name  
 ----+-------
   1 | Alice
@@ -194,6 +197,7 @@ AND EXISTS(
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($1 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  name   
 ----+---------
   3 | Charlie
@@ -248,6 +252,9 @@ AND EXISTS(
 )
 ORDER BY u.id;
 WARNING:  JoinScan not used: a WHERE predicate cannot be pushed into the scan (tables: t, u)
+WARNING:  Query on table "item_details" has predicate not covered by the index: ($1 = task_item_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "item_details" has predicate not covered by the index: ($5 = task_item_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "task_items" has predicate not covered by the index: ($3 = task_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name  
 ----+-------
   1 | Alice

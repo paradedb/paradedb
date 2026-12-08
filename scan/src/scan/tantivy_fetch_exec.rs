@@ -309,7 +309,7 @@ fn fetch_batch(
 
 /// Resolves a deferred column's doc addresses to term ordinals. A column with no State 0
 /// rows is returned as is.
-fn fetch_term_ordinals(
+pub(crate) fn fetch_term_ordinals(
     ffhelper: &FFHelper,
     field: &PhysicalDeferredField,
     column: &ArrayRef,
@@ -376,6 +376,7 @@ mod tests {
     use super::*;
     use crate::index::fast_fields_helper::CanonicalColumn;
     use crate::scan::deferred_encode::deferred_field;
+    use crate::scan::deferred_lookup::DecodeTarget;
     use arrow_schema::Schema;
     use datafusion::physical_plan::empty::EmptyExec;
     use pgrx::prelude::*;
@@ -391,6 +392,7 @@ mod tests {
             )]))));
         let field = |cardinality| PhysicalDeferredField {
             col_idx: 0,
+            target: DecodeTarget::Column,
             display_name: "tags".into(),
             is_bytes: false,
             cardinality,

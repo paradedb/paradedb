@@ -17,9 +17,12 @@ CREATE TABLE amounts (
     discarded_at timestamp
 );
 
-INSERT INTO amounts (direction, amt_18, amt_78, amt_any, amt_scaled)
-SELECT 'debit', -g, -g, -g, -g / 1000000.0
-FROM generate_series(1, 50000) g;
+-- The queries below read only these three ranges of g. Each id equals its g.
+INSERT INTO amounts (id, direction, amt_18, amt_78, amt_any, amt_scaled)
+SELECT g, 'debit', -g, -g, -g, -g / 1000000.0
+FROM generate_series(1, 50000) g
+WHERE g <= 100 OR g BETWEEN 20000 AND 21000 OR g >= 49000;
+ALTER SEQUENCE amounts_id_seq RESTART WITH 50001;
 
 INSERT INTO amounts (direction, amt_18, amt_78, amt_any, amt_scaled)
 VALUES

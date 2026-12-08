@@ -203,12 +203,29 @@ DELETE FROM lss_posts WHERE id IN (
 );
 RESET paradedb.enable_join_custom_scan;
 
-EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
-SELECT p.id, p.title
-FROM lss_posts p
-WHERE p.user_id IN (SELECT u.id FROM lss_users u WHERE u.bio ||| 'rare')
-ORDER BY p.title ASC, p.id ASC
-LIMIT 5;
+-- Assert that the probe retries without comparing per-run visibility counters.
+DO $$
+DECLARE
+    plan_line text;
+    probe_queries integer;
+BEGIN
+    FOR plan_line IN EXECUTE $explain$
+        EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+        SELECT p.id, p.title
+        FROM lss_posts p
+        WHERE p.user_id IN (SELECT u.id FROM lss_users u WHERE u.bio ||| 'rare')
+        ORDER BY p.title ASC, p.id ASC
+        LIMIT 5
+    $explain$ LOOP
+        IF plan_line LIKE '%PgSearchScan: table=p,%lazy_sort=%' THEN
+            probe_queries := substring(plan_line FROM 'queries=([0-9]+)')::integer;
+        END IF;
+    END LOOP;
+    IF probe_queries IS NULL OR probe_queries < 2 THEN
+        RAISE EXCEPTION 'Expected lazy-sort probe to retry, got % queries', probe_queries;
+    END IF;
+END
+$$;
 
 SELECT p.id, p.title
 FROM lss_posts p

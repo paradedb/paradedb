@@ -113,6 +113,8 @@ The following forms still fall back to native Postgres execution:
 
 Aggregate pushdown works across joins as well as single tables. When every participating table has a ParadeDB index, ParadeDB computes the result directly from the index's columnar storage, without scanning the underlying table rows. The custom aggregate scan is enabled by default; to turn it off, run `SET paradedb.enable_aggregate_custom_scan TO off;`.
 
+<Visibility for="agents">
+
 ### Supported shapes
 
 | Feature                                      | Supported                                                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -126,26 +128,4 @@ Aggregate pushdown works across joins as well as single tables. When every parti
 | `ORDER BY` inside `STRING_AGG` / `ARRAY_AGG` | Yes (produces deterministic element ordering)                                                                                                                                                                                                                                                                                                                                                                                  |
 | `pdb.agg()`                                  | `terms` (scalar or array fields; with `size`, `min_doc_count` of 1 or more, `missing`, and `order` by `_count`, `_key`, or a metric sub-aggregation, but not `include` or `exclude`), `sum`, `avg`, `min`, `max`, `value_count`, `cardinality`, and nested `aggs` built from these. The `visibility` argument is honored; over a join, `threshold` makes one decision for every table, judged on the largest table's estimate. |
 
-### `pdb.agg()` over joins
-
-A `pdb.agg()` field name must belong to exactly one indexed table in the join. When the same field name exists in several tables, qualify it with the table alias, as in `"field": "p.category"`. The qualifier is also accepted when the planner reduces the join to that one table. Postgres cannot see the fields inside a spec, so an outer join whose table is read only there is removed as unused and the spec fails with an unknown field; reference such a table outside the spec, or use an inner join.
-
-`pdb.agg()` over a NUMERIC field runs on this path as well, on a single table or over a join, while a `missing` value is not accepted for such a field. `terms` on an array field is also supported over joins; metric aggregations over array fields are not.
-
-A few `pdb.agg()` shapes run on a single table but not over a join: metric aggregations over JSON sub-fields, such as `{"sum": {"field": "metadata.qty"}}`, `terms` on a JSON sub-field that holds numbers, `min_doc_count: 0`, which lists every term of the column, and a field indexed from a computed expression, such as `(upper(name)::pdb.literal('alias=name_upper'))`. A field indexed through a plain tokenizer cast, such as `(name::pdb.literal)`, works over a join like the column itself. The same is true for a column indexed inside a [composite type](/reference/indexing/32-plus-columns), such as `category` in `ROW(category)::item_fields`. The composite field must have the column's type or a tokenizer type. A `BIGINT` field over an `INTEGER` column counts as a computed expression.
-
-`pdb.agg()` has no native Postgres implementation, so it cannot fall back. A `pdb.agg()` over a join that uses an aggregation outside the list above, such as `range`, `histogram`, `date_histogram`, `filter`, `composite`, `stats`, `percentiles`, or `top_hits`, raises an error.
-
-### `pdb.agg()` and `pdb.combine_agg()` as window functions
-
-The [faceted query](/reference/aggregates/facets) form `pdb.agg(...) OVER ()` computes an aggregate across all matching rows alongside `ORDER BY ... LIMIT` results. In a `GROUP BY` query, use `pdb.combine_agg(pdb.agg(...)) OVER ()` (alongside optional `COUNT`, `SUM`, `AVG`, `MIN`, or `MAX` `OVER ()` window aggregates over group columns or aggregates).
-
-Window aggregate pushdown requires an empty `OVER ()` clause, and is not supported with `HAVING`, `FETCH FIRST ... WITH TIES`, or alongside per-group `pdb.agg()` in the same query. Over a join without `GROUP BY`, `pdb.agg(...) OVER ()` and the `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` `OVER ()` window aggregates accept a `FILTER (WHERE ...)` clause that compares indexed columnar fields or uses search operators such as `|||`. A filter the scan cannot evaluate sends a SQL window aggregate to Postgres, and makes `pdb.agg()` raise an error. In a `GROUP BY` query, `pdb.combine_agg(pdb.agg(...)) OVER ()` and the window aggregates beside it do not accept a `FILTER`. With `SELECT DISTINCT` over a join, an entry can be a window aggregate or an expression that reads only window aggregates (such as `pdb.agg(...) OVER () ->> 'value'`), but not an expression that combines a window aggregate with another column. Ungrouped `pdb.agg(...) OVER ()` additionally requires a `LIMIT` and default `visibility`.
-
-### Fallback to Postgres
-
-For SQL aggregates over joins, queries outside the supported shapes fall back to Postgres' native planner (emitting a `WARNING` controlled by `paradedb.planner_warnings`), including when:
-
-- Any participating table lacks a ParadeDB index, or join conditions, `GROUP BY` items, or aggregate arguments reference unindexed or non-[columnar](/reference/indexing/field-types/scalar) fields.
-- `GROUP BY` uses an unindexed expression (other than JSON `->>` or `DATE(timestamp)`), or an aggregate argument wraps an expression such as `SUM(COALESCE(price, 0))` (wrapping the aggregate result, such as `COALESCE(SUM(price), 0)`, is supported).
-- The query uses `ROLLUP`, `CUBE`, `GROUPING SETS`, `DISTINCT ON`, `LATERAL` subqueries (`LATERAL unnest(...)` on indexed array columns is supported), or window functions outside the `OVER ()` forms above.
+</Visibility>

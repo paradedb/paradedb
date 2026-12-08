@@ -29,7 +29,6 @@ ORDER BY mutable DESC, num_docs DESC;
 
 SELECT id, label
 FROM mv
-WHERE id @@@ pdb.all()
 ORDER BY vec <-> '[1, 0, 0]'
 LIMIT 3;
 

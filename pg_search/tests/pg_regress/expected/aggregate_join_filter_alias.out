@@ -50,8 +50,8 @@ SELECT pdb.agg('{"value_count":{"field":"category"}}')
 FROM filter_alias_products p
 JOIN filter_alias_orders o ON p.id = o.product_id
 WHERE p.id @@@ pdb.all();
-                                                                   QUERY PLAN                                                                    
--------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                       QUERY PLAN                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: filter_alias_products_idx (p), filter_alias_orders_idx (o)
@@ -60,7 +60,7 @@ WHERE p.id @@@ pdb.all();
      : AggregateExec: mode=Single, gby=[], aggr=[count(p_0.category) FILTER (WHERE p_0.brand = Utf8View("hats")) as __pdb_m0]
      :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)], projection=[brand@0, category@2]
      :     CooperativeExec
-     :       PgSearchScan: table=p, segments=1, eager=[brand, category], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :       PgSearchScan: table=p, segments=1, fetch=[category], eager=[brand], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :     CooperativeExec
      :       PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (11 rows)

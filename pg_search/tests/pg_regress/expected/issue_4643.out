@@ -245,6 +245,7 @@ FROM products p LEFT JOIN orders_part o ON o.order_id = p.product_id AND o.part_
 WHERE o.customer_name ||| 'John' OR p.description ||| 'blue';
 WARNING:  Aggregate Scan (DataFusion) not used: RTI 2 is not a plain relation (rtekind: 0), which is not supported (table: join)
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: o)
+WARNING:  Query on table "orders_part_0" has predicate not covered by the index: (part_key = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     43
@@ -256,6 +257,7 @@ SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.part_key = 0 AND (o.customer_name ||| 'John' OR p.description ||| 'zzznomatch');
 WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Query on table "orders_part_0" has predicate not covered by the index: (part_key = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     32

@@ -36,7 +36,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.27.1"
+version = "0.28.0"
 edition = "2024"
 license = "AGPL-3.0"
 
@@ -157,7 +157,7 @@ tantivy-fst = { git = "https://github.com/paradedb/fst.git", rev = "d725da8b9aa9
 lazy_static = "1.5.1"
 half = "2.7.1"
 bytemuck = { version = "1.25.0", features = ["derive", "min_const_generics"] }
-decimal-bytes = "0.6.0"
+decimal-bytes = "0.7.0"
 bigdecimal = "0.4.11"
 paste = "1.0.15"
 typetag = "0.2"

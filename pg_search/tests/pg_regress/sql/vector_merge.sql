@@ -110,7 +110,6 @@ SELECT count(*) = count(DISTINCT id) AS ann_returns_unique_ids
 FROM (
     SELECT id
     FROM remerge
-    WHERE id @@@ pdb.all()
     ORDER BY vec <-> '[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]'
     LIMIT 60000
 ) q;

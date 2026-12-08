@@ -192,7 +192,8 @@
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-008": {
       "setup": [
         "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-001"
-      ]
+      ],
+      "warning": "table \"mock_items_geo\" has predicate not covered by the index"
     },
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-009": {
       "setup": [

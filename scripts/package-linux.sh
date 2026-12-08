@@ -5,7 +5,7 @@ set -euo pipefail
 : "${PG_CONFIG:?}" "${PACKAGE_FORMAT:?}" "${PACKAGE_PATH:?}"
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
-read -r pg_major pg_minor < <("$PG_CONFIG" --version | awk '{split($2, v, "."); print v[1], v[2] + 0}')
+read -r pg_major pg_minor < <("$PG_CONFIG" --version | awk '{split($2, v, "."); sub(/(beta|rc)[0-9]+$/, "", v[1]); print v[1], v[2] + 0}')
 # CVE-2026-6460 moved DatumGetHeapTupleHeader into a server C symbol starting in these
 # point releases; pgrx 0.20.1 links against it when built with those headers.
 case "$pg_major" in
@@ -13,15 +13,21 @@ case "$pg_major" in
   16) pg_min_minor=16 ;;
   17) pg_min_minor=12 ;;
   18) pg_min_minor=7 ;;
+  19) pg_min_minor=0 ;;
   *)
     echo "Unsupported PostgreSQL major version: $pg_major" >&2
     exit 1
     ;;
 esac
-pg_min_version="${pg_major}.${pg_min_minor}"
-if ((pg_minor < pg_min_minor)); then
-  echo "PostgreSQL ${pg_major}.${pg_minor} is older than required floor ${pg_min_version}" >&2
-  exit 1
+# PG19 already has the DatumGetHeapTupleHeader symbol that pgrx needs.
+# Depend on the major version so PG19 prerelease packages qualify.
+pg_min_version=""
+if ((pg_min_minor > 0)); then
+  pg_min_version="${pg_major}.${pg_min_minor}"
+  if ((pg_minor < pg_min_minor)); then
+    echo "PostgreSQL ${pg_major}.${pg_minor} is older than required floor ${pg_min_version}" >&2
+    exit 1
+  fi
 fi
 staged="$root/target/release/pg_search-pg${pg_major}"
 
@@ -58,6 +64,10 @@ case "$PACKAGE_FORMAT" in
     exit 1
     ;;
 esac
+
+if [[ -z "$pg_min_version" ]]; then
+  pg_dep_replacement="$pg_dep_match"
+fi
 
 extra_deps=""
 if [ "$PACKAGE_FORMAT" = rpm ]; then

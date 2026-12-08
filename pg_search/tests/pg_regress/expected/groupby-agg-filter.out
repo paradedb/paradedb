@@ -462,6 +462,7 @@ SELECT
     COUNT(*) FILTER (WHERE description ||| 'laptop') AS laptop_count,
     COUNT(*) FILTER (WHERE description IS NOT NULL AND description ||| 'laptop') AS laptop_not_null
 FROM filter_agg_test;
+WARNING:  Query on table "filter_agg_test" has predicates not covered by the index: (description IS NOT NULL), (description IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | null_descriptions | laptop_count | laptop_not_null 
 -------+-------------------+--------------+-----------------
     20 |                 2 |            2 |               2

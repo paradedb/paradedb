@@ -56,11 +56,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--tag", required=True)
+    parser.add_argument("--target-commitish")
     parser.add_argument("--previous-tag")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     endpoint = f"repos/{args.repository}"
     payload = {"tag_name": args.tag}
+    if args.target_commitish:
+        payload["target_commitish"] = args.target_commitish
     if args.previous_tag:
         payload["previous_tag_name"] = args.previous_tag
     notes = api(f"{endpoint}/releases/generate-notes", payload)

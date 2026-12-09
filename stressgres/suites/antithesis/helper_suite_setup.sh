@@ -87,7 +87,7 @@ log_fsync() {
     if fsync=$(PGHOSTADDR="${address}" psql "${psql_args[@]}" -c 'SHOW fsync'); then
       echo "stressgres: ${pod} fsync=${fsync}"
     fi
-  done <<< "${replicas}"
+  done <<<"${replicas}"
 }
 
 # Point <toml> at its cluster(s) using <topology>, build its schema fault-free, and publish

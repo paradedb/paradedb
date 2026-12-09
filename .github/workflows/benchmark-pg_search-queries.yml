@@ -121,7 +121,7 @@ jobs:
             format('["{0}"]', inputs.index)
           ) }}
     env:
-      pg_version: 18
+      pg_version: 19
       # Only main writes the baseline. Every other run still fetches it and diffs against it,
       # so a PR gets its comparison without being able to move the reference point.
       PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}

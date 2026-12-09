@@ -43,9 +43,9 @@ on:
         required: false
         default: "main"
       base_paradedb_image:
-        description: "Released ParadeDB image whose pg_search is overwritten with the source build. Defaults to the rolling latest-pg18 tag."
+        description: "Released ParadeDB image whose pg_search is overwritten with the source build. Defaults to the rolling latest-pg19 tag."
         required: false
-        default: "paradedb/paradedb:latest-pg18"
+        default: "paradedb/paradedb:latest-pg19"
 
 permissions:
   actions: read # discover result artifacts for the queued publisher
@@ -111,7 +111,7 @@ jobs:
         uses: ./.github/actions/build-paradedb-image
         with:
           ref: ${{ steps.determine-ref.outputs.ref }}
-          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
           image_tag: ${{ env.IMAGE_TAG }}
 
       - name: Set Up Benchmarker
@@ -276,7 +276,7 @@ jobs:
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
           ref: ${{ steps.determine-ref.outputs.ref }}
-          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
           image_tag: ${{ env.IMAGE_TAG }}
           dataset: ${{ env.DATASET }}
           size: ${{ env.DATASET == 'stackexchange' && '150m' || '5m' }}

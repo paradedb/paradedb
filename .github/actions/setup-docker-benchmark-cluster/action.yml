@@ -10,7 +10,7 @@ inputs:
   base_image:
     description: "Base ParadeDB image"
     required: false
-    default: "paradedb/paradedb:latest-pg18"
+    default: "paradedb/paradedb:latest-pg19"
   image_tag:
     description: "Tag for the built image"
     required: false

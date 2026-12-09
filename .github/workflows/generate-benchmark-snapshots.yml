@@ -46,7 +46,7 @@ on:
       base_paradedb_image:
         description: "Released image for benchmarker heap loading."
         required: false
-        default: "paradedb/paradedb:latest-pg18"
+        default: "paradedb/paradedb:latest-pg19"
 
 permissions:
   contents: read
@@ -257,7 +257,7 @@ jobs:
       SNAPSHOT_SIZE: ${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}
       DATASET: ${{ matrix.dataset }}
       DATASET_SOURCE: ${{ inputs.dataset_source || format('s3://paradedb-benchmark/benchmarker/{0}/', matrix.dataset) }}
-      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
 
     steps:
       - name: Initialize Environment

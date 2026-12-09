@@ -41,7 +41,7 @@ inputs:
   pg_version:
     description: "PostgreSQL major version."
     required: false
-    default: "18"
+    default: "19"
   rebuild_index:
     description: "Force rebuilding the index from the heap snapshot instead of restoring a cached index."
     required: false

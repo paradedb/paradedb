@@ -25,8 +25,8 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 - `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter, for which `RankJoinRule` picks a different join strategy.
 - `join_hybrid_comments_posts_low_selectivity_uuid` and `join_hybrid_comments_posts_high_selectivity_uuid`: those two queries with UUID keys.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
-- `top_k_vector_chunked`: exact top 100 posts by closest comment.
-- `join_top_k_vector_chunked_low_selectivity`: exact top 100 posts by closest comment after joining posts to their authors and applying the full-text filters from `join_top_k_score_desc_low_selectivity`.
+- `top_k_vector_chunked`: fetches 400 comment vectors and ranks up to 100 posts by their closest matching comment.
+- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before retrieving the 400 comment candidates.
 
 A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank fusion.
 

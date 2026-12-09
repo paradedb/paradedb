@@ -9,6 +9,7 @@ USING paradedb (
     post_type_id,
     score,
     post_uuid,
+    owner_user_id,
     embedding vector_cosine_ops
 ) WITH (
     partition_by = 'embedding',

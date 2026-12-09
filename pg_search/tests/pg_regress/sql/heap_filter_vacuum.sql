@@ -15,7 +15,7 @@ INSERT INTO hfv_test (body, extra)
 SELECT 'the quick brown fox jumps over the lazy dog', g % 10
 FROM generate_series(1, 5000) g;
 
--- Create BM25 index only on id and body (extra is NOT indexed).
+-- Create ParadeDB index only on id and body (extra is NOT indexed).
 CREATE INDEX hfv_idx ON hfv_test USING paradedb (id, body);
 
 -- Baseline: query with heap_filter predicate works before any deletes.
@@ -27,7 +27,7 @@ DELETE FROM hfv_test WHERE id > 1000;
 -- Force VACUUM to reclaim and truncate pages.
 VACUUM hfv_test;
 
--- This query uses the heap_filter path (extra is not in the BM25 index).
+-- This query uses the heap_filter path (extra is not in the ParadeDB index).
 -- Before the fix, this would ERROR with "could not read blocks ... read only 0 of 8192 bytes".
 SELECT count(*) FROM hfv_test WHERE body ||| 'fox' AND extra = 5;
 

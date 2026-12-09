@@ -22,7 +22,7 @@ INSERT INTO nulls_test (text_col, int_col, float_col, json_col) VALUES
     ('elderberry', 60, 6.5, '{"category": "berry"}'),
     (NULL, NULL, NULL, NULL);
 
--- Create BM25 index with fast fields for all columns
+-- Create ParadeDB index with fast fields for all columns
 CREATE INDEX idx_nulls_test ON nulls_test
 USING paradedb (id, (text_col::pdb.unicode_words('columnar=true')), int_col, float_col, (json_col::pdb.unicode_words('columnar=true')));
 

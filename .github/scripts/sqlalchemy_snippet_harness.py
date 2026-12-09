@@ -30,7 +30,7 @@ def build_database_url() -> str:
     user = os.environ.get("PARADEDB_USER", getpass.getuser())
     password = os.environ.get("PARADEDB_PASSWORD", "")
     host = os.environ.get("PARADEDB_HOST", "localhost")
-    port = os.environ.get("PARADEDB_PORT", "28818")
+    port = os.environ.get("PARADEDB_PORT", "28819")
     database = os.environ.get("PARADEDB_DATABASE", "postgres")
 
     credentials = user

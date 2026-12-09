@@ -1,1 +1,2 @@
-SELECT *, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'use' ORDER BY pdb.score(id) DESC LIMIT 10;
+-- @cache_sensitive
+SELECT id, title, body, tags, score, answer_count, accepted_answer_id, creation_date, pdb.score(id) FROM stackoverflow_posts WHERE body ||| 'use' ORDER BY pdb.score(id) DESC LIMIT 10;

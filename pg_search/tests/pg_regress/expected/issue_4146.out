@@ -400,8 +400,9 @@ WHERE
 ORDER BY
     d.title ASC
 LIMIT 50;
-                                                                                                                        QUERY PLAN                                                                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+WARNING:  Query on table "documents" has predicate not covered by the index: (parents ~~ 'SFR%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                  QUERY PLAN                                                                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: d.id, d.title, d.parents
    Relation Tree: (d INNER f) INNER p
@@ -416,7 +417,7 @@ LIMIT 50;
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@4, fileId@0)], projection=[ctid_0@0, id@1, title@2, parents@3, ctid_1@5, ctid_2@7]
      :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, documentId@1)], projection=[ctid_0@0, id@1, title@2, parents@3, id@4, ctid_1@6]
      :           CooperativeExec
-     :             PgSearchScan: table=d, segments=1, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(parents ~~ 'SFR%'::text)"}]}}]}}
+     :             PgSearchScan: table=d, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(parents ~~ 'SFR%'::text)"}]}}]}}
      :           CooperativeExec
      :             PgSearchScan: table=f, segments=1, dynamic_filters=1, query="all"
      :         CooperativeExec
@@ -437,6 +438,7 @@ WHERE
 ORDER BY
     d.title ASC
 LIMIT 50;
+WARNING:  Query on table "documents" has predicate not covered by the index: (parents ~~ 'SFR%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                   id                  |                      title                       |         parents          
 --------------------------------------+--------------------------------------------------+--------------------------
  00000001-1000-0000-0110-000000011000 | Document Title 10670 - d4af2d263e57f8d5fb92df991 | SFR 615ee94d40192144e7fd

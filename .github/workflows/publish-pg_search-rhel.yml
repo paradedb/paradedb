@@ -108,10 +108,26 @@ jobs:
           - name: Red Hat Enterprise Linux 9
             cpu: 8
             ram: 16
+            runner_family: c8a+c8i
+            runner_image: ubuntu26-full-x64
+            image: redhat/ubi9:latest
+            pg_version: 19
+            arch: x86_64
+          - name: Red Hat Enterprise Linux 9
+            cpu: 8
+            ram: 16
             runner_family: c7g+c8g
             runner_image: ubuntu26-full-arm64
             image: redhat/ubi9:latest
             pg_version: 18
+            arch: aarch64
+          - name: Red Hat Enterprise Linux 9
+            cpu: 8
+            ram: 16
+            runner_family: c7g+c8g
+            runner_image: ubuntu26-full-arm64
+            image: redhat/ubi9:latest
+            pg_version: 19
             arch: aarch64
           # Red Hat Enterprise Linux 10
           - name: Red Hat Enterprise Linux 10
@@ -173,10 +189,26 @@ jobs:
           - name: Red Hat Enterprise Linux 10
             cpu: 8
             ram: 16
+            runner_family: c8a+c8i
+            runner_image: ubuntu26-full-x64
+            image: redhat/ubi10:latest
+            pg_version: 19
+            arch: x86_64
+          - name: Red Hat Enterprise Linux 10
+            cpu: 8
+            ram: 16
             runner_family: c7g+c8g
             runner_image: ubuntu26-full-arm64
             image: redhat/ubi10:latest
             pg_version: 18
+            arch: aarch64
+          - name: Red Hat Enterprise Linux 10
+            cpu: 8
+            ram: 16
+            runner_family: c7g+c8g
+            runner_image: ubuntu26-full-arm64
+            image: redhat/ubi10:latest
+            pg_version: 19
             arch: aarch64
 
     steps:
@@ -224,7 +256,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # Used to upload the release to GitHub Releases
       - name: Install GitHub CLI

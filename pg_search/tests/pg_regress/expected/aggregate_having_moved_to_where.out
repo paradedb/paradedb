@@ -250,13 +250,14 @@ Test 7: a constant false HAVING on an aggregate without GROUP BY stays in HAVING
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT COUNT(*) FROM having_items WHERE id @@@ pdb.all() HAVING 1 = 2;
 WARNING:  Aggregate Scan not used: HAVING clause is not supported (see https://github.com/paradedb/paradedb/issues/4206). To disable this warning: SET paradedb.planner_warnings = 'off' (table: having_items)
-           QUERY PLAN           
---------------------------------
+               QUERY PLAN               
+----------------------------------------
  Aggregate
    Filter: false
    ->  Result
+         Replaces: Scan on having_items
          One-Time Filter: false
-(4 rows)
+(5 rows)
 
 SELECT COUNT(*) FROM having_items WHERE id @@@ pdb.all() HAVING 1 = 2;
 WARNING:  Aggregate Scan not used: HAVING clause is not supported (see https://github.com/paradedb/paradedb/issues/4206). To disable this warning: SET paradedb.planner_warnings = 'off' (table: having_items)
@@ -341,6 +342,7 @@ WHERE id @@@ pdb.all()
 GROUP BY account_id, kind
 HAVING length(kind) = 1 AND kind <> 'b'
 ORDER BY account_id, kind;
+WARNING:  Query on table "having_items" has predicate not covered by the index: (length(kind) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                    QUERY PLAN                                                                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on having_items
@@ -357,6 +359,7 @@ WHERE id @@@ pdb.all()
 GROUP BY account_id, kind
 HAVING length(kind) = 1 AND kind <> 'b'
 ORDER BY account_id, kind;
+WARNING:  Query on table "having_items" has predicate not covered by the index: (length(kind) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  account_id | kind | count 
 ------------+------+-------
           1 | a    |    10
@@ -535,6 +538,7 @@ WHERE id @@@ pdb.all()
 GROUP BY account_id, kind
 HAVING length(kind) = 1 AND kind <> 'b'
 ORDER BY account_id, kind;
+WARNING:  Query on table "having_items" has predicate not covered by the index: (length(kind) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  account_id | kind | count 
 ------------+------+-------
           1 | a    |    10

@@ -154,7 +154,7 @@ WHERE a.txt @@@ 'match' ORDER BY a.id LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT a.id FROM pa a JOIN pb b ON a.id = b.id AND a.amt <> b.amt

@@ -41,7 +41,7 @@ use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::MaybeInlineRow;
 use crate::postgres::utils::ToPalloc;
-#[cfg(feature = "pg18")]
+#[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
 use crate::postgres::var::resolve_rte_group_var;
 use crate::postgres::var::system_column_var;
 use crate::query::SearchQueryInput;
@@ -194,7 +194,7 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
             "rhs must represent a SearchQueryInput"
         );
 
-        #[cfg(feature = "pg18")]
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
         let base_var = resolve_lhs_var_for_group((*request).root, base_var);
 
         let original_lhs = lhs;
@@ -457,7 +457,7 @@ impl SearchLhs {
                 {
                     (*var).varnullingrels = pg_sys::bms_copy((*base_var).varnullingrels);
                 }
-                #[cfg(feature = "pg18")]
+                #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
                 {
                     (*var).varreturningtype = (*base_var).varreturningtype;
                 }
@@ -488,7 +488,7 @@ impl SearchLhs {
     }
 }
 
-#[cfg(feature = "pg18")]
+#[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
 #[inline]
 unsafe fn resolve_lhs_var_for_group(
     root: *mut pg_sys::PlannerInfo,
@@ -871,23 +871,6 @@ CREATE OPERATOR CLASS anyelement_bm25_ops DEFAULT FOR TYPE anyelement USING bm25
     OPERATOR 2 pg_catalog.@@@(anyelement, paradedb.searchqueryinput),    /* for querying with a paradedb.searchqueryinput structure */
     STORAGE anyelement;
 
-CREATE OPERATOR CLASS public.vector_l2_ops DEFAULT FOR TYPE public.vector USING bm25 AS
-    STORAGE public.vector;
-
-CREATE OPERATOR CLASS public.vector_cosine_ops FOR TYPE public.vector USING bm25 AS
-    STORAGE public.vector;
-
-CREATE OPERATOR CLASS public.vector_ip_ops FOR TYPE public.vector USING bm25 AS
-    STORAGE public.vector;
-
-CREATE OPERATOR CLASS public.vector_l2_ops DEFAULT FOR TYPE public.vector USING paradedb AS
-    STORAGE public.vector;
-
-CREATE OPERATOR CLASS public.vector_cosine_ops FOR TYPE public.vector USING paradedb AS
-    STORAGE public.vector;
-
-CREATE OPERATOR CLASS public.vector_ip_ops FOR TYPE public.vector USING paradedb AS
-    STORAGE public.vector;
 "#,
     name = "bm25_ops_anyelement_operator",
     requires = [

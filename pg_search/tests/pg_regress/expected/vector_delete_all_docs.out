@@ -89,7 +89,6 @@ SELECT count(*) AS vector_results
 FROM (
     SELECT id
     FROM delvec
-    WHERE id @@@ pdb.all()
     ORDER BY vec <-> '[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]'
     LIMIT 50000
 ) q;

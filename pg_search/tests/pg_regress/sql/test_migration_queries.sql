@@ -2,7 +2,7 @@
 
 DROP TABLE IF EXISTS products CASCADE;
 
--- Setup: table and BM25 index matching the ES migration docs examples
+-- Setup: table and ParadeDB index matching the ES migration docs examples
 CREATE TABLE products (
   id SERIAL PRIMARY KEY,
   description TEXT,

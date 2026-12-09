@@ -74,7 +74,8 @@ use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::ParallelScanArgs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::aggregatescan::datafusion_build::{
-    all_have_bm25_index, collect_join_agg_sources, extract_join_tree_from_parse, has_any_bm25_index,
+    all_have_paradedb_index, collect_join_agg_sources, extract_join_tree_from_parse,
+    has_any_paradedb_index,
 };
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     build_join_aggregate_plan, create_aggregate_session_context,
@@ -125,7 +126,7 @@ use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{
     ExprContextGuard, add_vars_to_tlist, is_unnest_func, make_text_const,
 };
-use crate::postgres::{lookup_bm25_index, rel_get_bm25_index};
+use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
@@ -403,7 +404,7 @@ enum AggregatePathDecline {
 
 /// Specific reason a `Warn` decline was raised.
 enum AggregateDeclineReason {
-    NotAllBm25,
+    NotAllParadeDb,
     JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
@@ -431,7 +432,7 @@ impl RequiredPdbFunc {
 impl AggregateDeclineReason {
     fn detail(&self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::NotAllBm25 => "all tables in the join must have ParadeDB indexes".into(),
+            Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
             Self::NondeterministicCollation => {
@@ -788,6 +789,33 @@ impl CustomScan for AggregateScan {
                 Self::build_datafusion_aggregate_path(builder, required_pdb_func, shape, None)
             }
             _ => Vec::new(),
+        }
+    }
+
+    fn visit_plan_queries(
+        private_data: &Self::PrivateData,
+        visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
+    ) {
+        match private_data {
+            PrivateData::Tantivy {
+                indexrelid,
+                aggregate_clause,
+                ..
+            } => {
+                let index_rel = PgSearchRelation::open(*indexrelid);
+                let heaprelid = index_rel
+                    .heap_relation()
+                    .map(|relation| relation.oid())
+                    .unwrap_or(*indexrelid);
+                aggregate_clause.visit_queries(&mut |query| visit(heaprelid, query));
+            }
+            PrivateData::DataFusion { plan, .. } => {
+                for source in plan.sources() {
+                    for query in source.scan_info.mode.queries() {
+                        visit(source.scan_info.heaprelid, query);
+                    }
+                }
+            }
         }
     }
 
@@ -1244,8 +1272,10 @@ impl CustomScan for AggregateScan {
 
             // Create a reusable tuple slot for aggregate results
             // This avoids per-row MakeTupleTableSlot calls which leak memory
-            let scan_slot =
-                pg_sys::MakeTupleTableSlot((*planstate).ps_ResultTupleDesc, &pg_sys::TTSOpsVirtual);
+            let scan_slot = crate::postgres::utils::make_tuple_table_slot(
+                (*planstate).ps_ResultTupleDesc,
+                &pg_sys::TTSOpsVirtual,
+            );
             state.custom_state_mut().scan_slot = Some(scan_slot);
 
             // Set up the projection for wrapped aggregate expressions.
@@ -1434,7 +1464,7 @@ impl AggregateScan {
         });
         let groups = max_source_idx.map_or(1, |m| m / manifests.len() + 1);
         let all_sources: Vec<SegmentView> = (0..groups * manifests.len())
-            .map(|i| manifests[i % manifests.len()].segment_view())
+            .map(|i| manifests[i % manifests.len()].segment_view_for_parallel_workers())
             .collect();
         let args = ParallelScanArgs {
             all_sources,
@@ -1623,11 +1653,11 @@ impl AggregateScan {
         };
 
         let (_table, index) = if has_paradedb_agg {
-            lookup_bm25_index(heap_relid).unwrap_or_report(|| {
+            lookup_paradedb_index(heap_relid).unwrap_or_report(|| {
                 "Cannot execute pdb.agg: table must have a ParadeDB index".to_string()
             })
         } else {
-            let Some(found) = rel_get_bm25_index(heap_relid) else {
+            let Some(found) = rel_get_paradedb_index(heap_relid) else {
                 return Vec::new();
             };
             found
@@ -1797,7 +1827,7 @@ impl AggregateScan {
         if sources.is_empty() {
             return Err(AggregatePathDecline::Quiet);
         }
-        if !has_any_bm25_index(&sources) {
+        if !has_any_paradedb_index(&sources) {
             return Err(AggregatePathDecline::Quiet);
         }
 
@@ -1883,8 +1913,8 @@ impl AggregateScan {
         }
 
         // All tables must have ParadeDB indexes (DataFusion scans all via PgSearchTableProvider).
-        if !all_have_bm25_index(&sources) {
-            return Err(warn(AggregateDeclineReason::NotAllBm25));
+        if !all_have_paradedb_index(&sources) {
+            return Err(warn(AggregateDeclineReason::NotAllParadeDb));
         }
 
         let path_info = match datafusion_build::check_join_path_predicates(

@@ -16,29 +16,17 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 pub mod ctid_map;
-pub mod directory;
+#[cfg(any(test, feature = "pg_test"))]
+mod directory_tests;
 pub mod fast_fields_helper;
-pub mod kdtree;
 pub mod reader;
-pub use storage::index::{index_settings, search, set_ivf_clusterer};
+pub use storage::index::{
+    directory, index_settings, kdtree, needs_rebuild, open_index, search, set_ivf_clusterer, writer,
+};
 pub mod segment_pruning;
 pub mod stats;
 pub(crate) mod synonym_cache;
 pub mod synonym_index;
-pub mod writer;
 
 pub use directory::*;
 pub use search::*;
-
-use crate::index::mvcc::MVCCDirectory;
-use tantivy::Index;
-
-/// Opens the tantivy index behind `directory` with the index's IVF clusterer installed.
-pub fn open_index(directory: MVCCDirectory) -> tantivy::Result<Index> {
-    let indexrel = directory.indexrel().clone();
-    let mut index = Index::open(directory)?;
-    let memory_limit =
-        (unsafe { pgrx::pg_sys::maintenance_work_mem as usize }).saturating_mul(1024);
-    set_ivf_clusterer(&mut index, indexrel.options(), memory_limit);
-    Ok(index)
-}

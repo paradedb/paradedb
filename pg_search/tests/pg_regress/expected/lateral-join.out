@@ -3,7 +3,7 @@
 -- where the left side drives the query execution
 -- Load the pg_search extension
 DROP EXTENSION IF EXISTS pg_search CASCADE;
-CREATE EXTENSION pg_search CASCADE;
+CREATE EXTENSION pg_search;
 -- Disable parallel workers for consistent test results
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
@@ -91,7 +91,7 @@ INSERT INTO tags (article_id, tag_name) VALUES
     (13, 'serverless'), (13, 'cloud'), (13, 'technology'),
     (14, 'encryption'), (14, 'security'), (14, 'technology'),
     (15, 'graphql'), (15, 'api'), (15, 'technology');
--- Create BM25 indexes with fast field for sorting
+-- Create ParadeDB indexes with fast field for sorting
 CREATE INDEX articles_bm25_idx ON articles USING paradedb (id, (title::pdb.simple('columnar=true')), (content::pdb.simple), created_at);
 CREATE INDEX comments_bm25_idx ON comments USING paradedb (id, content);
 CREATE INDEX authors_bm25_idx ON authors USING paradedb (id, name, bio, expertise);
@@ -546,6 +546,7 @@ WHERE a.content ||| 'machine learning'
 ORDER BY pdb.score(a.id) DESC
 LIMIT 5;
 WARNING:  Aggregate Scan not used: field 'created_at' does not support aggregate pushdown. To disable this warning: SET paradedb.planner_warnings = 'off' (table: comments)
+WARNING:  Query on table "articles" has predicate not covered by the index: (author_id = ANY ('{1,2}'::integer[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                     QUERY PLAN                                                                                                                                                                                    
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -581,6 +582,7 @@ WHERE a.content ||| 'machine learning'
 ORDER BY pdb.score(a.id) DESC
 LIMIT 5;
 WARNING:  Aggregate Scan not used: field 'created_at' does not support aggregate pushdown. To disable this warning: SET paradedb.planner_warnings = 'off' (table: comments)
+WARNING:  Query on table "articles" has predicate not covered by the index: (author_id = ANY ('{1,2}'::integer[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |          title          | score_value |   score   |       last_comment       
 ----+-------------------------+-------------+-----------+--------------------------
   2 | Machine Learning Basics |       82.30 | 4.5998363 | Thu Jan 04 19:00:00 2024

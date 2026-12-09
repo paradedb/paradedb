@@ -110,7 +110,7 @@ LIMIT 10;
 -- =============================================================================
 -- Outer-only pathkey skip.
 --
--- categories_op has no BM25 index, so JoinScan covers only products_op and
+-- categories_op has no ParadeDB index, so JoinScan covers only products_op and
 -- companies_op. ORDER BY cat.category_name references a relation outside the
 -- JoinScan subtree and must be skipped during extract_orderby. The
 -- count_relevant_pathkeys fix ensures the pathkeys length comparison in

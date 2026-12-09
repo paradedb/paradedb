@@ -81,6 +81,72 @@ pub fn vacuum_delay_point() {
     }
 }
 
+/// Create a tuple slot with PostgreSQL's default flags.
+///
+/// # Safety
+///
+/// `desc` and `ops` must be valid for `MakeTupleTableSlot`.
+pub unsafe fn make_tuple_table_slot(
+    desc: pg_sys::TupleDesc,
+    ops: *const pg_sys::TupleTableSlotOps,
+) -> *mut pg_sys::TupleTableSlot {
+    unsafe {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        return pg_sys::MakeTupleTableSlot(desc, ops);
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        return pg_sys::MakeTupleTableSlot(desc, ops, 0);
+    }
+}
+
+/// Begin heap fetching with the read-only hint from [`scan_rel_is_read_only`].
+/// Pass `false` outside a single-relation scan. PG19+ may use the hint to mark
+/// pruned pages all-visible.
+///
+/// # Safety
+///
+/// `rel` must be an open heap relation.
+pub unsafe fn table_index_fetch_begin(
+    rel: pg_sys::Relation,
+    rel_read_only: bool,
+) -> *mut pg_sys::IndexFetchTableData {
+    unsafe {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        {
+            let _ = rel_read_only;
+            pg_sys::table_index_fetch_begin(rel)
+        }
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        {
+            let flags = if rel_read_only {
+                pg_sys::ScanOptions::SO_HINT_REL_READ_ONLY
+            } else {
+                pg_sys::ScanOptions::SO_NONE
+            };
+            pg_sys::table_index_fetch_begin(rel, flags)
+        }
+    }
+}
+
+/// Read-only classification from `ScanRelIsReadOnly`; false before PG19.
+///
+/// Only for single-relation scans: `scanrelid = 0` is reported read-only even
+/// when the query writes to a relation.
+///
+/// # Safety
+///
+/// `ss` must be a scan state whose plan and executor state are set.
+pub unsafe fn scan_rel_is_read_only(ss: *mut pg_sys::ScanState) -> bool {
+    debug_assert!(unsafe { (*(*ss).ps.plan.cast::<pg_sys::Scan>()).scanrelid } != 0);
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+    {
+        false
+    }
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+    unsafe {
+        pg_sys::ScanRelIsReadOnly(ss)
+    }
+}
+
 /// Implements `Drop` for a Postgres resource that must be cleaned up on the Postgres main thread,
 /// skipping cleanup during panic unwinding or process exit.
 ///
@@ -486,6 +552,16 @@ pub fn format_u64_ctid(value: u64) -> String {
     let blockno = u64_ctid_block_number(value);
     let offno = value as pg_sys::OffsetNumber;
     format!("({blockno},{offno})")
+}
+
+/// `bytes` as `pg_size_pretty` prints it.
+pub fn format_bytes(bytes: u64) -> String {
+    let bytes = bytes.min(i64::MAX as u64) as i64;
+    // SAFETY: `pg_size_pretty` takes one `int8` datum, which `bytes` is, and returns text.
+    unsafe {
+        direct_function_call::<String>(pg_sys::pg_size_pretty, &[bytes.into_datum()])
+            .expect("pg_size_pretty should not return NULL")
+    }
 }
 
 /// Returns `true` if the block referenced by `ctid` (u64-packed form) exists
@@ -1054,7 +1130,7 @@ pub fn pg_search_extension_installed() -> bool {
 }
 
 /// True in a backend of a hot standby that is still replaying WAL. ParadeDB Community does not
-/// serve its indexes there: `rel_get_bm25_index` and `amcanreturn` answer "no index" so the
+/// serve its indexes there: `rel_get_paradedb_index` and `amcanreturn` answer "no index" so the
 /// planner never opens one for a query that does not need it, and `RelationBufferAccess::open`
 /// refuses for the statements that do.
 pub fn in_hot_standby() -> bool {

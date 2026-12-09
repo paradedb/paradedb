@@ -1,0 +1,88 @@
+---
+title: "0.28.0"
+description: "ParadeDB release notes for 0.28.0"
+---
+
+See GitHub release: [v0.28.0](https://github.com/paradedb/paradedb/releases/tag/v0.28.0)
+
+## Breaking Changes 🚨 {#breaking-changes}
+
+### Proximity matching
+
+- A nested proximity clause is measured from its first and last tokens. In order, `('a' ##>1##> 'b') ##>0##> 'c'` no longer matches `a c b`, since `c` sits inside the clause rather than after it, and a token is no longer paired with itself across two levels: `('a' ##>0##> 'b') ##>0##> 'b'` no longer matches `a b`. In any order, a clause overlapping or containing the other one is near it.
+- A proximity clause inside `pdb.prox_array` is matched as a whole rather than as its separate terms.
+- Proximity scores change, for nested and flat clauses alike: a document scores by the number of positions a match starts at, counted in both directions with `##`.
+- `max_expansions` of `pdb.prox_regex` is applied: a regex expands to the first `max_expansions` matching terms of each index segment, in dictionary order. A `max_expansions` below `1` is an error.
+- `pdb.proximity` serializes as `{"proximity": {"clause": ...}}`. The previous shape is still read, but earlier releases cannot read the new one: a `pdb.query` value stored as text, in a table or a view, does not parse after a downgrade.
+
+### PostgreSQL 19 support
+
+PostgreSQL 19 is now the default for the `paradedb/paradedb:latest` Docker tag. To retain the existing major version, use a PostgreSQL-specific tag, like `latest-pg18`.
+
+### Other Changes
+
+- Removed the deprecated `pdb.term_set(bigint)` aggregate. Pass `array_agg(...)` to `pdb.term_set()` to build a term set from a group of rows.
+
+## New Features ✨ {#new-features}
+
+### Proximity exclusion
+
+`pdb.prox_not(include, exclude, pre_distance, post_distance)` matches the occurrences of a proximity clause that an exclusion does not overlap or come close to, like Lucene's `span_not`. A document matches as long as one occurrence survives, which a boolean `NOT` cannot express. Both sides accept any proximity clause, and `pdb.prox_not` can be used on either side of `##` and `##>`.
+
+### Vector search in EXPLAIN
+
+`EXPLAIN` of a vector search shows a `Vector Search` group: the filter strategy, and under `ANALYZE` the segments searched (IVF, flat or empty), clusters probed, why each segment's probe stopped and the rows scored per quantization layer. `EXPLAIN (ANALYZE, VERBOSE)` adds rows visited, the access path, probe work and per-stage times. The `Vector Filtering` property is `Filtering` inside the `Vector Search` group.
+
+`EXPLAIN ANALYZE` of a Join Scan that orders by vector distance shows the same `Vector Search` group as a Base Scan, once per table searched by vector distance, summed over every task that scanned it, with a `Table` line naming it. Each scan leaf in the DataFusion plan reports the same counters as `vector_*` metrics.
+
+### Other Changes
+
+- Added `pdb.vector(N)`, a single-precision vector type that supports ParadeDB vector
+  indexes without pgvector. Existing pgvector `vector` columns remain supported,
+  with binary casts and operator classes registered automatically in either
+  extension installation order. pgvector is no longer a required extension.
+
+- `pg_search` now builds against PostgreSQL 19. On PostgreSQL 19, a Base Scan in a query that only reads the table lets PostgreSQL mark heap pages all-visible as it fetches from them, so later queries skip more heap visits without waiting for `VACUUM`. Prebuilt packages and Docker images for PostgreSQL 19 are not published yet.
+
+- Each parallel worker of a `CREATE INDEX` or `REINDEX` shows its phase and progress as its `query` in `pg_stat_activity`, and a build that takes at least `paradedb.index_build_summary_min_duration` (one minute by default) ends with a NOTICE giving each build process's time per phase and each segment's rows, lists, times and size. `pg_stat_progress_create_index` gains the `scanning table` and `committing segment` phases.
+
+## Performance Improvements 🚀 {#performance-improvements}
+
+- Cache indexed mutable segments in shared memory to avoid rebuilding unchanged segments across queries and parallel workers. Configure the cache with `paradedb.enable_mutable_segment_cache` and `paradedb.mutable_segment_cache_size` (64MB by default).
+
+- Joins ordered by a text or wide `NUMERIC` column with a `LIMIT` now push the join keys into the probe-side index scan and sort there, instead of scanning every matching row first (#7353).
+
+- Join Scan evaluates `smallint`, `integer` and `bigint` `+`, `-` and `*` natively instead of through a PostgreSQL expression per row, while still raising PostgreSQL's `smallint out of range`, `integer out of range` and `bigint out of range` errors (#7134).
+
+- `CREATE INDEX` sets `vacuum_index_cleanup = on` on a table that gets a ParadeDB index, so `VACUUM` does not skip dead index entries and can mark their heap pages all-visible. Set `paradedb.auto_set_vacuum_index_cleanup = off` to turn it off. See [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) for existing tables.
+
+- Visibility checks prefetch heap pages that are not all-visible. This speeds up aggregates and scans over recently written rows when their heap pages are not cached.
+
+- Use less CPU to return columnar `NUMERIC` values with no declared precision, precision above 18, or scale outside -18 through 18.
+
+- Queries that run `COUNT(col)` (or a `pdb.agg` `value_count` metric) on indexed text columns no longer decode string values when only nullability is needed. Queries that combine `ORDER BY ... LIMIT` with aggregations or window counts (such as `COUNT(*) OVER ()`) now also defer text decoding until after selecting the top-K rows.
+
+## Stability Improvements 💪 {#stability-improvements}
+
+- Fixed a tokenizer name collision: the `trim` filter option was excluded from the string used to
+  register a tokenizer's Tantivy analyzer, so two fields sharing a base tokenizer but differing only
+  in `trim` (e.g. `pdb.simple` default vs. `pdb.simple('trim=true')`) both resolved to the same
+  registered name and silently shared one analyzer.
+
+- Selecting a constant, a prepared-statement parameter, or another non-volatile expression that uses no columns next to an aggregate, such as `SELECT 'label', pdb.agg(...)`, no longer fails with `Expression is neither a grouping column nor a single Aggref`.
+
+- A search on the parent of a table inheritance tree, such as `SELECT * FROM parent WHERE id @@@ pdb.all()`, now also finds the matching rows of the child tables, and so does an `UPDATE` or `DELETE` on the parent. `ONLY parent` still reads only the parent. `pdb.snippets` and the `pdb.agg()` window function on such a parent now fail with an error.
+
+- Fixed score-ordered prepared queries with optional filters failing after switching to a generic plan when a filter tests a parameter with `IS NULL`.
+
+- A search operator on an unindexed expression, or `@@@` with a text array that has a cast, now raises a clear error instead of an internal one.
+
+- The query parser keeps the slop (`~N`) and the prefix (`*`) of a quoted phrase on a JSON path.
+
+- Fixed `pdb.fuzzy_term` and `pdb.match` silently wrapping out-of-range `distance` values, such as `256` becoming `0`.
+
+- A row-value `IN` list of about 1,000 rows no longer fails with `stack depth limit exceeded`. A planning error also no longer makes every later statement on the connection fail with `RefCell already borrowed`.
+
+- A function call with a `VARIADIC` argument around a window aggregate, such as `concat(VARIADIC f(count(*) OVER ()))`, no longer gets the whole array as one argument.
+
+- Fixed a bug where self-join queries with `ORDER BY` on an indexed text column and `LIMIT` over a multi-segment ParadeDB index could return wrong rows or fail with an out-of-bounds error under parallel execution.

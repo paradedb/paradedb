@@ -63,6 +63,7 @@ ANALYZE tel_probe;
 SELECT * FROM worker_telemetry(
     'SELECT age FROM tel_probe WHERE rating = 4 AND age @@@ ''20'' ORDER BY uuid LIMIT 100'
 );
+WARNING:  Query on table "tel_probe" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  workers_launched_gt_0 | queries_gt_0 | every_claimer_counted 
 -----------------------+--------------+-----------------------
  t                     | t            | t
@@ -88,6 +89,7 @@ VACUUM ANALYZE early_probe;
 SELECT * FROM worker_telemetry(
     'SELECT pad FROM early_probe WHERE rating = 4 AND grp @@@ ''1'' ORDER BY ord LIMIT 300'
 );
+WARNING:  Query on table "early_probe" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  workers_launched_gt_0 | queries_gt_0 | every_claimer_counted 
 -----------------------+--------------+-----------------------
  t                     | t            | t

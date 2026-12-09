@@ -42,7 +42,7 @@ FROM drv d ORDER BY d.n;
    ->  Sort
          Sort Key: d.n
          ->  Parallel Seq Scan on drv d
-   SubPlan 1
+   SubPlan expr_1
      ->  Aggregate
            ->  Sort
                  Sort Key: clean_units.id
@@ -91,13 +91,13 @@ FROM drv d ORDER BY d.n;
    ->  Sort
          Sort Key: d.n
          ->  Parallel Seq Scan on drv d
-   SubPlan 2
+   SubPlan expr_1
      ->  Aggregate
            ->  Sort
                  Sort Key: s.id
                  ->  Subquery Scan on s
                        ->  Limit
-                             InitPlan 1
+                             InitPlan expr_2
                                ->  Result
                              ->  Gather Merge
                                    Workers Planned: 2
@@ -111,7 +111,7 @@ FROM drv d ORDER BY d.n;
                                             TopK Limit: 3
                                          Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"alpha","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[],"recheck_filters":[{"heap_filter":"(bank_id = $2)"}],"uses_tid_bitmap":true,"bitmap_consumer_id":0}}]}}
                                          ->  Bitmap Index Scan on clean_bank
-                                               Index Cond: (bank_id = (InitPlan 1).col1)
+                                               Index Cond: (bank_id = (InitPlan expr_2).col1)
 (26 rows)
 
 SELECT d.n, (SELECT array_agg(s.id ORDER BY s.id) FROM (
@@ -138,6 +138,7 @@ SELECT d.n, (SELECT array_agg(s.id ORDER BY s.id) FROM (
     WHERE bank_id = (SELECT 'bank' || d.n) AND body ||| 'alpha'
     ORDER BY pdb.score(id) DESC, id LIMIT 3) s) AS ids
 FROM drv d ORDER BY d.n;
+WARNING:  Query on table "clean_units" has predicate not covered by the index: (bank_id = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                               QUERY PLAN                                                                                                                                                                              
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Gather Merge
@@ -145,13 +146,13 @@ FROM drv d ORDER BY d.n;
    ->  Sort
          Sort Key: d.n
          ->  Parallel Seq Scan on drv d
-   SubPlan 2
+   SubPlan expr_1
      ->  Aggregate
            ->  Sort
                  Sort Key: s.id
                  ->  Subquery Scan on s
                        ->  Limit
-                             InitPlan 1
+                             InitPlan expr_2
                                ->  Result
                              ->  Gather Merge
                                    Workers Planned: 2
@@ -170,6 +171,7 @@ SELECT d.n, (SELECT array_agg(s.id ORDER BY s.id) FROM (
     WHERE bank_id = (SELECT 'bank' || d.n) AND body ||| 'alpha'
     ORDER BY pdb.score(id) DESC, id LIMIT 3) s) AS ids
 FROM drv d ORDER BY d.n;
+WARNING:  Query on table "clean_units" has predicate not covered by the index: (bank_id = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  n |   ids    
 ---+----------
  1 | {1,5,9}
@@ -191,13 +193,13 @@ FROM drv d ORDER BY d.n;
    ->  Sort
          Sort Key: d.n
          ->  Parallel Seq Scan on drv d
-   SubPlan 2
+   SubPlan expr_1
      ->  Aggregate
            ->  Sort
                  Sort Key: s.id
                  ->  Subquery Scan on s
                        ->  Limit
-                             InitPlan 1
+                             InitPlan expr_2
                                ->  Result
                              ->  Gather Merge
                                    Workers Planned: 2
@@ -239,7 +241,7 @@ FROM drv d ORDER BY d.n;
    ->  Sort
          Sort Key: d.n
          ->  Parallel Seq Scan on drv d
-   SubPlan 1
+   SubPlan expr_1
      ->  Aggregate
            ->  Result
                  One-Time Filter: (d.n > 0)

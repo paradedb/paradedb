@@ -28,7 +28,7 @@ use crate::postgres::customscan::opexpr::{
     UnwrapFromExpr, expr_matches_node, vars_equal_ignoring_varno,
 };
 use crate::postgres::deparse::deparse_expr;
-use crate::postgres::lookup_bm25_index;
+use crate::postgres::lookup_paradedb_index;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::var::{VarContext, find_json_path, find_var_relation};
@@ -47,7 +47,7 @@ pub unsafe fn tantivy_field_name_from_node(
     if heaprelid == pg_sys::Oid::INVALID {
         return None;
     }
-    let (heaprel, indexrel) = lookup_bm25_index(heaprelid).unwrap_or_report(|| {
+    let (heaprel, indexrel) = lookup_paradedb_index(heaprelid).unwrap_or_report(|| {
         format!(
             "`{}` does not contain a `USING paradedb` index",
             PgSearchRelation::open(heaprelid).name()

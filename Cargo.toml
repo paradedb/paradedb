@@ -36,7 +36,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.27.1"
+version = "0.28.0"
 edition = "2024"
 license = "AGPL-3.0"
 
@@ -56,6 +56,12 @@ debug = "line-tables-only"
 # `-g` cost gigabytes per target dir.
 [profile.dev.package.libduckdb-sys]
 debug = false
+
+# IVF training runs an O(d^3) Householder QR on every merge that clusters
+# vectors. At opt-level 0 it takes seconds for d >= 768, and the tests use
+# debug builds.
+[profile.dev.package.superkmeans-rs]
+opt-level = 3
 
 [profile.release]
 # Thin LTO avoids the high memory usage of fat LTO without affecting benchmarks.
@@ -105,10 +111,10 @@ async-trait = "0.1.92"
 stable_deref_trait = "1.2.1"
 anyhow = { version = "1.0.102", features = ["backtrace"] }
 # Keep direct Arrow dependencies on DataFusion's major version.
-arrow-array = "59.1.0"
-arrow-buffer = "59.1.0"
-arrow-schema = "59.1.0"
-arrow-select = "59.1.0"
+arrow-array = "60.1.0"
+arrow-buffer = "60.1.0"
+arrow-schema = "60.1.0"
+arrow-select = "60.1.0"
 base64 = "0.23.1"
 bitpacking = "0.9.3"
 chrono = "0.4.45"
@@ -119,7 +125,7 @@ parking_lot = "0.13.0"
 rustix = { version = "1.1.5", features = ["fs"] }
 rustc-hash = "2.1.2"
 serde = { version = "1.0.228", features = ["rc"] }
-serde_json = { version = "1.0.149", features = [
+serde_json = { version = "1.0.157", features = [
   "preserve_order",
   "float_roundtrip",
 ] }
@@ -151,7 +157,7 @@ tantivy-fst = { git = "https://github.com/paradedb/fst.git", rev = "d725da8b9aa9
 lazy_static = "1.5.1"
 half = "2.7.1"
 bytemuck = { version = "1.25.0", features = ["derive", "min_const_generics"] }
-decimal-bytes = "0.6.0"
+decimal-bytes = "0.7.0"
 bigdecimal = "0.4.11"
 paste = "1.0.15"
 typetag = "0.2"
@@ -172,15 +178,15 @@ libc = "0.2"
 bytes = { version = "1", features = ["serde"] }
 # Here and the equivalent in our datafusion-distributed fork will need to be updated in sync so that
 # both point to the same datafusion ref.
-datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-55", default-features = false }
-datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-55", default-features = false }
-datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", tag = "snapshot-main-2026-11-11-230252", default-features = false, features = [
+datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
+datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
+datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", ref = "snapshot-main-2026-12-08-164503", default-features = false, features = [
   "grpc",
 ] }
 futures = "0.3.34"
 async-stream = "0.3.6"
 prost = "0.14.3"
-rstest = "0.28.0"
+rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]

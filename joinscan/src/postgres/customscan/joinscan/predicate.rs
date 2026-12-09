@@ -36,7 +36,7 @@ use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::pullup::{Access, ResTarget};
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
 use crate::postgres::node::NodeExt;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::query::SearchQueryInput;
 use pgrx::{PgList, pg_sys};
 use std::sync::Arc;
@@ -237,7 +237,7 @@ pub unsafe fn extract_single_table_predicate(
     side: &ScanInfo,
     expr: *mut pg_sys::Node,
 ) -> Option<crate::postgres::customscan::joinscan::build::JoinLevelSearchPredicate> {
-    let (_, bm25_idx) = rel_get_bm25_index(side.heaprelid)?;
+    let (_, paradedb_index) = rel_get_paradedb_index(side.heaprelid)?;
 
     let context = PlannerContext::from_planner(root);
     let mut state = QualExtractState::default();
@@ -247,7 +247,7 @@ pub unsafe fn extract_single_table_predicate(
         rti,
         expr,
         RestrictInfoType::BaseRelation,
-        &bm25_idx,
+        &paradedb_index,
         false,
         &mut state,
         false,
@@ -334,9 +334,9 @@ pub unsafe fn resolve_join_conditions(
         jointype,
         pg_sys::JoinType::JOIN_SEMI | pg_sys::JoinType::JOIN_ANTI
     );
-    #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+    #[cfg(not(feature = "pg15"))]
     let is_semi_or_anti = is_semi_or_anti || jointype == pg_sys::JoinType::JOIN_RIGHT_ANTI;
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     let is_semi_or_anti = is_semi_or_anti || jointype == pg_sys::JoinType::JOIN_RIGHT_SEMI;
 
     let mut absorbed_clauses: Vec<*mut pg_sys::Node> = Vec::new();

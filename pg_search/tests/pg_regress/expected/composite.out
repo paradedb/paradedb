@@ -1417,7 +1417,7 @@ INSERT INTO smoke_test (name, description, category, rating, price, in_stock) VA
     ('Hiking Boots', 'Waterproof hiking boots for trails', 'Footwear', 4.6, 129.99, true),
     ('Bluetooth Speaker', 'Portable bluetooth speaker waterproof', 'Electronics', 4.3, 39.99, true),
     ('Tennis Racket', 'Professional tennis racket lightweight', 'Sports', 4.1, 149.99, false);
--- Create BM25 index on composite type
+-- Create ParadeDB index on composite type
 -- FLOAT fields (rating, price) are automatically fast
 -- category uses pdb.literal (keyword tokenizer with fast) defined in composite type
 CREATE INDEX smoke_idx ON smoke_test
@@ -2014,6 +2014,7 @@ SELECT id, name, rating, in_stock
 FROM smoke_test
 WHERE id @@@ pdb.parse('category:Electronics') AND rating > 4.0 AND in_stock = true
 ORDER BY rating DESC, id;
+WARNING:  Query on table "smoke_test" has predicate not covered by the index: in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -2030,6 +2031,7 @@ SELECT id, name, rating, in_stock
 FROM smoke_test
 WHERE id @@@ pdb.parse('category:Electronics') AND rating > 4.0 AND in_stock = true
 ORDER BY rating DESC, id;
+WARNING:  Query on table "smoke_test" has predicate not covered by the index: in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | rating | in_stock 
 ----+-------------------+--------+----------
   3 | Gaming Mouse      |    4.8 | t

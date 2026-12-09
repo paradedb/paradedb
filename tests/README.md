@@ -31,7 +31,7 @@ DATABASE_URL=postgres://USER_NAME@localhost:PORT/pg_search
 
 `USER_NAME` should be replaced with your system username (for example, the output of `whoami`).
 
-`PORT` should be replaced with 28800 plus your PostgreSQL major version (for example, 28818 for PostgreSQL 18).
+`PORT` should be replaced with 28800 plus your PostgreSQL major version (for example, 28819 for PostgreSQL 19).
 
 Some tests also require `PG_CONFIG` to point to the `pg_config` binary for the PostgreSQL installation under test. The logical-replication test requires it, while the dump/restore test is skipped when it is not set.
 
@@ -43,13 +43,13 @@ If you are using pgrx’s bundled PostgreSQL, follow these steps from the root o
 #!/bin/bash
 
 set -x
-export DATABASE_URL="postgresql://$(whoami)@localhost:28818/pg_search"
-export PG_CONFIG="$HOME/.pgrx/18.6/pgrx-install/bin/pg_config"
+export DATABASE_URL="postgresql://$(whoami)@localhost:28819/pg_search"
+export PG_CONFIG="$HOME/.pgrx/19.0/pgrx-install/bin/pg_config"
 export RUST_BACKTRACE=1
 cargo pgrx stop --package pg_search
 cargo pgrx install --package pg_search --pg-config "$PG_CONFIG"
 cargo pgrx start --package pg_search
-createdb -h localhost -p 28818 pg_search || true
+createdb -h localhost -p 28819 pg_search || true
 
 cargo test --package tests
 ```
@@ -58,14 +58,14 @@ cargo test --package tests
 
 If you are using a self-hosted PostgreSQL installation, make sure your PostgreSQL server is already running, create a `pg_search` database on it,
 and install the `pg_search` extension files into that PostgreSQL instance instead of pgrx's bundled Postgres.
-The example below uses Homebrew's PostgreSQL 18 path; replace `PG_CONFIG` with the path to your installation's `pg_config` binary.
+The example below uses Homebrew's PostgreSQL 19 path; replace `PG_CONFIG` with the path to your installation's `pg_config` binary.
 
 ```shell
 #!/bin/bash
 
 set -x
 export DATABASE_URL="postgresql://$(whoami)@localhost:5432/pg_search"
-export PG_CONFIG=/opt/homebrew/opt/postgresql@18/bin/pg_config
+export PG_CONFIG=/opt/homebrew/opt/postgresql@19/bin/pg_config
 export RUST_BACKTRACE=1
 
 createdb pg_search || true

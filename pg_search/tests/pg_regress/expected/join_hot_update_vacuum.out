@@ -180,8 +180,8 @@ LEFT JOIN hot_users u ON o.user_id = u.id
 WHERE o.note @@@ 'order'
 ORDER BY o.id
 LIMIT 10;
-                                                                                                QUERY PLAN                                                                                                
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                        QUERY PLAN                                                                                                        
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: o.id, o.note, u.id, u.name, u.rating
    Relation Tree: o LEFT u
@@ -190,14 +190,13 @@ LIMIT 10;
    Order By: o.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@3 as col_3, NULL as col_4, NULL as col_5, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
-     :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
-     :     VisibilityFilterExec: tables=[o]
-     :       HashJoinExec: mode=CollectLeft, join_type=Right, on=[(id@1, user_id@1)], projection=[ctid_0@2, id@4, ctid_1@0, id@1]
-     :         CooperativeExec
-     :           PgSearchScan: table=u, segments=1, visibility=eager, query="all"
-     :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"order","lenient":null,"conjunction_mode":null}}}}
-(15 rows)
+     :   HashJoinExec: mode=CollectLeft, join_type=Right, on=[(id@1, user_id@1)], projection=[ctid_0@2, id@4, ctid_1@0, id@1], fetch=10
+     :     CooperativeExec
+     :       PgSearchScan: table=u, segments=1, visibility=eager, query="all"
+     :     SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
+     :       CooperativeExec
+     :         PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"order","lenient":null,"conjunction_mode":null}}}}
+(14 rows)
 
 SELECT o.id, o.note, u.id, u.name, u.rating
 FROM hot_orders o

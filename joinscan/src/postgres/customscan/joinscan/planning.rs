@@ -53,7 +53,7 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::rel_get_bm25_index;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
 use crate::postgres::var::strip_identity_wrappers;
 use crate::query::SearchQueryInput;
@@ -163,11 +163,11 @@ pub(super) unsafe fn collect_join_sources_base_rel(
     // otherwise the Semi/Anti/LeftMark wrapping has nothing useful to wrap.
     let mut classified = ClassifiedBaseRestrictInfo::empty();
 
-    if let Some((_, bm25_index)) = rel_get_bm25_index(relid) {
-        side_info = side_info.with_index(&bm25_index);
+    if let Some((_, paradedb_index)) = rel_get_paradedb_index(relid) {
+        side_info = side_info.with_index(&paradedb_index);
 
         let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-        if missing_partial_index_predicate(bm25_index.rd_indpred, &baserestrictinfo) {
+        if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
             return None;
         }
 
@@ -175,7 +175,7 @@ pub(super) unsafe fn collect_join_sources_base_rel(
 
         // SECURITY: lifted SubPlans (e.g. an RLS policy) become joins above this scan, so a
         // leaky filter in it would run first.
-        if has_leaky_heap_filter(root, rel, rti, &bm25_index, &classified.search_ri) {
+        if has_leaky_heap_filter(root, rel, rti, &paradedb_index, &classified.search_ri) {
             return None;
         }
 
@@ -190,7 +190,7 @@ pub(super) unsafe fn collect_join_sources_base_rel(
                 rti,
                 classified.search_ri.as_ptr().cast(),
                 crate::postgres::customscan::builders::custom_path::RestrictInfoType::BaseRelation,
-                &bm25_index,
+                &paradedb_index,
                 false,
                 &mut state,
                 true,
@@ -858,6 +858,7 @@ unsafe fn collect_join_sources_join_rel(
         if !plan.rewrite_pruned_join_keys(root) {
             return None;
         }
+        plan.prune_redundant_transitive_equi_keys();
 
         return Some(CollectedJoinRel {
             join_keys: plan.join_keys(),
@@ -1084,7 +1085,7 @@ pub(crate) unsafe fn find_live_lower_path(
 
 /// Same preference order as `set_cheapest`.
 unsafe fn cheaper_path(a: *mut pg_sys::Path, b: *mut pg_sys::Path) -> bool {
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     if (*a).disabled_nodes != (*b).disabled_nodes {
         return (*a).disabled_nodes < (*b).disabled_nodes;
     }
@@ -1368,30 +1369,23 @@ unsafe fn extract_equi_keys_from_subplan(
         let opexpr = testexpr as *mut pg_sys::OpExpr;
         let args = PgList::<pg_sys::Node>::from_pg((*opexpr).args);
         if args.len() == 2 {
-            let arg0 = args.get_ptr(0).unwrap();
-            let arg1 = args.get_ptr(1).unwrap();
+            let (Some(arg0), Some(arg1)) = (args.get_ptr(0), args.get_ptr(1)) else {
+                return equi_keys;
+            };
 
-            // Check if operator is an equality operator
             let opno = (*opexpr).opno;
-            let is_equality_op = lookup_operator(opno) == Some("=");
-
-            if is_equality_op {
-                let mut var_node = std::ptr::null_mut::<pg_sys::Var>();
-
+            if lookup_operator(opno) == Some("=") {
                 let stripped_arg0 = strip_wrappers(arg0);
                 let stripped_arg1 = strip_wrappers(arg1);
+                let var_and_param = if let Some(param) = nodecast!(Param, stripped_arg1) {
+                    nodecast!(Var, stripped_arg0).map(|v| (v, param))
+                } else if let Some(param) = nodecast!(Param, stripped_arg0) {
+                    nodecast!(Var, stripped_arg1).map(|v| (v, param))
+                } else {
+                    None
+                };
 
-                if (*stripped_arg0).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg1).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg0 as *mut pg_sys::Var;
-                } else if (*stripped_arg1).type_ == pg_sys::NodeTag::T_Var
-                    && (*stripped_arg0).type_ == pg_sys::NodeTag::T_Param
-                {
-                    var_node = stripped_arg1 as *mut pg_sys::Var;
-                }
-
-                if !var_node.is_null() {
+                if let Some((var_node, param_node)) = var_and_param {
                     let varno = (*var_node).varno as pg_sys::Index;
                     let attno = (*var_node).varattno;
 
@@ -1411,13 +1405,15 @@ unsafe fn extract_equi_keys_from_subplan(
                     {
                         let type_oid = (*var_node).vartype;
                         let (typlen, typbyval) = get_type_info(type_oid);
+                        let same_type_oid =
+                            (type_oid == (*param_node).paramtype).then_some(type_oid);
 
                         equi_keys.push(JoinKeyPair {
                             outer_rti,
                             outer_attno,
                             inner_rti,
                             inner_attno,
-                            type_oid,
+                            same_type_oid,
                             typlen,
                             typbyval,
                         });
@@ -2023,7 +2019,7 @@ unsafe fn pathkey_is_asc(pathkey: *const pg_sys::PathKey) -> bool {
             _ => true,
         }
     }
-    #[cfg(feature = "pg18")]
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
     {
         match (*pathkey).pk_cmptype {
             pg_sys::CompareType::COMPARE_LT => true,

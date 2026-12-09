@@ -18,7 +18,7 @@ RAILS_DIR="${VERIFY_DIR}/rails"
 SQLALCHEMY_DIR="${VERIFY_DIR}/sqlalchemy"
 EFCORE_DIR="${VERIFY_DIR}/efcore"
 PARADEDB_HOST="${PARADEDB_HOST:-localhost}"
-PARADEDB_PORT="${PARADEDB_PORT:-28818}"
+PARADEDB_PORT="${PARADEDB_PORT:-28819}"
 PARADEDB_DATABASE="${PARADEDB_DATABASE:-postgres}"
 PARADEDB_USER="${PARADEDB_USER:-$(id -un)}"
 PARADEDB_PASSWORD="${PARADEDB_PASSWORD:-}"
@@ -102,16 +102,27 @@ drop_snippet_indexes() {
   run_psql_file "${SCRIPT_DIR}/drop_code_snippet_indexes.sql"
 }
 
-# The bootstrap drops the synonym tables, and the ORM snippets of the synonyms page read them.
+# Setup examples create their own table or index; queries use the complete fixture.
 create_snippet_synonyms() {
-  run_psql_file "${VERIFY_DIR}/fixtures/synonyms.sql"
+  local snippet_file="${1:-}"
+  case "${snippet_file##*/}" in
+    reference__full-text__synonyms__getting-started__group-001.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-drop.sql"
+      ;;
+    reference__full-text__synonyms__getting-started__group-002.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-table.sql"
+      ;;
+    *)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms.sql"
+      ;;
+  esac
 }
 
 python3 "${SCRIPT_DIR}/extract_code_snippets.py"
 
 # Make the external-index fixtures available to every ORM harness.
-run_psql_file "${SQL_DIR}/reference__filtering__external-indexes__fence-001.sql"
-run_psql_file "${SQL_DIR}/reference__filtering__external-indexes__fence-012.sql"
+run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-001.sql"
+run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-012.sql"
 
 sql_pass_count=0
 sql_fail_count=0
@@ -147,7 +158,7 @@ if has_target django; then
 
   echo "Installing Django ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "django-paradedb==0.18.0" \
+    "django-paradedb==0.19.0" \
     "django~=6.1.0" \
     "django-cte>=2.0" \
     "psycopg[binary]"
@@ -156,6 +167,9 @@ if has_target django; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
+      create_snippet_synonyms "$snippet_file"
+    fi
 
     if ! grep -Eq 'schema_editor\.add_index|CREATE INDEX' "$snippet_file"; then
       create_snippet_indexes
@@ -185,7 +199,7 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.16.0" \
+    "rails-paradedb:0.17.0" \
     "pg" \
     "json:<3"
 
@@ -193,6 +207,9 @@ if has_target rails; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
+      create_snippet_synonyms "$snippet_file"
+    fi
 
     if ! grep -Eq 'add_paradedb_index|CREATE INDEX' "$snippet_file"; then
       create_snippet_indexes
@@ -229,13 +246,16 @@ if has_target sqlalchemy; then
 
   echo "Installing SQLAlchemy ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "sqlalchemy-paradedb==0.17.0" \
+    "sqlalchemy-paradedb==0.18.0" \
     "psycopg[binary]"
 
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
+      create_snippet_synonyms "$snippet_file"
+    fi
 
     if ! grep -Eq 'idx\.create|CREATE INDEX' "$snippet_file"; then
       create_snippet_indexes
@@ -266,7 +286,7 @@ if has_target drizzle; then
   # Keep the Drizzle version aligned with the integration's peer dependency.
   # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
   npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.9.0" \
+    "@paradedb/drizzle-paradedb@0.10.0" \
     "drizzle-orm@1.0.0-rc.6" \
     "drizzle-kit@1.0.0-rc.6" \
     "postgres" \
@@ -276,7 +296,7 @@ if has_target drizzle; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     run_psql_file "${SCRIPT_DIR}/bootstrap_code_snippet_tables.sql"
-    create_snippet_synonyms
+    create_snippet_synonyms "$snippet_file"
     drop_snippet_indexes
 
     if ! grep -Eq 'paradedbIndex|CREATE INDEX' "$snippet_file"; then
@@ -311,7 +331,7 @@ if has_target efcore; then
   echo "Installing ParadeDB.EntityFrameworkCore from NuGet..."
   dotnet new console --framework net11.0 --output "$CSHARP_ENV_DIR" >/dev/null
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
-    --version 0.7.0 \
+    --version 0.8.0 \
     >/dev/null
   dotnet restore "$CSHARP_ENV_DIR" -p:NuGetAudit=false >/dev/null
 
@@ -319,7 +339,7 @@ if has_target efcore; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     run_psql_file "${SCRIPT_DIR}/bootstrap_code_snippet_tables.sql"
-    create_snippet_synonyms
+    create_snippet_synonyms "$snippet_file"
     drop_snippet_indexes
     if ! grep -Eq 'CREATE INDEX|modelBuilder\.' "$snippet_file"; then
       create_snippet_indexes

@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -69,7 +70,7 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
             entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range");
-            entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("vector(8)");
+            entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
         });
 
         modelBuilder.Entity<ArrayDemo>(entity =>

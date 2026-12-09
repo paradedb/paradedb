@@ -63,12 +63,12 @@ use datafusion::logical_expr::expr::AggregateFunctionParams;
 use datafusion::logical_expr::function::{AccumulatorArgs, StateFieldsArgs};
 use datafusion::logical_expr::{
     Accumulator, Aggregate, AggregateUDF, AggregateUDFImpl, EmitTo, Expr, GroupsAccumulator,
-    Signature, Volatility, lit, udaf_default_human_display,
+    Signature, UdafHumanDisplayBuilder, Volatility, lit,
 };
 use datafusion::physical_expr::aggregate::{AggregateExprBuilder, AggregateFunctionExpr};
 use datafusion::physical_expr::{GroupsAccumulatorAdapter, PhysicalExpr};
 use datafusion::physical_plan::aggregates::group_values::{GroupValues, new_group_values};
-use datafusion::physical_plan::aggregates::order::GroupOrdering;
+use datafusion::physical_plan::aggregates::order::GroupClustering;
 use datafusion::physical_plan::expressions::{
     Column as PhysicalColumn, Literal as PhysicalLiteral,
 };
@@ -79,9 +79,11 @@ use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     PdbMetricCall, make_plan_position_col, pdb_key_expr, pdb_metric_call, pdb_missing_scalar,
 };
 use crate::postgres::customscan::aggregatescan::pdb_agg::{
-    PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, assemble_pdb_agg_rows,
+    PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, PdbMetricSpec, PdbStat,
+    assemble_pdb_agg_rows,
 };
 use crate::postgres::customscan::joinscan::build::RelNode;
+use crate::scan::deferred_encode::{deferred_data_type, is_deferred_field};
 
 pub const PDB_AGG_NAME: &str = "pdb_agg";
 pub const PDB_PRECOMBINE_AGG_NAME: &str = "pdb_precombine_agg";
@@ -271,6 +273,54 @@ fn pdb_udaf_call(
     Ok(udaf.call(args))
 }
 
+fn is_null_only_metric(metric: &PdbMetricSpec) -> bool {
+    matches!(
+        metric,
+        PdbMetricSpec::Stat {
+            stat: PdbStat::Count,
+            missing: None,
+            ..
+        }
+    )
+}
+
+fn metric_calls_with_arg_ranges(
+    plan: &PdbAggPlan,
+) -> impl Iterator<Item = (&PdbMetricSpec, PdbMetricCall, Range<usize>)> {
+    let mut next_arg = LITERAL_ARGS + plan.keys.len();
+    plan.metrics.iter().map(move |metric| {
+        let call = pdb_metric_call(metric, |_| lit(ScalarValue::Null));
+        let args = next_arg..next_arg + call.args.len();
+        next_arg = args.end;
+        (metric, call, args)
+    })
+}
+
+/// Returns the argument positions in a `pdb_agg` / `pdb_precombine_agg` call that only
+/// inspect Arrow NULLity (`PdbStat::Count` with `missing: None`). Those arguments run
+/// identically on State 1 deferred `UInt64` term ordinals without decoding strings.
+pub fn pdb_agg_null_only_arg_indices(
+    name: &str,
+    first_literal: Option<&ScalarValue>,
+) -> Vec<usize> {
+    if name != PDB_AGG_NAME && name != PDB_PRECOMBINE_AGG_NAME {
+        return Vec::new();
+    }
+    let Some(request_lit) = first_literal else {
+        return Vec::new();
+    };
+    let Ok(request) = request_from_literal(request_lit) else {
+        return Vec::new();
+    };
+    let Ok(plan) = request_plan(&request) else {
+        return Vec::new();
+    };
+    metric_calls_with_arg_ranges(&plan)
+        .filter(|(metric, _, _)| is_null_only_metric(metric))
+        .map(|(_, _, args)| args.start)
+        .collect()
+}
+
 /// One metric of the request's plan as the aggregate it runs as.
 struct Metric {
     expr: Arc<AggregateFunctionExpr>,
@@ -397,7 +447,7 @@ impl std::fmt::Debug for PdbAggAccumulator {
 impl PdbAggAccumulator {
     fn try_new(args: &AccumulatorArgs) -> Result<Self> {
         let request = request_from_args(args)?;
-        let acc = Self::from_request(request)?;
+        let acc = Self::from_request_with_arg_fields(request, Some(args.expr_fields))?;
         let expected_args = acc
             .metrics
             .last()
@@ -409,9 +459,15 @@ impl PdbAggAccumulator {
     }
 
     fn from_request(request: PdbAggRequest) -> Result<Self> {
+        Self::from_request_with_arg_fields(request, None)
+    }
+
+    fn from_request_with_arg_fields(
+        request: PdbAggRequest,
+        arg_fields: Option<&[FieldRef]>,
+    ) -> Result<Self> {
         let plan = request_plan(&request)?;
 
-        let keys_end = LITERAL_ARGS + plan.keys.len();
         let key_fields: Vec<FieldRef> = plan
             .keys
             .iter()
@@ -433,12 +489,18 @@ impl PdbAggAccumulator {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let mut next_arg = keys_end;
         let mut metrics = Vec::with_capacity(plan.metrics.len());
-        for (j, metric) in plan.metrics.iter().enumerate() {
-            let call = pdb_metric_call(metric, |_| lit(ScalarValue::Null));
-            let metric_args = next_arg..next_arg + call.args.len();
-            next_arg = metric_args.end;
+        for (j, (metric, mut call, metric_args)) in metric_calls_with_arg_ranges(&plan).enumerate()
+        {
+            // `value_count` without `missing` only checks Arrow NULLity, so accept a
+            // State 1 deferred UInt64 term-ordinal column directly.
+            if is_null_only_metric(metric)
+                && arg_fields
+                    .and_then(|fields| fields.get(metric_args.start))
+                    .is_some_and(|field| is_deferred_field(field.as_ref()))
+            {
+                call.arg0_type = Some(deferred_data_type());
+            }
             let (metric_schema, exprs) = metric_physical_args(&call)?;
             let expr = AggregateExprBuilder::new(call.udaf, exprs)
                 .schema(metric_schema)
@@ -464,7 +526,7 @@ impl PdbAggAccumulator {
                     keys.iter().map(|&k| Arc::clone(&key_fields[k])).collect();
                 Some(new_group_values(
                     Arc::new(Schema::new(fields)),
-                    &GroupOrdering::None,
+                    &GroupClustering::None,
                 )?)
             };
             let level_metrics = level_metrics
@@ -857,7 +919,7 @@ fn pdb_udaf_human_display<U: AggregateUDFImpl>(
                 .unwrap_or_default();
             Ok(format!("{}({}){filter}", udf.name(), request.agg_json))
         }
-        _ => udaf_default_human_display(udf, params),
+        _ => UdafHumanDisplayBuilder::new(udf.name(), params).build(),
     }
 }
 

@@ -33,7 +33,7 @@ SELECT
     i,
     'This is document ' || i || ' with text containing ea'
 FROM generate_series(1, 20000) i;
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX idx_parade_core ON core
 USING paradedb (dwf_doid, author);
 CREATE INDEX idx_parade_document_text ON document_text
@@ -60,36 +60,42 @@ WHERE dt.full_text @@@ $1
 SET plan_cache_mode = force_custom_plan;
 -- All executions should return consistent results
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
@@ -97,6 +103,7 @@ EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
 
 -- Try with different parameters
 EXECUTE test_parallel_join('ea', '2024-06-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Sat Jun 01 00:00:00 2024 PDT'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     72
@@ -115,6 +122,7 @@ WHERE dt.full_text @@@ $1
   AND c.created_at::date <= $3::date;
 -- These should all return consistent results
 EXECUTE test_parallel_join_generic('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ($3)::date), ((created_at)::date >= ($2)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122

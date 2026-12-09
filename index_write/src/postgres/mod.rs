@@ -15,16 +15,46 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-pub use index_read::postgres::*;
+pub use ::storage::postgres::*;
 
 pub mod build;
 pub mod build_logging;
 pub mod build_parallel;
 pub mod build_partitioning;
+mod build_status;
 pub mod delete;
-#[cfg(not(any(feature = "pg17", feature = "pg18")))]
+#[cfg(any(feature = "pg15", feature = "pg16"))]
 pub mod fake_aminsertcleanup;
 pub mod insert;
 pub mod merge;
+mod merge_progress;
 pub mod mutable_sweep;
+mod status_line;
 pub mod vacuum;
+pub mod vacuum_index_cleanup;
+
+/// Install PostgreSQL's termination handler before a worker unblocks signals.
+pub(crate) unsafe fn install_worker_sigterm_handler() {
+    use pgrx::pg_sys;
+
+    // Bind the PostgreSQL symbol directly: pg_sys::die is a Rust FFI wrapper, not a
+    // C signal callback, and its FFI guard must not run inside a signal handler.
+    unsafe extern "C-unwind" {
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18"))]
+        #[link_name = "die"]
+        fn worker_sigterm(signal: i32);
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17", feature = "pg18")))]
+        #[link_name = "die"]
+        fn worker_sigterm(signal: i32, info: *const pg_sys::pg_signal_info);
+    }
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+    unsafe {
+        pg_sys::pqsignal(pg_sys::SIGTERM as i32, Some(worker_sigterm));
+    }
+    // Not gated on pg18: a future major whose `die` signature changes must fail to build here
+    // rather than silently keep PostgreSQL's generic bgworker_die.
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
+    unsafe {
+        pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(worker_sigterm));
+    }
+}

@@ -7,7 +7,8 @@ name: Benchmark pg_search (Benchmarker HN vector)
 
 on:
   schedule:
-    - cron: "30 15 * * *" # Daily at 15:30 UTC. Space nightly benchmarks two hours apart.
+    - cron: "30 2 * * Wed,Fri" # Tuesday and Thursday overnight, Pacific time.
+      timezone: "America/Los_Angeles"
   pull_request:
     types: [labeled]
   workflow_dispatch:
@@ -35,6 +36,10 @@ on:
       benchmarker_ref:
         description: "benchmarker ref"
         default: "ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3"
+      rebuild_index:
+        description: "Force rebuilding indexes from heap snapshots instead of restoring cached index snapshots"
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -51,12 +56,12 @@ jobs:
     name: HN vector 28m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
     if: >-
       github.event_name != 'pull_request' ||
-      contains(fromJSON('["benchmark-hn-vector", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
+      contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
     timeout-minutes: ${{ matrix.engine != 'pg_search' && 1440 || 720 }}
     strategy:
       matrix:
         engine: >-
-          ${{ fromJSON((inputs.engine == 'pg_vectorsearch' || github.event.label.name == 'benchmark-hn-pg_vectorsearch') && '["pg_vectorsearch"]' || (startsWith(inputs.engine, 'vectorchord') || startsWith(github.event.label.name, 'benchmark-hn-vectorchord')) && '["vectorchord"]' || '["pg_search"]') }}
+          ${{ fromJSON((inputs.engine == 'pg_vectorsearch' || (github.event.label.name == 'benchmark-hn-pg-vectorsearch' || github.event.label.name == 'benchmark-hn-pg_vectorsearch')) && '["pg_vectorsearch"]' || (startsWith(inputs.engine, 'vectorchord') || startsWith(github.event.label.name, 'benchmark-hn-vectorchord')) && '["vectorchord"]' || '["pg_search"]') }}
         prefilter: >-
           ${{ fromJSON((inputs.engine == 'vectorchord-prefilter' || github.event.label.name == 'benchmark-hn-vectorchord-prefilter') && '["on"]' || '["off"]') }}
     runs-on:
@@ -65,10 +70,10 @@ jobs:
       - retry=when-interrupted
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      - extras=s3-cache+git-cache+apt-cache
+      - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       HN_SIZE: 28m
-      PDBENCH_REF: ${{ inputs.pdbench_ref || '376d023d1f42d31f7f54ef98ea023c5a8d21771f' }}
+      PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
       BENCHMARK_ENGINE: ${{ matrix.engine }}
@@ -128,12 +133,12 @@ jobs:
           python3 -m unittest discover -s benchmarks/cohere -p 'test_*.py'
 
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # pdbench comes first: it holds the compose file the cluster starts with.
       - name: Create pdbench Checkout Token
         id: pdbench_token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -151,8 +156,10 @@ jobs:
           persist-credentials: false
 
       - name: Set Up Docker Benchmark Cluster
+        id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
           ref: ${{ env.BENCHMARK_REF }}
           dataset: hackernews/vector
           size: ${{ env.HN_SIZE }}/39152428323-1
@@ -162,6 +169,16 @@ jobs:
           max_parallel_workers: "8"
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
+          index_name: ${{ matrix.engine }}
+          use_paradedb_closure: ${{ matrix.engine == 'pg_search' }}
+          backfill: ${{ inputs.commit != '' }}
+          force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+          index_inputs: |
+            pdbench/datasets/hn/docker-compose.yml
+            ${{ matrix.engine == 'pg_search' && 'pdbench/configs/load/hn-full-paradedb.yaml' || matrix.engine == 'pg_vectorsearch' && 'benchmarks/hn/28m-pgvectorsearch.toml' || 'benchmarks/hn/28m-vectorchord.toml' }}
+          build_settings: |
+            engine=${{ matrix.engine }}
+            ${{ matrix.engine == 'pg_vectorsearch' && format('engine_rev={0}', env.PG_VECTORSEARCH_REF) || matrix.engine == 'vectorchord' && format('engine_rev={0}', env.VECTORCHORD_REF) || '' }}
 
       - name: Set Up pg_vectorsearch
         if: matrix.engine == 'pg_vectorsearch'
@@ -223,22 +240,27 @@ jobs:
             -f benchmark-artifacts/fixtures/import_ground_truth.sql
 
       - name: Refresh pg_search
-        if: matrix.engine == 'pg_search'
-        run: |
-          set -euo pipefail
-          psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 --single-transaction \
-            -c 'DROP EXTENSION IF EXISTS pg_search;' -c 'CREATE EXTENSION pg_search;'
+        if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
+        run: (cd benchmarks && cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL")
 
       - name: Build pg_search Index and Report Metrics
-        if: matrix.engine == 'pg_search'
+        if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
         uses: ./.github/actions/build-vector-benchmark-index
         with:
           config: configs/load/hn-full-paradedb.yaml
           artifact_name: ${{ env.RESULTS_DATASET }}-load-report
           max_parallel_maintenance_workers: "7"
 
+      - name: Freeze and Checkpoint pg_search Index
+        if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
+        run: |
+          set -euo pipefail
+          psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
+            -c 'VACUUM (FREEZE, ANALYZE) hn_items;' -c 'CHECKPOINT;' \
+            | tee benchmark-artifacts/index-vacuum.log
+
       - name: Build Comparison Index
-        if: matrix.engine != 'pg_search'
+        if: matrix.engine != 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
         run: |
           set -euo pipefail
           if [[ "$BENCHMARK_ENGINE" == pg_vectorsearch ]]; then
@@ -259,8 +281,20 @@ jobs:
             {name: (.index.name + " parallel workers"), unit: "workers", value: .metrics.workers.max_parallel_workers}
           ]' benchmark-artifacts/search/"$profile"/*_build.json > benchmark-artifacts/index-metrics.json
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
-            -c 'VACUUM (ANALYZE) hn_items;' \
+            -c 'VACUUM (FREEZE, ANALYZE) hn_items;' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+
+      - name: Publish Index Snapshot to S3 Cache
+        if: steps.cluster.outputs.needs_snapshot == 'true'
+        uses: ./.github/actions/publish-index-snapshot
+        with:
+          state_file: ${{ steps.cluster.outputs.cache_state_file }}
+          pgdata: ${{ env.PARADEDB_DATA_DIR }}
+          builder_commit: ${{ steps.commit_info.outputs.commit_sha }}
+          build_metrics: benchmark-artifacts/index-metrics.json
+          docker_container: paradedb
+          docker_image: ${{ env.PARADEDB_IMAGE }}
+          postgres_url: ${{ env.PARADEDB_URL }}
 
       - name: Verify Eight-segment Index
         if: matrix.engine == 'pg_search'
@@ -279,22 +313,36 @@ jobs:
 
       - name: Verify PRISM Index and Parallel Build
         if: matrix.engine == 'pg_vectorsearch'
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
         run: |
           set -euo pipefail
-          profile="$(basename "$HN_CONFIG" .toml)"
-          jq -e '.data.index.access_method == "prism" and .data.metrics.workers.max_parallel_workers > 0' \
-            benchmark-artifacts/search/"$profile"/*_build.json
+          if [ "$CACHE_HIT" != "true" ]; then
+            profile="$(basename "$HN_CONFIG" .toml)"
+            jq -e '.data.index.access_method == "prism" and .data.metrics.workers.max_parallel_workers > 0' \
+              benchmark-artifacts/search/"$profile"/*_build.json
+          fi
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
             -c "SELECT json_agg(s) FROM prism_index_settings('hn_items_prism_idx') AS s" \
             > benchmark-artifacts/prism-settings.json
 
       - name: Verify VectorChord Index and Parallel Build
         if: matrix.engine == 'vectorchord'
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
         run: |
           set -euo pipefail
-          profile="$(basename "$HN_CONFIG" .toml)"
-          jq -e '.data.index.access_method == "vchordrq" and .data.metrics.workers.max_parallel_workers > 0' \
-            benchmark-artifacts/search/"$profile"/*_build.json
+          if [ "$CACHE_HIT" != "true" ]; then
+            profile="$(basename "$HN_CONFIG" .toml)"
+            jq -e '.data.index.access_method == "vchordrq" and .data.metrics.workers.max_parallel_workers > 0' \
+              benchmark-artifacts/search/"$profile"/*_build.json
+          fi
+          psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
+            -c "SELECT count(*) FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                JOIN pg_am am ON am.oid = c.relam
+                WHERE i.indrelid = 'hn_items'::regclass
+                  AND i.indisvalid AND i.indisready AND am.amname = 'vchordrq'" \
+            | jq -e '. > 0'
 
       - name: Restore Recall Starting Values
         if: matrix.engine != 'pg_search'
@@ -327,6 +375,7 @@ jobs:
       - name: Prepare k6 Operating Points
         env:
           TANTIVY_SHA: ${{ steps.commit_info.outputs.tantivy_sha }}
+          CACHE_SUMMARY: ${{ steps.cluster.outputs.cache_summary }}
         run: |
           set -euo pipefail
           python3 benchmarks/cohere/prepare_k6.py --dataset hn --runs benchmark-artifacts/search --output benchmark-artifacts
@@ -338,6 +387,7 @@ jobs:
             > benchmark-artifacts/query_vectors.json
           .hn-fixtures/bin/python benchmarks/hn/prepare.py --output benchmark-artifacts/fixtures \
             --verify-vectors benchmark-artifacts/query_vectors.json
+          printf '%s\n\n' "$CACHE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           cat benchmark-artifacts/operating_points.md >> "$GITHUB_STEP_SUMMARY"
           {
             git -C pdbench rev-parse HEAD
@@ -346,6 +396,7 @@ jobs:
           {
             printf '%s\n\n' "HN vector 28m: six filtered top-10 workloads using the same exact-author and timestamp predicates and published ground truth. Strict ID recall may leave targets unreached on tied vectors."
             printf "Engine: \`%s\`; pg_search source: \`%s\`; pdbench: \`%s\`; Benchmarker: \`%s\`.\n\n" "$BENCHMARK_ENGINE" "$BENCHMARK_REF" "$PDBENCH_REF" "$BENCHMARKER_REF"
+            printf '%s\n\n' "$CACHE_SUMMARY"
             if [[ "$BENCHMARK_ENGINE" == pg_vectorsearch ]]; then
               printf "PRISM revision: \`%s\`. Automatic nlist, default replication, integer nprobe sweep 1..4096.\n\n" "$PG_VECTORSEARCH_REF"
               printf 'HN uses one global PRISM index with PostgreSQL post-filtering and no scalar filter indexes. Sequential scans, bitmap scans, and sorts are disabled; executed plans must use PRISM. k6 series are marked prism-postfilter. work_mem is 256 MiB.\n\n'
@@ -385,7 +436,7 @@ jobs:
              "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
-             "index_metrics_file":"benchmark-artifacts/index-metrics.json"}
+             "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}
 
       - name: Save Database Log
         if: always()
@@ -422,3 +473,21 @@ jobs:
       pull-requests: write
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
+
+  notify-slack-on-failure:
+    name: Notify Slack on Failure
+    needs: [hn, publish-results]
+    if: always() && contains(needs.*.result, 'failure') && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      checks: read
+    steps:
+      - name: Notify Slack on Failure
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          suppress_spot_retries: "true" # Defer Slack alerts while RunsOn retries Spot interruptions
+          job_results: ${{ toJSON(needs) }}
+          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
+          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
+          title: "${{ github.workflow }} Failed"

@@ -68,7 +68,7 @@ impl TryFrom<pg_sys::StrategyNumber> for ScanStrategy {
 
 /// Outcome of looking up the usable `USING paradedb` search index on a relation.
 #[derive(Debug)]
-pub enum Bm25IndexLookup {
+pub enum ParadeDbIndexLookup {
     Found {
         table: PgSearchRelation,
         index: PgSearchRelation,
@@ -81,9 +81,9 @@ pub enum Bm25IndexLookup {
     BlockedAfterPromotion(PgSearchRelation),
 }
 
-impl Bm25IndexLookup {
+impl ParadeDbIndexLookup {
     /// Returns `(table, index)` when usable, or raises the error for this outcome (`missing`
-    /// supplies the caller's message for [`Bm25IndexLookup::Missing`]).
+    /// supplies the caller's message for [`ParadeDbIndexLookup::Missing`]).
     pub fn unwrap_or_report(
         self,
         missing: impl FnOnce() -> String,
@@ -98,31 +98,31 @@ impl Bm25IndexLookup {
 }
 
 /// Looks up the `USING paradedb` search index on `relid`, along with its heap relation.
-/// [`PgSearchRelation::bm25_index`] picks the index.
-pub fn lookup_bm25_index(relid: pg_sys::Oid) -> Bm25IndexLookup {
+/// [`PgSearchRelation::paradedb_index`] picks the index.
+pub fn lookup_paradedb_index(relid: pg_sys::Oid) -> ParadeDbIndexLookup {
     if relid == pg_sys::Oid::INVALID {
-        return Bm25IndexLookup::Missing;
+        return ParadeDbIndexLookup::Missing;
     }
     if crate::postgres::utils::in_hot_standby() {
-        return Bm25IndexLookup::HotStandby;
+        return ParadeDbIndexLookup::HotStandby;
     }
 
     let table = PgSearchRelation::with_lock(relid, pg_sys::AccessShareLock as _);
-    match table.bm25_index() {
+    match table.paradedb_index() {
         Some(index) if index.blocked_after_promotion() => {
-            Bm25IndexLookup::BlockedAfterPromotion(index)
+            ParadeDbIndexLookup::BlockedAfterPromotion(index)
         }
-        Some(index) => Bm25IndexLookup::Found { table, index },
-        None => Bm25IndexLookup::Missing,
+        Some(index) => ParadeDbIndexLookup::Found { table, index },
+        None => ParadeDbIndexLookup::Missing,
     }
 }
 
-/// [`lookup_bm25_index`] for callers that plan without the index when there is none.
-pub fn rel_get_bm25_index(
+/// [`lookup_paradedb_index`] for callers that plan without the index when there is none.
+pub fn rel_get_paradedb_index(
     relid: pg_sys::Oid,
 ) -> Option<(rel::PgSearchRelation, rel::PgSearchRelation)> {
-    match lookup_bm25_index(relid) {
-        Bm25IndexLookup::Found { table, index } => Some((table, index)),
+    match lookup_paradedb_index(relid) {
+        ParadeDbIndexLookup::Found { table, index } => Some((table, index)),
         _ => None,
     }
 }
@@ -221,6 +221,10 @@ struct ParallelScanPayloadLayout {
     /// One `u8` per segment (all sources, `all_ids` order): which [`SegmentViewDocs`] variant
     /// the two count slots hold.
     all_docs_flags: Range<usize>,
+    /// One `u64` per segment (all sources, `all_ids` order): the leader's pinned cache
+    /// generation, so workers open the same mutable contents even after invalidation.
+    /// Zero means no shared generation; mutable segments use the query snapshot instead.
+    all_mutable_generations: Range<usize>,
     /// One `i32` per segment in the partitioning source: which worker claimed it.
     /// Sized to `primary_nsegments` (the first source), so subsequent sources
     /// have no slot here. Read by [`ParallelScanState::explain_data`] to populate the "Parallel
@@ -282,6 +286,11 @@ impl ParallelScanPayloadLayout {
         let (layout, all_flags_offset) = layout.extend(all_flags_layout)?;
         let all_docs_flags_range = all_flags_offset..(all_flags_offset + all_flags_layout.size());
 
+        let generations_layout = Layout::array::<u64>(total_segs)?;
+        let (layout, generations_offset) = layout.extend(generations_layout)?;
+        let all_mutable_generations =
+            generations_offset..(generations_offset + generations_layout.size());
+
         // Claims for the partitioning source only: [i32; primary_nsegments].
         let claims_layout = Layout::array::<i32>(primary_nsegments)?;
         let (layout, claims_offset) = layout.extend(claims_layout)?;
@@ -330,6 +339,7 @@ impl ParallelScanPayloadLayout {
             all_max_docs: all_max_docs_range,
             all_deleted_docs: all_deleted_docs_range,
             all_docs_flags: all_docs_flags_range,
+            all_mutable_generations,
             claims: claims_range,
             segment_info_lens,
             segment_info_data,
@@ -406,6 +416,12 @@ impl ParallelScanPayload {
         let flags_range = self.layout.all_docs_flags.clone();
         for ((flag, _, _), target) in encoded.iter().zip(self.data_mut()[flags_range].iter_mut()) {
             *target = *flag;
+        }
+        let generations_range = self.layout.all_mutable_generations.clone();
+        let generations: &mut [u64] =
+            bytemuck::try_cast_slice_mut(&mut self.data_mut()[generations_range]).unwrap();
+        for (entry, generation) in entries.iter().zip(generations) {
+            *generation = entry.mutable_generation.unwrap_or(0);
         }
 
         // Claims for the partitioning source only.
@@ -494,11 +510,16 @@ impl ParallelScanPayload {
         let max_docs = self.source_u32s(self.layout.all_max_docs.clone(), source_idx);
         let deleted = self.source_u32s(self.layout.all_deleted_docs.clone(), source_idx);
         let flags = self.source_docs_flags(source_idx);
+        let generations: &[u64] =
+            bytemuck::try_cast_slice(&self.data()[self.layout.all_mutable_generations.clone()])
+                .unwrap();
+        let generations = &generations[self.source_flat_offset(source_idx)..];
         SegmentView::new(
             (0..ids.len())
                 .map(|i| SegmentViewEntry {
                     id: SegmentId::from_bytes(ids[i]),
                     docs: decode_docs(flags[i], max_docs[i], deleted[i]),
+                    mutable_generation: (generations[i] != 0).then_some(generations[i]),
                 })
                 .collect(),
         )
@@ -1105,7 +1126,7 @@ impl ParallelScanState {
         }
     }
 
-    /// Publish per-segment JSON info into DSM (keyed by primary segment index).
+    /// Publish per-segment JSON entries into DSM (keyed by primary segment index).
     /// Last-write-wins per segment. Called by parallel workers in
     /// `ShutdownCustomScan` -- not by the leader, which keeps its local map and
     /// merges worker entries at Shutdown. Not for the TopK collect hot path.
@@ -1431,7 +1452,7 @@ mod tests {
             MvccSatisfies::Snapshot,
         )
         .unwrap();
-        let view = reader.segment_view();
+        let view = reader.segment_view_for_parallel_workers();
         assert_eq!(view.len(), 4);
         // Share only two of the four segments, so the other two are never claimed.
         let claimable_view = SegmentView::new(view.entries()[..2].to_vec());
@@ -1457,6 +1478,7 @@ mod tests {
 mod segment_info_tests {
     use super::{SEGMENT_INFO_BYTES_PER_SEGMENT, copy_segment_info};
     use serde_json::{Map, Value};
+    use tantivy::vector::{ProbeSummary, ProbeValue};
 
     fn insert_counter(fields: &mut Map<String, Value>, name: impl Into<String>) {
         fields.insert(name.into(), u64::MAX.into());
@@ -1592,7 +1614,22 @@ mod segment_info_tests {
             );
         }
 
-        serde_json::to_vec(&Value::Object(fields)).unwrap()
+        // A worker's slot carries the segment's JSON and its three-layer summary.
+        let mut summary = ProbeSummary::default();
+        summary.ensure_layers(3);
+        let summary = ProbeSummary::from_fields(summary.fields().into_iter().map(|mut field| {
+            field.value = match field.value {
+                ProbeValue::Count(_) => ProbeValue::Count(u64::MAX),
+                ProbeValue::Work(_) => ProbeValue::Work(f64::MAX),
+                ProbeValue::Nanos(_) => ProbeValue::Nanos(u64::MAX),
+            };
+            field
+        }));
+        serde_json::to_vec(&serde_json::json!({
+            "info": Value::Object(fields),
+            "summary": summary,
+        }))
+        .unwrap()
     }
 
     #[test]

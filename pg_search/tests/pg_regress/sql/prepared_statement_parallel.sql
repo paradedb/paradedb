@@ -34,7 +34,7 @@ SELECT
     'This is document ' || i || ' with text containing ea'
 FROM generate_series(1, 20000) i;
 
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX idx_parade_core ON core
 USING paradedb (dwf_doid, author);
 

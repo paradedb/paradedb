@@ -182,7 +182,11 @@ static COLUMNAR_EXEC_COLUMN_THRESHOLD_NAME: &CStr = c"paradedb.columnar_exec_col
 static PER_TUPLE_COST: GucSetting<f64> = GucSetting::<f64>::new(100_000_000.0);
 
 static GLOBAL_TARGET_SEGMENT_COUNT: GucSetting<i32> = GucSetting::<i32>::new(0);
+/// The shortest index build, in milliseconds, that ends with a summary; `-1` for none.
+static INDEX_BUILD_SUMMARY_MIN_DURATION: GucSetting<i32> = GucSetting::<i32>::new(60_000);
 static GLOBAL_ENABLE_BACKGROUND_MERGING: GucSetting<bool> = GucSetting::<bool>::new(true);
+/// Allows the user to stop `CREATE INDEX` from setting `vacuum_index_cleanup = on` on the table.
+static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new(true);
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
@@ -582,9 +586,9 @@ pub fn init() {
         GucRegistry::define_enum_guc_with_hooks(
             c"paradedb.planner_warnings",
             c"Controls ParadeDB planning and execution diagnostics",
-            c"When set to 'warning' (default), logs warnings about deprecated V1 API usage, scan fallbacks, \
-              filter spills, and stale visibility maps. When set to 'error', raises an error instead, except \
-              during EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
+            c"When set to 'warning' (default), logs warnings about performance pitfalls and \
+              deprecated SQL syntax. When set to 'error', raises an error instead, except during \
+              EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
               Changing this setting invalidates cached plans.",
             &PLANNER_WARNINGS,
             GucContext::Userset,
@@ -793,12 +797,32 @@ pub fn init() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_int_guc(
+        c"paradedb.index_build_summary_min_duration",
+        c"Shortest CREATE INDEX or REINDEX that ends with a build summary",
+        c"A build that takes at least this long ends with a NOTICE giving each build process's time per phase and each segment's rows, lists, times and size. 0 prints it for every build, -1 for none.",
+        &INDEX_BUILD_SUMMARY_MIN_DURATION,
+        -1,
+        i32::MAX,
+        GucContext::Userset,
+        GucFlags::UNIT_MS,
+    );
+
     GucRegistry::define_bool_guc(
         c"paradedb.global_enable_background_merging",
         c"Enable write-triggered background merging",
         c"Periodic mutable sweeps are controlled separately by paradedb.mutable_sweep_interval",
         &GLOBAL_ENABLE_BACKGROUND_MERGING,
         GucContext::Sighup,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
+        c"paradedb.auto_set_vacuum_index_cleanup",
+        c"Set vacuum_index_cleanup = on for a table that gets a ParadeDB index",
+        c"Applies to tables that do not set vacuum_index_cleanup themselves. Turning it off does not reset tables that already have the option.",
+        &AUTO_SET_VACUUM_INDEX_CLEANUP,
+        GucContext::Userset,
         GucFlags::default(),
     );
 
@@ -1375,6 +1399,17 @@ pub fn global_target_segment_count() -> i32 {
 
 pub fn global_enable_background_merging() -> bool {
     GLOBAL_ENABLE_BACKGROUND_MERGING.get()
+}
+
+/// The shortest index build that ends with a summary; `None` when no build does.
+pub fn index_build_summary_min_duration() -> Option<std::time::Duration> {
+    u64::try_from(INDEX_BUILD_SUMMARY_MIN_DURATION.get())
+        .ok()
+        .map(std::time::Duration::from_millis)
+}
+
+pub fn auto_set_vacuum_index_cleanup() -> bool {
+    AUTO_SET_VACUUM_INDEX_CLEANUP.get()
 }
 
 // NB:  MEMORY_BUDGET_NUM_BYTES_MIN comes from [`tantivy::index_writer::MEMORY_BUDGET_NUM_BYTES_MIN`], which is not publicly exposed

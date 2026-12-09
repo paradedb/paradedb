@@ -57,19 +57,20 @@ WHERE NOT (psv_outer.age IN (
   AND (psv_outer.age IS NOT NULL)
   AND (psv_outer.id @@@ pdb.all());
 WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: psv_outer)
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                     
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
    Output: count(*)
    ->  Custom Scan (ParadeDB Base Scan) on public.psv_outer
-         Filter: (NOT (ANY (psv_outer.age = (hashed SubPlan 1).col1)))
+         Filter: (NOT (ANY (psv_outer.age = (hashed SubPlan any_1).col1)))
          Table: psv_outer
          Index: psv_outer_idx
          Worker Selection: Cost model
          Exec Method: NormalScanExecState
          Scores: false
          Tantivy Query: {"boolean":{"must":[{"exists":{"field":"age"}},{"with_index":{"query":{"all":{"field":"id"}}}}]}}
-         SubPlan 1
+         SubPlan any_1
            ->  Limit
                  Output: psv_inner.age, psv_inner.uuid
                  ->  Gather Merge
@@ -96,6 +97,7 @@ WHERE NOT (psv_outer.age IN (
   AND (psv_outer.age IS NOT NULL)
   AND (psv_outer.id @@@ pdb.all());
 WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: psv_outer)
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
@@ -112,6 +114,7 @@ WHERE psv_outer.age IN (
         LIMIT 5)
   AND (psv_outer.id @@@ pdb.all())
 ORDER BY id;
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -119,7 +122,7 @@ ORDER BY id;
    Sort Key: psv_outer.id
    ->  Hash Semi Join
          Output: psv_outer.id, psv_outer.age
-         Hash Cond: (psv_outer.age = "ANY_subquery".age)
+         Hash Cond: (psv_outer.age = unnamed_subquery.age)
          ->  Custom Scan (ParadeDB Base Scan) on public.psv_outer
                Output: psv_outer.id, psv_outer.age
                Table: psv_outer
@@ -131,9 +134,9 @@ ORDER BY id;
                Full Index Scan: true
                Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
          ->  Hash
-               Output: "ANY_subquery".age
-               ->  Subquery Scan on "ANY_subquery"
-                     Output: "ANY_subquery".age
+               Output: unnamed_subquery.age
+               ->  Subquery Scan on unnamed_subquery
+                     Output: unnamed_subquery.age
                      ->  Limit
                            Output: psv_inner.age, psv_inner.uuid
                            ->  Gather Merge
@@ -159,6 +162,7 @@ WHERE psv_outer.age IN (
         LIMIT 5)
   AND (psv_outer.id @@@ pdb.all())
 ORDER BY id;
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | age 
 ----+-----
   2 |  20

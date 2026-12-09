@@ -24,6 +24,7 @@ use crate::index::mvcc::MvccSatisfies;
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::delete::VacuumSignal;
 use crate::postgres::locks::AdvisoryLock;
+use crate::postgres::merge_progress::MergeProgress;
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry};
 use crate::postgres::storage::buffer::BufferManager;
@@ -39,7 +40,6 @@ use pgrx::{FromDatum, IntoDatum, PgTryBuilder, check_for_interrupts, pg_guard, p
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
-use tantivy::index::SegmentMeta;
 use tantivy::indexer::MergeCandidate;
 
 const BACKPRESSURE_MULTIPLIER: usize = 4;
@@ -305,7 +305,7 @@ fn backpressure(
     candidates: &[LayeredMergeCandidate],
     visible_segment_count: usize,
     target_segment_count: usize,
-) -> Option<&MergeCandidate> {
+) -> Option<&LayeredMergeCandidate> {
     candidates
         .chunk_by(|(left, _), (right, _)| left == right)
         .filter(|layer| {
@@ -321,7 +321,7 @@ fn backpressure(
             }
         })
         .min_by_key(|layer| layer[0].0)
-        .map(|layer| &layer[0].1)
+        .map(|layer| &layer[0])
 }
 
 /// Kick off a merge of the index, if needed.
@@ -394,7 +394,6 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
                 .iter()
                 .filter(|(layer, _)| layer_sizes.foreground_layer_sizes.contains(layer))
                 .min_by_key(|(layer, _)| *layer)
-                .map(|(_, candidate)| candidate)
         };
         merge_policy.prepare_backpressure(layer_sizes.backpressure_layer_size);
         let (backpressure_candidates, _, skipped) = merge_policy.simulate_supported(&merger)?;
@@ -461,21 +460,9 @@ unsafe fn try_launch_background_merger(index: &PgSearchRelation, largest_layer_s
 #[pg_guard]
 #[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
-    // Bind the PostgreSQL symbol directly: pg_sys::die is a Rust FFI wrapper, not a
-    // C signal callback, and its FFI guard must not run inside a signal handler.
-    unsafe extern "C-unwind" {
-        #[link_name = "die"]
-        fn merge_worker_sigterm(signal: i32);
-    }
-
     // PostgreSQL's waits and interrupt checks act on ProcDiePending. pgrx's SIGTERM handler
     // only sets a flag for a worker's own polling loop, and this one-shot worker has none.
-    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
-    pg_sys::pqsignal(pg_sys::SIGTERM as i32, Some(merge_worker_sigterm));
-    // Not gated on pg18: a future major whose `die` signature changes must fail to build here
-    // rather than silently keep PostgreSQL's generic bgworker_die.
-    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
-    pg_sys::pqsignal_be(pg_sys::SIGTERM as i32, Some(merge_worker_sigterm));
+    super::install_worker_sigterm_handler();
     // attach_signal_handlers unblocks signals, so install SIGTERM first.
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP);
     BackgroundWorker::connect_worker_to_spi(Some(BackgroundWorker::get_extra()), None);
@@ -542,10 +529,6 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
                 .simulate_supported(&merger)
                 .expect("should be able to validate merge candidates");
             warn_unsupported_vector_merge(&index, skipped);
-            let candidates = candidates
-                .into_iter()
-                .map(|(_, candidate)| candidate)
-                .collect::<Vec<_>>();
             merge_index(
                 &index,
                 merger,
@@ -579,7 +562,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
 pub unsafe fn merge_index(
     indexrel: &PgSearchRelation,
     merger: SearchIndexMerger,
-    merge_candidates: &[MergeCandidate],
+    merge_candidates: &[LayeredMergeCandidate],
     merge_lock: MergeLock,
     merge_pins: MergePins,
     mode: MergeMode,
@@ -592,7 +575,11 @@ pub unsafe fn merge_index(
     let metadata = MetaPage::open(indexrel);
     // before we start merging, tell the merger to release pins on the segments it won't be merging
     let mut merger = merger
-        .adjust_pins(merge_candidates.iter().flat_map(|candidate| &candidate.0))
+        .adjust_pins(
+            merge_candidates
+                .iter()
+                .flat_map(|(_, candidate)| &candidate.0),
+        )
         .expect("should be able to adjust merger pins");
 
     let ncandidates = merge_candidates.len();
@@ -602,7 +589,9 @@ pub unsafe fn merge_index(
         let merge_entry = merge_lock
             .merge_list()
             .add_segment_ids(
-                merge_candidates.iter().flat_map(|candidate| &candidate.0),
+                merge_candidates
+                    .iter()
+                    .flat_map(|(_, candidate)| &candidate.0),
                 current_xid,
             )
             .expect("should be able to write current merge segment_id list");
@@ -617,9 +606,10 @@ pub unsafe fn merge_index(
         // `merge_entry` whether the merge worked or not (see
         // https://github.com/paradedb/paradedb/issues/6962)
 
-        let mut merge_result: anyhow::Result<Option<SegmentMeta>> = Ok(None);
+        let mut merge_result = Ok(false);
+        let mut did_merge = false;
 
-        for candidate in merge_candidates {
+        for (batch, (layer_size, candidate)) in merge_candidates.iter().enumerate() {
             if mode == MergeMode::Background && VacuumSignal::new(indexrel.oid()).wants_cancel() {
                 pgrx::debug1!("VACUUM waiting, exiting merge early");
                 break;
@@ -627,9 +617,32 @@ pub unsafe fn merge_index(
 
             pgrx::debug1!("merging candidate with {} segments", candidate.0.len());
 
-            merge_result = merger.merge_segments(&candidate.0);
-            if merge_result.is_err() {
-                break;
+            let progress = (mode == MergeMode::Background).then(|| {
+                MergeProgress::start(
+                    indexrel.name(),
+                    batch + 1,
+                    ncandidates,
+                    *layer_size,
+                    candidate.0.len(),
+                )
+            });
+            let report = |state: &str| {
+                if let Some(progress) = &progress {
+                    progress.report(state);
+                }
+            };
+            merge_result = merger.merge_segments_with_progress(&candidate.0, &mut |phase| {
+                if let Some(progress) = &progress {
+                    progress.report_merge_phase(phase);
+                }
+            });
+            match &merge_result {
+                Err(_) => break,
+                Ok(false) => {
+                    report("skipped");
+                    continue;
+                }
+                Ok(true) => did_merge = true,
             }
             for segment_id in &candidate.0 {
                 crate::postgres::storage::mutable_cache::invalidate_segment(
@@ -639,7 +652,9 @@ pub unsafe fn merge_index(
                 );
             }
             if mode == MergeMode::Background {
+                report("reclaiming space");
                 garbage_collect_index(indexrel, current_xid, next_xid);
+                report("complete");
             }
         }
 
@@ -652,7 +667,7 @@ pub unsafe fn merge_index(
         drop(merge_lock);
 
         // we can garbage collect and return blocks back to the FSM without being under the MergeLock
-        if mode == MergeMode::Foreground {
+        if mode == MergeMode::Foreground && did_merge {
             garbage_collect_index(indexrel, current_xid, next_xid);
         }
 
@@ -838,7 +853,7 @@ mod tests {
                 assert_eq!(selected.is_some(), expected);
                 assert!(backpressure(&candidates, count, 2).is_none());
                 if let Some(selected) = selected {
-                    assert_eq!(selected.0.len(), 2);
+                    assert_eq!(selected.1.0.len(), 2);
                     assert!(candidates.len() > 1);
                 }
             }
@@ -859,6 +874,7 @@ mod tests {
         assert!(
             backpressure(&candidates, visible_segment_count, 1)
                 .unwrap()
+                .1
                 .0
                 .iter()
                 .all(|id| smallest_pressured_ids.contains(id))
@@ -1033,10 +1049,10 @@ mod tests {
             .filter(|entry| entry.visible())
             .map(|entry| entry.segment_id())
             .collect::<HashSet<_>>();
-        assert_eq!(remaining.len(), ids.len() - selected.0.len() + 1);
+        assert_eq!(remaining.len(), ids.len() - selected.1.0.len() + 1);
         assert_eq!(
             ids.iter().filter(|id| !remaining.contains(id)).count(),
-            selected.0.len()
+            selected.1.0.len()
         );
         assert!(ids[..8].iter().all(|id| remaining.contains(id)));
         let merge_lock = metadata.acquire_merge_lock();
@@ -1102,7 +1118,7 @@ mod tests {
         let first_inserted_row = VECTOR_METADATA_ROWS + 1;
         Spi::run(&format!(
             "INSERT INTO metadata_vectors SELECT g, ARRAY(SELECT ((g+i)%17+1)::real
-             FROM generate_series(1,{VECTOR_METADATA_DIMENSIONS}) i)::vector
+             FROM generate_series(1,{VECTOR_METADATA_DIMENSIONS}) i)::pdb.vector
              FROM generate_series({first_inserted_row},{total_rows}) g",
         ))
         .unwrap();

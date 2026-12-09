@@ -1,5 +1,7 @@
 name: Set Up Docker Benchmark Cluster
-description: Build ParadeDB, restore a benchmark heap, and start the shared Docker configuration
+description: >-
+  Build ParadeDB, restore a cached indexed snapshot (falling back to the benchmark heap on a
+  miss), and start the shared Docker configuration.
 
 inputs:
   ref:
@@ -8,7 +10,7 @@ inputs:
   base_image:
     description: "Base ParadeDB image"
     required: false
-    default: "paradedb/paradedb:latest-pg18"
+    default: "paradedb/paradedb:latest-pg19"
   image_tag:
     description: "Tag for the built image"
     required: false
@@ -45,10 +47,47 @@ inputs:
     description: "Optional PostgreSQL parallel-query worker limit"
     default: ""
 
+  index_name:
+    description: "Optional index/engine name enabling S3 index snapshot caching (e.g. pg_search, vectorchord)"
+    required: false
+    default: ""
+  force_rebuild_index:
+    description: "Force a cache miss and restore the heap snapshot instead"
+    required: false
+    default: "false"
+  use_paradedb_closure:
+    description: "Include ParadeDB's index_write Rust closure in the fingerprint (false for comparison engines)"
+    required: false
+    default: "true"
+  backfill:
+    description: "Backfill mode for older commits predating the index_write split"
+    required: false
+    default: "false"
+  index_inputs:
+    description: "Newline-separated list of index-affecting file paths relative to the workspace root"
+    required: false
+    default: ""
+  build_settings:
+    description: "Newline-separated list of KEY=VALUE index build settings included in the fingerprint"
+    required: false
+    default: ""
+
 outputs:
   commit_sha:
     description: "Commit SHA of pg_search ref"
     value: ${{ steps.build_image.outputs.commit_sha }}
+  cache_hit:
+    description: "Whether a verified cached indexed snapshot was restored"
+    value: ${{ steps.verify_cache.outputs.cache_hit || steps.restore.outputs.cache_hit || 'false' }}
+  needs_snapshot:
+    description: "Whether the caller should publish a new indexed snapshot after building the index (main only while paradedb-benchmark-write is main-only)"
+    value: ${{ (github.ref == 'refs/heads/main' && (steps.verify_cache.outputs.needs_snapshot || steps.restore.outputs.needs_snapshot)) || 'false' }}
+  cache_state_file:
+    description: "Path to the cache-state.json file written by restore-snapshot"
+    value: ${{ steps.restore.outputs.state_file || '' }}
+  cache_summary:
+    description: "One-line markdown summary of the index cache outcome"
+    value: ${{ steps.verify_cache.outputs.cache_summary || steps.restore.outputs.cache_summary || '' }}
 
 runs:
   using: composite
@@ -61,11 +100,25 @@ runs:
         base_image: ${{ inputs.base_image }}
         image_tag: ${{ inputs.image_tag }}
 
+    - name: Resolve PostgreSQL Major
+      id: postgres
+      shell: bash
+      env:
+        PARADEDB_IMAGE: ${{ inputs.image_tag }}
+      run: |
+        set -euo pipefail
+        major=$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)
+        if [[ ! "$major" =~ ^[0-9]+$ ]]; then
+          echo "::error::Invalid PG_MAJOR '$major' in image $PARADEDB_IMAGE" >&2
+          exit 1
+        fi
+        echo "major=$major" >> "$GITHUB_OUTPUT"
+
     - name: Set Up Benchmark Toolchain
       if: inputs.snapshot_format == 'pgbackrest'
       uses: ./.github/actions/setup-pg-search-toolchain
       with:
-        pg_version: "18"
+        pg_version: ${{ steps.postgres.outputs.major }}
         install_cargo_pgrx: "false"
         cache_prefix_key: "v2-benchmarks-rust-cache"
         cache_save: "true"
@@ -87,23 +140,53 @@ runs:
         unset-current-credentials: true
         aws-region: us-east-1
 
-    - name: Restore pgBackRest Heap
+    - name: Restore pgBackRest Snapshot
+      id: restore
       if: inputs.snapshot_format == 'pgbackrest'
       shell: bash
       working-directory: benchmarks
       env:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
-        PGBACKREST_SET: ${{ inputs.backup }}
+        BACKUP: ${{ inputs.backup }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
+        INDEX_NAME: ${{ inputs.index_name }}
+        FORCE_REBUILD: ${{ inputs.force_rebuild_index }}
+        USE_PARADEDB_CLOSURE: ${{ inputs.use_paradedb_closure }}
+        BACKFILL: ${{ inputs.backfill }}
+        INDEX_INPUTS: ${{ inputs.index_inputs }}
+        BUILD_SETTINGS: ${{ inputs.build_settings }}
+        CPU_LIMIT: ${{ inputs.cpu_limit }}
+        MAX_PARALLEL_WORKERS: ${{ inputs.max_parallel_workers }}
+        MAX_PARALLEL_MAINTENANCE_WORKERS: ${{ inputs.max_parallel_maintenance_workers }}
+        MAX_PARALLEL_WORKERS_PER_GATHER: ${{ inputs.max_parallel_workers_per_gather }}
       run: |
         set -euo pipefail
-        if [ -z "$PGBACKREST_SET" ]; then unset PGBACKREST_SET; fi
-        cargo run --release -- restore-heap \
-          --dataset "$DATASET" --size "$SIZE" \
-          --pgdata "$RUNNER_TEMP/benchmark-pgdata" --stanza bench \
-          --repo-bucket paradedb-benchmark --repo-path-prefix /snapshots \
-          --repo-region us-east-1 --repo-endpoint s3.us-east-1.amazonaws.com \
-          --repo-s3-key-type shared
+        state_file="$RUNNER_TEMP/index-cache-state.json"
+        args=(
+          --dataset "$DATASET" --size "$SIZE"
+          --pgdata "$RUNNER_TEMP/benchmark-pgdata"
+          --pg-major "$PG_MAJOR"
+        )
+        if [ -n "$BACKUP" ]; then args+=(--backup "$BACKUP"); fi
+        if [ -n "$INDEX_NAME" ]; then
+          args+=(
+            --index "$INDEX_NAME" --repo-root "$GITHUB_WORKSPACE"
+            --runner-class "c8gd.metal-24xl"
+            --state-file "$state_file" --github-output "$GITHUB_OUTPUT"
+          )
+          if [ "$FORCE_REBUILD" = "true" ]; then args+=(--force-rebuild); fi
+          if [ "$USE_PARADEDB_CLOSURE" != "true" ]; then args+=(--no-paradedb-closure); fi
+          if [ "$BACKFILL" = "true" ]; then args+=(--backfill); fi
+          if [ -n "$INDEX_INPUTS" ]; then args+=(--index-input "$INDEX_INPUTS"); fi
+          if [ -n "$BUILD_SETTINGS" ]; then args+=(--build-setting "$BUILD_SETTINGS"); fi
+          if [ -n "$CPU_LIMIT" ]; then args+=(--build-setting "cpu_limit=$CPU_LIMIT"); fi
+          if [ -n "$MAX_PARALLEL_WORKERS" ]; then args+=(--build-setting "max_parallel_workers=$MAX_PARALLEL_WORKERS"); fi
+          if [ -n "$MAX_PARALLEL_MAINTENANCE_WORKERS" ]; then args+=(--build-setting "max_parallel_maintenance_workers=$MAX_PARALLEL_MAINTENANCE_WORKERS"); fi
+          if [ -n "$MAX_PARALLEL_WORKERS_PER_GATHER" ]; then args+=(--build-setting "max_parallel_workers_per_gather=$MAX_PARALLEL_WORKERS_PER_GATHER"); fi
+          echo "state_file=${state_file}" >> "$GITHUB_OUTPUT"
+        fi
+        cargo run --release -- restore-snapshot "${args[@]}"
 
     - name: Restore Archived Heap
       if: inputs.snapshot_format == 'zst'
@@ -111,9 +194,10 @@ runs:
       env:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
       run: |
         set -euo pipefail
-        aws s3 cp "s3://paradedb-benchmark/snapshots/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
+        aws s3 cp "s3://paradedb-benchmark/snapshots/pg${PG_MAJOR}/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
           "$RUNNER_TEMP/heap.tar.zst" --no-sign-request
         mkdir -p "$RUNNER_TEMP/benchmark-pgdata"
         sudo tar -I zstd -xf "$RUNNER_TEMP/heap.tar.zst" -C "$RUNNER_TEMP/benchmark-pgdata"
@@ -123,6 +207,7 @@ runs:
       shell: bash
       env:
         PARADEDB_IMAGE: ${{ inputs.image_tag }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
         SNAPSHOT_FORMAT: ${{ inputs.snapshot_format }}
         PARADEDB_DATA_DIR: ${{ runner.temp }}/benchmark-pgdata
         COMPOSE_FILE_INPUT: ${{ inputs.compose_file }}
@@ -137,6 +222,11 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/benchmark-compose" benchmark-artifacts
+        restored_major=$(docker run --rm --entrypoint cat -v "$PARADEDB_DATA_DIR:/restored:ro" "$PARADEDB_IMAGE" /restored/PG_VERSION)
+        if [ "$restored_major" != "$PG_MAJOR" ]; then
+          echo "::error::Restored cluster is PostgreSQL $restored_major, but $PARADEDB_IMAGE uses PostgreSQL $PG_MAJOR" >&2
+          exit 1
+        fi
         if [ -n "$COMPOSE_FILE_INPUT" ]; then
           COMPOSE_FILE="$(realpath "$COMPOSE_FILE_INPUT")"
         else
@@ -220,3 +310,50 @@ runs:
           echo "EFFECTIVE_CACHE_SIZE=$EFFECTIVE_CACHE_SIZE"
           echo "PARADEDB_URL=$url"
         } >> "$GITHUB_ENV"
+
+    - name: Verify Restored pg_search Index Cache
+      id: verify_cache
+      if: inputs.snapshot_format == 'pgbackrest' && steps.restore.outputs.cache_hit == 'true' && inputs.use_paradedb_closure == 'true'
+      shell: bash
+      env:
+        DATASET: ${{ inputs.dataset }}
+        SIZE: ${{ inputs.size }}
+        BACKUP: ${{ inputs.backup }}
+        INDEX_NAME: ${{ inputs.index_name }}
+        FINGERPRINT: ${{ steps.restore.outputs.fingerprint }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
+      run: |
+        set -euo pipefail
+        if (cd benchmarks && cargo run --release -- refresh-extension --mode index --url "$PARADEDB_URL"); then
+          exit 0
+        fi
+
+        echo "::warning::Restored index snapshot failed pg_search verification; falling back to heap restore."
+        docker stop --time 600 paradedb
+        sudo chown -R "$(id -u):$(id -g)" "$PARADEDB_DATA_DIR"
+        args=(
+          --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PARADEDB_DATA_DIR"
+          --pg-major "$PG_MAJOR"
+        )
+        if [ -n "$BACKUP" ]; then args+=(--backup "$BACKUP"); fi
+        (cd benchmarks && cargo run --release -- restore-snapshot "${args[@]}")
+        docker run --rm --entrypoint bash \
+          -v "$PARADEDB_DATA_DIR:/restored" "$PARADEDB_IMAGE" -c '
+            set -euo pipefail
+            gosu postgres initdb --no-sync --auth=trust -D /tmp/config
+            cp /tmp/config/postgresql.conf /tmp/config/postgresql.auto.conf /tmp/config/pg_hba.conf /tmp/config/pg_ident.conf /restored/
+            echo "listen_addresses = '\''*'\''" >> /restored/postgresql.conf
+            echo "host all all all trust" >> /restored/pg_hba.conf
+            chown -R postgres:postgres /restored
+          '
+        docker start paradedb
+        for _ in $(seq 1 150); do
+          if pg_isready -d "$PARADEDB_URL"; then break; fi
+          sleep 2
+        done
+        psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c 'SELECT version();'
+        {
+          echo "cache_hit=false"
+          echo "needs_snapshot=true"
+          echo "cache_summary=Index cache (\`${DATASET}\` / \`${SIZE}\` / \`${INDEX_NAME}\`): \`MISS\` (reason: \`extension_refresh_failed\`, fingerprint: \`${FINGERPRINT}\`)"
+        } >> "$GITHUB_OUTPUT"

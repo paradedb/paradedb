@@ -44,8 +44,9 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        docker compose config --format json | jq '{services: {paradedb: {command:
-          (.services.paradedb.command | map(if startswith("shared_preload_libraries=") then . + ",vchord" else . end))
+        docker compose config --format json | jq '{services: {paradedb: {
+          image: "paradedb-vectorchord:ci",
+          command: (.services.paradedb.command | map(if startswith("shared_preload_libraries=") then . + ",vchord" else . end))
         }}}' > "$RUNNER_TEMP/benchmark-compose/compose.vectorchord.json"
         docker stop --time 600 paradedb
         docker commit paradedb paradedb-vectorchord:ci

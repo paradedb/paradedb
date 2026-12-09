@@ -11,5 +11,5 @@
 
 ## Variant Omissions
 
-- `range_partitioned.sql` and `rank_join_range_partitioned.sql` are omitted because the BM25 indexes are not range-partitioned on the UUID columns.
+- `range_partitioned.sql` and `rank_join_range_partitioned.sql` are omitted because the ParadeDB indexes are not range-partitioned on the UUID columns.
 - See `../join_permissioned_search_low_selectivity/README.md` for why `postgres.sql` is omitted across the `join_permissioned_search_*` tiers.

@@ -19,7 +19,7 @@ CREATE TABLE places (
     name TEXT,
     country_code TEXT
 );
--- Create the BM25 index as specified in the issue
+-- Create the ParadeDB index as specified in the issue
 CREATE INDEX places_parade_idx ON places USING paradedb (id, name, country_code);
 -- Insert test data that matches the issue's scenario
 -- The issue mentions "assist wireless" matching rows
@@ -83,6 +83,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us';
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                       QUERY PLAN                                                                                                                                                                      
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
@@ -96,6 +97,7 @@ WHERE name &&& 'assist wireless' AND country_code = 'us';
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us';
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
  40000
@@ -125,6 +127,7 @@ WHERE name &&& 'assist wireless';
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us';
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
  40000
@@ -139,6 +142,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all();
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                              
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
@@ -152,6 +156,7 @@ WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all();
 SELECT COUNT(*) as count
 FROM places 
 WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all();
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
  40000
@@ -164,6 +169,7 @@ WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all();
 SELECT 
     (SELECT COUNT(*) FROM places WHERE name &&& 'assist wireless' AND country_code = 'us') as custom_scan_count,
     (SELECT COUNT(*) FROM places WHERE name &&& 'assist wireless' AND country_code = 'us' AND id @@@ pdb.all()) as workaround_count;
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  custom_scan_count | workaround_count 
 -------------------+------------------
              40000 |            40000
@@ -172,6 +178,7 @@ SELECT
 SET paradedb.enable_custom_scan = off;
 SELECT 
     (SELECT COUNT(*) FROM places WHERE name &&& 'assist wireless' AND country_code = 'us') as index_scan_count;
+WARNING:  Query on table "places" has predicate not covered by the index: (country_code = 'us'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  index_scan_count 
 ------------------
             40000

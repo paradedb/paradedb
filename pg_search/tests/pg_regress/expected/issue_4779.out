@@ -64,7 +64,7 @@ ORDER BY m.id DESC LIMIT 10;
 -------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (m SEMI a) SEMI b
-   Join Cond: b.main_id = m.id, m.id = b.main_id, a.main_id = m.id
+   Join Cond: b.main_id = m.id, a.main_id = m.id
    Limit: 10
    Order By: m.id desc
    DataFusion Physical Plan: 
@@ -76,9 +76,9 @@ ORDER BY m.id DESC LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=m, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :             PgSearchScan: table=a, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (17 rows)
 
 -- Rows with JoinScan on (verifies correctness, not just plan shape).
@@ -147,7 +147,7 @@ ORDER BY m.id DESC LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=m, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :             PgSearchScan: table=a, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (17 rows)
@@ -171,7 +171,7 @@ ORDER BY m.id DESC LIMIT 10;
 -------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (m SEMI a) SEMI b
-   Join Cond: b.main_id = m.id, m.id = b.main_id, a.main_id = m.id
+   Join Cond: b.main_id = m.id, a.main_id = m.id
    Limit: 10
    Order By: m.id desc
    DataFusion Physical Plan: 
@@ -183,9 +183,9 @@ ORDER BY m.id DESC LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=m, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :             PgSearchScan: table=a, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (17 rows)
 
 DROP TABLE t_main_4779, t_a_4779, t_b_4779 CASCADE;

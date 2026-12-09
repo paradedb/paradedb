@@ -24,15 +24,25 @@ let
 
   importLock = args: rustPlatform.importCargoLock ({ allowBuiltinFetchGit = true; } // args);
   selectPackages = blocks: lib.concatStringsSep "\n[[package]]\n" ([ header ] ++ blocks);
+  workspaceHashes = {
+    # These forks rewrite main when rebasing using the upstream-sync action.
+    # Fetch the exact Cargo.lock commits directly.
+    "opencc-jieba-rs-0.9.1" = "sha256-vSsc7oy7vjvJ0A91zksn8wIGS+GW7sjXGpzMg/JnZLM=";
+    "tantivy-fst-0.5.0" = "sha256-5Iouyn4YTqu6HhwXRWy/mPXi0HuSrJvzvekJHLwnDg8=";
+  };
   workspaceVendor = importLock {
     lockFileContents = selectPackages packages.wrong;
+    outputHashes = workspaceHashes;
   };
   dstVendor = importLock {
     lockFileContents = selectPackages packages.right;
   };
 in
 if packages.right == [ ] then
-  importLock { inherit lockFile; }
+  importLock {
+    inherit lockFile;
+    outputHashes = workspaceHashes;
+  }
 else
   runCommand "cargo-vendor-dir" { } ''
     mkdir -p "$out/.cargo" "$out/dst"

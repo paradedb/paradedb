@@ -133,11 +133,11 @@ SELECT * FROM filtered_scan_plan(
 
 -- Unfiltered queries always route.
 SELECT * FROM filtered_scan_path(
-    'SELECT id FROM filtered_scan_items WHERE id @@@ pdb.all() '
+    'SELECT id FROM filtered_scan_items '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 SELECT * FROM filtered_scan_plan(
-    'SELECT id FROM filtered_scan_items WHERE id @@@ pdb.all() '
+    'SELECT id FROM filtered_scan_items '
     'ORDER BY vec <-> filtered_scan_vector(768, 7), id LIMIT 5'
 );
 
@@ -159,7 +159,7 @@ BEGIN
     FOREACH upper_bound IN ARRAY ARRAY[3, 2, 3] LOOP
         EXECUTE format('EXPLAIN (VERBOSE, COSTS OFF, FORMAT JSON) EXECUTE filtered_scan_runtime(%s)', upper_bound)
             INTO plan;
-        ASSERT jsonb_path_query_first(plan, '$.**."Vector Filtering"') #>> '{}' = 'Deferred until execution';
+        ASSERT jsonb_path_query_first(plan, '$.**."Vector Search"."Filtering"') #>> '{}' = 'Deferred until execution';
         EXECUTE format('EXECUTE filtered_scan_runtime(%s)', upper_bound) INTO actual;
         SELECT ARRAY(
             SELECT id FROM filtered_scan_oracle WHERE category >= 0 AND category < upper_bound
@@ -168,7 +168,7 @@ BEGIN
         ASSERT actual = expected;
         EXECUTE format('EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, FORMAT JSON) EXECUTE filtered_scan_runtime(%s)', upper_bound)
             INTO plan;
-        ASSERT jsonb_path_query_first(plan, '$.**."Vector Filtering"') #>> '{}' = 'Pre (fast fields)';
+        ASSERT jsonb_path_query_first(plan, '$.**."Vector Search"."Filtering"') #>> '{}' = 'Pre (fast fields)';
     END LOOP;
 END
 $$;

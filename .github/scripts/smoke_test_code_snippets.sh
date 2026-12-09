@@ -158,7 +158,7 @@ if has_target django; then
 
   echo "Installing Django ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "django-paradedb==0.19.0" \
+    "django-paradedb==0.20.0" \
     "django~=6.1.0" \
     "django-cte>=2.0" \
     "psycopg[binary]"
@@ -199,7 +199,7 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.17.0" \
+    "rails-paradedb:0.18.0" \
     "pg" \
     "json:<3"
 
@@ -246,7 +246,7 @@ if has_target sqlalchemy; then
 
   echo "Installing SQLAlchemy ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "sqlalchemy-paradedb==0.18.0" \
+    "sqlalchemy-paradedb==0.19.0" \
     "psycopg[binary]"
 
   while IFS= read -r snippet_file; do

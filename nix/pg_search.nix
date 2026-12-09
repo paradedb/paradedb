@@ -65,7 +65,7 @@ buildPgrxExtension (finalAttrs: {
   # If maintainers forget to do so, Nix will throw an error message that begins
   # like this and then provides the correct new hash:
   # error: hash mismatch in fixed-output derivation '...'
-  cargoHash = "sha256-Wky1Nn9ZlDzqcsUXj8t3EP5M8/rB1H2ofyc3ayyWNew=";
+  cargoHash = "sha256-pk5gvQGZQ0/AMvvG/pmpwDbDlPlHOcGxbqt3C/0pm4Q=";
 
   inherit cargo-pgrx postgresql;
 

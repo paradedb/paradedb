@@ -12,7 +12,7 @@ runs:
     - name: Checkout VectorChord
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
-        repository: pgsty/vchord
+        repository: pgsty/vchord # Pigsty maintains a VectorChord fork with PostgreSQL 19 support.
         ref: ${{ inputs.ref }}
         path: vectorchord
         persist-credentials: false
@@ -32,7 +32,7 @@ runs:
         export PATH="$CARGO_HOME/bin:$PATH"
         export PG_CONFIG="/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config" CARGO_BUILD_JOBS=8
         curl -fsSL --retry 5 --retry-all-errors https://sh.rustup.rs -o /tmp/vectorchord-rustup.sh
-        sh /tmp/vectorchord-rustup.sh -y --profile minimal --default-toolchain 1.100.0
+        sh /tmp/vectorchord-rustup.sh -y --profile minimal --default-toolchain 1.100.1
         cd /tmp/vectorchord
         cargo run --locked -p xtask -- build
         make install

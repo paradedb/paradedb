@@ -2182,6 +2182,7 @@ impl SearchIndexReader {
             // When `base_weight` is the sole score source, push `threshold` directly into its
             // `PruningScorer` (Block-Max WAND).
             if disjunct_weight.is_none()
+                && base_weight.supports_rank_lookup_pruning()
                 && let Some(threshold) = score_threshold
             {
                 let mut pruning_scorer = base_weight
@@ -2221,15 +2222,16 @@ impl SearchIndexReader {
             return;
         }
 
-        // Base score is 0.0, so a non-negative strict `score > threshold` can only be
-        // satisfied by documents matching `disjunct_weight` above `threshold`. Driving from the
-        // base filter instead would probe the lookup once per base document, which a dense
-        // filter makes unaffordable.
+        // With a strict non-negative threshold, only a matching disjunct can contribute
+        // enough score. Drive from that scorer when its block bounds are usable.
         if let Some(threshold) = score_threshold
             && threshold >= 0.0
         {
-            if let Some(dw) = disjunct_weight {
-                let mut pruning_scorer = dw
+            let Some(disjunct) = disjunct_weight else {
+                return;
+            };
+            if disjunct.supports_rank_lookup_pruning() {
+                let mut pruning_scorer = disjunct
                     .get()
                     .pruning_scorer(segment_reader, 1.0, threshold)
                     .expect("pruning scorer should be constructable");
@@ -2245,8 +2247,8 @@ impl SearchIndexReader {
                     emitted_docs,
                     results,
                 );
+                return;
             }
-            return;
         }
 
         collect_lookup_only_segment(

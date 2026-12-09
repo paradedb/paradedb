@@ -29,6 +29,8 @@ use tantivy::{Directory, SegmentMeta};
 
 pub type LayeredMergeCandidate = (u64, MergeCandidate);
 pub const MUTABLE_SEGMENT_LAYER: u64 = 0;
+pub const MAX_MUTABLE_MERGE_SEGMENTS: usize = 16;
+pub const MAX_MUTABLE_MERGE_DOCS: u64 = 16_000;
 
 #[derive(Debug)]
 pub struct LayeredMergePolicy {
@@ -273,37 +275,45 @@ impl LayeredMergePolicy {
         let mut candidates: Vec<LayeredMergeCandidate> = Vec::new();
         let mut merged_segments = HashSet::default();
 
-        // aggressively merge away any mutable or completely empty segments
+        let mut mutable_segments = Vec::new();
+        let mut empty_segments = Vec::new();
         for (segment_id, segment_meta_entry) in &self.mergeable_segments {
+            if !original_segments.iter().any(|s| s.id() == *segment_id) {
+                continue;
+            }
             if segment_meta_entry.is_mutable() {
-                // If a segment is mutable, then it makes sense to merge it away, even if it is the only item in the segment.
-                if let Some(segment_meta) = original_segments.iter().find(|s| s.id() == *segment_id)
-                {
-                    if let Some((_, mc)) = candidates
-                        .iter_mut()
-                        .find(|(layer_size, _)| *layer_size == MUTABLE_SEGMENT_LAYER)
-                    {
-                        mc.0.push(segment_meta.id());
-                    } else {
-                        candidates.push((
-                            MUTABLE_SEGMENT_LAYER,
-                            MergeCandidate(vec![segment_meta.id()]),
-                        ));
-                    }
-
-                    merged_segments.insert(segment_meta.id());
-                }
+                mutable_segments.push((*segment_id, segment_meta_entry.num_docs() as u64));
             } else if segment_meta_entry.num_docs() == 0 {
-                // If it is not mutable, but is still empty for some reason, then we should include it in any other candidate level
-                // that is planned (in order to get rid of it), but there is no point in doing a single-entry merge.
-                if let Some(segment_meta) = original_segments.iter().find(|s| s.id() == *segment_id)
-                    && let Some((_, mc)) = candidates
-                        .iter_mut()
-                        .find(|(layer_size, _)| *layer_size == MUTABLE_SEGMENT_LAYER)
-                {
-                    mc.0.push(segment_meta.id());
-                    merged_segments.insert(segment_meta.id());
-                }
+                empty_segments.push(*segment_id);
+            }
+        }
+        mutable_segments.sort_unstable_by_key(|&(id, num_docs)| (Reverse(num_docs), id));
+        empty_segments.sort_unstable();
+
+        let mut batch = Vec::new();
+        let mut batch_docs: u64 = 0;
+        for (segment_id, num_docs) in mutable_segments {
+            if !batch.is_empty()
+                && (batch.len() >= MAX_MUTABLE_MERGE_SEGMENTS
+                    || batch_docs.saturating_add(num_docs) > MAX_MUTABLE_MERGE_DOCS)
+            {
+                candidates.push((
+                    MUTABLE_SEGMENT_LAYER,
+                    MergeCandidate(std::mem::take(&mut batch)),
+                ));
+                batch_docs = 0;
+            }
+            batch.push(segment_id);
+            batch_docs = batch_docs.saturating_add(num_docs);
+            merged_segments.insert(segment_id);
+        }
+        if !batch.is_empty() {
+            candidates.push((MUTABLE_SEGMENT_LAYER, MergeCandidate(batch)));
+        }
+        if let Some((_, last_mutable_batch)) = candidates.last_mut() {
+            for segment_id in empty_segments {
+                last_mutable_batch.0.push(segment_id);
+                merged_segments.insert(segment_id);
             }
         }
 
@@ -800,5 +810,75 @@ pub(crate) mod tests {
             assert_eq!(candidate2_ids, small_segment_ids);
         }
         assert_eq!(largest_layer_size, 10000);
+    }
+
+    #[pg_test]
+    fn test_mutable_segment_layer_bounds_batch_size() {
+        let segments: Vec<_> = (0..40)
+            .map(|_| create_mutable_segment_meta_entry(100, 0, true))
+            .collect();
+        let expected_ids: HashSet<_> = segments.iter().map(SegmentMetaEntry::segment_id).collect();
+        let mut policy = LayeredMergePolicy::new(vec![1000]);
+        policy.set_mergeable_segments_for_test(segments);
+        let (candidates, largest_layer_size) = policy.simulate();
+
+        assert_eq!(largest_layer_size, MUTABLE_SEGMENT_LAYER);
+        assert!(
+            candidates.len() >= 3,
+            "expected 40 mutable segments to split into multiple batches, got {}",
+            candidates.len()
+        );
+        let mut seen = HashSet::default();
+        for (layer, candidate) in &candidates {
+            assert_eq!(*layer, MUTABLE_SEGMENT_LAYER);
+            assert!(
+                !candidate.0.is_empty() && candidate.0.len() <= 16,
+                "mutable batch size {} exceeded bound 16",
+                candidate.0.len()
+            );
+            for id in &candidate.0 {
+                assert!(seen.insert(*id), "duplicate segment id {id} across batches");
+            }
+        }
+        assert_eq!(seen, expected_ids);
+
+        let large_mutable: Vec<_> = (0..5)
+            .map(|_| create_mutable_segment_meta_entry(6_000, 0, true))
+            .collect();
+        let docs_by_id: HashMap<_, _> = large_mutable
+            .iter()
+            .map(|entry| (entry.segment_id(), entry.num_docs() as u64))
+            .collect();
+        let mut policy = LayeredMergePolicy::new(vec![1000]);
+        policy.set_mergeable_segments_for_test(large_mutable);
+        let (candidates, _) = policy.simulate();
+
+        assert!(
+            candidates.len() >= 3,
+            "expected 5x6000-doc mutable segments to split by doc budget, got {}",
+            candidates.len()
+        );
+        let mut seen = HashSet::default();
+        for (layer, candidate) in &candidates {
+            assert_eq!(*layer, MUTABLE_SEGMENT_LAYER);
+            let batch_docs: u64 = candidate.0.iter().map(|id| docs_by_id[id]).sum();
+            assert!(
+                batch_docs <= 16_000,
+                "mutable batch docs {batch_docs} exceeded bound 16000"
+            );
+            for id in &candidate.0 {
+                assert!(seen.insert(*id));
+            }
+        }
+        assert_eq!(seen.len(), 5);
+
+        let oversized = create_mutable_segment_meta_entry(20_000, 0, true);
+        let oversized_id = oversized.segment_id();
+        let mut policy = LayeredMergePolicy::new(vec![1000]);
+        policy.set_mergeable_segments_for_test(vec![oversized]);
+        let (candidates, _) = policy.simulate();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].0, MUTABLE_SEGMENT_LAYER);
+        assert_eq!(candidates[0].1.0, vec![oversized_id]);
     }
 }

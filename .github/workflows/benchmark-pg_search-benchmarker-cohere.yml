@@ -79,8 +79,7 @@ jobs:
       - spot=${{ (github.event_name == 'workflow_dispatch' && inputs.runner_type == 'spot') || (github.event_name != 'workflow_dispatch' && !contains(github.event.pull_request.labels.*.name, 'benchmark-nonspot')) }}
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      # Keep PostgreSQL disk flushes enabled for benchmark measurements.
-      - extras=s3-cache+git-cache+apt-cache+real-fsync # See https://runs-on.com/caching/magic-cache/
+      - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled. Cache docs: https://runs-on.com/caching/magic-cache/
     env:
       COHERE_SIZE: ${{ matrix.size }}
       RESULTS_DATASET: cohere-${{ matrix.size }}-8cpu-32gb
@@ -514,8 +513,7 @@ jobs:
       - spot=${{ inputs.runner_type == 'spot' }}
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      # Keep PostgreSQL disk flushes enabled for benchmark measurements.
-      - extras=s3-cache+git-cache+apt-cache+real-fsync
+      - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       COHERE_SIZE: 10m
       PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}

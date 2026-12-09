@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use tests::fixtures::fault_grace::QgenConnectionPool;
 use tests::fixtures::querygen::distinctgen::arb_distinct_mode;
 use tests::fixtures::querygen::groupbygen::{SelectItem, arb_group_by};
 use tests::fixtures::querygen::joingen::{
@@ -39,8 +40,6 @@ use tests::fixtures::querygen::{
 
 use tests::fixtures::*;
 
-use futures::executor::block_on;
-use lockfree_object_pool::MutexObjectPool;
 use num_traits::ToPrimitive;
 use proptest::prelude::*;
 use rstest::*;
@@ -316,10 +315,7 @@ impl GeneratedSubquery {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_joins_small(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 10), ("products", 10), ("orders", 10)];
     let tables = tables_and_sizes
@@ -565,10 +561,7 @@ async fn generated_joins_small(database: Db, #[case] churn_on: bool) {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_single_relation(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     let tables_and_sizes = [(table_name, 10)];
@@ -607,10 +600,7 @@ async fn generated_single_relation(database: Db, #[case] churn_on: bool) {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_group_by_aggregates(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     let tables_and_sizes = [(table_name, 50)];
@@ -772,10 +762,7 @@ async fn generated_group_by_aggregates(database: Db, #[case] churn_on: bool) {
 #[rstest]
 #[tokio::test]
 async fn generated_paging_small(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     let setup_sql = generated_queries_setup(&pool, &[(table_name, 1000)], COLUMNS);
@@ -804,10 +791,7 @@ async fn generated_paging_small(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_paging_large(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     // The queries read only `name` and `uuid`. The setup sorts the index by `age` and picks
@@ -838,10 +822,7 @@ async fn generated_paging_large(database: Db) {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_subquery(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let outer_table_name = "products";
     let inner_table_name = "orders";
@@ -950,10 +931,7 @@ fn float_aggregate_comparison() {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_aggregate_join(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     // Three tables for 2-way and 3-way join testing
     let tables_and_sizes = [("users", 50), ("products", 50), ("orders", 50)];
@@ -1144,10 +1122,7 @@ async fn generated_aggregate_join(database: Db, #[case] churn_on: bool) {
 #[rstest]
 #[tokio::test]
 async fn generated_numeric_pushdown(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     // Use more rows to get better coverage of value ranges
@@ -1219,10 +1194,7 @@ async fn generated_numeric_pushdown(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_join_semi_like(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     // Use varied table sizes to test both when the left side is the largest source
     // and when the right side is the largest source (which now forces the partition
@@ -1359,10 +1331,7 @@ async fn generated_join_semi_like(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_numeric_precision(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "precision_test";
 
@@ -1430,10 +1399,7 @@ async fn generated_numeric_precision(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_numeric_range_precision(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "range_precision_test";
 
@@ -1495,10 +1461,7 @@ async fn generated_numeric_range_precision(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_pdb_agg_join(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 50), ("products", 50), ("orders", 50)];
     let all_tables: Vec<String> = tables_and_sizes
@@ -1602,10 +1565,7 @@ async fn generated_pdb_agg_join(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_pdb_agg_single_table(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let setup_sql = generated_queries_setup(&pool, &[("users", 50)], COLUMNS);
     let text_columns = columns_named(vec!["name"]);
@@ -1711,10 +1671,7 @@ enum RankJoinOrderKind {
 #[rstest]
 #[tokio::test]
 async fn generated_rank_join(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 40), ("products", 40), ("orders", 40)];
     let all_tables: Vec<String> = tables_and_sizes

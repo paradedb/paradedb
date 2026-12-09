@@ -405,6 +405,9 @@ spec:
       - pg_cron
     parameters:
       cron.database_name: postgres
+      # Match session IDs across arrivals, departures, and connection-slot exhaustion.
+      log_connections: "authorization"
+      log_disconnections: "on"
 
   monitoring:
     enablePodMonitor: false

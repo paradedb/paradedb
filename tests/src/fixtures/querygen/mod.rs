@@ -34,7 +34,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use futures::executor::block_on;
-use lockfree_object_pool::MutexObjectPool;
 use proptest::prelude::*;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -42,7 +41,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::fixtures::ConnExt;
 use crate::fixtures::db::Query;
-use crate::fixtures::fault_grace::{TransientKind, classify_transient};
+use crate::fixtures::fault_grace::{QgenConnectionPool, TransientKind, classify_transient};
 use crossrelgen::CrossRelExpr;
 use joingen::{JoinExpr, JoinType};
 use opexprgen::{ArrayQuantifier, Operator};
@@ -238,7 +237,7 @@ impl std::fmt::Display for SetupScript {
 ///
 /// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`).
 pub fn generated_queries_setup(
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     tables: &[(&str, usize)],
     columns_def: &[Column],
 ) -> SetupScript {
@@ -1078,7 +1077,7 @@ pub fn compare_outcome_retrying<R, F>(
     baseline_query: &str,
     candidate_query: &str,
     gucs: &PgGucs,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     run_query: F,
 ) -> CaseOutcome
@@ -1102,7 +1101,7 @@ pub fn compare_outcome_retrying_on<R, F>(
     sides: &Sides,
     baseline_query: &str,
     candidate_query: &str,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     run_query: F,
 ) -> CaseOutcome
@@ -1149,7 +1148,7 @@ pub fn compare_plan_retrying(
     baseline_query: &str,
     candidate_query: &str,
     gucs: &PgGucs,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     expected_any: &[&str],
     forbidden_any: &[&str],
@@ -1171,7 +1170,7 @@ pub fn compare_plan_retrying_on(
     sides: &Sides,
     baseline_query: &str,
     candidate_query: &str,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     expected_any: &[&str],
     forbidden_any: &[&str],

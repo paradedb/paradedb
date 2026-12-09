@@ -96,8 +96,8 @@ setup() {
   local toml="$1" topology="$2"
   local path="${SUITE_DIR}/${toml}"
 
-  # The upstream WAL recovery repro used fsync=off, which can lose WAL on a crash.
-  # Log fsync to see whether our failures occur with the same durability setting.
+  # With fsync=off, a crash can lose WAL. Log fsync to see whether it was
+  # enabled when investigating recovery failures.
   log_fsync
 
   echo ""

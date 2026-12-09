@@ -34,15 +34,13 @@
 use std::fmt::Write;
 use std::sync::OnceLock;
 
-use lockfree_object_pool::MutexObjectPool;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{RngAlgorithm, TestRng, TestRunner};
-use sqlx::PgConnection;
 
 use super::{Column, PgGucs, SetupScript, handle_setup_error};
 use crate::fixtures::db::Query;
-use crate::fixtures::fault_grace::{RetryError, retry_transient, sql_attempt};
+use crate::fixtures::fault_grace::{QgenConnectionPool, RetryError, retry_transient, sql_attempt};
 
 /// The `INSERT` column list and the matching random value list, derived once from the schema.
 #[derive(Clone, PartialEq, Eq)]
@@ -296,7 +294,7 @@ fn arb_churn(tables: &[(&str, usize)], columns: &[Column]) -> impl Strategy<Valu
 /// the pristine fixture: that is the clean run each test keeps beside the churned one, as the
 /// control that tells a churn-dependent failure apart.
 pub fn churn_setup(
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: SetupScript,
     tables: &[(&str, usize)],
     columns: &[Column],
@@ -325,7 +323,7 @@ impl Churn {
     /// `VACUUM` refuses a transaction block, so the run splits into batches at each vacuum, in
     /// the order drawn: a vacuum drawn first reclaims what the fixture's own build left, and the
     /// inserts after it reuse the space.
-    fn apply(&self, pool: &MutexObjectPool<PgConnection>, mut setup: SetupScript) -> SetupScript {
+    fn apply(&self, pool: &QgenConnectionPool, mut setup: SetupScript) -> SetupScript {
         let mut seed = Some(self.session.seed_statement());
         let mut dml: Vec<String> = Vec::new();
         setup.sql.push_str("\n-- churn\n");
@@ -356,7 +354,7 @@ impl Churn {
     /// again. Only the seed is spent on the first batch.
     fn run_batch(
         &self,
-        pool: &MutexObjectPool<PgConnection>,
+        pool: &QgenConnectionPool,
         setup: &mut SetupScript,
         seed: &mut Option<String>,
         dml: &mut Vec<String>,
@@ -372,7 +370,7 @@ impl Churn {
 
 /// The churn runs before proptest does, so a failure here cannot become a case failure. It
 /// panics with the same script a case would have printed.
-fn run_retrying(pool: &MutexObjectPool<PgConnection>, setup: &SetupScript, what: &str, sql: &str) {
+fn run_retrying(pool: &QgenConnectionPool, setup: &SetupScript, what: &str, sql: &str) {
     let outcome = retry_transient(pool, what, |conn| {
         let result = sql.execute_result(conn);
         if result.is_err() {

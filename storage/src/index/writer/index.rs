@@ -17,10 +17,7 @@
 
 use crate::api::{HashMap, HashSet};
 use anyhow::Result;
-use common::alloc::{
-    check_if_thread_memory_budget_has_been_exceeded_with_error,
-    thread_memory_budget_has_been_exceeded,
-};
+use common::alloc::{maybe_memory_budget_exceeded, memory_budget_has_been_exceeded};
 use common::dst;
 use pgrx::pg_sys;
 use std::num::NonZeroUsize;
@@ -252,7 +249,7 @@ pub struct BuiltSegment {
 fn maybe_cancelled_due_to_mem_budget(err: TantivyError) -> anyhow::Error {
     if let TantivyError::Cancelled = err {
         // on cancellation, check if the merge was cancelled due to exceeding the budget
-        if let Err(budget_err) = check_if_thread_memory_budget_has_been_exceeded_with_error() {
+        if let Err(budget_err) = maybe_memory_budget_exceeded() {
             return anyhow::anyhow!(budget_err);
         }
     }
@@ -478,10 +475,10 @@ impl SerialIndexWriter {
                 for chunk in source.stream_file_chunks() {
                     pgrx::check_for_interrupts();
                     target.write_all(&chunk?)?;
-                    check_if_thread_memory_budget_has_been_exceeded_with_error()?;
+                    maybe_memory_budget_exceeded()?;
                 }
                 target.terminate()?;
-                check_if_thread_memory_budget_has_been_exceeded_with_error()?;
+                maybe_memory_budget_exceeded()?;
             }
             (self.index.segment(meta.clone()), None)
         } else {
@@ -494,9 +491,7 @@ impl SerialIndexWriter {
                 self.index.schema(),
                 self.index.settings().clone(),
                 &segments,
-                Box::new(move || {
-                    directory.wants_cancel() || thread_memory_budget_has_been_exceeded()
-                }),
+                Box::new(move || directory.wants_cancel() || memory_budget_has_been_exceeded()),
                 true,
             )
             .map_err(maybe_cancelled_due_to_mem_budget)?;
@@ -510,7 +505,7 @@ impl SerialIndexWriter {
             )
         };
         let meta = self.commit_segment(segment)?;
-        check_if_thread_memory_budget_has_been_exceeded_with_error()?;
+        maybe_memory_budget_exceeded()?;
         let build = self.build.as_ref().unwrap();
         for path in build
             .directory

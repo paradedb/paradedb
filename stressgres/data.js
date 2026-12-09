@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796786151338,
+  "lastUpdate": 1796786181435,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -188070,6 +188070,65 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15803033949-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786178626,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 196.5543762925,
+            "unit": "median tps",
+            "extra": "avg tps: 195.3406614674172, max tps: 204.6391152730189, count: 59067"
+          },
+          {
+            "name": "Delete value - Primary - tps",
+            "value": 544.8121738088555,
+            "unit": "median tps",
+            "extra": "avg tps: 549.6893662930564, max tps: 3946.0826247077785, count: 59067"
+          },
+          {
+            "name": "Insert value - Primary - tps",
+            "value": 3045.4656331181177,
+            "unit": "median tps",
+            "extra": "avg tps: 3028.3445519583493, max tps: 3352.9559065077055, count: 59067"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - tps",
+            "value": 196.98574254610304,
+            "unit": "median tps",
+            "extra": "avg tps: 196.15311119798878, max tps: 208.43707420213934, count: 59067"
+          },
+          {
+            "name": "Update random values - Primary - tps",
+            "value": 263.8940789120088,
+            "unit": "median tps",
+            "extra": "avg tps: 371.29745859003987, max tps: 2519.5748408126656, count: 118134"
+          },
+          {
+            "name": "Vacuum - Primary - tps",
+            "value": 29.998492993738854,
+            "unit": "median tps",
+            "extra": "avg tps: 29.28857914606523, max tps: 30.307064633894132, count: 59067"
+          }
+        ],
+        "publication_id": "16242284311-tps"
       }
     ],
     "pg_search background-merge.toml Performance - Other Metrics": [
@@ -240692,6 +240751,125 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15803033949-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786181308,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 9.191,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.641501452988864, max cpu: 38.076355, count: 59067"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 52.1640625,
+            "unit": "median mem",
+            "extra": "avg mem: 52.160188059745714, max mem: 52.1640625, count: 59067"
+          },
+          {
+            "name": "Delete value - Primary - cpu",
+            "value": 4.58891,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.324850530084585, max cpu: 37.573387, count: 59067"
+          },
+          {
+            "name": "Delete value - Primary - mem",
+            "value": 33.15625,
+            "unit": "median mem",
+            "extra": "avg mem: 33.10538720859363, max mem: 33.15625, count: 59067"
+          },
+          {
+            "name": "Insert value - Primary - cpu",
+            "value": 4.5823393,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.730507399426342, max cpu: 14.159292, count: 59067"
+          },
+          {
+            "name": "Insert value - Primary - mem",
+            "value": 43.5078125,
+            "unit": "median mem",
+            "extra": "avg mem: 43.12921026122877, max mem: 47.5078125, count: 59067"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - block_count",
+            "value": 2538,
+            "unit": "median block_count",
+            "extra": "avg block_count: 2535.8480031151066, max block_count: 2538.0, count: 59067"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 0.18344820034875817, max cpu: 4.610951, count: 59067"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - mem",
+            "value": 30.33984375,
+            "unit": "median mem",
+            "extra": "avg mem: 30.27050081898522, max mem: 30.33984375, count: 59067"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - segment_count",
+            "value": 27,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 26.531989097126992, max segment_count: 37.0, count: 59067"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - cpu",
+            "value": 9.18221,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.246329266145079, max cpu: 33.650475, count: 59067"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - mem",
+            "value": 63.15234375,
+            "unit": "median mem",
+            "extra": "avg mem: 63.107110225464304, max mem: 63.15625, count: 59067"
+          },
+          {
+            "name": "Update random values - Primary - cpu",
+            "value": 4.6829267,
+            "unit": "median cpu",
+            "extra": "avg cpu: 7.414831246769468, max cpu: 42.27006, count: 118134"
+          },
+          {
+            "name": "Update random values - Primary - mem",
+            "value": 46.69921875,
+            "unit": "median mem",
+            "extra": "avg mem: 47.00276381058798, max mem: 52.6953125, count: 118134"
+          },
+          {
+            "name": "Vacuum - Primary - cpu",
+            "value": 9.134158,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.507795810909418, max cpu: 18.33811, count: 59067"
+          },
+          {
+            "name": "Vacuum - Primary - mem",
+            "value": 38.89453125,
+            "unit": "median mem",
+            "extra": "avg mem: 39.027716539057344, max mem: 42.89453125, count: 59067"
+          }
+        ],
+        "publication_id": "16242284311-other"
       }
     ],
     "pg_search logical-replication.toml Performance - TPS": [

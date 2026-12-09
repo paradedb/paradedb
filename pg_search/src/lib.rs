@@ -130,6 +130,7 @@ extension_sql!(
         GRANT USAGE ON SCHEMA pdb TO PUBLIC;
 
         -- PostgreSQL suppresses NOTICE during extension installation.
+        -- schemabot: install-only
         DO $$
         BEGIN
             IF pg_catalog.current_setting('application_name') = 'psql' THEN

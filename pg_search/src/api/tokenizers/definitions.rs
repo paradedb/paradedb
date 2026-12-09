@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(unsafe_op_in_unsafe_fn)]
 
+use crate::api::tokenizers::json_dynamic::JsonDynamicSpec;
 use crate::api::tokenizers::typmod::{ParsedTypmod, save_typmod};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{Array, PgLogLevel, PgSqlErrorCode, extension_sql, function_name, pg_extern};
@@ -24,9 +25,10 @@ use std::ffi::{CStr, CString};
 #[pgrx::pg_schema]
 pub(crate) mod pdb {
     use crate::api::operator::{boost, const_score, fuzzy, slop};
+    use crate::api::tokenizers::typmod::load_typmod;
     use crate::api::tokenizers::{
         DatumWithType, DatumWrapper, GenericTypeWrapper, JsonMarker, JsonbMarker, SqlNameMarker,
-        TextArrayMarker, UuidMarker, VarcharArrayMarker, tokenize,
+        TextArrayMarker, UuidMarker, VarcharArrayMarker, apply_typmod, tokenize,
     };
     use macros::generate_tokenizer_sql;
     use paste::paste;
@@ -168,7 +170,8 @@ pub(crate) mod pdb {
                     let first_arg = args.get_ptr(0).unwrap();
                     let typmod = pg_sys::exprTypmod(first_arg);
 
-                    super::super::apply_typmod(&mut tokenizer, typmod);
+                    let parsed = load_typmod(typmod).unwrap_or_else(|e| e.report());
+                    apply_typmod(&mut tokenizer, &parsed).unwrap_or_else(|e| e.report());
                 }
 
                 unsafe { tokenize(s, tokenizer) }
@@ -375,6 +378,24 @@ pub(crate) mod pdb {
         text_array_to_literal,
         varchar_array_to_literal,
         "literal",
+        preferred = false,
+        custom_typmod = true
+    );
+
+    // `pdb.json_dynamic` is a JSON field with per-path typing rules, not a tokenizer: its
+    // options are the rules (see `json_dynamic_typmod_in`). The tokenizer here only applies to
+    // the text casts it shares with the tokenizer types.
+    define_tokenizer_type!(
+        "JsonDynamicDef",
+        JsonDynamic,
+        SearchTokenizer::default(),
+        tokenize_json_dynamic,
+        json_to_json_dynamic,
+        jsonb_to_json_dynamic,
+        uuid_to_json_dynamic,
+        text_array_to_json_dynamic,
+        varchar_array_to_json_dynamic,
+        "json_dynamic",
         preferred = false,
         custom_typmod = true
     );
@@ -837,6 +858,33 @@ extension_sql!(
     "#,
     name = "literal_typmod",
     requires = [literal_typmod_in, generic_typmod_out, "literal_definition"]
+);
+
+#[pg_extern(immutable, parallel_safe)]
+fn json_dynamic_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
+    let parsed_typmod = ParsedTypmod::try_from(&typmod_parts).unwrap_or_else(|e| e.report());
+    if let Err(message) = JsonDynamicSpec::try_from(&parsed_typmod) {
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            message,
+            function_name!(),
+        )
+        .report(PgLogLevel::ERROR);
+    }
+    drop(parsed_typmod);
+    save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
+}
+
+extension_sql!(
+    r#"
+        ALTER TYPE pdb.json_dynamic SET (TYPMOD_IN = json_dynamic_typmod_in, TYPMOD_OUT = generic_typmod_out);
+    "#,
+    name = "json_dynamic_typmod",
+    requires = [
+        json_dynamic_typmod_in,
+        generic_typmod_out,
+        "json_dynamic_definition"
+    ]
 );
 
 #[pg_extern(immutable, parallel_safe)]

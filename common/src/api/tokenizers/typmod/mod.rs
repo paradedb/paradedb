@@ -151,22 +151,11 @@ pub enum Property {
 
 impl Display for Property {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Property::NoSuchProperty => panic!("cannot display `Property::NoSuchProperty`"),
-            Property::None(Some(key)) => write!(f, "{key}"),
-            Property::String(Some(key), s) => write!(f, "{key}={}", s.replace("'", "''")),
-            Property::Regex(Some(key), r) => write!(f, "{key}=/{}/", r.as_str().replace("'", "''")),
-            Property::Integer(Some(key), i) => write!(f, "{key}={i}"),
-            Property::Float(Some(key), v) => write!(f, "{key}={v}"),
-            Property::Boolean(Some(key), b) => write!(f, "{key}={b}"),
-
-            Property::None(None) => write!(f, ""),
-            Property::String(None, s) => write!(f, "{}", s.replace("'", "''")),
-            Property::Regex(None, r) => write!(f, "/{}/", r.as_str().replace("'", "''")),
-            Property::Integer(None, i) => write!(f, "{i}"),
-            Property::Float(None, v) => write!(f, "{v}"),
-            Property::Boolean(None, b) => write!(f, "{b}"),
-        }
+        assert!(
+            !matches!(self, Property::NoSuchProperty),
+            "cannot display `Property::NoSuchProperty`"
+        );
+        write!(f, "{}", self.to_string_unescaped().replace("'", "''"))
     }
 }
 
@@ -217,6 +206,26 @@ impl Property {
             | Property::Integer(key, _)
             | Property::Float(key, _)
             | Property::Boolean(key, _) => key.as_deref(),
+        }
+    }
+
+    pub fn value(&self) -> Option<String> {
+        match self {
+            Property::String(_, s) => Some(s.clone()),
+            Property::Boolean(_, b) => Some(b.to_string()),
+            Property::Integer(_, i) => Some(i.to_string()),
+            Property::Float(_, f) => Some(f.to_string()),
+            Property::Regex(_, r) => Some(format!("/{}/", r.as_str())),
+            Property::None(_) | Property::NoSuchProperty => None,
+        }
+    }
+
+    pub fn to_string_unescaped(&self) -> String {
+        match (self.key(), self.value()) {
+            (Some(key), Some(value)) => format!("{key}={value}"),
+            (Some(key), None) => key.to_string(),
+            (None, Some(value)) => value,
+            (None, None) => String::new(),
         }
     }
 
@@ -500,6 +509,11 @@ impl ParsedTypmod {
         self.properties.len()
     }
 
+    /// The properties in the order they were written.
+    pub fn iter(&self) -> impl Iterator<Item = &Property> {
+        self.properties.iter()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.properties.is_empty()
     }
@@ -689,6 +703,24 @@ mod tests {
     use super::*;
     use pgrx::pg_test;
     use std::panic::AssertUnwindSafe;
+
+    #[pg_test]
+    fn property_formatting_preserves_unescaped_values() {
+        for (input, value) in [
+            ("stemmer=english", "english"),
+            ("columnar=true", "true"),
+            ("b=1", "1"),
+            ("k1=1.5", "1.5"),
+            ("pattern=/can't/", "/can't/"),
+            ("match(/can't/)=literal", "literal"),
+            ("can't", "can't"),
+        ] {
+            let property: Property = input.parse().unwrap();
+            assert_eq!(property.value().as_deref(), Some(value));
+            assert_eq!(property.to_string_unescaped(), input);
+            assert_eq!(property.to_string(), input.replace("'", "''"));
+        }
+    }
 
     #[pg_test]
     fn load_typmod_without_snapshot_or_portal() {

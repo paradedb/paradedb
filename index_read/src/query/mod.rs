@@ -40,11 +40,12 @@ use crate::api::version::{Version, VersionInfo};
 use crate::postgres::customscan::explain::{ExplainFormat, format_for_explain};
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
+use crate::postgres::types::parse_json_dynamic_timestamp;
 pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-use crate::schema::SearchIndexSchema;
+use crate::schema::{JsonDynamicLeaf, SearchIndexSchema};
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -57,10 +58,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt::{Debug, Formatter};
 use std::ops::Bound;
 use std::sync::Arc;
+use tantivy::json_utils::{CoercedLeaf, coerce_leaf};
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     Query as TantivyQuery, QueryParser, TermSetQuery,
 };
+use tantivy::schema::document::ReferenceValueLeaf;
 use tantivy::{
     Searcher, Term,
     query_grammar::Occur,
@@ -1929,6 +1932,8 @@ impl SearchQueryInput {
                         .ok_or_else(|| QueryError::NonIndexedField(field.clone()))?;
 
                     let field_type = search_field.field_entry().field_type();
+                    let path = field.path();
+                    let json_leaf = search_field.json_path_leaf(path.as_deref());
                     if matches!(field_type, tantivy::schema::FieldType::Str(_)) {
                         saw_str_field = true;
                         all_str_fields_exact &= search_field.exact_fast_field_for_term_set()
@@ -1944,20 +1949,28 @@ impl SearchQueryInput {
                         // The tantivy `FieldType` can't tell a scaled `Numeric64` or an encoded
                         // `NumericBytes` column from a plain `I64` or `Bytes` one, so the term has
                         // to be converted from the schema-level type, same as a single `Term`.
-                        let value = numeric::convert_value_for_field(
-                            value.clone(),
-                            &search_field.field_type(),
-                            index_created_by_version,
-                        )?;
+                        // A `pdb.json_dynamic` path is converted to its rule's type when the
+                        // term is built.
+                        let value = if json_leaf.is_some() {
+                            value.clone()
+                        } else {
+                            numeric::convert_value_for_field(
+                                value.clone(),
+                                &search_field.field_type(),
+                                index_created_by_version,
+                            )?
+                        };
 
-                        let term = value_to_term(
+                        if let Some(term) = value_to_term(
                             search_field.field(),
                             &value,
                             field_type,
-                            field.path().as_deref(),
+                            path.as_deref(),
+                            json_leaf,
                             index_created_by_version,
-                        )?;
-                        terms.push(term);
+                        )? {
+                            terms.push(term);
+                        }
                     }
                 }
                 let exact_fast_field = if saw_str_field && all_str_fields_exact {
@@ -2164,41 +2177,77 @@ fn value_to_json_term(
     Ok(term)
 }
 
+fn coerce_json_dynamic_value<'a>(
+    value: &'a PdbOwnedValue,
+    leaf: &JsonDynamicLeaf,
+) -> Option<CoercedLeaf<'a>> {
+    let value = match (leaf, value) {
+        (JsonDynamicLeaf::Date, PdbOwnedValue::Date(date)) => {
+            ReferenceValueLeaf::I64(date.into_inner())
+        }
+        (JsonDynamicLeaf::Date, PdbOwnedValue::Str(text)) => {
+            ReferenceValueLeaf::I64(parse_json_dynamic_timestamp(text)?.into_inner())
+        }
+        (JsonDynamicLeaf::Date, _) => return None,
+        (JsonDynamicLeaf::Text { .. }, PdbOwnedValue::Date(date)) => {
+            return Some(CoercedLeaf::Str(date.to_rfc3339()?.into()));
+        }
+        (_, PdbOwnedValue::Str(value)) => ReferenceValueLeaf::Str(value),
+        (_, PdbOwnedValue::I64(value)) => ReferenceValueLeaf::I64(*value),
+        (_, PdbOwnedValue::U64(value)) => ReferenceValueLeaf::U64(*value),
+        (_, PdbOwnedValue::F64(value)) => ReferenceValueLeaf::F64(*value),
+        (_, PdbOwnedValue::Bool(value)) => ReferenceValueLeaf::Bool(*value),
+        _ => return None,
+    };
+    coerce_leaf(value, &leaf.to_tantivy())
+}
+
 /// Converts a dot-separated path string (e.g. `"Top.Science.Biology"`) to a Tantivy `Facet`.
 pub(super) fn dot_path_to_facet(text: &str) -> tantivy::schema::Facet {
     tantivy::schema::Facet::from_path(text.split('.'))
 }
 
+/// `json_leaf` is the `pdb.json_dynamic` rule of a JSON path (`SearchField::json_path_leaf`);
+/// `None` for any other field or path. Returns `Ok(None)` if a rule cannot represent the value.
 pub fn value_to_term(
     field: Field,
     value: &PdbOwnedValue,
     field_type: &FieldType,
     path: Option<&str>,
+    json_leaf: Option<&JsonDynamicLeaf>,
     index_created_by_version: Option<Version>,
-) -> Result<Term> {
-    let json_options = match field_type {
-        FieldType::JsonObject(options) => Some(options),
-        _ => None,
-    };
-
-    if let Some(json_options) = json_options {
-        return value_to_json_term(
-            field,
-            value,
-            path,
-            json_options.is_expand_dots_enabled(),
-            index_created_by_version,
-        );
+) -> Result<Option<Term>> {
+    if let FieldType::JsonObject(json_options) = field_type {
+        let expand_dots = json_options.is_expand_dots_enabled();
+        if let Some(leaf) = json_leaf {
+            let Some(value) = coerce_json_dynamic_value(value, leaf) else {
+                return Ok(None);
+            };
+            let mut term = Term::from_field_json_path(field, path.unwrap_or_default(), expand_dots);
+            match value {
+                CoercedLeaf::Str(value) => term.append_type_and_str(&value),
+                CoercedLeaf::I64(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::U64(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::F64(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::Bool(value) => term.append_type_and_fast_value(value),
+                CoercedLeaf::Date(value) => {
+                    term.append_type_and_fast_value(value.truncate(DATE_TIME_PRECISION_INDEXED))
+                }
+            }
+            return Ok(Some(term));
+        }
+        return value_to_json_term(field, value, path, expand_dots, index_created_by_version)
+            .map(Some);
     }
 
     // For facet fields, convert string values to facet terms
     if matches!(field_type, FieldType::Facet(_))
         && let PdbOwnedValue::Str(text) = value
     {
-        return Ok(Term::from_facet(field, &dot_path_to_facet(text)));
+        return Ok(Some(Term::from_facet(field, &dot_path_to_facet(text))));
     }
 
-    Ok(match value {
+    Ok(Some(match value {
         PdbOwnedValue::Str(text) => Term::from_field_text(field, text),
         PdbOwnedValue::PreTokStr(_) => panic!("pre-tokenized text cannot be converted to term"),
         PdbOwnedValue::U64(u64) => {
@@ -2230,7 +2279,7 @@ pub fn value_to_term(
         PdbOwnedValue::Object(_) => panic!("json cannot be converted to term"),
         PdbOwnedValue::IpAddr(ip) => Term::from_field_ip_addr(field, *ip),
         _ => panic!("Tantivy PdbOwnedValue type not supported"),
-    })
+    }))
 }
 
 #[allow(dead_code)]
@@ -3184,17 +3233,17 @@ mod tests {
         }
     }
 
-    #[test]
+    #[pg_test]
     fn value_to_term_rejects_u64_beyond_i64_field() {
         use super::value_to_term;
         use tantivy::schema::{Field, FieldType, NumericOptions};
 
         let field = Field::from_field_id(0);
         let field_type = FieldType::I64(NumericOptions::default());
-        let term = |value| value_to_term(field, &value, &field_type, None, None);
+        let term = |value| value_to_term(field, &value, &field_type, None, None, None);
         assert_eq!(
             term(PdbOwnedValue::U64(i64::MAX as u64)).unwrap(),
-            tantivy::Term::from_field_i64(field, i64::MAX)
+            Some(tantivy::Term::from_field_i64(field, i64::MAX))
         );
         assert!(term(PdbOwnedValue::U64(1 << 63)).is_err());
     }

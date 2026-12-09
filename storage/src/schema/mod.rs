@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use common::schema::json_dynamic::JsonDynamicResolver;
 pub use common::schema::*;
 
 use crate::api::{CTID_FIELD_NAME, FieldName, HashMap};
@@ -31,7 +32,7 @@ use pgrx::{PgOid, pg_sys};
 use std::cell::{Ref, RefCell};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use tantivy::index::{IndexSortByField, Order};
 use tantivy::schema::{Field, FieldEntry, FieldType, Schema};
 use tokenizers::manager::SearchTokenizerFilters;
@@ -112,8 +113,9 @@ impl From<SearchIndexSchema> for Schema {
 /// backend-thread state behind an `Rc` and a DataFusion node has to stay `Send`.
 pub fn is_columnar_json_path(schema: &Schema, name: &str) -> bool {
     schema.find_field(name).is_some_and(|(field, path)| {
-        let entry = schema.get_field_entry(field);
-        !path.is_empty() && entry.is_fast() && entry.field_type().is_json()
+        !path.is_empty()
+            && matches!(schema.get_field_entry(field).field_type(),
+                FieldType::JsonObject(options) if options.is_fast_for_path(path))
     })
 }
 
@@ -449,6 +451,8 @@ pub struct SearchField {
     field_entry: FieldEntry,
     field_type: SearchFieldType,
     field_config: SearchFieldConfig,
+    /// The `pdb.json_dynamic` rules of a JSON field, if it has any.
+    json_dynamic: Option<Arc<JsonDynamicResolver>>,
 }
 
 impl Hash for SearchField {
@@ -475,6 +479,7 @@ impl SearchField {
         // Derive field type from the tantivy schema, using PostgreSQL metadata for OID/scale.
         // This ensures backwards compatibility with legacy indexes.
         let field_type = derive_field_type_from_schema(&field_entry, options, &field_name);
+        let json_dynamic = JsonDynamicResolver::from_config(&field_config).map(Arc::new);
 
         Self {
             field,
@@ -482,7 +487,20 @@ impl SearchField {
             field_entry,
             field_type,
             field_config,
+            json_dynamic,
         }
+    }
+
+    /// The `pdb.json_dynamic` rules of a JSON field, if it has any.
+    pub fn json_dynamic(&self) -> Option<&JsonDynamicResolver> {
+        self.json_dynamic.as_deref()
+    }
+
+    /// The `pdb.json_dynamic` leaf type of a path of this field (`None` is the field root).
+    /// `None` when the field has no rules, or no rule (or fallback) applies to the path, in
+    /// which case the type is inferred from the value as for any JSON field.
+    pub fn json_path_leaf(&self, path: Option<&str>) -> Option<&JsonDynamicLeaf> {
+        self.json_dynamic()?.resolve(path.unwrap_or_default())
     }
 
     #[doc(hidden)]
@@ -494,12 +512,14 @@ impl SearchField {
     ) -> Self {
         let field_entry = schema.get_field_entry(field).clone();
         let field_name: FieldName = field_entry.name().into();
+        let json_dynamic = JsonDynamicResolver::from_config(&field_config).map(Arc::new);
         Self {
             field,
             field_name,
             field_entry,
             field_type,
             field_config,
+            json_dynamic,
         }
     }
 
@@ -533,6 +553,15 @@ impl SearchField {
 
     pub fn is_fast(&self) -> bool {
         self.field_entry.is_fast()
+    }
+
+    pub fn has_complete_fast_field_for_path(&self, path: Option<&str>) -> bool {
+        match self.field_entry.field_type() {
+            FieldType::JsonObject(options) => options
+                .fast_field_for_path(path.unwrap_or_default())
+                .covers_all_values(),
+            _ => self.is_fast(),
+        }
     }
 
     /// returns the search field type only if that type is numeric

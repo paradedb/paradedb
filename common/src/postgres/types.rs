@@ -26,7 +26,8 @@ use crate::postgres::jsonb_support::jsonb_datum_to_serde_json_value;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::range::RangeToTantivyValue;
 use crate::query::numeric::decimal_to_index_bytes;
-use crate::schema::AnyEnum;
+use crate::schema::json_dynamic::JsonDynamicResolver;
+use crate::schema::{AnyEnum, JsonDynamicLeaf};
 use ordered_float::OrderedFloat;
 use pgrx::PostgresType;
 use pgrx::datum::datetime_support::DateTimeConversionError;
@@ -44,6 +45,7 @@ use std::net::{AddrParseError, IpAddr};
 use std::num::ParseFloatError;
 use std::str::FromStr;
 use tantivy::schema::{Facet, IntoIpv6Addr};
+use tantivy_common::JsonPathWriter;
 use thiserror::Error;
 
 use super::jsonb_support::JsonbConversionError;
@@ -182,15 +184,66 @@ impl TantivyValue {
 
     fn try_json_value_to_tantivy_value(
         value: Value,
+        dynamic: Option<&JsonDynamicResolver>,
     ) -> Result<Vec<TantivyValue>, TantivyValueError> {
+        let convert = |value| match dynamic {
+            None => Self::try_single_json_value_to_tantivy_value(value).map(Some),
+            Some(resolver) => DynamicJsonValue { value, resolver }.try_into(),
+        };
         match value {
             // A tantivy JSON value can't be a top-level array, so we have to make
             // separate values out of each entry.
             Value::Array(value_vec) => value_vec
                 .into_iter()
-                .map(Self::try_single_json_value_to_tantivy_value)
+                .filter_map(|value| convert(value).transpose())
                 .collect(),
-            _ => Ok(vec![Self::try_single_json_value_to_tantivy_value(value)?]),
+            _ => Ok(convert(value)?.into_iter().collect()),
+        }
+    }
+
+    /// Prepares each leaf for the rule its path resolves to; tantivy then coerces it to the
+    /// rule's type. Leaves no rule applies to keep today's inference (strings that look like
+    /// timestamps become dates); leaves of other rules are passed as written, so a `text` rule
+    /// sees the original string. `date` rules are converted here, into ParadeDB's date
+    /// representation, and a value that isn't a timestamp is dropped.
+    fn apply_json_dynamic(
+        value: PdbOwnedValue,
+        resolver: &JsonDynamicResolver,
+        path: &mut JsonPathWriter,
+    ) -> Option<PdbOwnedValue> {
+        match value {
+            PdbOwnedValue::Object(entries) => Some(PdbOwnedValue::Object(
+                entries
+                    .into_iter()
+                    .filter_map(|(key, value)| {
+                        path.push(&key);
+                        let value = Self::apply_json_dynamic(value, resolver, path);
+                        path.pop();
+                        value.map(|value| (key, value))
+                    })
+                    .collect(),
+            )),
+            PdbOwnedValue::Array(values) => Some(PdbOwnedValue::Array(
+                values
+                    .into_iter()
+                    .filter_map(|value| Self::apply_json_dynamic(value, resolver, path))
+                    .collect(),
+            )),
+            PdbOwnedValue::Null => Some(PdbOwnedValue::Null),
+            mut leaf => match resolver.resolve_internal(path.as_str()) {
+                None => {
+                    Self::auto_promote_str_to_date(&mut leaf);
+                    Some(leaf)
+                }
+                Some(JsonDynamicLeaf::Date) => match leaf {
+                    PdbOwnedValue::Str(s) => {
+                        parse_json_dynamic_timestamp(&s).map(PdbOwnedValue::Date)
+                    }
+                    date @ PdbOwnedValue::Date(_) => Some(date),
+                    _ => None,
+                },
+                Some(_) => Some(leaf),
+            },
         }
     }
 
@@ -231,9 +284,11 @@ impl TantivyValue {
         }
     }
 
+    /// `dynamic` is the field's `pdb.json_dynamic` resolver, if it has rules.
     pub unsafe fn try_from_datum_json(
         datum: Datum,
         oid: PgOid,
+        dynamic: Option<&JsonDynamicResolver>,
     ) -> Result<Vec<Self>, TantivyValueError> {
         match &oid {
             PgOid::BuiltIn(builtin) => match builtin {
@@ -244,12 +299,12 @@ impl TantivyValue {
                     let serde_json_value = jsonb_datum_to_serde_json_value(datum)
                         .ok_or(TantivyValueError::DatumDeref)?
                         .map_err(TantivyValueError::from)?;
-                    Self::try_json_value_to_tantivy_value(serde_json_value)
+                    Self::try_json_value_to_tantivy_value(serde_json_value, dynamic)
                 }
                 PgBuiltInOids::JSONOID => {
                     let pgrx_value = pgrx::Json::from_datum(datum, false)
                         .ok_or(TantivyValueError::DatumDeref)?;
-                    Self::try_json_value_to_tantivy_value(pgrx_value.0)
+                    Self::try_json_value_to_tantivy_value(pgrx_value.0, dynamic)
                 }
                 _ => Err(TantivyValueError::UnsupportedJsonOid(oid.value())),
             },
@@ -1011,6 +1066,22 @@ impl TryFrom<serde_json::Value> for TantivyValue {
     }
 }
 
+struct DynamicJsonValue<'a> {
+    value: Value,
+    resolver: &'a JsonDynamicResolver,
+}
+
+impl TryFrom<DynamicJsonValue<'_>> for Option<TantivyValue> {
+    type Error = TantivyValueError;
+
+    /// Returns `None` when the entire value is a leaf dropped by its rule.
+    fn try_from(input: DynamicJsonValue<'_>) -> Result<Self, Self::Error> {
+        let value = PdbOwnedValue::try_from(input.value)?;
+        let mut path = input.resolver.path_writer();
+        Ok(TantivyValue::apply_json_dynamic(value, input.resolver, &mut path).map(TantivyValue))
+    }
+}
+
 impl TryFrom<TantivyValue> for serde_json::Value {
     type Error = TantivyValueError;
 
@@ -1268,6 +1339,15 @@ impl TryFrom<ConstNode> for TantivyValue {
             TantivyValue::try_from_datum((*value.0).constvalue, PgOid::from((*value.0).consttype))
         }
     }
+}
+
+/// Parses a `pdb.json_dynamic` date: RFC 3339 (with a space allowed between date and time)
+/// without calling into Postgres, otherwise anything Postgres's `timestamptz` input accepts. A
+/// value without an offset is read in the session's TimeZone.
+pub fn parse_json_dynamic_timestamp(s: &str) -> Option<PostgresDateTime> {
+    PostgresDateTime::try_from(s)
+        .or_else(|_| PostgresDateTime::try_from_timestamptz_str(s.trim()))
+        .ok()
 }
 
 #[derive(Error, Debug)]

@@ -29,7 +29,6 @@ use crate::postgres::catalog::synonym_rule_typoid;
 use crate::postgres::utils::{ExtractedFieldAttribute, extract_field_attributes};
 use crate::schema::{SearchFieldConfig, SearchFieldType, VectorQuantizationConfig};
 
-use crate::api::tokenizers::search_field_config_from_type;
 use crate::gucs::{global_enable_background_merging, global_target_segment_count};
 use anyhow::Result;
 use pgrx::pg_sys::AsPgCStr;
@@ -678,7 +677,7 @@ impl BM25IndexOptions {
         }
 
         if let Some(SearchFieldType::Tokenized(tokenizer_oid, typmod, inner_typoid)) = field_type {
-            return search_field_config_from_type(tokenizer_oid, typmod, inner_typoid);
+            return SearchFieldConfig::from_tokenized_type(tokenizer_oid, typmod, inner_typoid);
         }
 
         self.text_config()

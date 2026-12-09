@@ -16,7 +16,7 @@ The reason is because `0.25.0` brings native vector search support to the Parade
 
 </Warning>
 
-## New Features ✨
+## New Features ✨ {#new-features}
 
 ### Index Renamed to `paradedb`
 
@@ -52,7 +52,7 @@ The ParadeDB index can now index the `vector` type. This index is completely sep
 - Vectors are backed by a SPANN-style index, the state-of-the-art in vector search designed for datasets that are far larger than available memory.
 - Vectors sit alongside text and numeric fields, so filters, full text search, and ordering by vector similarity are pushed down into a single index scan.
 
-To [index a vector field](/reference/indexing/indexing-vectors), simply add it to the index definition:
+To [index a vector field](/reference/indexing/field-types/vector), simply add it to the index definition:
 
 ```sql
 CREATE INDEX search_idx ON mock_items
@@ -81,20 +81,20 @@ This is an active area of work, so please expect further performance and general
 
 `CREATE INDEX` now reports `tuples_done` in `pg_stat_progress_create_index`, making it possible to monitor index build progress with standard Postgres tooling.
 
-## Performance Improvements 🚀
+## Performance Improvements 🚀 {#performance-improvements}
 
 - Block-WAND is now used for score-ordered joins.
 - Top-K queries atop joins now perform MVCC visibility checking inline rather than as a separate filter step.
 - Improved top-K selection and candidate materialization atop joins.
 - Improved multi-buffer read caching.
 
-## Stability Improvements 💪
+## Stability Improvements 💪 {#stability-improvements}
 
 - `@@@` now preserves null semantics.
 - `ORDER BY` pushdown now accounts for collation.
 - Fixed several MVCC and `VACUUM` issues involving mutable segments.
 
-## New Contributors 👋
+## New Contributors 👋 {#new-contributors}
 
 - [**aadi-joshi**](https://github.com/aadi-joshi)
 - [**agrawalx**](https://github.com/agrawalx)

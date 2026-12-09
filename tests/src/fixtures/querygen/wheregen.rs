@@ -184,6 +184,137 @@ impl Expr {
             }
         }
     }
+
+    /// True when every leaf is an indexed search `Atom` (`===`) combined with `AND` / `OR` (no
+    /// `NOT`, `IS NULL`, `IS NOT NULL`, or `pdb.all()`), guaranteeing a non-constant BM25 score
+    /// in `ScanMode::Standard`.
+    pub fn is_positive_indexed_search(&self) -> bool {
+        match self {
+            Expr::Atom { is_indexed, .. } => *is_indexed && self.has_search_operator(),
+            Expr::And(l, r) | Expr::Or(l, r) => {
+                l.is_positive_indexed_search() && r.is_positive_indexed_search()
+            }
+            _ => false,
+        }
+    }
+
+    /// Upper bound on BM25 `must_sum` matching `SearchQueryInput::estimate_max_score` for a
+    /// positive indexed search expression (`is_positive_indexed_search`).
+    pub fn positive_score_clauses(&self) -> usize {
+        match self {
+            Expr::Atom { is_indexed, .. } if *is_indexed && self.has_search_operator() => 1,
+            Expr::And(l, r) => l.positive_score_clauses() + r.positive_score_clauses(),
+            Expr::Or(l, r) => l.positive_score_clauses().max(r.positive_score_clauses()),
+            _ => 0,
+        }
+    }
+
+    /// True when every leaf is an indexed search `Atom` (`===`) combined only with `OR`, so that
+    /// when combined across tables in a disjunctive `WHERE`, the resulting tag filter is a pure
+    /// `OR` of non-constant-score tag columns eligible for `with_elided_disjunctive_tags`.
+    pub fn is_pure_or_indexed_search(&self) -> bool {
+        match self {
+            Expr::Atom { is_indexed, .. } => *is_indexed && self.has_search_operator(),
+            Expr::Or(l, r) => l.is_pure_or_indexed_search() && r.is_pure_or_indexed_search(),
+            _ => false,
+        }
+    }
+
+    /// True when a row matches `self` only if it matches an `Atom` on `column`. With `=`, that
+    /// `Atom` makes `column` a constant, and PostgreSQL removes a constant from an `ORDER BY`.
+    pub fn requires_atom_on(&self, column: &str) -> bool {
+        match self {
+            Expr::Atom { name, .. } => name == column,
+            Expr::And(l, r) => l.requires_atom_on(column) || r.requires_atom_on(column),
+            _ => false,
+        }
+    }
+
+    /// True when `self.to_sql(" = ")` lowers to a `0.0`-score pushdown restriction accepted by
+    /// `SearchQueryInput::is_pushdown_filter` (`=`, `IS NOT NULL`, or an `AND` of those on
+    /// indexed literal/fast-field columns).
+    pub fn is_pushdown_filter_shape(&self) -> bool {
+        match self {
+            Expr::Atom { is_indexed, .. } => *is_indexed,
+            Expr::IsNotNull(_) => true,
+            Expr::And(l, r) => l.is_pushdown_filter_shape() && r.is_pushdown_filter_shape(),
+            _ => false,
+        }
+    }
+}
+
+/// Shape of positive indexed search predicates (no `NOT`, `IS NULL`, `IS NOT NULL`, or
+/// `pdb.all()`) for generators that need non-constant BM25 scores across multiple joined tables
+/// without relying on `arb_wheres` avoiding negation and null tests simultaneously on every table.
+#[derive(Clone, Copy, Debug)]
+pub enum PositiveWhereShape {
+    /// 1..=3 indexed search atoms combined only with `OR` (`is_pure_or_indexed_search`).
+    PureOr,
+    /// 1..=2 `PureOr` clauses combined with `AND` (`is_positive_indexed_search`), keeping
+    /// `must_sum <= 2` so multi-way BM25 score joins stay within `RankJoinRule`'s Gate 2
+    /// score-balance threshold.
+    AndOr,
+}
+
+/// Generate positive indexed search predicates (`===`) matching `shape`.
+pub fn arb_positive_wheres<S: AsRef<str>>(
+    tables: Vec<S>,
+    columns: &[Column],
+    shape: PositiveWhereShape,
+) -> impl Strategy<Value = Expr> + use<S> {
+    let tables = tables
+        .into_iter()
+        .map(|t| t.as_ref().to_owned())
+        .collect::<Vec<_>>();
+    let search_columns: Vec<_> = columns
+        .iter()
+        .filter(|c| {
+            c.is_whereable
+                && c.is_indexed
+                && matches!(c.sql_type, "TEXT" | "VARCHAR" | "TEXT[]" | "VARCHAR[]")
+        })
+        .map(|c| {
+            (
+                c.name.to_owned(),
+                c.sample_value.to_owned(),
+                c.sql_type.to_owned(),
+            )
+        })
+        .collect();
+    assert!(
+        !search_columns.is_empty(),
+        "arb_positive_wheres requires at least one indexed whereable text column"
+    );
+
+    let atom = (
+        proptest::sample::select(tables),
+        proptest::sample::select(search_columns),
+    )
+        .prop_map(|(table, (col, val, sql_type))| Expr::Atom {
+            name: format!("{table}.{col}"),
+            value: val,
+            sql_type,
+            is_indexed: true,
+        });
+
+    let pure_or = proptest::collection::vec(atom, 1..=3).prop_map(|atoms| {
+        atoms
+            .into_iter()
+            .reduce(|acc, next| Expr::Or(Box::new(acc), Box::new(next)))
+            .expect("vec has at least 1 atom")
+    });
+
+    match shape {
+        PositiveWhereShape::PureOr => pure_or.boxed(),
+        PositiveWhereShape::AndOr => proptest::collection::vec(pure_or, 1..=2)
+            .prop_map(|clauses| {
+                clauses
+                    .into_iter()
+                    .reduce(|acc, next| Expr::And(Box::new(acc), Box::new(next)))
+                    .expect("vec has at least 1 clause")
+            })
+            .boxed(),
+    }
 }
 
 // `tables` is a named generic rather than `impl AsRef<str>` so the return type can use precise

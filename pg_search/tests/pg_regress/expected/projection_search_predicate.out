@@ -16,14 +16,24 @@ INSERT INTO projection_search_predicate VALUES
     (3, 'keyboard stand', 'accessories');
 CREATE INDEX projection_search_predicate_idx
 ON projection_search_predicate USING paradedb (id, body);
--- PostgreSQL drops the redundant branch, and the search predicate with it. The scan runs on
--- what remains and the projections see no search terms, as with `pdb.all()`.
+-- Constant folding starts a second planner call. The outer scan still needs its search predicate.
+CREATE FUNCTION pg_temp.handled_planning_error() RETURNS boolean
+LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+    PERFORM 1 / 0;
+    RETURN false;
+EXCEPTION WHEN division_by_zero THEN
+    RETURN true;
+END;
+$$;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id, pdb.score(id)
 FROM projection_search_predicate
-WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
+WHERE pg_temp.handled_planning_error()
+  AND (category = 'electronics' OR (category = 'electronics' AND body @@@ 'keyboard'))
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                               QUERY PLAN                                                              
 --------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -43,20 +53,11 @@ WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.sco
 
 SELECT id, pdb.score(id)
 FROM projection_search_predicate
-WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
+WHERE pg_temp.handled_planning_error()
+  AND (category = 'electronics' OR (category = 'electronics' AND body @@@ 'keyboard'))
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
- id | score 
-----+-------
-  1 |     0
-  2 |     0
-(2 rows)
-
-SELECT id, pdb.score(id)
-FROM projection_search_predicate
-WHERE category = 'electronics' OR (category = 'electronics' AND body @@@ 'keyboard')
-ORDER BY id;
-WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | score 
 ----+-------
   1 |     0
@@ -69,6 +70,7 @@ FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                               QUERY PLAN                                                              
 --------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -90,6 +92,7 @@ FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet 
 ----+---------
   1 | 
@@ -101,6 +104,7 @@ FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body @@@ 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet 
 ----+---------
   1 | 
@@ -112,6 +116,7 @@ FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippets 
 ----+----------
   1 | {}
@@ -123,50 +128,55 @@ FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet_positions 
 ----+-------------------
   1 | 
   2 | 
 (2 rows)
 
-SELECT id, paradedb.score(id)
+SELECT id, pdb.score(id)
 FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | score 
 ----+-------
   1 |     0
   2 |     0
 (2 rows)
 
-SELECT id, paradedb.snippet(body)
+SELECT id, pdb.snippet(body)
 FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet 
 ----+---------
   1 | 
   2 | 
 (2 rows)
 
-SELECT id, paradedb.snippets(body)
+SELECT id, pdb.snippets(body)
 FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippets 
 ----+----------
   1 | {}
   2 | {}
 (2 rows)
 
-SELECT id, paradedb.snippet_positions(body)
+SELECT id, pdb.snippet_positions(body)
 FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet_positions 
 ----+-------------------
   1 | 
@@ -180,6 +190,7 @@ FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                               QUERY PLAN                                                              
 --------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -204,15 +215,15 @@ SELECT (SELECT count(*) FROM projection_search_predicate WHERE body === 'keyboar
                                                            QUERY PLAN                                                           
 --------------------------------------------------------------------------------------------------------------------------------
  Result
-   Output: (InitPlan 1).col1, (InitPlan 2).col1
-   InitPlan 1
+   Output: (InitPlan expr_1).col1, (InitPlan expr_2).col1
+   InitPlan expr_1
      ->  Custom Scan (ParadeDB Aggregate Scan) on public.projection_search_predicate
            Output: pdb.agg_fn('COUNT(*)'::text)
            Index: projection_search_predicate_idx
            Tantivy Query: {"with_index":{"query":{"term":{"field":"body","value":"keyboard"}}}}
              Applies to Aggregates: COUNT(*)
              Aggregate Definition: {"0":{"filter":"*"}}
-   InitPlan 2
+   InitPlan expr_2
      ->  Aggregate
            Output: count(*)
            ->  Seq Scan on public.projection_search_predicate
@@ -236,6 +247,7 @@ SELECT l.id,
 FROM projection_search_predicate_labels l
 ORDER BY l.id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: p)
+WARNING:  Query on table "projection_search_predicate" has predicates not covered by the index: (category = 'electronics'::text), (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | score 
 ----+-------
   1 |     0
@@ -251,6 +263,7 @@ WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === '
 ORDER BY p.id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: p)
 WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: l, p)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                  QUERY PLAN                                                                 
 --------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -282,6 +295,7 @@ WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === '
 ORDER BY p.id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: p)
 WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: l, p)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | label | score 
 ----+-------+-------
   1 | x     |     0
@@ -311,6 +325,8 @@ FROM projection_search_predicate_parts
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate_parts)
+WARNING:  Query on table "projection_search_predicate_parts_2020" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "projection_search_predicate_parts_2021" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                  QUERY PLAN                                                                 
 --------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -342,6 +358,8 @@ FROM projection_search_predicate_parts
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard')
 ORDER BY id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate_parts)
+WARNING:  Query on table "projection_search_predicate_parts_2020" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "projection_search_predicate_parts_2021" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | score 
 ----+-------
   1 |     0
@@ -364,6 +382,7 @@ JOIN projection_search_predicate_owners o ON o.product_id = p.id
 WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === 'keyboard')
 ORDER BY p.id
 LIMIT 10;
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                         QUERY PLAN                                                                                         
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -379,7 +398,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(category = 'electronics'::text)"}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 SELECT p.id, o.name, pdb.score(p.id)
@@ -388,6 +407,7 @@ JOIN projection_search_predicate_owners o ON o.product_id = p.id
 WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === 'keyboard')
 ORDER BY p.id
 LIMIT 10;
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | name | score 
 ----+------+-------
   1 | ann  |     0
@@ -398,6 +418,7 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(*)
 FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard');
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                            QUERY PLAN                                                           
 --------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on projection_search_predicate
@@ -410,6 +431,7 @@ WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboa
 SELECT count(*)
 FROM projection_search_predicate
 WHERE category = 'electronics' OR (category = 'electronics' AND body === 'keyboard');
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      2
@@ -422,6 +444,7 @@ JOIN projection_search_predicate_owners o ON o.product_id = p.id
 WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === 'keyboard')
 GROUP BY o.product_id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: p)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                       QUERY PLAN                                                                                      
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
@@ -445,6 +468,7 @@ WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === '
 GROUP BY o.product_id
 ORDER BY o.product_id;
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: p)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  product_id | count 
 ------------+-------
           1 |     1
@@ -534,6 +558,7 @@ SET plan_cache_mode = force_custom_plan;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 EXECUTE redundant_score('electronics', 'keyboard');
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                               QUERY PLAN                                                              
 --------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -553,6 +578,7 @@ WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.sco
 
 EXECUTE redundant_score('electronics', 'keyboard');
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | score 
 ----+-------
   1 |     0
@@ -561,6 +587,7 @@ WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.sco
 
 EXECUTE redundant_snippet('electronics', 'keyboard');
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet 
 ----+---------
   1 | 
@@ -571,6 +598,7 @@ SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 EXECUTE redundant_score('electronics', 'keyboard');
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                      QUERY PLAN                                                      
 ---------------------------------------------------------------------------------------------------------------------
  Sort
@@ -597,6 +625,7 @@ EXECUTE redundant_score('electronics', 'keyboard');
 
 EXECUTE redundant_snippet('electronics', 'keyboard');
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: projection_search_predicate)
+WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | snippet 
 ----+---------
   1 | 
@@ -651,18 +680,18 @@ ORDER BY id;
 (2 rows)
 
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id, paradedb.score(id) > 0 AS has_score,
-       paradedb.snippet(body), paradedb.snippets(body), paradedb.snippet_positions(body)
+SELECT id, pdb.score(id) > 0 AS has_score,
+       pdb.snippet(body), pdb.snippets(body), pdb.snippet_positions(body)
 FROM projection_search_predicate
 WHERE body @@@ 'keyboard'
 ORDER BY id;
-                                                                                                                                                           QUERY PLAN                                                                                                                                                           
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                 QUERY PLAN                                                                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: id, ((paradedb.score(id) > '0'::double precision)), (paradedb.snippet(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer)), (paradedb.snippets(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer, 'score'::text)), (paradedb.snippet_positions(body, NULL::integer, NULL::integer))
+   Output: id, ((pdb.score(id) > '0'::double precision)), (pdb.snippet(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer)), (pdb.snippets(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer, 'score'::text)), (pdb.snippet_positions(body, NULL::integer, NULL::integer))
    Sort Key: projection_search_predicate.id
    ->  Custom Scan (ParadeDB Base Scan) on public.projection_search_predicate
-         Output: id, (paradedb.score(id) > '0'::double precision), paradedb.snippet(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer), paradedb.snippets(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer, 'score'::text), paradedb.snippet_positions(body, NULL::integer, NULL::integer)
+         Output: id, (pdb.score(id) > '0'::double precision), pdb.snippet(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer), pdb.snippets(body, '<b>'::text, '</b>'::text, 150, NULL::integer, NULL::integer, 'score'::text), pdb.snippet_positions(body, NULL::integer, NULL::integer)
          Table: projection_search_predicate
          Index: projection_search_predicate_idx
          Worker Selection: Cost model
@@ -671,8 +700,8 @@ ORDER BY id;
          Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"keyboard","lenient":null,"conjunction_mode":null}}}}
 (11 rows)
 
-SELECT id, paradedb.score(id) > 0 AS has_score,
-       paradedb.snippet(body), paradedb.snippets(body), paradedb.snippet_positions(body)
+SELECT id, pdb.score(id) > 0 AS has_score,
+       pdb.snippet(body), pdb.snippets(body), pdb.snippet_positions(body)
 FROM projection_search_predicate
 WHERE body @@@ 'keyboard'
 ORDER BY id;

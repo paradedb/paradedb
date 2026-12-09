@@ -156,7 +156,7 @@ kubectl create secret docker-registry paradedb-enterprise-registry-cred \
 
 ### Configuring the Extension Image
 
-The `pg_search` extension requires [pgvector](https://github.com/pgvector/pgvector), which is not bundled in the ParadeDB extension image. Add both extension images to `spec.postgresql.extensions` in your CloudNativePG `Cluster` resource and save it as `cluster.yaml`:
+Add the ParadeDB extension image to `spec.postgresql.extensions` in your CloudNativePG `Cluster` resource and save it as `cluster.yaml`:
 
 <CodeGroup>
 
@@ -176,13 +176,9 @@ spec:
     shared_preload_libraries:
       - "pg_search"
     extensions:
-      # You can omit this if pgvector is already installed on your cluster
-      - name: vector
-        image:
-          reference: ghcr.io/cloudnative-pg/pgvector:0.8.6-18-trixie
       - name: pg_search
         image:
-          reference: docker.io/paradedb/paradedb-extension:0.26.5-18-trixie
+          reference: docker.io/paradedb/paradedb-extension:0.28.0-18-trixie
         extension_control_path:
           - share
         dynamic_library_path:
@@ -209,13 +205,9 @@ spec:
     shared_preload_libraries:
       - "pg_search"
     extensions:
-      # You can omit this if pgvector is already installed on your cluster
-      - name: vector
-        image:
-          reference: ghcr.io/cloudnative-pg/pgvector:0.8.6-18-trixie
       - name: pg_search
         image:
-          reference: docker.io/paradedb/paradedb-enterprise-extension:0.26.5-18-trixie
+          reference: docker.io/paradedb/paradedb-enterprise-extension:0.28.0-18-trixie
         extension_control_path:
           - share
         dynamic_library_path:
@@ -226,7 +218,7 @@ spec:
 
 </CodeGroup>
 
-Configure your database to enable pgvector and `pg_search` using a `Database` resource and save it as `database.yaml`:
+Configure your database to enable `pg_search` using a `Database` resource and save it as `database.yaml`:
 
 ```yaml
 apiVersion: postgresql.cnpg.io/v1
@@ -239,10 +231,8 @@ spec:
   cluster:
     name: paradedb
   extensions:
-    - name: vector
-      version: "0.8.6"
     - name: pg_search
-      version: "0.26.5"
+      version: "0.28.0"
 ```
 
 ### Installing the Extension Image
@@ -253,4 +243,4 @@ Apply the resources in your cluster's namespace:
 kubectl apply --namespace <namespace> -f cluster.yaml -f database.yaml
 ```
 
-Once the cluster is ready, connect to your database as usual. CloudNativePG enables `vector` and `pg_search` automatically, so you do not need to run `CREATE EXTENSION`.
+Once the cluster is ready, connect to your database as usual. CloudNativePG enables `pg_search` automatically, so you do not need to run `CREATE EXTENSION`.

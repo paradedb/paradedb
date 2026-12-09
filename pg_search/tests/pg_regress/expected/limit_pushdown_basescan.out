@@ -55,7 +55,7 @@ SELECT i,
             ELSE 'searchable searchable searchable searchable searchable'
        END
 FROM generate_series(1, 1000) i;
--- Make the BM25 index
+-- Make the ParadeDB index
 CREATE INDEX lp_items_bm25 ON lp_items
 USING paradedb (id, category_id, tenant_id, status, fk, description);
 -- Active statuses for lateral/partitioned tests
@@ -80,7 +80,7 @@ SELECT count(*) FROM (
            OR category_id IN (
                SELECT id FROM lp_categories
                WHERE name = 'rare_category'))
-    ORDER BY paradedb.score(id) DESC
+    ORDER BY pdb.score(id) DESC
     LIMIT 50
 ) sub;
  count 
@@ -96,21 +96,21 @@ WHERE description ||| 'searchable'
        OR category_id IN (
            SELECT id FROM lp_categories
            WHERE name = 'rare_category'))
-ORDER BY paradedb.score(id) DESC
+ORDER BY pdb.score(id) DESC
 LIMIT 50;
                                                                                                      QUERY PLAN                                                                                                     
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Sort
-         Sort Key: (paradedb.score(lp_items.id)) DESC
+         Sort Key: (pdb.score(lp_items.id)) DESC
          ->  Custom Scan (ParadeDB Base Scan) on lp_items
-               Filter: ((category_id IS NULL) OR (ANY (category_id = (hashed SubPlan 1).col1)))
+               Filter: ((category_id IS NULL) OR (ANY (category_id = (hashed SubPlan any_1).col1)))
                Table: lp_items
                Index: lp_items_bm25
                Exec Method: NormalScanExecState
                Scores: true
                Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"searchable","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-               SubPlan 1
+               SubPlan any_1
                  ->  Seq Scan on lp_categories
                        Filter: (name = 'rare_category'::text)
 (13 rows)
@@ -161,7 +161,7 @@ WHERE description ||| 'searchable'
   AND (category_id IS NULL
        OR category_id IN (
            SELECT id FROM lp_categories WHERE name = 'rare_category'))
-ORDER BY paradedb.score(id) DESC
+ORDER BY pdb.score(id) DESC
 LIMIT $1;
 CREATE TEMP TABLE lp_q_result AS EXECUTE lp_q(100);
 SELECT count(*) FROM lp_q_result;
@@ -175,7 +175,7 @@ DEALLOCATE lp_q;
 -- ============================================================
 -- Test 5: Partition with SubPlan post-filter
 -- ============================================================
--- BM25 indexes live on individual partitions. Query a partition
+-- ParadeDB indexes live on individual partitions. Query a partition
 -- directly to verify that has_non_pushable_predicates() catches
 -- the SubPlan even though rel_is_single_or_partitioned passes.
 CREATE TABLE lp_items_part (
@@ -218,13 +218,13 @@ LIMIT 100;
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Base Scan) on lp_items_part_1
-         Filter: ((status IS NULL) OR (ANY (status = (hashed SubPlan 1).col1)))
+         Filter: ((status IS NULL) OR (ANY (status = (hashed SubPlan any_1).col1)))
          Table: lp_items_part_1
          Index: lp_items_part_1_bm25
          Exec Method: NormalScanExecState
          Scores: false
          Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"partitioned","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-         SubPlan 1
+         SubPlan any_1
            ->  Seq Scan on lp_active_statuses
 (10 rows)
 
@@ -260,7 +260,7 @@ LIMIT 50;
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Nested Loop
-         Join Filter: (l.status = lp_active_statuses.s)
+         Join Filter: (lp_active_statuses.s = l.status)
          ->  Seq Scan on lp_active_statuses
          ->  Hash Right Join
                Hash Cond: (i.fk = l.id)
@@ -274,6 +274,107 @@ LIMIT 50;
                ->  Hash
                      ->  Seq Scan on lp_left_table l
 (15 rows)
+
+-- ============================================================
+-- Test 6b: Non-preserved joins alongside LEFT JOIN LATERAL
+-- ============================================================
+-- Even when the query contains a LEFT JOIN LATERAL and top-level WHERE
+-- quals only reference the BM25 table (for example after PG 18.7 strips
+-- redundant IS NULL quals on an anti-join, or via NOT EXISTS / INNER JOIN,
+-- or when the BM25 table sits on the nullable RHS of a LEFT JOIN), BaseScan
+-- must not push LIMIT into the non-preserved or inner BM25 scan.
+SELECT 'anti_is_null' AS shape, count(*) AS cnt FROM (
+    SELECT i.id
+    FROM lp_items i
+    LEFT JOIN lp_categories c ON c.id = 2 AND i.category_id = 999
+    LEFT JOIN LATERAL (
+        SELECT s FROM lp_active_statuses WHERE s = i.status LIMIT 1
+    ) lat ON true
+    WHERE i.description ||| 'searchable' AND c.id IS NULL
+    ORDER BY pdb.score(i.id) DESC
+    LIMIT 50
+) sub
+UNION ALL
+SELECT 'anti_not_exists' AS shape, count(*) AS cnt FROM (
+    SELECT i.id
+    FROM lp_items i
+    LEFT JOIN LATERAL (
+        SELECT s FROM lp_active_statuses WHERE s = i.status LIMIT 1
+    ) lat ON true
+    WHERE i.description ||| 'searchable'
+      AND NOT EXISTS (
+          SELECT 1 FROM lp_categories c WHERE c.id = 2 AND i.category_id = 999
+      )
+    ORDER BY pdb.score(i.id) DESC
+    LIMIT 50
+) sub
+UNION ALL
+SELECT 'inner_join' AS shape, count(*) AS cnt FROM (
+    SELECT i.id
+    FROM lp_items i
+    JOIN lp_left_table l ON l.id = i.id
+    LEFT JOIN LATERAL (
+        SELECT s FROM lp_active_statuses WHERE s = i.status LIMIT 1
+    ) lat ON true
+    WHERE i.description ||| 'searchable'
+    ORDER BY pdb.score(i.id) DESC
+    LIMIT 50
+) sub
+UNION ALL
+SELECT 'nullable_rhs' AS shape, count(matched_item_id) AS cnt FROM (
+    SELECT i.id AS matched_item_id
+    FROM lp_left_table l
+    LEFT JOIN lp_items i ON i.fk = l.id + 900 AND i.description ||| 'searchable'
+    LEFT JOIN LATERAL (
+        SELECT s FROM lp_active_statuses WHERE s = l.status LIMIT 1
+    ) lat ON true
+    LIMIT 50
+) sub;
+      shape      | cnt 
+-----------------+-----
+ anti_is_null    |  50
+ anti_not_exists |  50
+ inner_join      |  50
+ nullable_rhs    |  50
+(4 rows)
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT i.id
+FROM lp_items i
+LEFT JOIN LATERAL (
+    SELECT s FROM lp_active_statuses WHERE s = i.status LIMIT 1
+) lat ON true
+WHERE i.description ||| 'searchable'
+  AND NOT EXISTS (
+      SELECT 1 FROM lp_categories c WHERE c.id = 2 AND i.category_id = 999
+  )
+ORDER BY pdb.score(i.id) DESC
+LIMIT 50;
+                                                                                                           QUERY PLAN                                                                                                           
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (pdb.score(i.id)) DESC
+         ->  Nested Loop Left Join
+               ->  Nested Loop Anti Join
+                     Join Filter: (i.category_id = 999)
+                     ->  Custom Scan (ParadeDB Base Scan) on lp_items i
+                           Table: lp_items
+                           Index: lp_items_bm25
+                           Exec Method: NormalScanExecState
+                           Scores: true
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"searchable","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+                     ->  Materialize
+                           ->  Seq Scan on lp_categories c
+                                 Filter: (id = 2)
+               ->  Memoize
+                     Cache Key: i.status
+                     Cache Mode: binary
+                     ->  Subquery Scan on lat
+                           ->  Limit
+                                 ->  Seq Scan on lp_active_statuses
+                                       Filter: (s = i.status)
+(22 rows)
 
 -- ============================================================
 -- Test 7: RLS-injected SubPlan (subquery-based policy)
@@ -302,7 +403,7 @@ SET ROLE lp_restricted_user;
 SELECT count(*) FROM (
     SELECT id FROM lp_items
     WHERE description ||| 'searchable'
-    ORDER BY paradedb.score(id) DESC
+    ORDER BY pdb.score(id) DESC
     LIMIT 100
 ) sub;
  count 
@@ -313,21 +414,21 @@ SELECT count(*) FROM (
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM lp_items
 WHERE description ||| 'searchable'
-ORDER BY paradedb.score(id) DESC
+ORDER BY pdb.score(id) DESC
 LIMIT 100;
                                                                                                      QUERY PLAN                                                                                                     
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Sort
-         Sort Key: (paradedb.score(lp_items.id)) DESC
+         Sort Key: (pdb.score(lp_items.id)) DESC
          ->  Custom Scan (ParadeDB Base Scan) on lp_items
-               Filter: (ANY (tenant_id = (hashed SubPlan 1).col1))
+               Filter: (ANY (tenant_id = (hashed SubPlan any_1).col1))
                Table: lp_items
                Index: lp_items_bm25
                Exec Method: NormalScanExecState
                Scores: true
                Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"searchable","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-               SubPlan 1
+               SubPlan any_1
                  ->  Seq Scan on lp_allowed_tenants
                        Filter: (user_id = CURRENT_USER)
 (13 rows)

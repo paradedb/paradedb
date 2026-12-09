@@ -98,15 +98,15 @@ SELECT id, pdb.score(id) > 0 AS scored FROM prox WHERE text @@@ pdb.proximity(pd
 -- just to assert the json representation
 --
 select pdb.proximity('a', 42, 'b');
-                                      proximity                                       
---------------------------------------------------------------------------------------
- {"proximity":{"left":{"term":"a"},"distance":{"any_order":42},"right":{"term":"b"}}}
+                                                   proximity                                                   
+---------------------------------------------------------------------------------------------------------------
+ {"proximity":{"clause":{"proximity":{"left":{"term":"a"},"distance":{"any_order":42},"right":{"term":"b"}}}}}
 (1 row)
 
 select pdb.proximity_in_order('a', 42, 'b');
-                                 proximity_in_order                                  
--------------------------------------------------------------------------------------
- {"proximity":{"left":{"term":"a"},"distance":{"in_order":42},"right":{"term":"b"}}}
+                                              proximity_in_order                                              
+--------------------------------------------------------------------------------------------------------------
+ {"proximity":{"clause":{"proximity":{"left":{"term":"a"},"distance":{"in_order":42},"right":{"term":"b"}}}}}
 (1 row)
 
 select pdb.prox_term('the_term');
@@ -138,6 +138,14 @@ select pdb.prox_clause('a', 42, 'b');
 --------------------------------------------------------------------------------------
  {"proximity":{"left":{"term":"a"},"distance":{"any_order":42},"right":{"term":"b"}}}
 (1 row)
+
+-- the json of earlier releases still reads
+SELECT id FROM prox WHERE text @@@ '{"proximity":{"left":{"term":"bbq"},"distance":{"any_order":1},"right":{"term":"party"}}}'::pdb.query ORDER BY id;   -- 4, 5
+ id 
+----
+  4
+  5
+(2 rows)
 
 --
 -- use the ## operator
@@ -192,3 +200,148 @@ SELECT * FROM prox WHERE text @@@ ('a' ##>1## 'b');   -- error: left is ##>, rig
 ERROR:  left hand side of `##` must be a `<token-expression> ## <distance>`, see https://www.paradedb.com/docs/documentation/full-text/proximity
 SELECT * FROM prox WHERE text @@@ ('a' ##1##> 'b');   -- error: left is ##, right is ##>
 ERROR:  left hand side of `##>` must be a `<token-expression> ##> <distance>`, see https://www.paradedb.com/docs/documentation/full-text/proximity
+--
+-- a nested proximity is measured from its first and last tokens
+--
+DROP TABLE IF EXISTS prox_nested;
+CREATE TABLE prox_nested (id serial8, text text);
+INSERT INTO prox_nested (text) VALUES
+    ('a c b'),       -- 1
+    ('a b c d'),     -- 2
+    ('a b x c d'),   -- 3
+    ('a x x c b'),   -- 4
+    ('a b'),         -- 5
+    ('a'),           -- 6
+    ('c a a x b'),   -- 7
+    ('b c'),         -- 8
+    ('a b c');       -- 9
+CREATE INDEX idxprox_nested ON prox_nested USING paradedb (id, (text::pdb.simple('pnorms=true')));
+-- in any order, a clause overlapping or inside the other one is near it
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>3##> 'b') ##100## 'c') ORDER BY id;               -- 1, 2, 3, 4, 7, 9
+ id 
+----
+  1
+  2
+  3
+  4
+  7
+  9
+(6 rows)
+
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>1##> 'c') ##100## ('b' ##>1##> 'd')) ORDER BY id;  -- 2
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>3##> 'b') ##0## 'c') ORDER BY id;                 -- 1, 2, 4, 7, 9
+ id 
+----
+  1
+  2
+  4
+  7
+  9
+(5 rows)
+
+SELECT id FROM prox_nested WHERE text @@@ ('c' ##0## ('a' ##>5##> 'b')) ORDER BY id;                 -- 1, 2, 4, 7, 9
+ id 
+----
+  1
+  2
+  4
+  7
+  9
+(5 rows)
+
+SELECT id FROM prox_nested WHERE text @@@ ('a' ##0## 'a') ORDER BY id;                               -- 1, 2, 3, 4, 5, 6, 7, 9
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  9
+(8 rows)
+
+-- in order, the next clause starts after the last token, except a single token after itself
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>1##> 'b') ##>0##> 'c') ORDER BY id;               -- 2, 9
+ id 
+----
+  2
+  9
+(2 rows)
+
+SELECT id FROM prox_nested WHERE text @@@ (('a' ##>0##> 'b') ##>0##> 'b') ORDER BY id;               -- none
+ id 
+----
+(0 rows)
+
+SELECT id FROM prox_nested WHERE text @@@ ('a' ##>0##> 'a') ORDER BY id;                             -- 1, 2, 3, 4, 5, 6, 7, 9
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  9
+(8 rows)
+
+-- a proximity inside an array is matched as a whole
+SELECT id FROM prox_nested WHERE text @@@ (pdb.prox_array(('a' ##0## 'b'), 'z') ##0## 'c') ORDER BY id;   -- 2, 9
+ id 
+----
+  2
+  9
+(2 rows)
+
+-- matches are scored
+SELECT id, pdb.score(id) > 0 AS scored FROM prox_nested WHERE text @@@ (('a' ##>3##> 'b') ##0## 'c') ORDER BY pdb.score(id) DESC, id;
+ id | scored 
+----+--------
+  1 | t
+  9 | t
+  2 | t
+  4 | t
+  7 | t
+(5 rows)
+
+DROP TABLE prox_nested;
+--
+-- a regex expands to the first `max_expansions` terms of each segment's dictionary
+--
+DROP TABLE IF EXISTS prox_expansions;
+CREATE TABLE prox_expansions (id serial8, text text);
+INSERT INTO prox_expansions (text) VALUES ('timeout fixed'), ('timeout fixes'), ('timeout fixing');
+CREATE INDEX idxprox_expansions ON prox_expansions USING paradedb (id, (text::pdb.simple))
+WITH (target_segment_count = 1);
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*', 1) ##0## 'timeout') ORDER BY id;   -- 1
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*', 2) ##0## 'timeout') ORDER BY id;   -- 1, 2
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM prox_expansions WHERE text @@@ (pdb.prox_regex('fix.*') ##0## 'timeout') ORDER BY id;      -- 1, 2, 3
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+SELECT pdb.prox_regex('fix.*', 0);   -- error
+ERROR:  max_expansions should be between 1 and u32::MAX
+DROP TABLE prox_expansions;

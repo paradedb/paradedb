@@ -14,7 +14,7 @@
 -- the initializer is still creating their SearchIndexReader.
 --
 -- Key requirements for reproducing:
--- 1. Multiple segments in the BM25 index (achieved via batch inserts)
+-- 1. Multiple segments in the ParadeDB index (achieved via batch inserts)
 -- 2. Parallel Hash Join with probe side using Parallel Index Only Scan
 -- 3. Custom Scan disabled to force Index AM path
 -- 4. Parallel execution enabled
@@ -35,7 +35,7 @@ CREATE TABLE document_text (
     full_text TEXT
 );
 
--- Create BM25 indexes BEFORE inserting data, then insert in batches
+-- Create ParadeDB indexes BEFORE inserting data, then insert in batches
 -- to create multiple segments (critical for reproducing the race)
 CREATE INDEX idx_parade_core ON core
 USING paradedb (dwf_doid, author);
@@ -105,7 +105,7 @@ INSERT INTO document_text (dwf_doid, full_text)
 SELECT i, 'This is document ' || i || ' with text containing ea'
 FROM generate_series(16, 20) i;
 
--- Create regular index on date (not in BM25 index - key part of customer scenario)
+-- Create regular index on date (not in ParadeDB index - key part of customer scenario)
 CREATE INDEX idx_date_time_combined_date ON core (DATE(date_time_combined));
 
 -- CRITICAL: Disable both custom-scan layers to force the Index AM path.
@@ -125,8 +125,8 @@ SET min_parallel_index_scan_size = 0;
 
 -- Test query matching customer scenario exactly:
 -- - Hash join between two tables
--- - BM25 index on full_text with simple search
--- - BM25 index on author with multiple OR conditions using pdb.match()
+-- - ParadeDB index on full_text with simple search
+-- - ParadeDB index on author with multiple OR conditions using pdb.match()
 -- - Non-indexed date filter (critical for triggering the bug)
 -- - COUNT(*) aggregate
 
@@ -138,9 +138,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -148,9 +148,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -158,9 +158,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -168,9 +168,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -178,9 +178,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -188,9 +188,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -198,9 +198,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -210,9 +210,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -220,9 +220,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -230,9 +230,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| 'ea'
-  AND (c.author @@@ paradedb.match('author', 'brian griffin')
-       OR c.author @@@ paradedb.match('author', 'barabara pewterschmidt')
-       OR c.author @@@ paradedb.match('author', 'bonnie swanson'))
+  AND (c.author ||| 'brian griffin'
+       OR c.author ||| 'barabara pewterschmidt'
+       OR c.author ||| 'bonnie swanson')
   AND DATE(c.date_time_combined) >= DATE('2001-01-01')
   AND DATE(c.date_time_combined) <= DATE('2025-12-31');
 
@@ -242,9 +242,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| $1
-  AND (c.author @@@ paradedb.match('author', $2)
-       OR c.author @@@ paradedb.match('author', $3)
-       OR c.author @@@ paradedb.match('author', $4))
+  AND (c.author ||| $2
+       OR c.author ||| $3
+       OR c.author ||| $4)
   AND DATE(c.date_time_combined) >= $5
   AND DATE(c.date_time_combined) <= $6;
 
@@ -268,9 +268,9 @@ SELECT COUNT(*)
 FROM document_text dt
 JOIN core c ON dt.dwf_doid = c.dwf_doid
 WHERE dt.full_text ||| $1
-  AND (c.author @@@ paradedb.match('author', $2)
-       OR c.author @@@ paradedb.match('author', $3)
-       OR c.author @@@ paradedb.match('author', $4))
+  AND (c.author ||| $2
+       OR c.author ||| $3
+       OR c.author ||| $4)
   AND DATE(c.date_time_combined) >= $5
   AND DATE(c.date_time_combined) <= $6;
 

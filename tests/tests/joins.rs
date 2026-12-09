@@ -21,6 +21,85 @@ use sqlx::PgConnection;
 use tests::fixtures::*;
 
 #[rstest]
+fn semijoin_worker_deduplication(mut conn: PgConnection) {
+    if pg_major_version(&mut conn) < 19 {
+        return;
+    }
+
+    r#"
+    CREATE TABLE semi_worker_p (id int PRIMARY KEY, company_id int NOT NULL, description text);
+    CREATE TABLE semi_worker_c (id int PRIMARY KEY, name text);
+    CREATE TABLE semi_worker_d (id int PRIMARY KEY, company_id int NOT NULL, name text);
+    INSERT INTO semi_worker_p
+        SELECT i, i % 500, CASE WHEN i % 3 = 0 THEN 'widget' ELSE 'gadget' END
+        FROM generate_series(1, 20000) i;
+    INSERT INTO semi_worker_c SELECT i, 'company ' || i FROM generate_series(0, 499) i;
+    INSERT INTO semi_worker_d
+        SELECT i, i % 40, CASE WHEN i % 2 = 0 THEN 'Engineering' ELSE 'Sales' END
+        FROM generate_series(1, 20000) i;
+    CREATE INDEX semi_worker_p_company ON semi_worker_p (company_id);
+    CREATE INDEX semi_worker_p_idx ON semi_worker_p USING bm25 (id, company_id, description);
+    CREATE INDEX semi_worker_c_idx ON semi_worker_c USING bm25 (id, name);
+    CREATE INDEX semi_worker_d_idx ON semi_worker_d USING bm25 (id, company_id, name);
+    ANALYZE semi_worker_p;
+    ANALYZE semi_worker_c;
+    ANALYZE semi_worker_d;
+    SET max_parallel_workers_per_gather = 4;
+    SET min_parallel_table_scan_size = 0;
+    SET min_parallel_index_scan_size = 0;
+    SET parallel_setup_cost = 0;
+    SET parallel_tuple_cost = 0;
+    SET enable_sort = off;
+    SET enable_incremental_sort = off;
+    SET enable_hashjoin = off;
+    SET enable_mergejoin = off;
+    SET enable_memoize = off;
+    SET enable_material = off;
+    SET paradedb.enable_join_custom_scan = off;
+    "#
+    .execute(&mut conn);
+
+    let query = r#"
+        SELECT p.id
+        FROM semi_worker_p p
+        WHERE p.company_id IN (
+            SELECT c.id FROM semi_worker_c c
+            JOIN semi_worker_d d ON d.company_id = c.id
+            WHERE d.name ||| 'Engineering'
+        ) AND p.description ||| 'widget'
+        LIMIT 20000
+    "#;
+    let (plan,): (Value,) =
+        format!("EXPLAIN (FORMAT JSON, COSTS OFF) {query}").fetch_one(&mut conn);
+    let native_plan = plan.to_string();
+    // Both sides of Gather must deduplicate, or this misses the worker relation.
+    assert!(
+        native_plan.matches("\"Strategy\":\"Hashed\"").count() >= 2,
+        "{plan}"
+    );
+    assert!(native_plan.contains("\"Node Type\":\"Gather\""), "{plan}");
+
+    let mut expected: Vec<(i32,)> = query.fetch(&mut conn);
+    expected.sort_unstable();
+    let reference: Vec<_> = (1..=20000)
+        .filter(|id| id % 3 == 0 && id % 500 < 40 && (id % 500) % 2 == 0)
+        .map(|id| (id,))
+        .collect();
+    assert_eq!(expected, reference);
+
+    "SET paradedb.enable_join_custom_scan = on".execute(&mut conn);
+    let plan: Vec<(String,)> = format!("EXPLAIN (COSTS OFF) {query}").fetch(&mut conn);
+    assert!(
+        plan.iter()
+            .any(|(line,)| line.contains("ParadeDB Join Scan")),
+        "{plan:?}"
+    );
+    let mut actual: Vec<(i32,)> = query.fetch(&mut conn);
+    actual.sort_unstable();
+    assert_eq!(actual, expected);
+}
+
+#[rstest]
 fn joins_return_correct_results(mut conn: PgConnection) -> Result<(), sqlx::Error> {
     r#"
     DROP TABLE IF EXISTS a;
@@ -272,8 +351,10 @@ fn joinscan_self_join_duplicate_name_sort_matches_fallback(
         "{explain}"
     );
     assert!(explain.contains("VisibilityFilterExec"), "{explain}");
-    assert!(explain.contains("TantivyDecodeExec"), "{explain}");
-    assert!(explain.contains("SegmentedTopKExec"), "{explain}");
+    // Cross-scan self-join sorts decline SegmentedTopKExec (to avoid O(segments^2) buckets)
+    // and fall back to eager decoding on the fanned-out scans plus SortExec.
+    assert!(explain.contains("SortExec: TopK(fetch=3)"), "{explain}");
+    assert!(!explain.contains("SegmentedTopKExec"), "{explain}");
     // Regression guard: both sort keys must appear at distinct physical indices.
     // A single-key collapse would silently return wrong ordering.
     assert!(
@@ -304,6 +385,102 @@ fn joinscan_self_join_duplicate_name_sort_matches_fallback(
             ("z100".into(), "a003".into(), 100, 3),
         ]
     );
+
+    Ok(())
+}
+
+#[rstest]
+fn joinscan_self_join_multi_segment_sort_matches_fallback(
+    mut conn: PgConnection,
+) -> Result<(), sqlx::Error> {
+    // Multi-segment self-join with distinct per-segment term dictionaries.
+    // Previously, SegmentedTopKExec keyed buckets by indexrelid rather than scan
+    // identity, causing wrong ordering serially (cross-scan sort) and an
+    // out-of-bounds panic under parallel/MPP execution.
+    r#"
+    DROP TABLE IF EXISTS sj;
+    CREATE TABLE sj (id int PRIMARY KEY, ref_id int, author text);
+    CREATE INDEX sj_idx ON sj USING paradedb (id, ref_id, (author::pdb.literal));
+    SET paradedb.global_mutable_segment_rows = 0;
+    INSERT INTO sj
+        SELECT i, (i * 7919) % 400 + 1, 'a' || lpad((i % 53)::text, 2, '0')
+        FROM generate_series(1, 200) i;
+    INSERT INTO sj
+        SELECT i, (i * 7919) % 400 + 1, 'a' || lpad((i % 31 + 40)::text, 2, '0')
+        FROM generate_series(201, 400) i;
+    ANALYZE sj;
+    "#
+    .execute(&mut conn);
+
+    // Case 1 (serial): cross-scan sort across both aliases of the self-join.
+    let serial_query = r#"
+        SELECT a.id, a.author, b.author
+        FROM sj a JOIN sj b ON a.ref_id = b.id
+        WHERE a.id @@@ pdb.all()
+        ORDER BY a.author, b.author DESC, a.id
+        LIMIT 5
+    "#;
+    r#"
+    SET paradedb.enable_custom_scan = on;
+    SET paradedb.enable_join_custom_scan = on;
+    SET max_parallel_workers_per_gather = 0;
+    DISCARD PLANS;
+    "#
+    .execute(&mut conn);
+    let serial_explain = format!("EXPLAIN (COSTS OFF, VERBOSE) {serial_query}")
+        .fetch_scalar::<String>(&mut conn)
+        .join("\n");
+    assert!(
+        serial_explain.contains("Custom Scan (ParadeDB Join Scan)"),
+        "{serial_explain}"
+    );
+    // Only one side (`a`) remains deferred into SegmentedTopKExec; the fanned-out
+    // self-join side (`b`) is decoded eagerly so SegmentedTopKExec never mixes
+    // ordinals from two scans of the same index.
+    assert!(
+        serial_explain.contains("SegmentedTopKExec")
+            && serial_explain.contains("table=a, segments=2, fetch=[author]")
+            && serial_explain.contains("table=b, segments=2, eager=[author]"),
+        "{serial_explain}"
+    );
+    let serial_joinscan = serial_query.fetch_result::<(i32, String, String)>(&mut conn)?;
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    let serial_fallback = serial_query.fetch_result::<(i32, String, String)>(&mut conn)?;
+    assert_eq!(serial_joinscan, serial_fallback);
+    assert_eq!(serial_joinscan.len(), 5);
+
+    // Case 2 (parallel / MPP): single-side deferred sort on the multi-segment self-join.
+    let parallel_query = r#"
+        SELECT a.id, a.author
+        FROM sj a JOIN sj b ON a.ref_id = b.id
+        WHERE a.id @@@ pdb.all()
+        ORDER BY a.author DESC, a.id
+        LIMIT 5
+    "#;
+    r#"
+    SET paradedb.enable_join_custom_scan = on;
+    SET max_parallel_workers_per_gather = 2;
+    SET paradedb.mpp_min_rows = 0;
+    DISCARD PLANS;
+    "#
+    .execute(&mut conn);
+    let parallel_explain = format!("EXPLAIN (COSTS OFF, VERBOSE) {parallel_query}")
+        .fetch_scalar::<String>(&mut conn)
+        .join("\n");
+    assert!(
+        parallel_explain.contains("Custom Scan (ParadeDB Join Scan)"),
+        "{parallel_explain}"
+    );
+    assert!(
+        parallel_explain.contains("DistributedExec")
+            && parallel_explain.contains("SegmentedTopKExec"),
+        "{parallel_explain}"
+    );
+    let parallel_joinscan = parallel_query.fetch_result::<(i32, String)>(&mut conn)?;
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    let parallel_fallback = parallel_query.fetch_result::<(i32, String)>(&mut conn)?;
+    assert_eq!(parallel_joinscan, parallel_fallback);
+    assert_eq!(parallel_joinscan.len(), 5);
 
     Ok(())
 }

@@ -233,9 +233,10 @@ ORDER BY random(), t1.id
 LIMIT 5;
 
 -- =============================================================================
--- TEST 2.7: Volatile expression Postgres can't project declines JoinScan
+-- TEST 2.7: Volatile expression referencing pdb.score() is projected by Postgres
 -- =============================================================================
--- pdb.score() exists only inside the scan, so the fallback can't take the expression.
+-- pdb.score() is appended to the scan's output so the Postgres projection above
+-- the scan can evaluate the volatile expression once per output row.
 
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT t1.id, random() * pdb.score(t1.id) AS rand_score
@@ -341,6 +342,8 @@ LIMIT 10;
 -- tighten its threshold between batches and the pre-filter actually prunes.
 -- =============================================================================
 
+SET paradedb.enable_rank_join = off;
+
 DROP TABLE IF EXISTS dyn_filter_t1 CASCADE;
 DROP TABLE IF EXISTS dyn_filter_t2 CASCADE;
 
@@ -389,6 +392,8 @@ WHERE t1.val ||| 'val'
 ORDER BY t1.val ASC
 LIMIT 10;
 
+RESET paradedb.enable_rank_join;
+
 -- =============================================================================
 -- TEST 5b: Top K dynamic score filter pushdown
 -- ORDER BY score DESC on the probe side allows Top K to tighten its score
@@ -398,12 +403,12 @@ LIMIT 10;
 SET paradedb.enable_rank_join = off;
 
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
-SELECT t1.id, t2.id, paradedb.score(t2.id)
+SELECT t1.id, t2.id, pdb.score(t2.id)
 FROM dyn_filter_t1 t1
 JOIN dyn_filter_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val'
   AND t2.val ||| 'val'
-ORDER BY paradedb.score(t2.id) DESC, t2.id
+ORDER BY pdb.score(t2.id) DESC, t2.id
 LIMIT 10;
 
 RESET paradedb.enable_rank_join;
@@ -420,6 +425,8 @@ RESET paradedb.enable_rank_join;
 -- has already tightened its threshold from earlier batches). This ensures the
 -- pre-filter is active when it encounters NULL values.
 -- =============================================================================
+
+SET paradedb.enable_rank_join = off;
 
 DROP TABLE IF EXISTS null_val_t1 CASCADE;
 DROP TABLE IF EXISTS null_val_t2 CASCADE;
@@ -494,6 +501,8 @@ JOIN null_val_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val' OR t1.val IS NULL
 ORDER BY t1.val ASC NULLS LAST
 LIMIT 10;
+
+RESET paradedb.enable_rank_join;
 
 -- TEST 9: WHERE val IS NULL alone (no BM25 predicate)
 -- Should fetch exactly the 10 NULL rows. 

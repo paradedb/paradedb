@@ -4,6 +4,7 @@
 -- Tests aggregate functions (COUNT, SUM, AVG, MIN, MAX) on JOIN queries
 -- executed via the DataFusion custom scan backend.
 CREATE EXTENSION IF NOT EXISTS pg_search;
+SET paradedb.enable_mutable_segment_cache = off;
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan TO on;
 -- =====================================================================
@@ -114,7 +115,7 @@ WHERE p.description ||| 'laptop';
    Aggregates: MIN(price), MAX(price)
    DataFusion Physical Plan: 
      : AggregateExec: mode=Single, gby=[], aggr=[min(p_0.price) as agg_0, max(p_0.price) as agg_1]
-     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)], projection=[price@0]
+     :   HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, product_id@0)], projection=[price@0]
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     CooperativeExec
@@ -473,8 +474,8 @@ FROM agg_join_products p
 LEFT JOIN agg_join_tags t ON p.id = t.product_id
 WHERE (p.description ||| 'laptop' OR p.description ||| 'shoes')
 GROUP BY p.category;
-                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                                       
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: agg_join_products_idx (p), agg_join_tags_idx (t)
@@ -482,14 +483,13 @@ GROUP BY p.category;
    Aggregates: COUNT(tag_name)
    DataFusion Physical Plan: 
      : AggregateExec: mode=Single, gby=[category@0 as category], aggr=[count(t_1.tag_name) as agg_0]
-     :   TantivyDecodeExec: decode=[tag_name]
-     :     TantivyFetchExec: fetch=[tag_name]
-     :       HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, product_id@1)], projection=[category@0, tag_name@2]
-     :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
-     :         CooperativeExec
-     :           PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
-(14 rows)
+     :   TantivyFetchExec: fetch=[tag_name]
+     :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, product_id@1)], projection=[category@0, tag_name@2]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=2, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
+     :       CooperativeExec
+     :         PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
+(13 rows)
 
 SELECT p.category, COUNT(t.tag_name)
 FROM agg_join_products p
@@ -557,7 +557,7 @@ ORDER BY t.tag_name;
            :       CooperativeExec
            :         PgSearchScan: table=t, segments=2, fetch=[tag_name], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"tag_name","value":"tech","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"tag_name","value":"orphan_tag","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            :       CooperativeExec
-           :         PgSearchScan: table=p, segments=2, eager=[category], dynamic_filters=1, visibility=eager, query="all"
+           :         PgSearchScan: table=p, segments=2, fetch=[category], dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT t.tag_name, COUNT(p.category)
@@ -940,7 +940,7 @@ VALUES (9902, 'nullsort test beta', 20.00, 'NullSortB', 2.0);
 -- Give NullSortB some tags so its SUM is non-NULL
 INSERT INTO agg_join_tags (product_id, tag_name) VALUES (9902, 'real_tag_1');
 INSERT INTO agg_join_tags (product_id, tag_name) VALUES (9902, 'real_tag_2');
--- Rebuild the BM25 index so the new rows are visible
+-- Rebuild the ParadeDB index so the new rows are visible
 DROP INDEX agg_join_products_idx;
 CREATE INDEX agg_join_products_idx ON agg_join_products
 USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), price, rating);
@@ -1284,7 +1284,7 @@ SET paradedb.enable_aggregate_custom_scan TO on;
 -- Add a boolean column for BOOL_AND/OR tests
 ALTER TABLE agg_join_products ADD COLUMN in_stock BOOLEAN DEFAULT true;
 UPDATE agg_join_products SET in_stock = false WHERE category = 'Toys';
--- We need fast field access for in_stock; recreate BM25 index
+-- We need fast field access for in_stock; recreate ParadeDB index
 DROP INDEX agg_join_products_idx;
 CREATE INDEX agg_join_products_idx ON agg_join_products
 USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), price, rating, in_stock);
@@ -1295,8 +1295,8 @@ FROM agg_join_products p
 JOIN agg_join_tags t ON p.id = t.product_id
 WHERE (p.description ||| 'laptop' OR p.description ||| 'shoes' OR p.description ||| 'toy')
 GROUP BY p.category;
-                                                                                                                                                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                                                                                                                                                              
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                                                                                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: p.category, (bool_and(p.in_stock))
    Backend: DataFusion
@@ -1305,12 +1305,13 @@ GROUP BY p.category;
    Aggregates: BOOL_AND(in_stock)
    DataFusion Physical Plan: 
      : AggregateExec: mode=Single, gby=[category@0 as category], aggr=[bool_and(p_0.in_stock) as agg_0]
-     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, product_id@0)], projection=[category@0, in_stock@1]
-     :     CooperativeExec
-     :       PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"toy","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
-     :     CooperativeExec
-     :       PgSearchScan: table=t, segments=2, dynamic_filters=1, visibility=eager, query="all"
-(13 rows)
+     :   TantivyDecodeExec: decode=[category]
+     :     HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@2, product_id@0)], projection=[category@0, in_stock@1]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=1, fetch=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"toy","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
+     :       CooperativeExec
+     :         PgSearchScan: table=t, segments=2, dynamic_filters=1, visibility=eager, query="all"
+(14 rows)
 
 SELECT p.category, BOOL_AND(p.in_stock)
 FROM agg_join_products p
@@ -1465,8 +1466,8 @@ SELECT COUNT(*), COUNT(p.category), COUNT(t.tag_name)
 FROM agg_join_products p
 FULL OUTER JOIN agg_join_tags t ON p.id = t.product_id
 WHERE (p.description ||| 'laptop' OR p.description ||| 'shoes');
-                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                                       
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: (count(*)), (count(p.category)), (count(t.tag_name))
    Backend: DataFusion
@@ -1474,14 +1475,13 @@ WHERE (p.description ||| 'laptop' OR p.description ||| 'shoes');
    Aggregates: COUNT(*), COUNT(category), COUNT(tag_name)
    DataFusion Physical Plan: 
      : AggregateExec: mode=Single, gby=[], aggr=[count(1) as agg_0, count(p_0.category) as agg_1, count(t_1.tag_name) as agg_2]
-     :   TantivyDecodeExec: decode=[tag_name]
-     :     TantivyFetchExec: fetch=[tag_name]
-     :       HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, product_id@1)], projection=[category@0, tag_name@2]
-     :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
-     :         CooperativeExec
-     :           PgSearchScan: table=t, segments=2, dynamic_filters=1, visibility=eager, query="all"
-(14 rows)
+     :   TantivyFetchExec: fetch=[tag_name]
+     :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, product_id@1)], projection=[category@0, tag_name@2]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=1, fetch=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
+     :       CooperativeExec
+     :         PgSearchScan: table=t, segments=2, dynamic_filters=1, visibility=eager, query="all"
+(13 rows)
 
 SELECT COUNT(*), COUNT(p.category), COUNT(t.tag_name)
 FROM agg_join_products p
@@ -1705,10 +1705,10 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT i.metadata->>'category' AS category, COUNT(*), SUM(o.qty)
 FROM agg_json_items i
 JOIN agg_json_orders o ON i.id = o.item_id
-WHERE i.id @@@ paradedb.all()
+WHERE i.id @@@ pdb.all()
 GROUP BY i.metadata->>'category';
-                                                            QUERY PLAN                                                             
------------------------------------------------------------------------------------------------------------------------------------
+                                                                    QUERY PLAN                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: ((i.metadata ->> 'category'::text)), (count(*)), (sum(o.qty))
    Backend: DataFusion
@@ -1719,7 +1719,7 @@ GROUP BY i.metadata->>'category';
      : AggregateExec: mode=Single, gby=[metadata.category@0 as metadata.category], aggr=[count(1) as agg_0, sum(o_1.qty) as agg_1]
      :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, item_id@1)], projection=[metadata.category@0, qty@2]
      :     CooperativeExec
-     :       PgSearchScan: table=i, segments=1, eager=[metadata.category], visibility=eager, query={"with_index":{"query":"all"}}
+     :       PgSearchScan: table=i, segments=1, eager=[metadata.category], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :     CooperativeExec
      :       PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (13 rows)
@@ -1728,7 +1728,7 @@ GROUP BY i.metadata->>'category';
 SELECT i.metadata->>'category' AS category, COUNT(*), SUM(o.qty)
 FROM agg_json_items i
 JOIN agg_json_orders o ON i.id = o.item_id
-WHERE i.id @@@ paradedb.all()
+WHERE i.id @@@ pdb.all()
 GROUP BY i.metadata->>'category'
 ORDER BY category;
   category   | count | sum 
@@ -1742,7 +1742,7 @@ SET paradedb.enable_aggregate_custom_scan TO off;
 SELECT i.metadata->>'category' AS category, COUNT(*), SUM(o.qty)
 FROM agg_json_items i
 JOIN agg_json_orders o ON i.id = o.item_id
-WHERE i.id @@@ paradedb.all()
+WHERE i.id @@@ pdb.all()
 GROUP BY i.metadata->>'category'
 ORDER BY category;
   category   | count | sum 
@@ -1925,7 +1925,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT p.category,
        COUNT(*) FILTER (WHERE p.description ||| 'gaming') AS gaming,
        COUNT(*) FILTER (WHERE p.description &&& 'laptop kids') AS kids_laptops,
-       MAX(p.price) FILTER (WHERE p.description @@@ pdb.term('laptop')) AS max_laptop_price,
+       MAX(p.price) FILTER (WHERE p.description === 'laptop') AS max_laptop_price,
        COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') AS tech_tags,
        COUNT(*) FILTER (WHERE NOT (t.tag_name ||| 'tech')) AS other_tags
 FROM agg_join_products p
@@ -1950,7 +1950,7 @@ GROUP BY p.category;
 SELECT p.category,
        COUNT(*) FILTER (WHERE p.description ||| 'gaming') AS gaming,
        COUNT(*) FILTER (WHERE p.description &&& 'laptop kids') AS kids_laptops,
-       MAX(p.price) FILTER (WHERE p.description @@@ pdb.term('laptop')) AS max_laptop_price,
+       MAX(p.price) FILTER (WHERE p.description === 'laptop') AS max_laptop_price,
        COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') AS tech_tags,
        COUNT(*) FILTER (WHERE NOT (t.tag_name ||| 'tech')) AS other_tags
 FROM agg_join_products p
@@ -1970,7 +1970,7 @@ SET paradedb.enable_aggregate_custom_scan TO off;
 SELECT p.category,
        COUNT(*) FILTER (WHERE p.description ||| 'gaming') AS gaming,
        COUNT(*) FILTER (WHERE p.description &&& 'laptop kids') AS kids_laptops,
-       MAX(p.price) FILTER (WHERE p.description @@@ pdb.term('laptop')) AS max_laptop_price,
+       MAX(p.price) FILTER (WHERE p.description === 'laptop') AS max_laptop_price,
        COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') AS tech_tags,
        COUNT(*) FILTER (WHERE NOT (t.tag_name ||| 'tech')) AS other_tags
 FROM agg_join_products p
@@ -2030,15 +2030,15 @@ SELECT COUNT(*)
 FROM agg_join_products p
 JOIN agg_join_tags t ON p.id = t.product_id
 WHERE p.description ||| 'laptop';
-                                                                                                                                                                   QUERY PLAN                                                                                                                                                                   
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                             QUERY PLAN                                                                                                                                                                              
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) (actual rows=1.00 loops=1)
    Backend: DataFusion
    Indexes: agg_join_products_idx (p), agg_join_tags_idx (t)
    Aggregates: COUNT(*)
    DataFusion Physical Plan: 
-     : AggregateExec: mode=Single, gby=[], aggr=[count(1) as agg_0], metrics=[output_rows=1, output_bytes=8.0 B, output_batches=1]
-     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, product_id@0)], projection=[], metrics=[output_rows=6, output_bytes=0.0 B, output_batches=1, build_mem_used=44.0 B, array_map_created_count=1, build_input_batches=1, build_input_rows=3, input_batches=2, input_rows=6, avg_fanout=100% (6/6), probe_hit_rate=100% (6/6)]
+     : AggregateExec: mode=Single, gby=[], aggr=[count(1) as agg_0], metrics=[output_rows=1, output_bytes=8.0 B, output_batches=1, output_rows_skew=0%]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, product_id@0)], projection=[], metrics=[output_rows=6, output_bytes=0.0 B, output_batches=1, build_mem_used=44.0 B, array_map_created_count=1, build_input_batches=1, build_input_rows=3, input_batches=2, input_rows=6, avg_fanout=100% (6/6), output_rows_skew=0%, probe_hit_rate=100% (6/6)]
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=3, output_bytes=24.0 B, output_batches=1]
      :     CooperativeExec
@@ -2050,3 +2050,4 @@ WHERE p.description ||| 'laptop';
 -- =====================================================================
 DROP TABLE agg_join_tags;
 DROP TABLE agg_join_products;
+RESET paradedb.enable_mutable_segment_cache;

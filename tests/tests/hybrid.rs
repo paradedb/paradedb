@@ -82,7 +82,7 @@ fn reciprocal_rank_fusion(mut conn: PgConnection) {
     ((m.id + 3) % 10 + 1)::integer || ',0,0,0,0,0]')::vector;
 
     CREATE INDEX on paradedb.bm25_search
-    USING hnsw (embedding vector_l2_ops)"#
+    USING hnsw ((embedding::vector(8)) vector_l2_ops)"#
         .execute(&mut conn);
 
     let columns: Vec<(i32, f32, String)> = r#"

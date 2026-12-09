@@ -13,9 +13,15 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - ".github/workflows/test-pg_search-docker.yml"
-      - "docker/**"
-      - "!docker/manifests/**"
-      - "!docker/Dockerfile.stressgres"
+      - "docker/Dockerfile.paradedb-*"
+      - "docker/Dockerfile.official-*"
+      - "docker/Dockerfile.template"
+      - "docker/generate-dockerfiles.sh"
+      - "docker/Dockerfile.extension"
+      - "docker/bootstrap.sh"
+      - "docker/bootstrap_official.sh"
+      - "docker/.dockerignore"
+      - "docker/Dockerfile.extension.dockerignore"
   workflow_dispatch:
     inputs:
       ref:
@@ -25,6 +31,10 @@ on:
   workflow_call:
     inputs:
       ref:
+        required: true
+        type: string
+      pg_versions:
+        description: "JSON array of PostgreSQL majors generated for this release."
         required: true
         type: string
       dockerfiles_artifact:
@@ -42,15 +52,96 @@ concurrency:
   group: test-pg_search-docker-${{ github.head_ref || inputs.ref || github.ref }}
   cancel-in-progress: true
 
-env:
-  PG_VERSION: "18"
-
 permissions:
   contents: read
 
 jobs:
+  image-changes:
+    name: Select Docker Images
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.scope.outputs.images }}
+      extension_versions: ${{ steps.scope.outputs.extension_versions }}
+    steps:
+      - name: Checkout Git Repository
+        if: inputs.pg_versions == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Select Images to Test
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REF_INPUT: ${{ inputs.ref }}
+          PG_VERSIONS: ${{ inputs.pg_versions }}
+        run: |
+          images=()
+          extension_versions=()
+          if [[ -z "$PG_VERSIONS" ]]; then
+            dockerfiles=(docker/Dockerfile.paradedb-* docker/Dockerfile.official-*)
+            PG_VERSIONS=$(printf '%s\n' "${dockerfiles[@]}" | \
+              sed -nE 's@^docker/Dockerfile\.(paradedb|official)-([0-9]+)$@\2@p' | jq -sc 'unique')
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == pull_request && -z "$REF_INPUT" ]]; then
+            diff_range="$BASE_SHA...$HEAD_SHA"
+            shared=$(git diff --no-renames --name-only "$diff_range" -- \
+              .github/workflows/test-pg_search-docker.yml docker/.dockerignore)
+            generated=$(git diff --no-renames --name-only "$diff_range" -- \
+              docker/Dockerfile.template docker/generate-dockerfiles.sh)
+            # The published extension image uses the release pinned by the ParadeDB Dockerfile.
+            extension_changes=$(git diff --no-renames --name-only "$diff_range" -- \
+              docker/Dockerfile.extension docker/Dockerfile.extension.dockerignore)
+          fi
+
+          versions=$(jq -er '.[]' <<< "$PG_VERSIONS")
+          for pg_version in $versions; do
+            # Extension images are only supported on PG18+.
+            if (( pg_version < 18 )); then
+              continue
+            fi
+            if [[ -n "${diff_range:-}" && -z "$shared" && -z "$generated" && -z "$extension_changes" ]]; then
+              changed=$(git diff --no-renames --name-only "$diff_range" -- \
+                "docker/Dockerfile.paradedb-$pg_version")
+              if [[ -z "$changed" ]]; then
+                continue
+              fi
+            fi
+            extension_versions+=("$pg_version")
+          done
+          for flavor in paradedb official; do
+            bootstrap=docker/bootstrap.sh
+            if [[ "$flavor" == official ]]; then
+              bootstrap=docker/bootstrap_official.sh
+            fi
+
+            for pg_version in $versions; do
+              if [[ -n "${diff_range:-}" && -z "$shared" && -z "$generated" ]]; then
+                dockerfile="docker/Dockerfile.$flavor-$pg_version"
+                changed=$(git diff --no-renames --name-only "$diff_range" -- \
+                  "$dockerfile" "$dockerfile.dockerignore" "$bootstrap")
+                if [[ -z "$changed" ]]; then
+                  continue
+                fi
+              fi
+              images+=("$flavor:$pg_version")
+            done
+          done
+
+          images_json=$(jq -cn --args '$ARGS.positional | map(split(":") | {flavor: .[0], pg_version: .[1]})' "${images[@]}")
+          extension_json=$(jq -cn --args '$ARGS.positional | map(tonumber)' "${extension_versions[@]}")
+          echo "images=$images_json" >> "$GITHUB_OUTPUT"
+          echo "extension_versions=$extension_json" >> "$GITHUB_OUTPUT"
+
   test-paradedb:
-    name: Test ${{ matrix.flavor }} Docker Image (${{ matrix.arch }})
+    needs: image-changes
+    if: needs.image-changes.outputs.images != '[]'
+    name: Test ${{ matrix.image.flavor }} PG${{ matrix.image.pg_version }} Docker Image (${{ matrix.arch }})
+    env:
+      PG_VERSION: ${{ matrix.image.pg_version }}
     # See https://runs-on.com/configuration/job-labels/ — runs in us-east-1.
     runs-on:
       - runs-on=${{ github.run_id }}
@@ -61,28 +152,22 @@ jobs:
       - ram=16
       - ${{ matrix.runner_image_label }}
       - volume=80gb # default runner ships with 30GB — see https://runs-on.com/runners/linux/
-      - extras=s3-cache
+      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     strategy:
       fail-fast: false
       matrix:
-        flavor:
-          - paradedb
-          - official
+        image: ${{ fromJSON(needs.image-changes.outputs.images) }}
         arch:
           - amd64
           - arm64
         include:
           - arch: amd64
             runner_family: m8a+m8i # M instances provide 4 GiB RAM per vCPU for these workloads.
-            # Pin until Ubuntu fixes the AppArmor/gosu startup regression:
-            # https://bugs.launchpad.net/ubuntu/+source/linux/+bug/2172422
-            runner_image_label: ami=ami-0da7b0202c738ef15
+            runner_image_label: image=ubuntu26-full-x64
             platform: linux/amd64
           - arch: arm64
             runner_family: m7g+m8g # M instances provide 4 GiB RAM per vCPU for these workloads.
-            # Pin until Ubuntu fixes the AppArmor/gosu startup regression:
-            # https://bugs.launchpad.net/ubuntu/+source/linux/+bug/2172422
-            runner_image_label: ami=ami-0a2a2634ec0e33c35
+            runner_image_label: image=ubuntu26-full-arm64
             platform: linux/arm64
 
     steps:
@@ -93,7 +178,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Download Generated Dockerfiles
         if: inputs.dockerfiles_artifact != ''
@@ -117,7 +202,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          dockerfile="docker/Dockerfile.${{ matrix.flavor }}-${{ env.PG_VERSION }}"
+          dockerfile="docker/Dockerfile.${{ matrix.image.flavor }}-${{ env.PG_VERSION }}"
           # Matches both the community (releases/download/vX) and enterprise
           # (api.github.com/repos/<owner>/<repo>/releases/tags/vX) URL forms.
           url="$(grep -oE 'https://(api\.)?github\.com/[^"]*releases/(download|tags)/v[0-9][^"/]*' "$dockerfile" | head -1)"
@@ -149,10 +234,10 @@ jobs:
         run: |
           docker buildx build \
             --platform ${{ matrix.platform }} \
-            --file docker/Dockerfile.${{ matrix.flavor }}-${{ env.PG_VERSION }} \
+            --file docker/Dockerfile.${{ matrix.image.flavor }}-${{ env.PG_VERSION }} \
             --tag paradedb-ci \
-            --cache-from type=gha,scope=paradedb-docker-${{ matrix.flavor }}-${{ matrix.arch }} \
-            --cache-to type=gha,mode=max,scope=paradedb-docker-${{ matrix.flavor }}-${{ matrix.arch }} \
+            --cache-from type=gha,scope=paradedb-docker-${{ matrix.image.flavor }}-${{ matrix.image.pg_version }}-${{ matrix.arch }} \
+            --cache-to type=gha,mode=max,scope=paradedb-docker-${{ matrix.image.flavor }}-${{ matrix.image.pg_version }}-${{ matrix.arch }} \
             --load \
             docker
 
@@ -224,11 +309,11 @@ jobs:
           done
 
       - name: Verify barman-cloud is functional
-        if: steps.release_gate.outputs.skip != 'true' && matrix.flavor == 'paradedb'
+        if: steps.release_gate.outputs.skip != 'true' && matrix.image.flavor == 'paradedb'
         run: docker exec paradedb barman-cloud-wal-archive --help
 
       - name: Test Postgres Auto-tuning
-        if: steps.release_gate.outputs.skip != 'true' && matrix.flavor == 'paradedb'
+        if: steps.release_gate.outputs.skip != 'true' && matrix.image.flavor == 'paradedb'
         run: |
           set -euo pipefail
           assert_not_tuned() {
@@ -439,14 +524,18 @@ jobs:
           docker run --name temp-inspect-paradedb --entrypoint /bin/bash paradedb-ci -c "ls -la /var/lib/postgresql"
           docker rm temp-inspect-paradedb
 
-  # Smoke-test that the non-runnable, FROM-scratch extension-image payload builds
-  # for PostgreSQL 18 on each arch.
+  # Smoke-test the non-runnable extension image for PostgreSQL 18+ on each arch.
+  # The image uses FROM scratch and contains only the extension payload.
   # This image is only built at release time in publish-paradedb-docker.yml, so
   # without this job a break in the .deb layout or the COPY paths would not surface
   # until a publish fails. Building per arch natively keeps it consistent with the
   # runnable-image job above.
   test-extension-image:
-    name: Test Extension Image Build (${{ matrix.arch }})
+    needs: image-changes
+    if: needs.image-changes.outputs.extension_versions != '[]'
+    env:
+      PG_VERSION: ${{ matrix.pg_version }}
+    name: Test PG${{ matrix.pg_version }} Extension Image Build (${{ matrix.arch }})
     # See https://runs-on.com/configuration/job-labels/ — runs in us-east-1.
     runs-on:
       - runs-on=${{ github.run_id }}
@@ -457,24 +546,23 @@ jobs:
       - ram=16
       - ${{ matrix.runner_image_label }}
       - volume=80gb # default runner ships with 30GB — see https://runs-on.com/runners/linux/
-      - extras=s3-cache
+      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     strategy:
       fail-fast: false
       matrix:
+        pg_version: ${{ fromJSON(needs.image-changes.outputs.extension_versions) }}
         arch:
           - amd64
           - arm64
         include:
           - arch: amd64
             runner_family: m8a+m8i # M instances provide 4 GiB RAM per vCPU for these workloads.
-            # Match the working AMIs used by the Docker runtime tests above.
-            # https://bugs.launchpad.net/ubuntu/+source/linux/+bug/2172422
-            runner_image_label: ami=ami-0da7b0202c738ef15
+            runner_image_label: image=ubuntu26-full-x64
             platform: linux/amd64
             deb_sha_arg: PG_SEARCH_DEB_AMD64_SHA256
           - arch: arm64
             runner_family: m7g+m8g # M instances provide 4 GiB RAM per vCPU for these workloads.
-            runner_image_label: ami=ami-0a2a2634ec0e33c35
+            runner_image_label: image=ubuntu26-full-arm64
             platform: linux/arm64
             deb_sha_arg: PG_SEARCH_DEB_ARM64_SHA256
 
@@ -486,7 +574,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Download Generated Dockerfiles
         if: inputs.dockerfiles_artifact != ''
@@ -555,8 +643,8 @@ jobs:
             --build-arg PG_VERSION_MAJOR=${{ env.PG_VERSION }} \
             --build-arg PG_SEARCH_VERSION="${STEP_RELEASE_GATE_VERSION}" \
             --build-arg ${{ matrix.deb_sha_arg }}="${STEP_CHECKSUM_SHA256}" \
-            --cache-from type=gha,scope=paradedb-extension-${{ matrix.arch }} \
-            --cache-to type=gha,mode=max,scope=paradedb-extension-${{ matrix.arch }} \
+            --cache-from type=gha,scope=paradedb-extension-pg${{ matrix.pg_version }}-${{ matrix.arch }} \
+            --cache-to type=gha,mode=max,scope=paradedb-extension-pg${{ matrix.pg_version }}-${{ matrix.arch }} \
             --output type=local,dest=/tmp/extension-payload \
             docker
 

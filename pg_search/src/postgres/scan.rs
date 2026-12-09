@@ -14,6 +14,7 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::api::operator::searchqueryinput_typoid;
 use crate::index::fast_fields_helper::{FFType, resolve_ctid};
@@ -26,6 +27,7 @@ use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::PgMemoryContextsExt;
 use crate::postgres::{ParallelScanState, ScanStrategy, parallel};
 use crate::query::SearchQueryInput;
+use std::sync::Arc;
 
 use pgrx::pg_sys::IndexScanDesc;
 use pgrx::*;
@@ -212,7 +214,7 @@ pub extern "C-unwind" fn amrescan(
         let view = unsafe { wait_for_segment_view(scan) };
         SearchIndexReader::open(
             &indexrel,
-            search_query_input,
+            Arc::new(search_query_input),
             false,
             MvccSatisfies::ParallelWorker(view),
         )
@@ -222,7 +224,7 @@ pub extern "C-unwind" fn amrescan(
         // visibility to see all currently snapshot-visible segments.
         let reader = SearchIndexReader::open(
             &indexrel,
-            search_query_input,
+            Arc::new(search_query_input),
             false,
             MvccSatisfies::Snapshot,
         )
@@ -374,7 +376,7 @@ pub unsafe extern "C-unwind" fn amgetbitmap(
 
                 // SAFETY:  `tbm` has been asserted to be non-null and our `&mut tid` has been
                 // initialized as a stack-allocated ItemPointerData
-                pg_sys::tbm_add_tuples(tbm, &mut ipd, 1, false);
+                pg_sys::tbm_add_tuples(tbm, &raw mut ipd as _, 1, false);
 
                 cnt += 1;
             }
@@ -423,7 +425,7 @@ unsafe fn get_parallel_scan_state(scan: IndexScanDesc) -> Option<&'static mut Pa
         {
             (*ps).ps_offset
         }
-        #[cfg(feature = "pg18")]
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
         {
             (*ps).ps_offset_am
         }

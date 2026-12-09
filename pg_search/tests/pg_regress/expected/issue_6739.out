@@ -23,6 +23,7 @@ EXPLAIN (COSTS OFF)
 SELECT count(*) FROM issue_6739_repro
 WHERE body @@@ 'document'
   AND tags @> jsonb_build_array('tag_1');
+WARNING:  Query on table "issue_6739_repro" has predicate not covered by the index: (tags @> jsonb_build_array('tag_1')). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                     QUERY PLAN                                                                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -37,6 +38,7 @@ WHERE body @@@ 'document'
 SELECT count(*) FROM issue_6739_repro
 WHERE body @@@ 'document'
   AND tags @> jsonb_build_array('tag_1');
+WARNING:  Query on table "issue_6739_repro" has predicate not covered by the index: (tags @> jsonb_build_array('tag_1')). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     20
@@ -50,6 +52,7 @@ WHERE body @@@ 'document'
     OR tags @> jsonb_build_array('never2')
     OR tags @> jsonb_build_array('never3')
   );
+WARNING:  Query on table "issue_6739_repro" has predicates not covered by the index: (tags @> jsonb_build_array('never1')), (tags @> jsonb_build_array('never2')), (tags @> jsonb_build_array('never3')). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                                                                                            
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -68,6 +71,7 @@ WHERE body @@@ 'document'
     OR tags @> jsonb_build_array('never2')
     OR tags @> jsonb_build_array('never3')
   );
+WARNING:  Query on table "issue_6739_repro" has predicates not covered by the index: (tags @> jsonb_build_array('never1')), (tags @> jsonb_build_array('never2')), (tags @> jsonb_build_array('never3')). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      0
@@ -109,6 +113,7 @@ SET paradedb.enable_aggregate_custom_scan = on;
 PREPARE issue_6739_p(text, text) AS
 SELECT count(*) FROM (SELECT DISTINCT id FROM issue_6739_generic WHERE body @@@ $1 AND lib = $2) s;
 EXPLAIN (COSTS OFF) EXECUTE issue_6739_p('servicos OR prestacao', 'rare');
+WARNING:  Query on table "issue_6739_generic" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate

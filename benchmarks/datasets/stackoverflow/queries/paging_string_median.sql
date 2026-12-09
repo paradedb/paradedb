@@ -1,6 +1,7 @@
 -- A paging query with a string paging token, roughly halfway through the dataset.
+-- @cache_sensitive
 SELECT
-    *
+    id, post_id, user_id, user_display_name, text, score, creation_date
 FROM
     comments
 WHERE

@@ -60,7 +60,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[table_a]
      :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(a_id@0, id@1)]
      :         CooperativeExec
-     :           PgSearchScan: table=table_b, segments=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
+     :           PgSearchScan: table=table_b, segments=1, dynamic_filters=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
      :         CooperativeExec
      :           PgSearchScan: table=table_a, segments=1, dynamic_filters=2, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target_category","slop":null}}}}
 (15 rows)
@@ -111,8 +111,8 @@ WHERE NOT EXISTS (
 AND table_a.category ### 'target_category'
 ORDER BY table_a.id ASC
 LIMIT 10;
-                                                                                                  QUERY PLAN                                                                                                  
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                         QUERY PLAN                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: table_a.id, table_a.category
    Relation Tree: table_a ANTI table_b
@@ -125,7 +125,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[table_a]
      :       HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(a_id@0, id@1)]
      :         CooperativeExec
-     :           PgSearchScan: table=table_b, segments={included=0, pruned=1}, visibility=eager, query={"term_set":{"terms":[{"field":"group_id","value":"group_3"},{"field":"group_id","value":"group_4"}]}}
+     :           PgSearchScan: table=table_b, segments={included=0, pruned=1}, visibility=eager, query={"term_set":{"termset":{"group_id":["group_3","group_4"]}}}
      :         CooperativeExec
      :           PgSearchScan: table=table_a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target_category","slop":null}}}}
 (15 rows)
@@ -149,8 +149,8 @@ AND id NOT IN (
 AND category ### 'target_category'
 ORDER BY id ASC
 LIMIT 10;
-                                                                                                   QUERY PLAN                                                                                                   
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                          QUERY PLAN                                                                                           
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: table_a.id, table_a.category
    Relation Tree: (table_a ANTI table_b) SEMI table_b
@@ -163,12 +163,12 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[table_a]
      :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(a_id@0, id@1)]
      :         CooperativeExec
-     :           PgSearchScan: table=table_b, segments=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
-     :         HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@1, a_id@0)], null_aware
+     :           PgSearchScan: table=table_b, segments=1, dynamic_filters=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
+     :         HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(a_id@0, id@1)], null_aware
+     :           CooperativeExec
+     :             PgSearchScan: table=table_b, segments={included=0, pruned=1}, visibility=eager, query={"term_set":{"termset":{"group_id":["group_3","group_4"]}}}
      :           CooperativeExec
      :             PgSearchScan: table=table_a, segments=1, dynamic_filters=2, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target_category","slop":null}}}}
-     :           CooperativeExec
-     :             PgSearchScan: table=table_b, segments={included=0, pruned=1}, visibility=eager, query={"term_set":{"terms":[{"field":"group_id","value":"group_3"},{"field":"group_id","value":"group_4"}]}}
 (18 rows)
 
 SELECT id, category
@@ -214,8 +214,8 @@ WHERE (id, category) IN (
 AND id @@@ pdb.all()
 ORDER BY id ASC
 LIMIT 10;
-                                                            QUERY PLAN                                                             
------------------------------------------------------------------------------------------------------------------------------------
+                                                                     QUERY PLAN                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: table_a.id, table_a.category
    Relation Tree: table_a SEMI table_b
@@ -228,7 +228,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[table_a]
      :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(a_id@0, id@1), (category@1, category@2)]
      :         CooperativeExec
-     :           PgSearchScan: table=table_b, segments=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
+     :           PgSearchScan: table=table_b, segments=1, dynamic_filters=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
      :         CooperativeExec
      :           PgSearchScan: table=table_a, segments=1, dynamic_filters=2, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (15 rows)
@@ -469,14 +469,14 @@ WARNING:  JoinScan not used: arguments to window aggregate must be fast fields (
                            Output: a.id, a.extra
                            ->  Custom Scan (ParadeDB Base Scan) on public.table_a a
                                  Output: a.id, a.extra
-                                 Filter: (NOT (ANY (a.id = (hashed SubPlan 1).col1)))
+                                 Filter: (NOT (ANY (a.id = (hashed SubPlan any_1).col1)))
                                  Table: table_a
                                  Index: table_a_idx
                                  Worker Selection: Cost model
                                  Exec Method: NormalScanExecState
                                  Scores: false
                                  Tantivy Query: {"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target_category","slop":null}}}}
-                                 SubPlan 1
+                                 SubPlan any_1
                                    ->  Bitmap Heap Scan on public.table_b
                                          Output: table_b.a_id
                                          Recheck Cond: ((table_b.group_id)::text = ANY ('{group_3,group_4}'::text[]))
@@ -544,14 +544,14 @@ WARNING:  JoinScan not used: window function FILTER clause depends on non-column
                            Output: a.id, a.extra
                            ->  Custom Scan (ParadeDB Base Scan) on public.table_a a
                                  Output: a.id, a.extra
-                                 Filter: (NOT (ANY (a.id = (hashed SubPlan 1).col1)))
+                                 Filter: (NOT (ANY (a.id = (hashed SubPlan any_1).col1)))
                                  Table: table_a
                                  Index: table_a_idx
                                  Worker Selection: Cost model
                                  Exec Method: NormalScanExecState
                                  Scores: false
                                  Tantivy Query: {"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target_category","slop":null}}}}
-                                 SubPlan 1
+                                 SubPlan any_1
                                    ->  Bitmap Heap Scan on public.table_b
                                          Output: table_b.a_id
                                          Recheck Cond: ((table_b.group_id)::text = ANY ('{group_3,group_4}'::text[]))

@@ -79,7 +79,6 @@ struct EphemeralPostgres {
     pub port: u16,
     pub dbname: String,
     pub pg_ctl_path: PathBuf,
-    pub log_path: PathBuf,
 }
 
 // Implement Drop trait to ensure the PostgreSQL instance is properly stopped
@@ -112,6 +111,22 @@ impl EphemeralPostgres {
 
     fn pg_basebackup_path() -> PathBuf {
         Self::pg_bin_path().join("pg_basebackup")
+    }
+
+    fn major_version() -> u32 {
+        dotenv().ok();
+        let pg_config_path = std::env::var("PG_CONFIG").expect(
+            "PG_CONFIG variable must be set to enable creating ephemeral Postgres instances",
+        );
+        // For example "PostgreSQL 18.1 (Ubuntu 18.1-1)" or "PostgreSQL 19beta1".
+        let version = run_fun!($pg_config_path --version).expect("could not run pg_config");
+        version
+            .trim_start_matches("PostgreSQL ")
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or_else(|_| panic!("unexpected pg_config --version output: {version}"))
     }
 
     fn initdb_path() -> PathBuf {
@@ -170,7 +185,6 @@ impl EphemeralPostgres {
             port,
             dbname: "postgres".to_string(),
             pg_ctl_path,
-            log_path: PathBuf::from(logfile),
         }
     }
 
@@ -203,6 +217,11 @@ impl EphemeralPostgres {
 #[rstest]
 #[async_std::test]
 async fn test_logical_replication() -> Result<()> {
+    // Logical replication for versions < 17 is not implemented
+    if EphemeralPostgres::major_version() < 17 {
+        return Ok(());
+    }
+
     let config = "
         wal_level = logical
         max_replication_slots = 4
@@ -215,18 +234,6 @@ async fn test_logical_replication() -> Result<()> {
 
     let mut source_conn = source_postgres.connection().await?;
     let mut target_conn = target_postgres.connection().await?;
-
-    let major_version: (i32,) = "
-        SELECT split_part(setting, '.', 1)::int AS major_version
-        FROM pg_catalog.pg_settings
-        WHERE name = 'server_version';
-        "
-    .fetch_one(&mut source_conn);
-
-    // Logical replication for versions < 17 is not implemented
-    if major_version.0 < 17 {
-        return Ok(());
-    }
 
     // Create pg_search extension on both source and target databases
     "CREATE EXTENSION IF NOT EXISTS vector".execute(&mut source_conn);
@@ -251,7 +258,7 @@ async fn test_logical_replication() -> Result<()> {
     schema.execute(&mut source_conn);
     schema.execute(&mut target_conn);
 
-    // Create the bm25 index on the description field
+    // Create the ParadeDB index on the description field
     "CREATE INDEX mock_items_bm25_idx ON public.mock_items
     USING paradedb (id, (description::pdb.unicode_words('lowercase=true')));
     "
@@ -310,10 +317,11 @@ async fn test_logical_replication() -> Result<()> {
             .fetch(&mut source_conn);
 
     // Wait for the replication to complete
-    std::thread::sleep(std::time::Duration::from_secs(1));
     let target_results: Vec<(String,)> =
         "SELECT description FROM mock_items WHERE id @@@ pdb.parse('description:\"running shoes\"')"
-            .fetch(&mut target_conn);
+            .fetch_retry(&mut target_conn, RETRIES, RETRY_DELAY, |result| {
+                result.len() == 1
+            });
 
     assert_eq!(source_results.len(), 1);
     assert_eq!(target_results.len(), 1);
@@ -327,14 +335,12 @@ async fn test_logical_replication() -> Result<()> {
         "SELECT rating FROM mock_items WHERE description = 'Red sports shoes'"
             .fetch(&mut source_conn);
 
-    std::thread::sleep(std::time::Duration::from_secs(5)); // give a little time for the data to replicate
-
     let target_results: Vec<(i32,)> =
         "SELECT rating FROM mock_items WHERE description = 'Red sports shoes'".fetch_retry(
             &mut target_conn,
             RETRIES,
             RETRY_DELAY,
-            |result| !result.is_empty(),
+            |result| result == [(5,)],
         );
 
     assert_eq!(source_results.len(), 1);
@@ -375,7 +381,6 @@ async fn test_logical_replication() -> Result<()> {
             .fetch(&mut source_conn);
     assert_eq!(source_results.len(), 3);
 
-    std::thread::sleep(std::time::Duration::from_secs(1)); // give a little time for the data to replicate
     let target_results: Vec<(String,)> =
         "SELECT description FROM mock_items WHERE description ||| 'replicated1' OR description ||| 'replicated2' OR description ||| 'replicated3'"
             .fetch_retry(&mut target_conn, RETRIES, RETRY_DELAY, |result| result.len() == 3);
@@ -422,7 +427,7 @@ async fn test_ephemeral_postgres_with_pg_basebackup() -> Result<()> {
         (ARRAY['delta', 'echo', 'foxtrot'])"
         .execute(&mut source_conn);
 
-    // Create pg_search extension and bm25 index
+    // Create pg_search extension and ParadeDB index
     "CREATE EXTENSION IF NOT EXISTS vector".execute(&mut source_conn);
     "CREATE EXTENSION IF NOT EXISTS pg_search".execute(&mut source_conn);
 
@@ -452,7 +457,7 @@ async fn test_ephemeral_postgres_with_pg_basebackup() -> Result<()> {
 
     // Run pg_basebackup
     let pg_basebackup = EphemeralPostgres::pg_basebackup_path();
-    run_cmd!($pg_basebackup --pgdata $target_tempdir_path --host localhost --port $source_port --username $source_username)
+    run_cmd!($pg_basebackup --pgdata $target_tempdir_path --host localhost --port $source_port --username $source_username --checkpoint=fast)
     .expect("Failed to run pg_basebackup");
 
     let target_postgres =
@@ -480,174 +485,35 @@ async fn test_ephemeral_postgres_with_pg_basebackup() -> Result<()> {
     Ok(())
 }
 
-#[rstest]
-#[async_std::test]
-async fn test_physical_streaming_replication() -> Result<()> {
-    // Create a unique directory for WAL archiving
-    let archive_dir = TempDir::new().expect("Failed to create archive dir for WALs");
-    // No need to set custom permissions, but you could if desired.
-
-    // Adjust the archive_command to avoid file existence checks since this is a new directory.
-    let primary_config = format!(
-        "
-        listen_addresses = 'localhost'
-        wal_level = replica
-        archive_mode = on
-        archive_command = 'cp %p {}/%f'
-        max_wal_senders = 3
-        wal_keep_size = '160MB'
-        # Adding pg_search to shared_preload_libraries in 17 doesn't do anything
-        # but simplifies testing
-        shared_preload_libraries = 'pg_search'
-        ",
-        archive_dir.path().display()
+/// `query` fails with SQLSTATE 0A000 and a message containing `fragment`.
+fn assert_feature_not_supported(connection: &mut PgConnection, query: &str, fragment: &str) {
+    let Err(err) = query.execute_result(connection) else {
+        panic!("query on a ParadeDB index must fail: {query}");
+    };
+    let db_err = match &err {
+        sqlx::Error::Database(db_err) => db_err,
+        other => panic!("expected a database error, got {other:?}"),
+    };
+    assert_eq!(db_err.code().as_deref(), Some("0A000"), "{db_err}");
+    assert!(
+        db_err.message().contains(fragment),
+        "unexpected message: {}",
+        db_err.message()
     );
-
-    let primary_pg_hba = "
-        host replication replicator 127.0.0.1/32 md5
-        host replication replicator ::1/128 md5
-    ";
-
-    // Step 1: Create and start the primary Postgres instance
-    let primary_postgres = EphemeralPostgres::new(Some(&primary_config), Some(primary_pg_hba));
-    let mut primary_conn = primary_postgres.connection().await?;
-
-    // Create a replication user and test table on primary
-    "CREATE USER replicator WITH REPLICATION ENCRYPTED PASSWORD 'replicator_pass';"
-        .execute(&mut primary_conn);
-    "CREATE EXTENSION IF NOT EXISTS vector;".execute(&mut primary_conn);
-    "CREATE EXTENSION IF NOT EXISTS pg_search;".execute(&mut primary_conn);
-    "CREATE TABLE test_data (id SERIAL PRIMARY KEY, info TEXT);".execute(&mut primary_conn);
-
-    // Insert initial data on primary
-    "INSERT INTO test_data (info) VALUES ('initial');".execute(&mut primary_conn);
-
-    let primary_port = primary_postgres.port;
-
-    // Step 2: Create the standby using pg_basebackup
-    let standby_tempdir = TempDir::new().expect("Failed to create temp dir for standby");
-    std::fs::set_permissions(
-        standby_tempdir.path(),
-        std::fs::Permissions::from_mode(0o700),
-    )?;
-
-    let pg_basebackup = EphemeralPostgres::pg_basebackup_path();
-    let standby_tempdir = standby_tempdir.path();
-    run_cmd!(
-        $pg_basebackup
-        -D $standby_tempdir
-        -Fp -Xs -P -R
-        -h localhost
-        -U replicator
-        --port $primary_port
-        &> /dev/null
-    )
-    .expect("Failed to run pg_basebackup for standby setup");
-
-    let standby_config = "
-        # Adding pg_search to shared_preload_libraries in 17 doesn't do anything
-        # but simplifies testing
-        shared_preload_libraries = 'pg_search'
-        hot_standby = on
-    ";
-
-    // Start the standby
-    let standby_postgres =
-        EphemeralPostgres::new_from_initialized(standby_tempdir, Some(standby_config), None);
-    let mut standby_conn = standby_postgres.connection().await?;
-
-    // Wait a moment for the standby to catch up
-    std::thread::sleep(std::time::Duration::from_secs(2));
-
-    // Verify that the initial data replicated
-    let standby_data: Vec<(String,)> = "SELECT info FROM test_data".fetch_retry(
-        &mut standby_conn,
-        RETRIES,
-        RETRY_DELAY,
-        |result| !result.is_empty(),
-    );
-
-    assert_eq!(standby_data.len(), 1);
-    assert_eq!(standby_data[0].0, "initial");
-
-    // (Optional) Insert more data on primary and verify it appears on standby
-    "INSERT INTO test_data (info) VALUES ('from_primary');".execute(&mut primary_conn);
-
-    let standby_data: Vec<(String,)> = "SELECT info FROM test_data WHERE info='from_primary'"
-        .fetch_retry(&mut standby_conn, RETRIES, RETRY_DELAY, |result| {
-            !result.is_empty()
-        });
-
-    assert_eq!(standby_data.len(), 1);
-
-    // Insert a different value into the primary and ensure it streams over
-    "INSERT INTO test_data (info) VALUES ('from_primary_2');".execute(&mut primary_conn);
-
-    // Now, check for 'from_primary_2'
-    let standby_data: Vec<(String,)> = "SELECT info FROM test_data WHERE info='from_primary_2'"
-        .fetch_retry(&mut standby_conn, RETRIES, RETRY_DELAY, |result| {
-            !result.is_empty()
-        });
-
-    assert_eq!(standby_data.len(), 1);
-
-    // Optional: Test synchronous replication
-    // Reconfigure primary to require synchronous replication
-    // This ensures commits wait for replication confirmation.
-    "ALTER SYSTEM SET synchronous_standby_names = '*';".execute(&mut primary_conn);
-    let pg_ctl_path = primary_postgres.pg_ctl_path.clone();
-    let tempdir_path = primary_postgres.tempdir_path.clone();
-    run_cmd!($pg_ctl_path -D $tempdir_path restart &> /dev/null)
-        .expect("Failed to restart primary with sync config");
-
-    // Reconnect after restart
-    let mut primary_conn = primary_postgres.connection().await?;
-    // Insert a row, then check standby to ensure synchronous commit.
-    // If no connected standby matches, the commit on the primary will block indefinitely.
-    "BEGIN; INSERT INTO test_data (info) VALUES ('sync_test'); COMMIT;".execute(&mut primary_conn);
-
-    let sync_row: Vec<(String,)> = "SELECT info FROM test_data WHERE info='sync_test'".fetch_retry(
-        &mut standby_conn,
-        RETRIES,
-        RETRY_DELAY,
-        |result| !result.is_empty(),
-    );
-    assert_eq!(sync_row.len(), 1);
-
-    // Optional: Failover test - Stop primary and promote standby
-    let pg_ctl_path = primary_postgres.pg_ctl_path.clone();
-    let tempdir_path = primary_postgres.tempdir_path.clone();
-    run_cmd!($pg_ctl_path -D $tempdir_path stop &> /dev/null).unwrap();
-
-    // Promote standby using pg_ctl promote
-    let tempdir_path = standby_postgres.tempdir_path.clone();
-    let pg_ctl_path = standby_postgres.pg_ctl_path.clone();
-    run_cmd!($pg_ctl_path -D $tempdir_path promote &> /dev/null)
-        .expect("Failed to promote standby");
-
-    thread::sleep(Duration::from_secs(2));
-    let mut standby_conn = standby_postgres.connection().await?;
-    "INSERT INTO test_data (info) VALUES ('promoted_standby');".execute(&mut standby_conn);
-
-    // Ensure we can read back the inserted row from the now promoted standby
-    let promoted_data: Vec<(String,)> = "SELECT info FROM test_data WHERE info='promoted_standby'"
-        .fetch_retry(&mut standby_conn, RETRIES, RETRY_DELAY, |result| {
-            !result.is_empty()
-        });
-    assert_eq!(promoted_data.len(), 1);
-
-    Ok(())
 }
 
 #[rstest]
 #[async_std::test]
 async fn test_wal_streaming_replication_with_pg_search() -> Result<()> {
     // Primary Postgres setup + insert data
+    // wal_consistency_checking makes the standby compare every page a record touches with the
+    // primary's image; the taint set during replay must live where no record ever looks.
     let postgresql_conf = "
         listen_addresses = 'localhost'
         wal_level = replica
         max_wal_senders = 4
         shared_preload_libraries = 'pg_search'
+        wal_consistency_checking = 'all'
         # It's often helpful to have a short wal_keep_size or max_wal_senders for testing
     ";
     let pg_hba_conf = "
@@ -683,6 +549,22 @@ async fn test_wal_streaming_replication_with_pg_search() -> Result<()> {
         ('4K television', 'Electronics', NOW())"
         .execute(&mut source_conn);
 
+    // Indexes built before the standby is cloned: the clone carries their files and replays no
+    // build record for them. A VACUUM or ANALYZE on the primary names them to the standby,
+    // whether or not VACUUM finds a dead row.
+    "
+    CREATE TABLE early (id INT, body TEXT);
+    INSERT INTO early VALUES (1, 'early shoes'), (2, 'early boots');
+    CREATE INDEX early_idx ON early USING paradedb (id, body);
+    CREATE TABLE append_only (id INT, body TEXT);
+    INSERT INTO append_only VALUES (1, 'appended shoes');
+    CREATE INDEX append_only_idx ON append_only USING paradedb (id, body);
+    CREATE TABLE analyzed (id INT, body TEXT);
+    INSERT INTO analyzed VALUES (1, 'analyzed shoes');
+    CREATE INDEX analyzed_idx ON analyzed USING paradedb (id, body);
+    "
+    .execute(&mut source_conn);
+
     // Set up the standby using pg_basebackup
     let target_tempdir = TempDir::new().expect("Failed to create temp dir for standby");
     let target_tempdir_path = target_tempdir.keep();
@@ -701,7 +583,7 @@ async fn test_wal_streaming_replication_with_pg_search() -> Result<()> {
         --host localhost
         --port $source_port
         --username $source_username
-        -Fp -Xs -P -R
+        -Fp -Xs -P -R --checkpoint=fast
         &> /dev/null
     )
     .expect("Failed to run pg_basebackup for standby setup");
@@ -729,44 +611,164 @@ async fn test_wal_streaming_replication_with_pg_search() -> Result<()> {
     );
     assert_eq!(standby_rows.len(), 4);
 
-    // Now build a bm25 index on the primary. ambuild emits the rmgr 137 marker; when the
-    // standby replays it, rm_redo aborts recovery with our "not supported" error.
+    // Build a ParadeDB index on the primary. ambuild logs the index pages and then emits the
+    // rmgr 137 INIT_INDEX record; replaying that record must not stop recovery (#6007).
     "
     CREATE INDEX items_search_idx ON items
     USING paradedb (id, description, category);
     "
     .execute(&mut source_conn);
 
-    // Wait for the marker to stream to the standby and FATAL its recovery process. Poll the
-    // log instead of sleeping for a fixed duration so the test self-paces.
-    let expected = "replicas are not supported on community and require paradedb enterprise";
-    let log_path = standby_postgres.log_path.clone();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    let mut tripwire_found = false;
-    while std::time::Instant::now() < deadline {
-        if let Ok(log) = std::fs::read_to_string(&log_path)
-            && log.contains(expected)
-        {
-            tripwire_found = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-    assert!(
-        tripwire_found,
-        "expected standby log {log_path:?} to contain tripwire message {expected:?}"
+    // A partitioned index has no storage of its own; each leaf refuses on its own after promotion.
+    "
+    CREATE TABLE events (id INT, body TEXT, region INT) PARTITION BY LIST (region);
+    CREATE TABLE events_1 PARTITION OF events FOR VALUES IN (1);
+    CREATE TABLE events_2 PARTITION OF events FOR VALUES IN (2);
+    INSERT INTO events VALUES (1, 'quarterly shoes sale', 1), (2, 'winter shoes', 2);
+    CREATE INDEX events_idx ON events USING paradedb (id, body);
+    "
+    .execute(&mut source_conn);
+
+    // Two rounds on `early`, so the primary rewrites its metapage twice after the taint and the
+    // standby compares both images. `append_only` gives VACUUM no dead row. `analyzed` is only
+    // analyzed.
+    "DELETE FROM early WHERE id = 2".execute(&mut source_conn);
+    "VACUUM early".execute(&mut source_conn);
+    "INSERT INTO early VALUES (3, 'early sandals')".execute(&mut source_conn);
+    "DELETE FROM early WHERE id = 3".execute(&mut source_conn);
+    "VACUUM early".execute(&mut source_conn);
+    "INSERT INTO append_only VALUES (2, 'appended boots')".execute(&mut source_conn);
+    "VACUUM append_only".execute(&mut source_conn);
+    "ANALYZE analyzed".execute(&mut source_conn);
+
+    // Replay continues past the records: heap WAL written after them still arrives.
+    "INSERT INTO items (description, category, created_at) VALUES
+        ('Green hiking shoes', 'Footwear', NOW())"
+        .execute(&mut source_conn);
+    let standby_rows: Vec<(String,)> = "SELECT description FROM items ORDER BY id".fetch_retry(
+        &mut standby_conn,
+        RETRIES,
+        RETRY_DELAY,
+        |result| result.len() == 5,
+    );
+    assert_eq!(standby_rows[4].0, "Green hiking shoes");
+
+    // Using the index on the standby fails with a targeted error, and only that statement fails.
+    assert_feature_not_supported(
+        &mut standby_conn,
+        "SELECT description FROM items WHERE description ||| 'shoes'",
+        "Serving reads from a standby requires write-ahead log (WAL) integration",
+    );
+    let standby_rows: Vec<(String,)> =
+        "SELECT description FROM items WHERE category = 'Footwear' ORDER BY id"
+            .fetch(&mut standby_conn);
+    assert_eq!(standby_rows.len(), 3);
+    // An admin function opens the index without going through the planner; the metapage
+    // refuses it.
+    assert_feature_not_supported(
+        &mut standby_conn,
+        "SELECT name FROM paradedb.schema('items_search_idx')",
+        "Serving reads from a standby requires write-ahead log (WAL) integration",
     );
 
-    // The FATAL during recovery should also have brought the standby down: reconnects fail.
-    let reconnect = PgConnection::connect(&format!(
-        "postgresql://{}@{}:{}/{}",
-        SUPERUSER, standby_postgres.host, standby_postgres.port, standby_postgres.dbname
-    ))
-    .await;
-    assert!(
-        reconnect.is_err(),
-        "expected reconnect to dead standby to fail, got {reconnect:?}"
+    // A refused query on the standby does not disturb replay.
+    "INSERT INTO items (description, category, created_at) VALUES
+        ('Bluetooth speaker', 'Electronics', NOW())"
+        .execute(&mut source_conn);
+    let standby_rows: Vec<(String,)> = "SELECT description FROM items ORDER BY id".fetch_retry(
+        &mut standby_conn,
+        RETRIES,
+        RETRY_DELAY,
+        |result| result.len() == 6,
     );
+    assert_eq!(standby_rows[5].0, "Bluetooth speaker");
+
+    // Promote. The backend behind `standby_conn` lives through it.
+    let pg_ctl_path = &standby_postgres.pg_ctl_path;
+    let standby_dir = &standby_postgres.tempdir_path;
+    run_cmd!($pg_ctl_path -D $standby_dir promote -w &> /dev/null).expect("Failed to promote");
+    "SELECT pg_is_in_recovery()".fetch_retry::<(bool,)>(
+        &mut standby_conn,
+        RETRIES,
+        RETRY_DELAY,
+        |result| result.first().is_some_and(|(in_recovery,)| !in_recovery),
+    );
+
+    // The tainted indexes refuse queries on the promoted server, with a REINDEX hint. Three of
+    // them predate the clone; the VACUUM and ANALYZE records are what tainted them.
+    for query in [
+        "SELECT description FROM items WHERE description ||| 'shoes'",
+        "SELECT id FROM items WHERE description @@@ 'shoes'",
+        "SELECT body FROM events WHERE body ||| 'shoes'",
+        "SELECT body FROM events_1 WHERE body ||| 'shoes'",
+        "SELECT body FROM early WHERE body ||| 'shoes'",
+        "SELECT body FROM append_only WHERE body ||| 'shoes'",
+        "SELECT body FROM analyzed WHERE body ||| 'shoes'",
+    ] {
+        assert_feature_not_supported(&mut standby_conn, query, "has since been promoted");
+    }
+
+    // The table itself keeps working, reads and writes alike, and so do the admin functions
+    // on the tainted index.
+    let count: Vec<(i64,)> = "SELECT count(*) FROM items".fetch(&mut standby_conn);
+    assert_eq!(count[0].0, 6);
+    let fields: Vec<(String,)> =
+        "SELECT name FROM paradedb.schema('items_search_idx')".fetch(&mut standby_conn);
+    assert!(!fields.is_empty());
+    "INSERT INTO items (description, category, created_at) VALUES
+        ('Promoted insert', 'Misc', NOW())"
+        .execute(&mut standby_conn);
+    let count: Vec<(i64,)> = "SELECT count(*) FROM items".fetch(&mut standby_conn);
+    assert_eq!(count[0].0, 7);
+
+    // REINDEX builds a fresh index on this server, which clears the mark. On a partitioned
+    // index it rebuilds every leaf.
+    for (index, query, matches) in [
+        (
+            "items_search_idx",
+            "SELECT description FROM items WHERE description ||| 'shoes'",
+            3,
+        ),
+        (
+            "events_idx",
+            "SELECT body FROM events WHERE body ||| 'shoes'",
+            2,
+        ),
+        (
+            "early_idx",
+            "SELECT body FROM early WHERE body ||| 'shoes'",
+            1,
+        ),
+        (
+            "append_only_idx",
+            "SELECT body FROM append_only WHERE body ||| 'shoes'",
+            1,
+        ),
+        (
+            "analyzed_idx",
+            "SELECT body FROM analyzed WHERE body ||| 'shoes'",
+            1,
+        ),
+    ] {
+        format!("REINDEX INDEX {index}").execute(&mut standby_conn);
+        let rows: Vec<(String,)> = query.fetch(&mut standby_conn);
+        assert_eq!(rows.len(), matches, "{index}");
+    }
+
+    // An index built after promotion is usable at once.
+    "CREATE TABLE after_promotion (id SERIAL PRIMARY KEY, body TEXT)".execute(&mut standby_conn);
+    "INSERT INTO after_promotion (body) VALUES ('built after promotion')"
+        .execute(&mut standby_conn);
+    "CREATE INDEX after_promotion_idx ON after_promotion USING paradedb (id, body)"
+        .execute(&mut standby_conn);
+    let rows: Vec<(String,)> =
+        "SELECT body FROM after_promotion WHERE body ||| 'promotion'".fetch(&mut standby_conn);
+    assert_eq!(rows.len(), 1);
+
+    // The old primary never ran as a standby and is untouched.
+    let rows: Vec<(String,)> =
+        "SELECT description FROM items WHERE description ||| 'shoes'".fetch(&mut source_conn);
+    assert_eq!(rows.len(), 3);
 
     Ok(())
 }
@@ -787,7 +789,7 @@ async fn test_background_merge_commits_without_synchronous_replication_standby()
     );
     let mut conn = primary.connection().await?;
     conn.execute("SET synchronous_commit = off").await?;
-    conn.execute("CREATE EXTENSION pg_search CASCADE").await?;
+    conn.execute("CREATE EXTENSION pg_search").await?;
     conn.execute("CREATE TABLE merge_die (id bigint, body text)")
         .await?;
     // Seal segments during each insert instead of letting this small fixture remain
@@ -882,7 +884,7 @@ async fn test_ephemeral_background_merge_releases_merged_segment_pins() -> Resul
         None,
     );
     let mut conn = postgres.connection().await?;
-    conn.execute("CREATE EXTENSION pg_search CASCADE").await?;
+    conn.execute("CREATE EXTENSION pg_search").await?;
     conn.execute("CREATE TABLE merge_pins (id bigint, body text)")
         .await?;
     // Each insert seals its own segment, and nothing merges them until the background layers
@@ -935,7 +937,7 @@ async fn test_ephemeral_insert_under_backpressure_launches_background_merger() -
         None,
     );
     let mut conn = postgres.connection().await?;
-    conn.execute("CREATE EXTENSION pg_search CASCADE").await?;
+    conn.execute("CREATE EXTENSION pg_search").await?;
     conn.execute("CREATE TABLE merge_launch (id bigint, body text)")
         .await?;
     conn.execute(
@@ -1000,7 +1002,7 @@ async fn test_ephemeral_mutable_backpressure_preserves_immutable_segments() -> R
     );
     let mut conn = postgres.connection().await?;
     conn.execute(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count=4, mutable_segment_rows=0, background_layer_sizes='0')",
@@ -1075,7 +1077,7 @@ async fn test_ephemeral_immutable_backpressure_with_one_mutable_segment() -> Res
     );
     let mut conn = postgres.connection().await?;
     conn.execute(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count=2, mutable_segment_rows=0, background_layer_sizes='0')",
@@ -1129,7 +1131,7 @@ async fn test_ephemeral_backpressure_merges_each_statement_in_transaction() -> R
     );
     let mut conn = postgres.connection().await?;
     conn.execute(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count=2, mutable_segment_rows=0, background_layer_sizes='0')",
@@ -1197,7 +1199,7 @@ async fn test_ephemeral_small_immutable_backpressure_merges_concurrent_writes() 
     );
     let mut conn = postgres.connection().await?;
     conn.execute(sqlx::AssertSqlSafe(format!(
-        "CREATE EXTENSION pg_search CASCADE;
+        "CREATE EXTENSION pg_search;
         CREATE TABLE backpressure (id bigint PRIMARY KEY, body text);
         CREATE INDEX backpressure_idx ON backpressure USING paradedb (id, body)
         WITH (target_segment_count={TARGET_SEGMENT_COUNT}, mutable_segment_rows=0,
@@ -1256,5 +1258,177 @@ async fn test_ephemeral_small_immutable_backpressure_merges_concurrent_writes() 
         passed == Some(true),
         "verify_index failed after backpressure"
     );
+    Ok(())
+}
+
+// Index conversion must conflict with old replica snapshots even when a heap-page
+// pin prevented pruning from logging its usual snapshot-conflict WAL record.
+#[rstest]
+#[async_std::test]
+#[ignore = "requires Enterprise WAL replay and standby index reads"]
+async fn test_replica_snapshot_conflicts_with_dead_mutable_content() -> Result<()> {
+    let config = "
+        listen_addresses = 'localhost'
+        shared_preload_libraries = 'pg_search'
+        wal_level = replica
+        max_wal_senders = 5
+        max_replication_slots = 5
+        wal_keep_size = '256MB'
+        autovacuum = off
+        paradedb.mutable_sweep_interval = 600000
+    ";
+    let primary = EphemeralPostgres::new(Some(config), None);
+    let mut source = primary.connection().await?;
+    sqlx::raw_sql(
+        "CREATE EXTENSION pg_search;
+        CREATE TABLE test(id bigint PRIMARY KEY,message text);
+        INSERT INTO test SELECT id,CASE WHEN id IN (1,2,3,4,8,9,10,11)
+          THEN 'beer a' ELSE 'wine a' END FROM generate_series(1,14) id;
+        CREATE INDEX idxtest ON test USING paradedb(id,message)
+          WITH(mutable_segment_rows=32,layer_sizes='10kb,100kb,1mb',
+               background_layer_sizes='10kb,100kb,1mb');
+        UPDATE test SET message=replace(message,' a',' v1') WHERE id<10;",
+    )
+    .execute(&mut source)
+    .await?;
+    let mutable_id: String =
+        sqlx::query_scalar("SELECT segno::text FROM paradedb.index_info('idxtest') WHERE mutable")
+            .fetch_one(&mut source)
+            .await?;
+
+    let clone = |slot: &str| {
+        let directory = TempDir::new().unwrap().keep();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backup = EphemeralPostgres::pg_basebackup_path();
+        let port = primary.port;
+        run_cmd!($backup -D $directory -h localhost -p $port -U $SUPERUSER
+                 -Xs -R -C -S $slot --checkpoint=fast &> /dev/null)
+        .unwrap();
+        let replica_config = format!(
+            "{config}\n hot_standby=on\n hot_standby_feedback=on\n
+            max_standby_streaming_delay='100ms'\n wal_retrieve_retry_interval='100ms'"
+        );
+        EphemeralPostgres::new_from_initialized(&directory, Some(&replica_config), None)
+    };
+    let candidate = clone("candidate_slot");
+    let replica = clone("reader_slot");
+    let mut old_reader = replica.connection().await?;
+    // Establish only a heap snapshot: an index reader could pin the old segment
+    // and block replacement WAL, masking the missing conflict record.
+    sqlx::raw_sql(
+        "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+        SET LOCAL max_parallel_workers_per_gather=0;",
+    )
+    .execute(&mut old_reader)
+    .await?;
+    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM test WHERE message LIKE '%beer%'")
+        .fetch_one(&mut old_reader)
+        .await?;
+    assert_eq!(before, 8);
+
+    let ctl = primary.pg_ctl_path.clone();
+    let directory = &primary.tempdir_path;
+    run_cmd!($ctl -D $directory -m fast -w stop &> /dev/null)?;
+    let directory = &candidate.tempdir_path;
+    run_cmd!($ctl -D $directory -w promote &> /dev/null)?;
+    let mut promoted = candidate.connection().await?;
+    sqlx::query("UPDATE test SET message=replace(message,'v1','v2') WHERE id<10")
+        .execute(&mut promoted)
+        .await?;
+    let mut heap_pin = candidate.connection().await?;
+    sqlx::raw_sql(
+        "SET enable_indexscan=off; SET enable_indexonlyscan=off;
+        SET enable_bitmapscan=off; BEGIN;
+        DECLARE heap_pin CURSOR FOR SELECT id FROM test; FETCH 1 FROM heap_pin;",
+    )
+    .execute(&mut heap_pin)
+    .await?;
+    // The promoted primary has no feedback from the remaining replica yet.
+    // These inserts freeze and convert the segment containing the old versions.
+    for batch in 0..8_i64 {
+        sqlx::query(
+            "INSERT INTO test SELECT id,'Z' FROM generate_series($1::bigint,$2::bigint) id",
+        )
+        .bind(100 + batch * 32)
+        .bind(131 + batch * 32)
+        .execute(&mut promoted)
+        .await?;
+        thread::sleep(Duration::from_millis(200));
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let old_visible: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM paradedb.index_info('idxtest') WHERE segno::text=$1",
+        )
+        .bind(&mutable_id)
+        .fetch_one(&mut promoted)
+        .await?;
+        if old_visible == 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mutable segment was not converted"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    let target_lsn: String = sqlx::query_scalar("SELECT pg_current_wal_lsn()::text")
+        .fetch_one(&mut promoted)
+        .await?;
+    sqlx::query("SELECT pg_create_physical_replication_slot('reader_slot',true)")
+        .execute(&mut promoted)
+        .await?;
+    let mut control = replica.connection().await?;
+    let candidate_port = candidate.port;
+    control
+        .execute(sqlx::AssertSqlSafe(format!(
+            "ALTER SYSTEM SET primary_conninfo =
+        'host=localhost port={candidate_port} user=postgres application_name=count_reader'"
+        )))
+        .await?;
+    sqlx::query("SELECT pg_reload_conf()")
+        .execute(&mut control)
+        .await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let caught_up =
+            sqlx::query_scalar::<_, bool>("SELECT pg_last_wal_replay_lsn()>=$1::text::pg_lsn")
+                .bind(&target_lsn)
+                .fetch_one(&mut control)
+                .await;
+        match caught_up {
+            Ok(true) => break,
+            Ok(false) => (),
+            Err(_) => control = replica.connection().await?,
+        }
+        assert!(
+            Instant::now() < deadline,
+            "replica did not replay the conversion"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+    match sqlx::query_scalar::<_, i64>("SELECT count(*) FROM test WHERE id @@@ 'message:beer'")
+        .fetch_one(&mut old_reader)
+        .await
+    {
+        Ok(count) => assert_eq!(count, 8, "old replica snapshot silently lost matches"),
+        Err(error) => assert_eq!(
+            error
+                .as_database_error()
+                .and_then(|error| error.code())
+                .as_deref(),
+            Some("40001"),
+            "unexpected replica error: {error}"
+        ),
+    }
+    let mut fresh = replica.connection().await?;
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT
+        (SELECT count(*) FROM test WHERE message LIKE '%beer%'),
+        (SELECT count(*) FROM test WHERE id @@@ 'message:beer')",
+    )
+    .fetch_one(&mut fresh)
+    .await?;
+    assert_eq!(counts, (8, 8));
     Ok(())
 }

@@ -1,5 +1,7 @@
 sampling_seed = 723                                                # sum of the characters in "ParadeDB" as ascii
-s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v1"
+load_format = "parquet"
+parquet_load_workers = 16
+s3_base_path = "s3://paradedb-benchmark/datasets/stackoverflow/v2"
 
 [root_table]
 name = "stackoverflow_posts"
@@ -22,3 +24,17 @@ name = "users"
 parent = "stackoverflow_posts"
 parent_join_col = "owner_user_id"
 join_col = "id"
+
+# A plan that reads most of the vectors of a 20m index takes minutes. The timeout keeps one slow
+# plan from using up the job.
+[indexes.vector_by_join_key]
+query_sets = ["vector"]
+statement_timeout_ms = 60000
+
+[indexes.vector_by_embedding]
+query_sets = ["vector"]
+statement_timeout_ms = 60000
+
+[indexes.vector_unpartitioned]
+query_sets = ["vector"]
+statement_timeout_ms = 60000

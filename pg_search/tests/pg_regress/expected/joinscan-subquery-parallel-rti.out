@@ -45,29 +45,50 @@ CREATE INDEX js_rti_people_bm25 ON js_rti_people
 USING paradedb (id, company_id) WITH (target_segment_count = 64, background_layer_sizes = '0');
 CREATE INDEX js_rti_excluded_bm25 ON js_rti_excluded
 USING paradedb (id, company_id, technology_name) WITH (target_segment_count = 64, background_layer_sizes = '0');
--- Insert in batches to create multiple segments for parallel execution.
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(1, 10000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(10001, 20000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(20001, 30000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(30001, 40000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(40001, 50000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(50001, 60000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(60001, 70000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(70001, 80000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(80001, 90000) i;
-INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(90001, 100000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(1, 100000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(100001, 200000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(200001, 300000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(300001, 400000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(400001, 500000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(500001, 600000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(600001, 700000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(700001, 800000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(800001, 900000) i;
-INSERT INTO js_rti_people SELECT i, (i%100000)+1 FROM generate_series(900001, 1000000) i;
-INSERT INTO js_rti_excluded (id, company_id, technology_name) SELECT x, x*3, 'Marketo' FROM generate_series(1, 2500) x;
-INSERT INTO js_rti_excluded (id, company_id, technology_name) SELECT x, x*3, 'Marketo' FROM generate_series(2501, 5000) x;
+-- Insert in batches to create multiple segments for parallel execution. Each statement
+-- writes one segment.
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99001, 99100) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99101, 99200) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99201, 99300) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99301, 99400) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99401, 99500) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99501, 99600) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99601, 99700) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99701, 99800) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99801, 99900) i;
+INSERT INTO js_rti_items SELECT i, i%10, CASE WHEN i%2=0 THEN 'software platform' ELSE 'hardware device' END FROM generate_series(99901, 100000) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1, 100) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(101, 200) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(201, 300) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(301, 400) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(401, 500) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(501, 600) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(601, 700) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(701, 800) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(801, 900) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(901, 1000) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1001, 1100) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1101, 1200) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1201, 1300) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1301, 1400) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1401, 1500) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1501, 1600) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1601, 1700) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1701, 1800) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1801, 1900) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(1901, 2000) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2001, 2100) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2101, 2200) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2201, 2300) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2301, 2400) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2401, 2500) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2501, 2600) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2601, 2700) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2701, 2800) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2801, 2900) i;
+INSERT INTO js_rti_people SELECT i, 99001 + i%1000 FROM generate_series(2901, 3000) i;
+INSERT INTO js_rti_excluded (id, company_id, technology_name) SELECT x, x*3, 'Marketo' FROM generate_series(1, 25) x;
+INSERT INTO js_rti_excluded (id, company_id, technology_name) SELECT x, x*3, 'Marketo' FROM generate_series(26, 50) x;
 RESET paradedb.global_mutable_segment_rows;
 ANALYZE;
 -- The query uses EXISTS and NOT IN subqueries (no explicit JOIN).
@@ -94,8 +115,8 @@ WHERE i.overview ||| 'software'
   )
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                                                                            QUERY PLAN                                                                                                                             
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                             QUERY PLAN                                                                                                                              
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: i.id
    Relation Tree: (i ANTI e) SEMI p
@@ -117,28 +138,27 @@ LIMIT 10;
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 2 ── tasks=1, partitions=16
      :     │ RepartitionExec: partitioning=Hash([id@1], 16), input_partitions=1
-     :     │   HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@1, company_id@0)], null_aware
+     :     │   HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(company_id@0, id@1)], null_aware
      :     │     CoalescePartitionsExec
-     :     │       [Stage 1] => NetworkCoalesceExec: output_partitions=4, input_tasks=4
+     :     │       [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=1, input_tasks=2
      :     │     DistributedLeafExec:
-     :     │       t0: PgSearchScan: table=e, segments=2, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"with_index":{"query":{"term_set":{"field":"technology_name","terms":["Marketo"]}}}}]}}
+     :     │       t0: PgSearchScan: table=i, segments=10, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
-     :       ┌───── Stage 1 ── tasks=4, partitions=4
-     :       │ DistributedLeafExec:
-     :       │   t0: PgSearchScan: table=i, segments=10, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │   t1: PgSearchScan: table=i, segments=10, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │   t2: PgSearchScan: table=i, segments=10, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │   t3: PgSearchScan: table=i, segments=10, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       ┌───── Stage 1 ── tasks=2, partitions=2
+     :       │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1
+     :       │   DistributedLeafExec:
+     :       │     t0: PgSearchScan: table=e, segments=2, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"with_index":{"query":{"term_set":{"field":"technology_name","terms":["Marketo"]}}}}]}}
+     :       │     t1: PgSearchScan: table=e, segments=2, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"with_index":{"query":{"term_set":{"field":"technology_name","terms":["Marketo"]}}}}]}}
      :       └──────────────────────────────────────────────────
      :     ┌───── Stage 3 ── tasks=4, partitions=16
      :     │ RepartitionExec: partitioning=Hash([company_id@0], 16), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=p, segments=30, dynamic_filters=1, visibility=eager, query="all"
-     :     │     t1: PgSearchScan: table=p, segments=30, dynamic_filters=1, visibility=eager, query="all"
-     :     │     t2: PgSearchScan: table=p, segments=30, dynamic_filters=1, visibility=eager, query="all"
-     :     │     t3: PgSearchScan: table=p, segments=30, dynamic_filters=1, visibility=eager, query="all"
+     :     │     t0: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
+     :     │     t1: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
+     :     │     t2: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
+     :     │     t3: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
      :     └──────────────────────────────────────────────────
-(42 rows)
+(41 rows)
 
 SELECT i.id
 FROM js_rti_items i

@@ -14,6 +14,7 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use super::{
     PdbQueryRhs, RHSValue, build_pdb_query_funcexpr, build_text_funcexpr, get_expr_result_type,
@@ -26,11 +27,10 @@ use crate::api::builder_fns::{
 };
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::{pdb, to_search_query_input};
-use crate::query::proximity::ProximityClause;
 use pgrx::{IntoDatum, PgList, direct_function_call, pg_sys};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SearchOperator {
+pub(crate) enum SearchOperator {
     Conjunction,
     Disjunction,
     Term,
@@ -69,34 +69,50 @@ impl SearchOperator {
         }
     }
 
-    pub(super) fn classify_query(self, query: pdb::Query) -> pdb::Query {
-        let (query, score) = match query {
-            pdb::Query::ScoreAdjusted { query, score } => (*query, Some(score)),
-            query => (query, None),
-        };
-        let (mut query, fuzzy_data, slop_data) = match query {
+    pub(crate) fn classify_query(self, query: pdb::Query) -> pdb::Query {
+        match query {
+            pdb::Query::ScoreAdjusted { query, score } => pdb::Query::ScoreAdjusted {
+                query: Box::new(self.classify_query(*query)),
+                score,
+            },
             pdb::Query::UnclassifiedString {
                 string,
                 fuzzy_data,
                 slop_data,
-            } => (self.text_query(string), fuzzy_data, slop_data),
+                synonyms,
+            } => {
+                let mut query = self.text_query(string);
+                if let Some(rules) = synonyms {
+                    let (pdb::Query::Match { synonyms, .. }
+                    | pdb::Query::TokenizedPhrase { synonyms, .. }
+                    | pdb::Query::ParseWithField { synonyms, .. }) = &mut query
+                    else {
+                        panic!(
+                            "`pdb.expand` expands the `|||`, `&&&`, `###` and `@@@` operators, not `{}`",
+                            self.name()
+                        );
+                    };
+                    *synonyms = Some(rules);
+                }
+                if self != Self::Phrase {
+                    query.apply_fuzzy_data(fuzzy_data);
+                }
+                query.apply_slop_data(slop_data);
+                query
+            }
             pdb::Query::UnclassifiedArray {
                 array,
                 fuzzy_data,
                 slop_data,
-            } if self != Self::Parse => (self.array_query(array), fuzzy_data, slop_data),
-            query => (query, None, None),
-        };
-        if self != Self::Phrase {
-            query.apply_fuzzy_data(fuzzy_data);
-        }
-        query.apply_slop_data(slop_data);
-        match score {
-            Some(score) => pdb::Query::ScoreAdjusted {
-                query: Box::new(query),
-                score,
-            },
-            None => query,
+            } => {
+                let mut query = self.array_query(array);
+                if self != Self::Phrase {
+                    query.apply_fuzzy_data(fuzzy_data);
+                }
+                query.apply_slop_data(slop_data);
+                query
+            }
+            query => query,
         }
     }
 
@@ -151,9 +167,7 @@ impl SearchOperator {
                 let query = match rhs {
                     RHSValue::Text(text) => return parse(text, None, None),
                     RHSValue::PdbQuery(query) => query,
-                    RHSValue::ProximityClause(prox @ ProximityClause::Proximity { .. }) => {
-                        proximity(prox)
-                    }
+                    RHSValue::ProximityClause(prox) if prox.is_query() => proximity(prox),
                     RHSValue::ProximityClause(_) | RHSValue::TextArray(_) => self.invalid_rhs(),
                 };
                 return SearchQueryInput::from_unfielded(query);

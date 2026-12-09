@@ -40,6 +40,7 @@ SELECT * FROM dates WHERE get_day_of_week(d) = 3 AND id @@@ pdb.all();
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM dates WHERE d = '2025-01-01' AND id @@@ pdb.all();
+WARNING:  Query on table "dates" has predicate not covered by the index: (d = '01-01-2025'::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                    QUERY PLAN                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on dates
@@ -59,6 +60,7 @@ INSERT INTO ints (i) VALUES (1), (2), (3);
 CREATE INDEX idx_ints ON ints USING paradedb (id, ((i * 2)::pdb.alias('i')));
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM ints WHERE i = 1 AND id @@@ pdb.all();
+WARNING:  Query on table "ints" has predicate not covered by the index: (i = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                           QUERY PLAN                                                                                           
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on ints
@@ -72,6 +74,7 @@ SELECT * FROM ints WHERE i = 1 AND id @@@ pdb.all();
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM ints WHERE (i * 3) = 1 AND id @@@ pdb.all();
+WARNING:  Query on table "ints" has predicate not covered by the index: ((i * 3) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                              QUERY PLAN                                                                                              
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on ints
@@ -104,6 +107,7 @@ CREATE INDEX idx_ints ON ints USING paradedb (id, ((abs(i-j))::pdb.alias('anothe
 -- This should NOT use the indexed abs() expression (uses heap_filter instead)
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM ints WHERE i - j = 1 AND id @@@ pdb.all();
+WARNING:  Query on table "ints" has predicate not covered by the index: ((i - j) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                              QUERY PLAN                                                                                              
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on ints
@@ -116,6 +120,7 @@ SELECT * FROM ints WHERE i - j = 1 AND id @@@ pdb.all();
 (7 rows)
 
 SELECT * FROM ints WHERE i - j = 1 AND id @@@ pdb.all() ORDER BY id;
+WARNING:  Query on table "ints" has predicate not covered by the index: ((i - j) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | i | j 
 ----+---+---
 (0 rows)

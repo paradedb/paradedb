@@ -4,6 +4,12 @@ This README covers development of the `pg_search` extension. For installation, d
 
 `pg_search` is supported on official PostgreSQL Global Development Group Postgres versions, starting at PostgreSQL 15.
 
+## Crate Layout
+
+`pg_search` is split into multiple internal workspace crates (plus the top-level `pg_search` `cdylib` crate) to enable parallel compilation across subsystems. Each crate's `Cargo.toml` has comments on its `[dependencies]` section explaining the crate's role and which dependencies are discouraged (and why).
+
+SQL-generating `pgrx` items (`#[pg_extern]`, `#[pg_operator]`, `#[pg_aggregate]`, `#[pg_cast]`, `#[derive(PostgresEnum)]`, `extension_sql!`) normally live in `pg_search` so the `cdylib` exports their C symbols and `.pgrxsc` / `__DATA,__pgrxsc` linker section entries. When a `#[derive(PostgresType)]` or `#[pg_extern]` must live in a sub-crate (for example due to Rust's orphan rules), its generated symbols must be referenced in `_SUBCRATE_PGRX_ANCHORS` in `pg_search/src/lib.rs` so the linker retains the object file from the `rlib` archive.
+
 ## Prerequisites
 
 ### Rust
@@ -28,35 +34,25 @@ sudo pacman -S extra/clang extra/lld
 Then install `cargo-pgrx` and let it bootstrap a managed PostgreSQL installation under `~/.pgrx/`:
 
 ```bash
-cargo install --locked cargo-pgrx --version 0.19.3
+cargo install --locked cargo-pgrx --version 0.20.1
+
 # On macOS, if `cargo pgrx init` fails with ICU-related errors, run
-# `brew install icu4c`
+# `brew install pkgconf icu4c`
 # and then run
-# `export PKG_CONFIG_PATH="/opt/homebrew/opt/icu4c@78/lib/pkgconfig:$PKG_CONFIG_PATH"`
-# (the icu4c version may differ depending on what Homebrew has installed):
+# `export PKG_CONFIG_PATH="/opt/homebrew/opt/icu4c@79/lib/pkgconfig"`
+# (the icu4c version may differ depending on what Homebrew has installed)
+
 cargo pgrx init
 ```
 
-`cargo pgrx init` builds every supported Postgres version this project targets (currently 15–18) into `~/.pgrx/<version>/pgrx-install/` and points future `cargo pgrx` commands at it — no system Postgres required. To target only a single version, pass e.g. `cargo pgrx init --pg18 download`.
-
-### pgvector
-
-`pg_search` uses `pgvector`'s types to index vector fields alongside text and other fields in ParadeDB indexes, so `pgvector` must be available before `pg_search` can be created. To build it against the pgrx-managed Postgres install (replace `18.6` with the version under `~/.pgrx/`):
-
-```bash
-git clone --branch v0.8.6 https://github.com/pgvector/pgvector.git
-cd pgvector/
-
-PG_CONFIG=~/.pgrx/18.6/pgrx-install/bin/pg_config make
-PG_CONFIG=~/.pgrx/18.6/pgrx-install/bin/pg_config make install
-```
+`cargo pgrx init` builds every supported Postgres version this project targets (currently 15–19) into `~/.pgrx/<version>/pgrx-install/` and points future `cargo pgrx` commands at it — no system Postgres required. To target only a single version, pass e.g. `cargo pgrx init --pg19 download`.
 
 ## Running the Extension
 
-`pg_search` must be loaded via `shared_preload_libraries`. Before running for the first time, add it to the pgrx-managed `postgresql.conf` (replace `18` with your target version):
+`pg_search` must be loaded via `shared_preload_libraries`. Before running for the first time, add it to the pgrx-managed `postgresql.conf` (replace `19` with your target version):
 
 ```bash
-echo "shared_preload_libraries = 'pg_search'" >> ~/.pgrx/data-18/postgresql.conf
+echo "shared_preload_libraries = 'pg_search'" >> ~/.pgrx/data-19/postgresql.conf
 ```
 
 Then start an interactive Postgres session with the extension built and loaded:
@@ -65,11 +61,10 @@ Then start an interactive Postgres session with the extension built and loaded:
 cargo pgrx run
 ```
 
-Inside Postgres, create the extension (`CASCADE` also creates `pgvector`, which
-`pg_search` requires):
+Inside Postgres, create the extension:
 
 ```sql
-CREATE EXTENSION pg_search CASCADE;
+CREATE EXTENSION pg_search;
 ```
 
 ## Modifying the Extension
@@ -86,17 +81,17 @@ After making changes to the extension code:
 
    ```sql
    DROP EXTENSION pg_search;
-   CREATE EXTENSION pg_search CASCADE;
+   CREATE EXTENSION pg_search;
    ```
 
 3. **Schema Migrations:** If your changes introduce or modify extension SQL objects (functions, types, opclasses, etc.), you must provide an unreleased migration fragment in `pg_search/sql/unreleased/<PR_NUMBER>.<desc>.sql`. See [`CONTRIBUTING.md`](../CONTRIBUTING.md#pull-request-workflow) for details.
 
 ## Testing
 
-Unit tests live in `pg_search/src` and run with:
+Unit tests live across `pg_search` and its internal workspace crates and run with:
 
 ```bash
-cargo test -p pg_search -- a_specific_method_to_run
+cargo test -p <crate> -- a_specific_method_to_run
 ```
 
 There are two kinds of unit tests in `pg_search`:

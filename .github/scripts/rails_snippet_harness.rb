@@ -8,7 +8,7 @@ module RailsSnippetHarness
   database_user = ENV.fetch("PARADEDB_USER", ENV.fetch("USER", "postgres"))
   database_password = ENV.fetch("PARADEDB_PASSWORD", "")
   database_host = ENV.fetch("PARADEDB_HOST", "localhost")
-  database_port = ENV.fetch("PARADEDB_PORT", "28818")
+  database_port = ENV.fetch("PARADEDB_PORT", "28819")
   database_name = ENV.fetch("PARADEDB_DATABASE", "postgres")
 
   credentials = database_user.dup
@@ -55,6 +55,14 @@ module RailsSnippetHarness
       inverse_of: :orders
   end
 
+  class ShopSynonym < ApplicationRecord
+    self.table_name = "shop_synonyms"
+  end
+
+  class Synonym < ApplicationRecord
+    self.table_name = "synonyms"
+  end
+
   module_function
 
   def establish_connection!
@@ -66,6 +74,9 @@ RailsSnippetHarness.establish_connection!
 
 MockItem = RailsSnippetHarness::MockItem
 Order = RailsSnippetHarness::Order
+
+ShopSynonym = RailsSnippetHarness::ShopSynonym
+Synonym = RailsSnippetHarness::Synonym
 
 MockItemGeo = RailsSnippetHarness::MockItemGeo
 MockItemPath = RailsSnippetHarness::MockItemPath

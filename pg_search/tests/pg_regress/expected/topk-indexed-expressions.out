@@ -10,7 +10,7 @@ SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
 -- Test TopN scan with indexed expressions (issue #3303)
 -- Verifies that ORDER BY <expr> LIMIT N uses TopN scan when <expr> was
--- used to build the BM25 index, not just for the hardcoded patterns
+-- used to build the ParadeDB index, not just for the hardcoded patterns
 -- (pdb.score(), lower(), plain col).
 CALL paradedb.create_paradedb_test_table(
   schema_name => 'public',
@@ -246,7 +246,7 @@ INSERT INTO expr_suppliers (id, product_id, name, contact_info) VALUES
                                                                     (8, 8, 'FurniPro', 'furniture solutions'),
                                                                     (9, 9, 'TechCorp', 'wireless technology'),
                                                                     (10, 10, 'CableCo', 'cable manufacturing');
--- BM25 indexes with fast fields and an indexed expression: upper(name)
+-- ParadeDB indexes with fast fields and an indexed expression: upper(name)
 CREATE INDEX expr_products_bm25 ON expr_products
     USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')), (upper(name)::pdb.literal));
 CREATE INDEX expr_suppliers_bm25 ON expr_suppliers
@@ -353,7 +353,7 @@ FROM expr_products p
 WHERE p.description ||| 'wireless'
 ORDER BY upper(p.category) ASC
     LIMIT 5;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must match an indexed expression or be a sum of pdb.score() calls (tables: p, s)
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: p, s)
                                                                                                           QUERY PLAN                                                                                                          
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -385,7 +385,7 @@ FROM expr_products p
 WHERE p.description ||| 'wireless'
 ORDER BY upper(p.category) ASC
     LIMIT 5;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must match an indexed expression or be a sum of pdb.score() calls (tables: p, s)
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: p, s)
        name       | supplier_name 
 ------------------+---------------
  Mouse Pad        | CableCo

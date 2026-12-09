@@ -2,12 +2,11 @@
 #
 # Generate Benchmark Heap Snapshots
 #
-# Stack Overflow, Cohere, and MS MARCO: native pgrx clusters backed up with pgBackRest to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Sampled source
-# data must exist at datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in that bucket.
-# Stack Exchange and Wikipedia: benchmarker Docker heaps archived to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/zst/heap.tar.zst.
-# Each path uses the same platform and format as its benchmark's restore path.
+# Run manually on main. Stack Overflow, Cohere and MS MARCO read sampled data from
+# sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config.
+# Native heaps use snapshots/pg{major}/{dataset}/{version}/{size}/pg_backrest/, where {version}
+# is the last segment of that s3_base_path.
+# Stack Exchange and Wikipedia use snapshots/pg{major}/{dataset}/v1/{size}/zst/heap.tar.zst.
 
 name: Generate Benchmark Snapshots
 
@@ -40,14 +39,14 @@ on:
         required: false
         default: "main"
       dataset_source:
-        description: "Optional S3 prefix override. Defaults to s3://paradedb-benchmark/benchmarker/<dataset>/."
+        description: "Optional S3 prefix. The ParadeDB Compose mount must target PGDATA. Defaults to s3://paradedb-benchmark/benchmarker/<dataset>/."
         required: false
         type: string
         default: ""
       base_paradedb_image:
         description: "Released image for benchmarker heap loading."
         required: false
-        default: "paradedb/paradedb:latest-pg18"
+        default: "paradedb/paradedb:latest-pg19"
 
 permissions:
   contents: read
@@ -87,10 +86,10 @@ jobs:
             all='[{"dataset":"msmarco","size":"113m"}]'
           fi
           include=$(echo "$all" | jq -c \
-            --arg ds "${DATASET:-all}" --arg sz "${SIZE}" \
+            --arg ds "${DATASET}" --arg sz "${SIZE}" \
             '[ .[] | select(($ds=="all" or .dataset==$ds) and ($sz=="" or .size==$sz)) ]')
           echo "Selected entries: $include"
-          docker=$(jq -cn --arg ds "${DATASET:-all}" --arg sz "$SIZE" \
+          docker=$(jq -cn --arg ds "${DATASET}" --arg sz "$SIZE" \
             '["stackexchange", "wikipedia"] | map(select(($ds=="all" or .==$ds) and $sz==""))')
           if [ "$include" = '[]' ] && [ "$docker" = '[]' ]; then
             echo "No snapshot matches dataset=$DATASET size=$SIZE" >&2
@@ -113,16 +112,15 @@ jobs:
       - retry=when-interrupted
       - family=c8gd.metal-24xl # We use metal instances for benchmarks to keep variance low
       - image=ubuntu26-full-arm64
-      - extras=s3-cache
+      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: 18
+      pg_version: "19"
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      BACKREST_REPO_PATH_PREFIX: /snapshots
       BACKREST_REPO_REGION: us-east-1
       BACKREST_REPO_ENDPOINT: s3.us-east-1.amazonaws.com
       BACKREST_REPO_S3_KEY_TYPE: shared
@@ -134,7 +132,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
@@ -150,10 +148,6 @@ jobs:
         uses: ./.github/actions/setup-benchmark-cluster
         with:
           pg_version: ${{ env.pg_version }}
-          # stackoverflow's bm25 indexes set no per-index `target_segment_count`, so bake the
-          # standard 48-segment operating point into its snapshot. Every other dataset keeps the
-          # extension default of 0, so an index's own `target_segment_count` is honored.
-          global_target_segment_count: ${{ matrix.dataset == 'stackoverflow' && '48' || '0' }}
 
       - name: Refresh AWS credentials for MS MARCO load
         if: matrix.dataset == 'msmarco'
@@ -206,9 +200,12 @@ jobs:
       # (error 028: "info files exist but do not match the database"). Regenerating intentionally
       # replaces the old snapshot. Also aborts orphaned multipart uploads from any failed prior run.
       - name: Clear existing snapshot
+        working-directory: benchmarks/
         run: |
           set -euo pipefail
-          prefix="${BACKREST_REPO_PATH_PREFIX#/}/${{ matrix.dataset }}/v1/${{ matrix.size }}/pg_backrest/"
+          repo_path=$(cargo run --release -- snapshot-heap --print-repo-path \
+            --dataset "${{ matrix.dataset }}" --size "${{ matrix.size }}" --pg-major "${{ env.pg_version }}")
+          prefix="${repo_path#/}/"
           aws s3api list-multipart-uploads --bucket "${BACKREST_REPO_BUCKET}" --prefix "$prefix" \
             --query 'Uploads[].{Key:Key,UploadId:UploadId}' --output text 2>/dev/null \
             | while read -r key uid; do
@@ -232,7 +229,7 @@ jobs:
             --pgdata "/home/runner/.pgrx/data-${{ env.pg_version }}" \
             --stanza "${BACKREST_STANZA}" \
             --repo-bucket "${BACKREST_REPO_BUCKET}" \
-            --repo-path-prefix "${BACKREST_REPO_PATH_PREFIX}" \
+            --pg-major "${{ env.pg_version }}" \
             --repo-region "${BACKREST_REPO_REGION}" \
             --repo-endpoint "${BACKREST_REPO_ENDPOINT}" \
             --repo-s3-key-type "${BACKREST_REPO_S3_KEY_TYPE}" \
@@ -254,13 +251,13 @@ jobs:
       - retry=when-interrupted
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      - extras=s3-cache
+      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     env:
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      SNAPSHOT_KEY: snapshots/${{ matrix.dataset }}/v1/${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}/zst/heap.tar.zst
+      SNAPSHOT_SIZE: ${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}
       DATASET: ${{ matrix.dataset }}
       DATASET_SOURCE: ${{ inputs.dataset_source || format('s3://paradedb-benchmark/benchmarker/{0}/', matrix.dataset) }}
-      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image }}
 
     steps:
       - name: Initialize Environment
@@ -273,7 +270,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
@@ -288,7 +285,7 @@ jobs:
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker
         with:
-          ref: ${{ inputs.benchmarker_ref || 'main' }}
+          ref: ${{ inputs.benchmarker_ref }}
 
       - name: Load Heap (no index)
         working-directory: benchmarker
@@ -309,6 +306,15 @@ jobs:
           source_dataset="datasets/_snapshot_source"
           test -f "${source_dataset}/data/data.csv"
           test -f "${source_dataset}/docker-compose.yml"
+
+          major=$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)
+          if [[ ! "$major" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid PG_MAJOR '$major' in image $PARADEDB_IMAGE" >&2
+            exit 1
+          fi
+          echo "SNAPSHOT_KEY=snapshots/pg${major}/${DATASET}/v1/${SNAPSHOT_SIZE}/zst/heap.tar.zst" >> "$GITHUB_ENV"
+
+          export COMPOSE_FILE="$PWD/${source_dataset}/docker-compose.yml"
 
           (
             cd "${source_dataset}"

@@ -46,7 +46,7 @@ INSERT INTO filter_agg_test (id, title, description, category, brand, status, pr
 (18, 'Basketball', 'basketball official size', 'sports', 'SportsCorp', 'available', 29.99, 3, true, 150),
 (19, 'Soccer Ball', 'soccer ball professional', 'sports', 'PlayTime', 'sold', 39.99, 4, false, 200),
 (20, 'Golf Clubs', 'golf club set premium', 'sports', 'GolfPro', 'available', 899.99, 5, true, 100);
--- Create BM25 index with fast fields for all aggregation scenarios
+-- Create ParadeDB index with fast fields for all aggregation scenarios
 CREATE INDEX filter_agg_idx ON filter_agg_test
 USING paradedb (id, title, description, (category::pdb.unicode_words('columnar=true')), (brand::pdb.unicode_words('columnar=true')), (status::pdb.unicode_words('columnar=true')), price, rating, in_stock, views);
 -- =====================================================================
@@ -462,6 +462,7 @@ SELECT
     COUNT(*) FILTER (WHERE description ||| 'laptop') AS laptop_count,
     COUNT(*) FILTER (WHERE description IS NOT NULL AND description ||| 'laptop') AS laptop_not_null
 FROM filter_agg_test;
+WARNING:  Query on table "filter_agg_test" has predicates not covered by the index: (description IS NOT NULL), (description IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total | null_descriptions | laptop_count | laptop_not_null 
 -------+-------------------+--------------+-----------------
     20 |                 2 |            2 |               2
@@ -511,47 +512,6 @@ FROM filter_agg_test;
  laptop_count | keyboard_count | books_count 
 --------------+----------------+-------------
             2 |              1 |           4
-(1 row)
-
--- =====================================================================
--- SECTION 7: Comparison with direct paradedb.aggregate calls
--- =====================================================================
--- Test 7.1: Direct aggregate call for comparison
-SELECT paradedb.aggregate(
-    index => 'filter_agg_idx'::regclass,
-    query => paradedb.parse('category:electronics'),
-    agg => '{
-        "total_count": {"value_count": {"field": "id"}},
-        "sum_price": {"sum": {"field": "price"}},
-        "max_rating": {"max": {"field": "rating"}}
-    }'::json
-);
-                                           aggregate                                            
-------------------------------------------------------------------------------------------------
- {"sum_price": {"value": 8679.92}, "max_rating": {"value": 5.0}, "total_count": {"value": 8.0}}
-(1 row)
-
--- Test 7.2: Complex aggregation with grouping
-SELECT paradedb.aggregate(
-    index => 'filter_agg_idx'::regclass,
-    query => paradedb.parse('status:available'),
-    agg => '{
-        "category_breakdown": {
-            "terms": {
-                "field": "category",
-                "size": 10,
-                "order": {"_key": "asc"}
-            },
-            "aggs": {
-                "avg_price": {"avg": {"field": "price"}},
-                "total_views": {"sum": {"field": "views"}}
-            }
-        }
-    }'::json
-);
-                                                                                                                                                                                                                                                               aggregate                                                                                                                                                                                                                                                               
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"category_breakdown": {"buckets": [{"key": "books", "avg_price": {"value": 51.656666666666666}, "doc_count": 3, "total_views": {"value": 4600.0}}, {"key": "clothing", "avg_price": {"value": 54.98999999999999}, "doc_count": 3, "total_views": {"value": 670.0}}, {"key": "electronics", "avg_price": {"value": 1188.3233333333333}, "doc_count": 6, "total_views": {"value": 4800.0}}, {"key": "sports", "avg_price": {"value": 376.6566666666667}, "doc_count": 3, "total_views": {"value": 500.0}}], "sum_other_doc_count": 0}}
 (1 row)
 
 -- =====================================================================

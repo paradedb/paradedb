@@ -32,9 +32,9 @@ CREATE TABLE rj_comments (
     upvotes INT
 ) WITH (autovacuum_enabled = false);
 
-CREATE INDEX rj_users_bm25 ON rj_users USING bm25 (id, bio, reputation);
-CREATE INDEX rj_posts_bm25 ON rj_posts USING bm25 (id, user_id, title, views);
-CREATE INDEX rj_comments_bm25 ON rj_comments USING bm25 (id, post_id, body, upvotes);
+CREATE INDEX rj_users_bm25 ON rj_users USING paradedb (id, bio, reputation);
+CREATE INDEX rj_posts_bm25 ON rj_posts USING paradedb (id, user_id, title, views);
+CREATE INDEX rj_comments_bm25 ON rj_comments USING paradedb (id, post_id, body, upvotes);
 
 SET paradedb.global_mutable_segment_rows = 0;
 
@@ -257,9 +257,12 @@ LIMIT 5;
 
 -- ============================================================
 -- Test 6: RankJoinRule expression shapes and eligibility gates
+--
+-- When RankJoinRule falls back to HashJoinExec, EXPLAIN emits a WARNING saying why.
 -- ============================================================
 SET paradedb.enable_rank_join = on;
 SET paradedb.rank_join_min_rows = 0;
+SET paradedb.planner_warnings = 'warning';
 
 -- 6a: Weighted additive score expression -> plans RankJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -267,16 +270,16 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25'
-ORDER BY 2.0 * paradedb.score(u.id) + 3.0 * paradedb.score(p.id) DESC
+ORDER BY 2.0 * pdb.score(u.id) + 3.0 * pdb.score(p.id) DESC
 LIMIT 5;
 
--- 6b: Multiplicative score expression -> plans RankJoinExec
+-- 6b: Non-constant multiplicative score expression -> declines to HashJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) * paradedb.score(p.id) DESC
+ORDER BY pdb.score(u.id) * pdb.score(p.id) DESC
 LIMIT 5;
 
 -- 6c: Gate 1 rejection (constant-score pdb.all() leg in two-sided score sum) -> HashJoinExec
@@ -285,7 +288,7 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.id @@@ pdb.all() AND p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) + paradedb.score(p.id) DESC
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC
 LIMIT 5;
 
 -- 6d: Gate 2 rejection (100x boost imbalance between scored legs) -> HashJoinExec
@@ -294,7 +297,58 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust'::pdb.boost(100) AND p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) + paradedb.score(p.id) DESC
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC
+LIMIT 5;
+
+-- 6d-multi: Gate 2 (`SCORE_BALANCE_THRESHOLD = 0.20`) with multi-branch OR on one side.
+--
+-- Across `disjunct_queries` (`ScanMode::Disjunctive`) and `SearchQueryInput::Boolean.should`,
+-- a matching document only needs to satisfy one disjunct, so `score_max` takes the maximum
+-- branch scale rather than summing `1.0` per branch. Both 5 and 6+ unboosted OR branches
+-- on `p` paired with 1 branch on `u` pass Gate 2 and plan `RankJoinExec`.
+
+-- 5 OR branches on `p` vs 1 on `u` -> RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.bio @@@ 'rust'
+   OR p.title @@@ 'bm25'
+   OR p.title @@@ 'ranking'
+   OR p.title @@@ 'fast'
+   OR p.title @@@ 'columnar'
+   OR p.title @@@ 'query'
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+-- 6 OR branches on `p` vs 1 on `u` -> RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.bio @@@ 'rust'
+   OR p.title @@@ 'bm25'
+   OR p.title @@@ 'ranking'
+   OR p.title @@@ 'fast'
+   OR p.title @@@ 'columnar'
+   OR p.title @@@ 'query'
+   OR p.title @@@ 'extra'
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+-- Same 6 OR branches on `p` with a 2x weight on `u` in ORDER BY -> RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.bio @@@ 'rust'
+   OR p.title @@@ 'bm25'
+   OR p.title @@@ 'ranking'
+   OR p.title @@@ 'fast'
+   OR p.title @@@ 'columnar'
+   OR p.title @@@ 'query'
+   OR p.title @@@ 'extra'
+ORDER BY 2.0 * pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
 
 -- 6e: Single-sided score sort over cross-table OR -> rejected (HashJoinExec)
@@ -303,20 +357,64 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) DESC
+ORDER BY pdb.score(u.id) DESC
 LIMIT 5;
 
--- 6f: Gate 3 unscored RA selectivity (< 0.08 rejected vs >= 0.08 accepted when rank_join_min_rows > 0)
+-- 6f: Gate 3 unscored RA selectivity (< 0.08 uses HashJoinExec(fetch=K) over lazy_sort probe vs >= 0.08 uses RankJoinExec when rank_join_min_rows > 0)
 SET paradedb.rank_join_min_rows = 1;
 
--- Selective RA side (u.id = 2 matches 1/50 = 0.02 < 0.08) -> rejected (HashJoinExec)
-EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+-- Selective build side (u.id <= 1 matches 1/50 = 0.02 < 0.08) with fast-field sort -> HashJoinExec(fetch=5) + lazy_sort probe
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
-WHERE u.id = 2 AND p.title @@@ 'bm25'
-ORDER BY p.views DESC NULLS LAST
+WHERE u.id <= 1 AND p.title @@@ 'bm25'
+ORDER BY p.views DESC NULLS LAST, p.id ASC
 LIMIT 5;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.id <= 1 AND p.title @@@ 'bm25'
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+-- Selective build side (u.id <= 1 matches 1/50 = 0.02 < 0.08) with BM25 score sort -> HashJoinExec(fetch=5) + lazy_sort probe
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.id <= 1 AND p.title @@@ 'bm25'
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.id <= 1 AND p.title @@@ 'bm25'
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+-- Same query with build size above `hash_join_inlist_max_distinct_values` (= 0) -> still plans
+-- HashJoinExec(fetch=5) over lazy_sort probe with HashTableLookupExpr pushdown
+SET paradedb.hash_join_inlist_max_distinct_values = 0;
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.id <= 1 AND p.title @@@ 'bm25'
+ORDER BY paradedb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.id <= 1 AND p.title @@@ 'bm25'
+ORDER BY paradedb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+RESET paradedb.hash_join_inlist_max_distinct_values;
 
 -- Non-selective RA side (u.bio @@@ 'rust' matches 25/50 = 0.50 >= 0.08) -> RankJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -326,6 +424,81 @@ JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25'
 ORDER BY p.views DESC NULLS LAST
 LIMIT 5;
+
+-- 6g: Disjunctive (cross-table OR) two-sided score join with a per-table pushdown filter.
+--
+-- When a cross-table OR (`u.bio @@@ 'rust' OR p.title @@@ 'bm25'`) is combined with a
+-- single-table pushdown filter on one input (e.g. `p.user_id = ANY(...)` or `p.views >= 0`),
+-- `with_elided_disjunctive_tags` preserves `base_query` on `ScanMode::Disjunctive` so
+-- `RankJoinExec` still plans and intersects the disjunct union with `base_query`.
+SET paradedb.rank_join_min_rows = 0;
+
+-- Baseline without a per-table filter (`base_query = All`) -> plans RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+-- With a per-table TermSet filter (`p.user_id = ANY(...)`) pushed into `p`'s `base_query` -> plans RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
+  AND p.user_id = ANY(ARRAY[2, 4, 6])
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
+  AND p.user_id = ANY(ARRAY[2, 4, 6])
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+-- With a per-table Range filter (`p.views >= 0`) pushed into `p`'s `base_query` -> plans RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
+  AND p.views >= 0
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
+  AND p.views >= 0
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+-- Verify identical results with RankJoin disabled (HashJoinExec baseline)
+SET paradedb.enable_rank_join = off;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
+  AND p.user_id = ANY(ARRAY[2, 4, 6])
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
+  AND p.views >= 0
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
+SET paradedb.enable_rank_join = on;
+RESET paradedb.planner_warnings;
 
 -- ============================================================
 -- Test 7: MPP range co-partitioned RankJoinExec
@@ -342,13 +515,13 @@ ANALYZE rj_users, rj_posts, rj_comments;
 
 SET max_parallel_maintenance_workers = 0;
 
-CREATE INDEX rj_users_bm25 ON rj_users USING bm25 (id, bio, reputation)
+CREATE INDEX rj_users_bm25 ON rj_users USING paradedb (id, bio, reputation)
 WITH (target_segment_count = 3, partition_by = 'id');
 
-CREATE INDEX rj_posts_bm25 ON rj_posts USING bm25 (id, user_id, title, views)
+CREATE INDEX rj_posts_bm25 ON rj_posts USING paradedb (id, user_id, title, views)
 WITH (target_segment_count = 3, partition_by = 'user_id,id');
 
-CREATE INDEX rj_comments_bm25 ON rj_comments USING bm25 (id, post_id, user_id, body, upvotes)
+CREATE INDEX rj_comments_bm25 ON rj_comments USING paradedb (id, post_id, user_id, body, upvotes)
 WITH (target_segment_count = 3, partition_by = 'user_id,post_id');
 
 SET paradedb.enable_range_partitioned_join = on;
@@ -383,14 +556,14 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) + paradedb.score(p.id) DESC, u.id ASC, p.id ASC
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
 
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) + paradedb.score(p.id) DESC, u.id ASC, p.id ASC
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
 
 -- 7c: 3-way range co-partitioned join on shared key (user_id) -> DistributedExec with mode=Partitioned
@@ -444,7 +617,7 @@ SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
 JOIN rj_posts p ON u.id = p.user_id
 WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
-ORDER BY paradedb.score(u.id) + paradedb.score(p.id) DESC, u.id ASC, p.id ASC
+ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
 
 SELECT u.id AS u_id, p.id AS p_id, c.id AS c_id, u.reputation

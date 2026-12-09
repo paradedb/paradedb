@@ -1,6 +1,6 @@
 -- Regression test: aggregate custom scan over a bare boolean heap filter.
 --
--- When a predicate references a column that is NOT in the bm25 index, the
+-- When a predicate references a column that is NOT in the ParadeDB index, the
 -- aggregate custom scan evaluates it as a "heap filter" against the fetched
 -- heap tuple. A bare boolean Var (e.g. `WHERE flag`) compiles to PostgreSQL's
 -- `ExecJustScanVarVirt` fast path, which requires a virtual scan slot. The
@@ -24,6 +24,7 @@ SET paradedb.enable_aggregate_custom_scan TO on;
 -- Bare boolean Var heap filter (previously crashed).
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
+WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index: flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                   QUERY PLAN                                                                                                   
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
@@ -35,6 +36,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
 (6 rows)
 
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
+WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index: flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    250
@@ -43,6 +45,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag;
 -- Boolean equality heap filter (previously crashed).
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
+WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
@@ -54,6 +57,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
 (6 rows)
 
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
+WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      0
@@ -62,6 +66,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND flag = false;
 -- Negated bare boolean Var heap filter.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND NOT flag;
+WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
@@ -73,6 +78,7 @@ SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND NOT flag;
 (6 rows)
 
 SELECT count(*) FROM agg_heap_bool WHERE category === 'a' AND NOT flag;
+WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      0

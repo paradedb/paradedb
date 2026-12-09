@@ -11,7 +11,7 @@
 #       memory: "4Gi"
 #       cpu: "2000m"
 
-FROM rust:1.99-slim-trixie AS builder
+FROM rust:1.100.1-slim-trixie AS builder
 
 # pipefail for the piped build command below (hadolint DL4006).
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -25,7 +25,6 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
     libpq-dev \
     libssl-dev \
     curl \
-    postgresql-client \
     && rm -rf /var/lib/apt/lists/*
 
 # Set working directory
@@ -44,39 +43,38 @@ RUN cargo fetch --manifest-path /home/app/Cargo.toml && \
     env "CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_RUSTFLAGS=-Ccodegen-units=1 -Cpasses=sancov-module -Cllvm-args=-sanitizer-coverage-level=3 -Cllvm-args=-sanitizer-coverage-trace-pc-guard -Clink-args=-Wl,--build-id" \
         cargo build --offline --profile dst --target "$TARGET" \
         --manifest-path /home/app/Cargo.toml -p stressgres --no-default-features --features dst && \
-    cp "/home/app/target/$TARGET/dst/stressgres" /tmp/stressgres && \
-    cp /usr/lib/postgresql/17/bin/psql /tmp/psql
+    cp "/home/app/target/$TARGET/dst/stressgres" /tmp/stressgres
 
 # Keep compilers, development headers, Cargo sources, and build intermediates
 # out of the image that actually runs. Besides making the image much smaller,
 # this avoids reporting build-only packages such as linux-libc-dev as runtime
 # vulnerabilities.
-FROM debian:trixie-slim AS runtime
+FROM cgr.dev/chainguard/wolfi-base@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS runtime
 
-# Upgrade the runtime packages so a rebuild picks up all available Debian
-# security fixes. psql is used by the Antithesis setup/verification scripts;
-# util-linux provides flock for the recovery-liveness script.
-# Graph generation is disabled in this image, avoiding Fontconfig and its
-# transitive font/XML dependencies. Normal source builds retain graph support.
-RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+# Keep psql and flock for DST. Install the native client through apk so
+# its version and dependencies are included in the runtime package inventory.
+# The suite setup uses GNU sed's -z option and coreutils supplies sleep infinity.
+# Resolve packages from the current Wolfi repository to pick up security fixes.
+# hadolint ignore=DL3018
+RUN apk upgrade --no-cache && apk add --no-cache \
     bash \
     ca-certificates \
-    libpq5 \
-    libreadline8t64 \
-    libssl3t64 \
-    util-linux \
-    && rm -rf /var/lib/apt/lists/*
+    coreutils \
+    flock \
+    libgcc \
+    libssl3 \
+    postgresql-19-client \
+    sed \
+    zlib \
+    zstd
 
-RUN useradd --create-home --shell /bin/bash app
+RUN addgroup -g 1000 app && adduser -D -u 1000 -G app -h /home/app -s /bin/bash app
 
 WORKDIR /home/app
 
-# Preserve the paths used by the public Docker examples and Antithesis while copying only runtime
-# inputs. The unstripped binary under /symbols lets Antithesis symbolize instrumented crashes.
+# Preserve the paths used by the public Docker examples and DST runner while copying only runtime
+# inputs. The unstripped binary under /symbols lets the DST runner symbolize instrumented crashes.
 COPY --chown=app:app --from=builder /tmp/stressgres /symbols/stressgres
-# Copy the native client without postgresql-client-common and its unused Perl runtime. Because the
-# Debian package database is not copied with it, package-based scanners may not inventory psql.
-COPY --from=builder /tmp/psql /usr/local/bin/psql
 COPY --chown=app:app stressgres/suites/ stressgres/suites/
 COPY stressgres/suites/antithesis/ /opt/antithesis/test/v1/paradedb/
 

@@ -167,43 +167,7 @@ fn default_numeric_field(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn numeric_field_without_options(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
-        .execute(&mut conn);
-
-    r#"CREATE INDEX index_config_index ON paradedb.index_config
-        USING paradedb (id, rating)"#
-        .execute(&mut conn);
-
-    let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
-
-    assert_eq!(rows[0], ("ctid".into(), "U64".into()));
-    assert_eq!(rows[1], ("id".into(), "I64".into()));
-    assert_eq!(rows[2], ("rating".into(), "I64".into()));
-}
-
-#[rstest]
 fn default_boolean_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
-        .execute(&mut conn);
-
-    r#"CREATE INDEX index_config_index ON paradedb.index_config
-        USING paradedb (id, in_stock)"#
-        .execute(&mut conn);
-
-    let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
-
-    assert_eq!(rows[0], ("ctid".into(), "U64".into()));
-    assert_eq!(rows[1], ("id".into(), "I64".into()));
-    assert_eq!(rows[2], ("in_stock".into(), "Bool".into()));
-}
-
-#[rstest]
-fn boolean_field_without_options(mut conn: PgConnection) {
     "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
@@ -276,25 +240,6 @@ fn default_datetime_field(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn datetime_field_with_options(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
-        .execute(&mut conn);
-
-    r#"CREATE INDEX index_config_index ON paradedb.index_config
-        USING paradedb (id, created_at, last_updated_date)"#
-        .execute(&mut conn);
-
-    let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
-
-    assert_eq!(rows[0], ("created_at".into(), "I64".into()));
-    assert_eq!(rows[1], ("ctid".into(), "U64".into()));
-    assert_eq!(rows[2], ("id".into(), "I64".into()));
-    assert_eq!(rows[3], ("last_updated_date".into(), "I64".into()));
-}
-
-#[rstest]
 fn multiple_fields(mut conn: PgConnection) {
     "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
@@ -318,11 +263,12 @@ fn multiple_fields(mut conn: PgConnection) {
 
 #[rstest]
 fn missing_schema_index(mut conn: PgConnection) {
-    match "SELECT paradedb.schema('paradedb.missing_bm25_index')".fetch_result::<(i64,)>(&mut conn)
+    match "SELECT paradedb.schema('paradedb.missing_paradedb_index')"
+        .fetch_result::<(i64,)>(&mut conn)
     {
         Err(err) => assert!(
             err.to_string()
-                .contains(r#"relation "paradedb.missing_bm25_index" does not exist"#)
+                .contains(r#"relation "paradedb.missing_paradedb_index" does not exist"#)
         ),
         _ => panic!("non-existing index should throw an error"),
     }
@@ -451,7 +397,7 @@ fn partitioned_all(mut conn: PgConnection) {
     PartitionedTable::setup().execute(&mut conn);
 
     let schema_rows: Vec<(String, String)> =
-        "SELECT id from sales WHERE id @@@ paradedb.all()".fetch(&mut conn);
+        "SELECT id from sales WHERE id @@@ pdb.all()::pdb.const(0)".fetch(&mut conn);
     assert_eq!(schema_rows.len(), 0);
 
     r#"
@@ -462,13 +408,13 @@ fn partitioned_all(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let schema_rows: Vec<(i32,)> =
-        "SELECT id from sales WHERE id @@@ paradedb.all()".fetch(&mut conn);
+        "SELECT id from sales WHERE id @@@ pdb.all()::pdb.const(0)".fetch(&mut conn);
     assert_eq!(schema_rows.len(), 2);
 }
 
 #[rstest]
 fn partitioned_query(mut conn: PgConnection) {
-    // Set up the partitioned table with two partitions and a BM25 index.
+    // Set up the partitioned table with two partitions and a ParadeDB index.
     PartitionedTable::setup().execute(&mut conn);
 
     // Insert some data.
@@ -500,7 +446,7 @@ fn partitioned_query(mut conn: PgConnection) {
     .fetch(&mut conn);
     assert_eq!(rows_q2.len(), 3, "Expected 3 rows in Q2 partition");
 
-    // Test: Search using the bm25 index against both the parent and child tables.
+    // Test: Search using the ParadeDB index against both the parent and child tables.
     for table in ["sales", "sales_2023_q1"] {
         let search_results: Vec<(i32, String)> = format!(
             r#"
@@ -615,7 +561,8 @@ fn custom_enum_term(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(i32, String)> =
-        "SELECT id, description FROM paradedb.index_config WHERE id @@@ paradedb.term('color', 'red'::color)".fetch(&mut conn);
+        "SELECT id, description FROM paradedb.index_config WHERE color @@@ pdb.term('red'::color)"
+            .fetch(&mut conn);
 
     assert_eq!(rows, vec![(1, "Item 1".into())]);
 }
@@ -636,7 +583,8 @@ fn custom_enum_parse(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(i32, String)> =
-        "SELECT id, description FROM paradedb.index_config WHERE id @@@ paradedb.parse('color:1.0')".fetch(&mut conn);
+        "SELECT id, description FROM paradedb.index_config WHERE id @@@ pdb.parse('color:1.0')"
+            .fetch(&mut conn);
 
     assert_eq!(rows, vec![(1, "Item 1".into())]);
 }
@@ -657,7 +605,7 @@ fn uuid_as_raw_issue2199(mut conn: PgConnection) {
     assert_eq!(count, 1);
 
     let (count,) =
-        format!("SELECT count(*) FROM issue2199 WHERE id @@@ paradedb.term('value', '{uuid}')")
+        format!("SELECT count(*) FROM issue2199 WHERE value @@@ pdb.term('{uuid}'::uuid)")
             .fetch_one::<(i64,)>(&mut conn);
     assert_eq!(count, 1);
 }
@@ -742,7 +690,7 @@ fn setup_table_for_order_by_limit_test(conn: &mut PgConnection, is_partitioned: 
         ('Camera', 600.00, '2024-04-22'),
         ('Speaker', 120.00, '2024-06-30');
 
-        -- Create BM25 indexes for both tables
+        -- Create ParadeDB indexes for both tables
         CREATE INDEX idx_products_2023_bm25 ON products_2023
         USING paradedb (id, product_name, amount, sale_date);
 
@@ -795,7 +743,7 @@ fn setup_view_for_order_by_limit_test(conn: &mut PgConnection) {
     ('Camera', 600.00, '2024-04-22'),
     ('Speaker', 120.00, '2024-06-30');
 
-    -- Create BM25 indexes for both tables
+    -- Create ParadeDB indexes for both tables
     CREATE INDEX idx_products_2023_view_bm25 ON products_2023_view
     USING paradedb (id, product_name, amount, sale_date);
 

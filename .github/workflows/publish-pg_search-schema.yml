@@ -33,6 +33,7 @@ jobs:
       # Compute-optimized c-family — Rust schema generation is CPU-bound.
       # See https://runs-on.com/configuration/job-labels/ — runs in us-east-1.
       - runs-on=${{ github.run_id }}
+      - extras=git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
       - spot=false # Disable spot instances for publish jobs to make sure they don't fail
       - family=c8a+c8i
       - cpu=8
@@ -44,7 +45,7 @@ jobs:
       run:
         shell: bash -eo pipefail {0}
     env:
-      pg_version: 18
+      pg_version: 19
 
     steps:
       - name: Checkout Git Repository
@@ -52,7 +53,7 @@ jobs:
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@284bff869d4a825f778ac7c38e50f1e31ef198fd # v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       # Preserve schema publishing's existing cache-saving policy.
       - name: Set Up pg_search Toolchain

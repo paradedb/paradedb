@@ -33,7 +33,7 @@ CREATE TABLE corner_case_test (
     content TEXT
 );
 
--- Create BM25 index with fast fields for all columns
+-- Create ParadeDB index with fast fields for all columns
 CREATE INDEX corner_case_search ON corner_case_test USING paradedb ((id::pdb.literal), (empty_string::pdb.simple('columnar=true')), (very_long_string::pdb.simple('columnar=true')), (special_chars::pdb.simple('columnar=true')), extreme_large, extreme_small, float_value, zero_value, negative_value, bool_field, (content::pdb.simple));
 
 -- Insert extreme test data

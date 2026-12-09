@@ -11,10 +11,10 @@ INSERT INTO not_heap_null VALUES
     (2, 'hello false', false),
     (3, 'hello null', NULL),
     (4, 'other', false);
-CREATE INDEX not_heap_null_idx ON not_heap_null USING bm25 (id, body) WITH (key_field = 'id');
-WARNING:  key_field is deprecated as of 0.26.0 and is a no-op; it no longer needs to be provided
+CREATE INDEX not_heap_null_idx ON not_heap_null USING paradedb (id, body);
 SET paradedb.enable_filter_pushdown = on;
 EXPLAIN (COSTS OFF) SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT flag;
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                   QUERY PLAN                                                                                                                                   
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on not_heap_null
@@ -27,6 +27,7 @@ EXPLAIN (COSTS OFF) SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT 
 (7 rows)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT flag ORDER BY id;
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   2
@@ -42,12 +43,14 @@ FROM explain_redact_oid($q$
     WHERE body @@@ 'hello' AND NOT (flag AND body @@@ 'null')
 $q$) AS plan(line)
 WHERE line LIKE '%Tantivy Query:%';
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  mixed_not_pushdown 
 --------------------
  t
 (1 row)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT (flag AND body @@@ 'null') ORDER BY id;
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (NOT flag). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   1
@@ -55,6 +58,7 @@ SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT (flag AND body @@@ '
 (2 rows)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND flag IS NOT TRUE ORDER BY id;
+WARNING:  Query on table "not_heap_null" has predicate not covered by the index: (flag IS NOT TRUE). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   2
@@ -82,7 +86,7 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 RESET paradedb.enable_custom_scan;
 -- Index flag as well: NOT must remain an index predicate with no heap filter.
 DROP INDEX not_heap_null_idx;
-CREATE INDEX not_heap_null_idx ON not_heap_null USING bm25 (id, body, flag);
+CREATE INDEX not_heap_null_idx ON not_heap_null USING paradedb (id, body, flag);
 SELECT line LIKE '%"query_string":"hello"%'
    AND line LIKE '%"field":"flag"%'
    AND line LIKE '%"value":false%'

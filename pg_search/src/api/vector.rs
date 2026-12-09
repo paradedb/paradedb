@@ -15,24 +15,29 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-//! SQL diagnostics for vector quantization.
+//! Native vector type, pgvector compatibility, and SQL diagnostics.
+
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
 use crate::postgres::access::IndexOid;
 #[cfg(feature = "pg_test")]
 use crate::postgres::catalog::OidExt;
-use crate::postgres::catalog::is_pgvector_oid;
-#[cfg(any(test, feature = "pg_test"))]
+use crate::postgres::catalog::is_vector_oid;
+#[cfg(feature = "pg_test")]
 use crate::postgres::rel::PgSearchRelation;
-use crate::vector::PgVector;
+use crate::vector::{MAX_VECTOR_DIMENSIONS, PgVector, PgVectorRef, distance, invalid_vector};
 use anyhow::{Context, Result, ensure};
 #[cfg(feature = "pg_test")]
 use pgrx::JsonB;
 #[cfg(feature = "pg_test")]
 use pgrx::PgRelation;
 use pgrx::prelude::*;
-use pgrx::{AnyArray, Spi, pg_sys};
+use pgrx::{AnyArray, Internal, PgList, Spi, direct_function_call, pg_sys};
+use std::cmp::Ordering;
+use std::ffi::{CStr, CString};
+use std::mem::size_of_val;
 #[cfg(feature = "pg_test")]
 use tantivy::vector::diagnostics::{
     VectorAuditMoments, VectorErrorAuditMeasurements, VectorErrorConeAuditMeasurements,
@@ -40,6 +45,542 @@ use tantivy::vector::diagnostics::{
 use tantivy::vector::diagnostics::{
     VectorEstimatorMeasurements, VectorEstimatorQuery, VectorEstimatorSource,
 };
+
+extension_sql!(
+    "CREATE SCHEMA IF NOT EXISTS pdb; CREATE TYPE pdb.vector;",
+    name = "pdb_vector_shell"
+);
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
+    let input = input.to_str().expect("vector input must be UTF-8").trim();
+    let elements = input
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or_else(|| invalid_vector("vector must start with '[' and end with ']'"));
+    let mut values = Vec::new();
+    for element in elements.split(',') {
+        if values.len() >= MAX_VECTOR_DIMENSIONS {
+            invalid_vector(format!(
+                "vector cannot have more than {MAX_VECTOR_DIMENSIONS} dimensions"
+            ));
+        }
+        let element = CString::new(element.trim()).expect("vector element must not contain NUL");
+        let value =
+            unsafe { direct_function_call::<f32>(pg_sys::float4in, &[element.into_datum()]) }
+                .expect("vector element must not be NULL");
+        values.push(value);
+    }
+    let vector = PgVector(values);
+    vector.validate(typmod);
+    vector
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_out(input: PgVectorRef<'_>) -> CString {
+    CString::new(format!(
+        "[{}]",
+        input
+            .as_slice()
+            .iter()
+            .map(f32::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    ))
+    .expect("vector output must not contain NUL")
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_typmod_in(parts: Array<&CStr>) -> i32 {
+    if parts.len() != 1 {
+        invalid_vector("vector requires exactly one dimension modifier");
+    }
+    let dimensions = parts
+        .get(0)
+        .flatten()
+        .and_then(|part| part.to_str().ok())
+        .and_then(|part| part.parse::<usize>().ok())
+        .filter(|&dimensions| (1..=MAX_VECTOR_DIMENSIONS).contains(&dimensions))
+        .unwrap_or_else(|| {
+            invalid_vector(format!(
+                "vector dimensions must be between 1 and {MAX_VECTOR_DIMENSIONS}"
+            ))
+        });
+    dimensions as i32
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_typmod_out(typmod: i32) -> CString {
+    CString::new(if typmod < 0 {
+        String::new()
+    } else {
+        format!("({typmod})")
+    })
+    .unwrap()
+}
+
+#[pg_extern(immutable, strict, parallel_safe)]
+unsafe fn vector_recv(mut input: Internal, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
+    let input = input
+        .get_mut::<pg_sys::StringInfoData>()
+        .expect("vector input must not be NULL");
+    let dimensions = pg_sys::pq_getmsgint(input, size_of::<i16>() as _) as usize;
+    let reserved = pg_sys::pq_getmsgint(input, size_of::<i16>() as _);
+    if !(1..=MAX_VECTOR_DIMENSIONS).contains(&dimensions) || reserved != 0 {
+        invalid_vector("invalid binary vector header");
+    }
+    let vector = PgVector(
+        (0..dimensions)
+            .map(|_| pg_sys::pq_getmsgfloat4(input))
+            .collect(),
+    );
+    pg_sys::pq_getmsgend(input);
+    vector.validate(typmod);
+    vector
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_send(input: PgVectorRef<'_>) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(2 * size_of::<i16>() + size_of_val(input.as_slice()));
+    bytes.extend_from_slice(&(input.as_slice().len() as i16).to_be_bytes());
+    bytes.extend_from_slice(&0_i16.to_be_bytes());
+    for value in input.as_slice() {
+        bytes.extend_from_slice(&value.to_be_bytes());
+    }
+    bytes
+}
+
+extension_sql!(
+    r#"
+CREATE TYPE pdb.vector (
+    INPUT = paradedb.vector_in,
+    OUTPUT = paradedb.vector_out,
+    RECEIVE = paradedb.vector_recv,
+    SEND = paradedb.vector_send,
+    TYPMOD_IN = paradedb.vector_typmod_in,
+    TYPMOD_OUT = paradedb.vector_typmod_out,
+    INTERNALLENGTH = VARIABLE,
+    ALIGNMENT = int4,
+    STORAGE = external
+);
+"#,
+    name = "pdb_vector_type",
+    creates = [Type(PgVector)],
+    requires = [
+        "pdb_vector_shell",
+        vector_in,
+        vector_out,
+        vector_recv,
+        vector_send,
+        vector_typmod_in,
+        vector_typmod_out
+    ]
+);
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_coerce(input: PgVector, typmod: i32, _explicit: bool) -> PgVector {
+    input.validate(typmod);
+    input
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn float4_array_to_vector(input: Array<f32>, typmod: i32, _explicit: bool) -> PgVector {
+    let vector = PgVector(
+        input
+            .iter()
+            .map(|value| {
+                value.unwrap_or_else(|| invalid_vector("vector elements must not be NULL"))
+            })
+            .collect(),
+    );
+    if unsafe { (*input.into_array_type()).ndim } != 1 {
+        invalid_vector("vector array must be one-dimensional");
+    }
+    vector.validate(typmod);
+    vector
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn float8_array_to_vector(input: Array<f64>, typmod: i32, _explicit: bool) -> PgVector {
+    let vector = PgVector(
+        input
+            .iter()
+            .map(|value| {
+                value.unwrap_or_else(|| invalid_vector("vector elements must not be NULL")) as f32
+            })
+            .collect(),
+    );
+    if unsafe { (*input.into_array_type()).ndim } != 1 {
+        invalid_vector("vector array must be one-dimensional");
+    }
+    vector.validate(typmod);
+    vector
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_to_float4_array(input: PgVectorRef<'_>) -> Vec<f32> {
+    input.as_slice().to_vec()
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_dims(input: PgVectorRef<'_>) -> i32 {
+    input.as_slice().len() as i32
+}
+
+fn matching_dimensions(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) {
+    if left.as_slice().len() != right.as_slice().len() {
+        invalid_vector(format!(
+            "vector dimensions differ: {} and {}",
+            left.as_slice().len(),
+            right.as_slice().len()
+        ));
+    }
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_l2_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
+    matching_dimensions(&left, &right);
+    distance::l2(left.as_slice(), right.as_slice())
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_negative_inner_product(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
+    matching_dimensions(&left, &right);
+    distance::negative_inner_product(left.as_slice(), right.as_slice())
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_cosine_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
+    matching_dimensions(&left, &right);
+    distance::cosine(left.as_slice(), right.as_slice())
+}
+
+fn compare(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) -> Ordering {
+    left.as_slice()
+        .iter()
+        .zip(right.as_slice())
+        .map(|(a, b)| a.partial_cmp(b).expect("vector elements must be finite"))
+        .find(|&ordering| ordering != Ordering::Equal)
+        .unwrap_or_else(|| left.as_slice().len().cmp(&right.as_slice().len()))
+}
+
+#[pg_extern(immutable, parallel_safe)]
+fn vector_cmp(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> i32 {
+    match compare(&left, &right) {
+        Ordering::Less => -1,
+        Ordering::Equal => 0,
+        Ordering::Greater => 1,
+    }
+}
+
+macro_rules! comparison {
+    ($name:ident, $test:expr) => {
+        #[pg_extern(immutable, parallel_safe)]
+        fn $name(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> bool {
+            ($test)(compare(&left, &right))
+        }
+    };
+}
+comparison!(vector_lt, |order: Ordering| order.is_lt());
+comparison!(vector_le, |order: Ordering| order.is_le());
+comparison!(vector_eq, |order: Ordering| order.is_eq());
+comparison!(vector_ne, |order: Ordering| order.is_ne());
+comparison!(vector_ge, |order: Ordering| order.is_ge());
+comparison!(vector_gt, |order: Ordering| order.is_gt());
+
+extension_sql!(
+    r#"
+CREATE CAST (pdb.vector AS pdb.vector)
+    WITH FUNCTION paradedb.vector_coerce(pdb.vector, integer, boolean) AS IMPLICIT;
+CREATE CAST (real[] AS pdb.vector)
+    WITH FUNCTION paradedb.float4_array_to_vector(real[], integer, boolean) AS ASSIGNMENT;
+CREATE CAST (double precision[] AS pdb.vector)
+    WITH FUNCTION paradedb.float8_array_to_vector(double precision[], integer, boolean) AS ASSIGNMENT;
+CREATE CAST (pdb.vector AS real[])
+    WITH FUNCTION paradedb.vector_to_float4_array(pdb.vector);
+CREATE OPERATOR pg_catalog.<-> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_l2_distance, COMMUTATOR = OPERATOR(pg_catalog.<->));
+CREATE OPERATOR pg_catalog.<#> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_negative_inner_product, COMMUTATOR = OPERATOR(pg_catalog.<#>));
+CREATE OPERATOR pg_catalog.<=> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_cosine_distance, COMMUTATOR = OPERATOR(pg_catalog.<=>));
+CREATE OPERATOR pg_catalog.< (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_lt, COMMUTATOR = OPERATOR(pg_catalog.>), NEGATOR = OPERATOR(pg_catalog.>=));
+CREATE OPERATOR pg_catalog.<= (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_le, COMMUTATOR = OPERATOR(pg_catalog.>=), NEGATOR = OPERATOR(pg_catalog.>));
+CREATE OPERATOR pg_catalog.= (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_eq, COMMUTATOR = OPERATOR(pg_catalog.=), NEGATOR = OPERATOR(pg_catalog.<>), MERGES);
+CREATE OPERATOR pg_catalog.<> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_ne, COMMUTATOR = OPERATOR(pg_catalog.<>), NEGATOR = OPERATOR(pg_catalog.=));
+CREATE OPERATOR pg_catalog.>= (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_ge, COMMUTATOR = OPERATOR(pg_catalog.<=), NEGATOR = OPERATOR(pg_catalog.<));
+CREATE OPERATOR pg_catalog.> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
+    FUNCTION = paradedb.vector_gt, COMMUTATOR = OPERATOR(pg_catalog.<), NEGATOR = OPERATOR(pg_catalog.<=));
+CREATE OPERATOR CLASS pdb.vector_ops DEFAULT FOR TYPE pdb.vector USING btree AS
+    OPERATOR 1 pg_catalog.<, OPERATOR 2 pg_catalog.<=, OPERATOR 3 pg_catalog.=, OPERATOR 4 pg_catalog.>=, OPERATOR 5 pg_catalog.>,
+    FUNCTION 1 paradedb.vector_cmp(pdb.vector, pdb.vector);
+"#,
+    name = "pdb_vector_operators",
+    requires = [
+        "pdb_vector_type",
+        vector_coerce,
+        float4_array_to_vector,
+        float8_array_to_vector,
+        vector_to_float4_array,
+        vector_l2_distance,
+        vector_negative_inner_product,
+        vector_cosine_distance,
+        vector_cmp,
+        vector_lt,
+        vector_le,
+        vector_eq,
+        vector_ne,
+        vector_ge,
+        vector_gt
+    ]
+);
+
+extension_sql!(
+    r#"
+CREATE OPERATOR CLASS pdb.vector_l2_ops DEFAULT FOR TYPE pdb.vector USING bm25 AS STORAGE pdb.vector;
+CREATE OPERATOR CLASS pdb.vector_cosine_ops FOR TYPE pdb.vector USING bm25 AS STORAGE pdb.vector;
+CREATE OPERATOR CLASS pdb.vector_ip_ops FOR TYPE pdb.vector USING bm25 AS STORAGE pdb.vector;
+CREATE OPERATOR CLASS pdb.vector_l2_ops DEFAULT FOR TYPE pdb.vector USING paradedb AS STORAGE pdb.vector;
+CREATE OPERATOR CLASS pdb.vector_cosine_ops FOR TYPE pdb.vector USING paradedb AS STORAGE pdb.vector;
+CREATE OPERATOR CLASS pdb.vector_ip_ops FOR TYPE pdb.vector USING paradedb AS STORAGE pdb.vector;
+"#,
+    name = "pdb_vector_opclasses",
+    requires = ["pdb_vector_type", "bm25_ops_anyelement_operator"]
+);
+
+#[pg_extern(sql = "
+CREATE FUNCTION paradedb._pgvector_extension_event() RETURNS event_trigger
+LANGUAGE c SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
+REVOKE ALL ON FUNCTION paradedb._pgvector_extension_event() FROM PUBLIC;
+")]
+unsafe fn pgvector_extension_event(fcinfo: pg_sys::FunctionCallInfo) {
+    let context = (*fcinfo).context;
+    if context.is_null() || (*context).type_ != pg_sys::NodeTag::T_EventTriggerData {
+        pgrx::error!("must be called as an event trigger");
+    }
+    let event = &*context.cast::<pg_sys::EventTriggerData>();
+    let node = event.parsetree;
+    let attach = match (*node).type_ {
+        pg_sys::NodeTag::T_CreateExtensionStmt => {
+            let statement = &*node.cast::<pg_sys::CreateExtensionStmt>();
+            if CStr::from_ptr(statement.extname).to_bytes() != b"vector" {
+                return;
+            }
+            true
+        }
+        pg_sys::NodeTag::T_AlterExtensionStmt => {
+            let statement = &*node.cast::<pg_sys::AlterExtensionStmt>();
+            if CStr::from_ptr(statement.extname).to_bytes() != b"vector" {
+                return;
+            }
+            true
+        }
+        pg_sys::NodeTag::T_AlterObjectSchemaStmt => {
+            let statement = &*node.cast::<pg_sys::AlterObjectSchemaStmt>();
+            if statement.objectType != pg_sys::ObjectType::OBJECT_EXTENSION
+                || CStr::from_ptr((*statement.object.cast::<pg_sys::String>()).sval).to_bytes()
+                    != b"vector"
+            {
+                return;
+            }
+            true
+        }
+        pg_sys::NodeTag::T_DropStmt => {
+            let statement = &*node.cast::<pg_sys::DropStmt>();
+            let target = match statement.removeType {
+                pg_sys::ObjectType::OBJECT_EXTENSION => "vector",
+                pg_sys::ObjectType::OBJECT_SCHEMA => {
+                    let schemas = PgList::<pg_sys::String>::from_pg(statement.objects)
+                        .iter_ptr()
+                        .map(|name| CStr::from_ptr((*name).sval).to_string_lossy().into_owned())
+                        .collect::<Vec<_>>();
+                    Spi::run_with_args(
+                        "SELECT paradedb._pgvector_compatibility(false, $1)",
+                        &[schemas.into()],
+                    )
+                    .expect("could not detach pgvector compatibility from dropped schemas");
+                    return;
+                }
+                _ => return,
+            };
+            if !PgList::<pg_sys::String>::from_pg(statement.objects)
+                .iter_ptr()
+                .any(|name| CStr::from_ptr((*name).sval).to_bytes() == target.as_bytes())
+            {
+                return;
+            }
+            false
+        }
+        pg_sys::NodeTag::T_DropOwnedStmt => {
+            let statement = &*node.cast::<pg_sys::DropOwnedStmt>();
+            let Some(owner) = Spi::get_one::<pg_sys::Oid>(
+                "SELECT extowner FROM pg_extension WHERE extname = 'vector'",
+            )
+            .expect("could not look up pgvector owner") else {
+                return;
+            };
+            if !PgList::<pg_sys::RoleSpec>::from_pg(statement.roles)
+                .iter_ptr()
+                .any(|role| {
+                    let role_oid = match (*role).roletype {
+                        pg_sys::RoleSpecType::ROLESPEC_CURRENT_ROLE
+                        | pg_sys::RoleSpecType::ROLESPEC_CURRENT_USER => pg_sys::GetOuterUserId(),
+                        _ => pg_sys::get_rolespec_oid(role, false),
+                    };
+                    role_oid == owner
+                })
+            {
+                return;
+            }
+            false
+        }
+        _ => return,
+    };
+    // Extension membership keeps these objects out of dumps. Detach before dropping
+    // pgvector so its optional objects cannot cascade to the native extension.
+    Spi::run(if attach {
+        "SELECT paradedb._pgvector_compatibility(true)"
+    } else {
+        "SELECT paradedb._pgvector_compatibility(false)"
+    })
+    .expect("could not update pgvector compatibility");
+}
+
+extension_sql!(
+    r#"
+CREATE FUNCTION paradedb._pgvector_compatibility(attach boolean, detach_schemas text[] DEFAULT NULL) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $compat$
+DECLARE
+    vector_schema text;
+    vector_type oid;
+    native_type oid := 'pdb.vector'::regtype;
+    search_extension oid := (SELECT oid FROM pg_catalog.pg_extension WHERE extname = 'pg_search');
+    cast_row record;
+    existing_cast record;
+    class_schema text;
+    metric text;
+    method text;
+    object_row record;
+    is_member boolean;
+BEGIN
+    SELECT n.nspname INTO vector_schema
+    FROM pg_catalog.pg_extension e
+    JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'vector';
+    IF vector_schema IS NULL THEN
+        RETURN;
+    END IF;
+    IF vector_schema = ANY(detach_schemas) THEN
+        detach_schemas := NULL;
+    END IF;
+    vector_type := pg_catalog.format('%I.vector', vector_schema)::regtype;
+    IF attach THEN
+        FOR cast_row IN SELECT * FROM (VALUES
+            (vector_type, native_type, 'i', 'IMPLICIT'),
+            (native_type, vector_type, 'a', 'ASSIGNMENT')
+        ) AS casts(source_type, target_type, context, keyword)
+        LOOP
+            SELECT castmethod, castcontext INTO existing_cast
+            FROM pg_catalog.pg_cast
+            WHERE castsource = cast_row.source_type AND casttarget = cast_row.target_type;
+            IF FOUND THEN
+                IF existing_cast.castmethod <> 'b' OR existing_cast.castcontext <> cast_row.context THEN
+                    RAISE EXCEPTION 'incompatible existing cast between % and %',
+                        cast_row.source_type::regtype, cast_row.target_type::regtype;
+                END IF;
+            ELSE
+                EXECUTE pg_catalog.format('CREATE CAST (%s AS %s) WITHOUT FUNCTION AS %s',
+                    cast_row.source_type::regtype, cast_row.target_type::regtype, cast_row.keyword);
+            END IF;
+        END LOOP;
+        FOR class_schema IN
+            SELECT vector_schema
+            UNION ALL SELECT 'public' WHERE vector_schema <> 'public' AND to_regnamespace('public') IS NOT NULL
+        LOOP
+            FOREACH method IN ARRAY ARRAY['bm25', 'paradedb'] LOOP
+                FOREACH metric IN ARRAY ARRAY['l2', 'cosine', 'ip'] LOOP
+                    IF NOT EXISTS (
+                        SELECT FROM pg_catalog.pg_opclass c
+                        JOIN pg_catalog.pg_am a ON a.oid = c.opcmethod
+                        WHERE c.opcintype = vector_type AND c.opcname = 'vector_' || metric || '_ops'
+                            AND c.opcnamespace = class_schema::regnamespace AND a.amname = method
+                    ) THEN
+                        EXECUTE pg_catalog.format(
+                            'CREATE OPERATOR CLASS %I.%I %s FOR TYPE %I.vector USING %I AS STORAGE %I.vector',
+                            class_schema, 'vector_' || metric || '_ops',
+                            CASE WHEN metric = 'l2' AND NOT EXISTS (
+                                SELECT FROM pg_catalog.pg_opclass c
+                                JOIN pg_catalog.pg_am a ON a.oid = c.opcmethod
+                                WHERE c.opcintype = vector_type AND c.opcdefault AND a.amname = method
+                            ) THEN 'DEFAULT' ELSE '' END,
+                            vector_schema, method, vector_schema);
+                    END IF;
+                END LOOP;
+            END LOOP;
+        END LOOP;
+    END IF;
+    FOR object_row IN
+        SELECT 'pg_catalog.pg_cast'::regclass AS classid, c.oid AS objid,
+            pg_catalog.format('CAST (%s AS %s)', c.castsource::regtype, c.casttarget::regtype) AS identity
+        FROM pg_catalog.pg_cast c
+        WHERE detach_schemas IS NULL
+          AND ((c.castsource = vector_type AND c.casttarget = native_type)
+            OR (c.castsource = native_type AND c.casttarget = vector_type))
+        UNION ALL
+        SELECT 'pg_catalog.pg_opclass'::regclass, c.oid,
+            pg_catalog.format('OPERATOR CLASS %I.%I USING %I', n.nspname, c.opcname, a.amname)
+        FROM pg_catalog.pg_opclass c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.opcnamespace
+        JOIN pg_catalog.pg_am a ON a.oid = c.opcmethod
+        WHERE c.opcintype = vector_type AND a.amname IN ('bm25', 'paradedb')
+            AND c.opcname IN ('vector_l2_ops', 'vector_cosine_ops', 'vector_ip_ops')
+            AND (detach_schemas IS NULL OR n.nspname = ANY(detach_schemas))
+        UNION
+        SELECT 'pg_catalog.pg_opfamily'::regclass, f.oid,
+            pg_catalog.format('OPERATOR FAMILY %I.%I USING %I', n.nspname, f.opfname, a.amname)
+        FROM pg_catalog.pg_opfamily f
+        JOIN pg_catalog.pg_namespace n ON n.oid = f.opfnamespace
+        JOIN pg_catalog.pg_am a ON a.oid = f.opfmethod
+        JOIN pg_catalog.pg_opclass c ON c.opcfamily = f.oid
+        WHERE c.opcintype = vector_type AND a.amname IN ('bm25', 'paradedb')
+            AND c.opcname IN ('vector_l2_ops', 'vector_cosine_ops', 'vector_ip_ops')
+            AND (detach_schemas IS NULL OR n.nspname = ANY(detach_schemas))
+    LOOP
+        SELECT EXISTS (
+            SELECT FROM pg_catalog.pg_depend d
+            WHERE d.classid = object_row.classid AND d.objid = object_row.objid
+                AND d.deptype = 'e' AND d.refobjid = search_extension
+        ) INTO is_member;
+        IF attach <> is_member THEN
+            EXECUTE pg_catalog.format('ALTER EXTENSION pg_search %s %s',
+                CASE WHEN attach THEN 'ADD' ELSE 'DROP' END, object_row.identity);
+        END IF;
+    END LOOP;
+END;
+$compat$;
+REVOKE ALL ON FUNCTION paradedb._pgvector_compatibility(boolean, text[]) FROM PUBLIC;
+
+CREATE EVENT TRIGGER pdb_pgvector_install
+    ON ddl_command_end WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
+    EXECUTE FUNCTION paradedb._pgvector_extension_event();
+CREATE EVENT TRIGGER pdb_pgvector_drop
+    ON ddl_command_start WHEN TAG IN ('DROP EXTENSION', 'DROP SCHEMA', 'DROP OWNED')
+    EXECUTE FUNCTION paradedb._pgvector_extension_event();
+DO $compat$ BEGIN PERFORM paradedb._pgvector_compatibility(true); END $compat$;
+"#,
+    name = "pdb_vector_pgvector_compat",
+    requires = [
+        "pdb_vector_opclasses",
+        "pdb_vector_operators",
+        pgvector_extension_event
+    ]
+);
 
 const MAX_ESTIMATOR_QUERIES: usize = 256;
 const ESTIMATOR_SAMPLE_ROWS: usize = 1_000;
@@ -122,7 +663,7 @@ type ExactEConeAuditRow = (
 CREATE FUNCTION paradedb.vector_estimator_info(
     index regclass,
     field text,
-    queries vector[] DEFAULT NULL
+    queries pdb.vector[] DEFAULT NULL
 ) RETURNS TABLE(
     depth integer,
     bias real,
@@ -134,7 +675,8 @@ CREATE FUNCTION paradedb.vector_estimator_info(
 STABLE PARALLEL UNSAFE
 LANGUAGE c
 AS 'MODULE_PATHNAME', 'vector_estimator_info_internal_wrapper';
-"#
+"#,
+    requires = ["pdb_vector_type"]
 )]
 fn vector_estimator_info_internal(
     index: Option<IndexOid>,
@@ -291,7 +833,7 @@ fn vector_estimator_info_internal(
 CREATE FUNCTION paradedb.vector_error_audit(
     index regclass,
     field text,
-    queries vector[]
+    queries pdb.vector[]
 ) RETURNS TABLE(
     source text,
     protocol text,
@@ -328,7 +870,8 @@ CREATE FUNCTION paradedb.vector_error_audit(
 STABLE PARALLEL UNSAFE
 LANGUAGE c
 AS 'MODULE_PATHNAME', 'vector_error_audit_internal_wrapper';
-"#
+"#,
+    requires = ["pdb_vector_type"]
 )]
 fn vector_error_audit_internal(
     index: Option<PgRelation>,
@@ -563,7 +1106,7 @@ fn vector_error_audit_internal(
 CREATE FUNCTION paradedb.vector_error_cone_audit(
     index regclass,
     field text,
-    queries vector[]
+    queries pdb.vector[]
 ) RETURNS TABLE(
     protocol text,
     depth integer,
@@ -582,7 +1125,8 @@ CREATE FUNCTION paradedb.vector_error_cone_audit(
 STABLE PARALLEL UNSAFE
 LANGUAGE c
 AS 'MODULE_PATHNAME', 'vector_error_cone_audit_internal_wrapper';
-"#
+"#,
+    requires = ["pdb_vector_type"]
 )]
 fn vector_error_cone_audit_internal(
     index: Option<PgRelation>,
@@ -677,7 +1221,7 @@ fn vector_error_cone_audit_internal(
 fn is_quantized(segment: &tantivy::SegmentReader, field: tantivy::schema::Field) -> Result<bool> {
     Ok(segment
         .vector_index(field)?
-        .info()
+        .info()?
         .is_some_and(|info| info.quantized_layers.is_some()))
 }
 
@@ -690,7 +1234,7 @@ fn ensure_quantized_segments(
     let mut quantized = false;
     let mut skipped = 0;
     for segment in reader.segment_readers() {
-        match segment.vector_index(field)?.info() {
+        match segment.vector_index(field)?.info()? {
             Some(info) if info.quantized_layers.is_some() => quantized = true,
             Some(_) => skipped += 1,
             None => {}
@@ -787,18 +1331,19 @@ fn decode_queries_capped(
 ) -> Result<(Vec<Vec<f32>>, usize)> {
     let element_oid = unsafe { pg_sys::get_element_type(queries.oid()) };
     ensure!(
-        is_pgvector_oid(element_oid),
-        "queries must have type vector[]"
+        is_vector_oid(element_oid),
+        "queries must have type pdb.vector[] or pgvector vector[]"
     );
 
-    let array = pgrx::AnyArray::into::<pgrx::Array<pg_sys::Datum>>(queries)
-        .context("could not decode queries vector[]")?;
+    let array = queries
+        .value::<pgrx::Array<pg_sys::Datum>>()?
+        .context("could not decode queries pdb.vector[]")?;
     let mut decoded = Vec::new();
     let mut input_count = 0usize;
     for (query_idx, datum) in array.iter().enumerate() {
         let datum =
             datum.with_context(|| format!("{query_kind} query {} is NULL", query_idx + 1))?;
-        // SAFETY: `element_oid` is pgvector and `datum` is non-null.
+        // SAFETY: `element_oid` is a supported vector type and `datum` is non-null.
         let query = unsafe { PgVector::from_polymorphic_datum(datum, false, element_oid) }
             .with_context(|| format!("could not decode {query_kind} query {}", query_idx + 1))?;
         ensure!(
@@ -1205,105 +1750,19 @@ mod unit_tests {
 }
 
 #[cfg(any(test, feature = "pg_test"))]
-pub(crate) mod test_support {
-    use super::*;
-    use crate::postgres::storage::buffer::BufferManager;
-    use crate::postgres::storage::metadata::MetaPage;
-    pub(crate) fn vector_metadata_fixture() -> PgSearchRelation {
-        Spi::run("CREATE EXTENSION IF NOT EXISTS vector;
-            SET paradedb.vector_clustering_threshold = 64;
-            CREATE TABLE metadata_vectors(id int PRIMARY KEY, vec vector(1024));
-            INSERT INTO metadata_vectors SELECT g, ARRAY(SELECT ((g+i)%17+1)::real
-                FROM generate_series(1,1024) i)::vector FROM generate_series(1,2048) g;
-            CREATE INDEX metadata_vectors_idx ON metadata_vectors USING paradedb(id, vec vector_l2_ops)
-                WITH (vector_fields='{\"vec\":{\"quantization\":{\"layers\":[1,4]}}}', target_segment_count=1);").unwrap();
-        PgSearchRelation::open(
-            Spi::get_one::<pg_sys::Oid>("SELECT 'metadata_vectors_idx'::regclass::oid")
-                .unwrap()
-                .unwrap(),
-        )
-    }
-
-    pub(crate) fn set_single_layer_target(indexrel: &PgSearchRelation) {
-        let mut settings: serde_json::Value = serde_json::from_slice(&unsafe {
-            MetaPage::open(indexrel).settings_bytes().read_all()
-        })
-        .unwrap();
-        settings["vector_quantization"][0]["layers"]
-            .as_array_mut()
-            .unwrap()
-            .truncate(1);
-        settings["vector_quantization"][0]["grids"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|grid| grid["bits"] == 1);
-        MetaPage::replace_settings_for_test(indexrel, &serde_json::to_vec(&settings).unwrap());
-    }
-
-    pub(crate) fn vector_query() -> String {
-        let query = vec!["1"; 1024].join(",");
-        format!(
-            "SELECT id FROM metadata_vectors WHERE id @@@ pdb.all() ORDER BY vec <-> '[{query}]'::vector LIMIT 5"
-        )
-    }
-
-    pub(crate) fn expect_reindex(sql: &str) {
-        Spi::run(&format!(
-            r#"DO $body$
-            DECLARE message text; hint text;
-            BEGIN
-                BEGIN
-                    EXECUTE {query};
-                    RAISE EXCEPTION 'expected vector format failure';
-                EXCEPTION WHEN feature_not_supported THEN
-                    GET STACKED DIAGNOSTICS message = MESSAGE_TEXT, hint = PG_EXCEPTION_HINT;
-                    ASSERT position('metadata_vectors_idx' in message) > 0, message;
-                    ASSERT hint = 'Rebuild index "metadata_vectors_idx" with REINDEX.', hint;
-                END;
-            END $body$;"#,
-            query = quote_literal(sql)
-        ))
-        .unwrap();
-    }
-
-    pub(crate) fn quote_literal(value: &str) -> String {
-        format!("'{}'", value.replace("'", "''"))
-    }
-
-    pub(crate) fn replace_vector_version(indexrel: &PgSearchRelation, version: u32) {
-        use crate::postgres::storage::block::{LinkedListData, SegmentMetaEntryContent};
-        let entries = unsafe { MetaPage::open(indexrel).segment_metas().list(None) };
-        let file = entries
-            .iter()
-            .filter(|entry| !entry.is_deleted())
-            .find_map(|entry| match entry.content {
-                SegmentMetaEntryContent::Immutable(content) => content.vec,
-                _ => None,
-            })
-            .expect("fixture has a vector file");
-        let mut bman = BufferManager::new(indexrel);
-        let block = bman
-            .get_buffer(file.starting_block)
-            .page()
-            .contents::<LinkedListData>()
-            .start_blockno;
-        let mut buffer = bman.get_buffer_mut(block);
-        *buffer.page_mut().contents_mut::<u32>() = version.to_le();
-    }
-}
-
-#[cfg(any(test, feature = "pg_test"))]
 #[pgrx::pg_schema]
 mod tests {
-    use super::test_support::*;
     use super::*;
+    use crate::api::vector_test_support::*;
+    use std::sync::Arc;
+
     #[pg_test]
     fn vector_header_validation_is_cached() {
         let index = vector_metadata_fixture();
         let trace = crate::index::reader::io_stats::Trace::default();
         let reader = SearchIndexReader::open_with_context(
             &index,
-            crate::query::SearchQueryInput::Empty,
+            Arc::new(crate::query::SearchQueryInput::Empty),
             false,
             crate::index::mvcc::MvccSatisfies::Snapshot,
             None,
@@ -1324,21 +1783,24 @@ mod tests {
     // Stored segment layers are independent of the field build target.
     #[pg_test]
     fn vector_metadata_is_independent_of_build_target() {
+        const SINGLE_LAYER_BYTES_PER_ROW: i64 = 32;
+        const STORED_LAYERS_BYTES_PER_ROW: i64 = 108;
+
         let indexrel = vector_metadata_fixture();
         set_single_layer_target(&indexrel);
         assert_eq!(
-            Spi::get_one::<bool>(
-                "SELECT layers=ARRAY[1] AND bytes_per_row=144 AND settings_version=3
+            Spi::get_one::<bool>(&format!(
+                "SELECT layers=ARRAY[1] AND bytes_per_row={SINGLE_LAYER_BYTES_PER_ROW} AND settings_version=3
             FROM paradedb.vector_config('metadata_vectors_idx','vec')"
-            )
+            ))
             .unwrap(),
             Some(true)
         );
         assert_eq!(
-            Spi::get_one::<bool>(
-                "SELECT bool_and(layers=ARRAY[1,4] AND bytes_per_row=668)
+            Spi::get_one::<bool>(&format!(
+                "SELECT bool_and(layers=ARRAY[1,4] AND bytes_per_row={STORED_LAYERS_BYTES_PER_ROW})
             FROM paradedb.vector_info('metadata_vectors_idx','vec')"
-            )
+            ))
             .unwrap(),
             Some(true)
         );
@@ -1356,7 +1818,7 @@ mod tests {
     fn unsupported_vector_storage_names_index_and_reindex() {
         let indexrel = vector_metadata_fixture();
         Spi::run("SET max_parallel_workers_per_gather=0; SET enable_seqscan=off;").unwrap();
-        for version in [4, 3, 99] {
+        for version in [5, 3, 99] {
             replace_vector_version(&indexrel, version);
             let before = crate::index::reader::io_stats::vector_buffer_reads();
             let plan = Spi::get_one::<pgrx::Json>(
@@ -1375,10 +1837,10 @@ mod tests {
             assert_eq!(
                 Spi::get_one::<i64>("SELECT count(*) FROM metadata_vectors WHERE id @@@ pdb.all()")
                     .unwrap(),
-                Some(2048)
+                Some(VECTOR_METADATA_ROWS)
             );
             Spi::run("SELECT * FROM paradedb.vector_config('metadata_vectors_idx','vec')").unwrap();
-            if version != 4 {
+            if version != 5 {
                 expect_reindex(&vector_query());
                 expect_reindex("SELECT * FROM paradedb.vector_info('metadata_vectors_idx','vec')");
             }

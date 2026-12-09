@@ -8,8 +8,8 @@
 -- leader. This test forces the overflow on both paths and checks the
 -- backend returns a clean error and keeps serving on the same connection.
 --
--- The overflow margin is deliberately huge (a ~200k-row TopN sort, then a
--- 200k-group hash aggregate, both against a 64kB-derived pool), so the trip
+-- The overflow margin is deliberately huge (a ~60k-row TopN sort, then a
+-- 60k-group hash aggregate, both against a 64kB-derived pool), so the trip
 -- is platform-independent. The error is caught so the exact byte count
 -- stays out of the expected output.
 -- =====================================================================
@@ -52,19 +52,46 @@ INSERT INTO mpp_wm_files (title, content)
 SELECT 'file-' || g, 'Section ' || g || ' has content for testing'
 FROM generate_series(101, 200) AS g;
 
+-- Each statement writes one segment. A scan runs at most one MPP task per segment.
 INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
 SELECT (g % 200) + 1,
        'Page text for page ' || g,
        (g * 17) % 4096
-FROM generate_series(1, 100000) AS g;
+FROM generate_series(1, 10000) AS g;
 
 INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
 SELECT (g % 200) + 1,
        'Page text for page ' || g,
        (g * 17) % 4096
-FROM generate_series(100001, 200000) AS g;
+FROM generate_series(10001, 20000) AS g;
+
+INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
+SELECT (g % 200) + 1,
+       'Page text for page ' || g,
+       (g * 17) % 4096
+FROM generate_series(20001, 30000) AS g;
+
+INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
+SELECT (g % 200) + 1,
+       'Page text for page ' || g,
+       (g * 17) % 4096
+FROM generate_series(30001, 40000) AS g;
+
+INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
+SELECT (g % 200) + 1,
+       'Page text for page ' || g,
+       (g * 17) % 4096
+FROM generate_series(40001, 50000) AS g;
+
+INSERT INTO mpp_wm_pages (file_id, page_text, size_bytes)
+SELECT (g % 200) + 1,
+       'Page text for page ' || g,
+       (g * 17) % 4096
+FROM generate_series(50001, 60000) AS g;
 
 RESET paradedb.global_mutable_segment_rows;
+
+SELECT count(*) AS pages_segments FROM paradedb.index_info('mpp_wm_pages_idx');
 
 ANALYZE mpp_wm_files;
 ANALYZE mpp_wm_pages;
@@ -81,7 +108,7 @@ BEGIN
     FROM mpp_wm_files f JOIN mpp_wm_pages p ON f.id = p.file_id
     WHERE f.content ||| 'Section'
     ORDER BY p.size_bytes, p.id
-    LIMIT 200000;
+    LIMIT 60000;
     INSERT INTO mpp_wm_outcome VALUES ('join: unexpected success under 64kB work_mem');
 EXCEPTION WHEN OTHERS THEN
     INSERT INTO mpp_wm_outcome VALUES ('join: work_mem overflow returned a clean error');

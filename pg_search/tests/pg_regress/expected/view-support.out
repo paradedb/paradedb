@@ -1,7 +1,7 @@
--- Test for issue where querying views with BM25 indexes using @@@ operator
+-- Test for issue where querying views with ParadeDB indexes using @@@ operator
 -- would fail with "Cannot open relation with oid=Oid(0)"
 -- This test ensures that BM25 searches work properly on views that combine
--- multiple tables with BM25 indexes using UNION ALL
+-- multiple tables with ParadeDB indexes using UNION ALL
 CREATE EXTENSION IF NOT EXISTS pg_search;
 -- Create two tables with identical schema
 CREATE TABLE products_2023 (
@@ -25,7 +25,7 @@ INSERT INTO products_2024 (product_name, amount, sale_date) VALUES
 ('Tablet', 500.00, '2024-01-05'),
 ('Smartphone', 700.00, '2024-02-15'),
 ('Wireless Headphones', 150.00, '2024-03-25');
--- Create BM25 indexes on both tables
+-- Create ParadeDB indexes on both tables
 CREATE INDEX idx_products_2023_bm25 ON products_2023
 USING paradedb (id, product_name, amount, sale_date);
 CREATE INDEX idx_products_2024_bm25 ON products_2024

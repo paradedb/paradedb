@@ -309,13 +309,13 @@ WARNING:  Aggregate Scan (DataFusion) not used: join conditions compare NUMERIC 
          ->  Seq Scan on i6834_tags t
          ->  Hash
                ->  Custom Scan (ParadeDB Base Scan) on i6834_items i
-                     Filter: (NOT (ANY (amt = (hashed SubPlan 1).col1)))
+                     Filter: (NOT (ANY (amt = (hashed SubPlan any_1).col1)))
                      Table: i6834_items
                      Index: i6834_items_idx
                      Exec Method: NormalScanExecState
                      Scores: false
                      Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
-                     SubPlan 1
+                     SubPlan any_1
                        ->  Seq Scan on i6834_scale3
 (14 rows)
 
@@ -342,13 +342,13 @@ WARNING:  Aggregate Scan (DataFusion) not used: join conditions compare NUMERIC 
          ->  Seq Scan on i6834_tags t
          ->  Hash
                ->  Custom Scan (ParadeDB Base Scan) on i6834_items i
-                     Filter: (NOT (ANY (amt = (hashed SubPlan 1).col1)))
+                     Filter: (NOT (ANY (amt = (hashed SubPlan any_1).col1)))
                      Table: i6834_items
                      Index: i6834_items_idx
                      Exec Method: NormalScanExecState
                      Scores: false
                      Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
-                     SubPlan 1
+                     SubPlan any_1
                        ->  Seq Scan on i6834_wide2
 (14 rows)
 
@@ -374,11 +374,11 @@ $$);
    DataFusion Physical Plan: 
      : AggregateExec: mode=Single, gby=[], aggr=[count(1) as agg_0]
      :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, item_id@0)], projection=[]
-     :     HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(amt@1, amt@0)], projection=[id@0], null_aware
-     :       CooperativeExec
-     :         PgSearchScan: table=i, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+     :     HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(amt@0, amt@1)], projection=[id@0], null_aware
      :       CooperativeExec
      :         PgSearchScan: table=i6834_scale2, segments=1, visibility=eager, query="all"
+     :       CooperativeExec
+     :         PgSearchScan: table=i, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :     CooperativeExec
      :       PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (14 rows)
@@ -478,13 +478,13 @@ WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unr
    ->  Sort
          Sort Key: i.id
          ->  Custom Scan (ParadeDB Base Scan) on i6834_items i
-               Filter: ((amt IS NULL) OR (ANY (amt = (hashed SubPlan 1).col1)))
+               Filter: ((amt IS NULL) OR (ANY (amt = (hashed SubPlan any_1).col1)))
                Table: i6834_items
                Index: i6834_items_idx
                Exec Method: NormalScanExecState
                Scores: false
                Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
-               SubPlan 1
+               SubPlan any_1
                  ->  Seq Scan on i6834_scale3
 (12 rows)
 
@@ -555,13 +555,13 @@ WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unr
                ->  Seq Scan on i6834_tags t
                ->  Hash
                      ->  Custom Scan (ParadeDB Base Scan) on i6834_items i
-                           Filter: (NOT (ANY (amt = (hashed SubPlan 1).col1)))
+                           Filter: (NOT (ANY (amt = (hashed SubPlan any_1).col1)))
                            Table: i6834_items
                            Index: i6834_items_idx
                            Exec Method: NormalScanExecState
                            Scores: false
                            Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
-                           SubPlan 1
+                           SubPlan any_1
                              ->  Seq Scan on i6834_scale3
 (16 rows)
 
@@ -594,13 +594,13 @@ WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unr
                ->  Seq Scan on i6834_tags t
                ->  Hash
                      ->  Custom Scan (ParadeDB Base Scan) on i6834_items i
-                           Filter: (NOT (ANY (amt = (hashed SubPlan 1).col1)))
+                           Filter: (NOT (ANY (amt = (hashed SubPlan any_1).col1)))
                            Table: i6834_items
                            Index: i6834_items_idx
                            Exec Method: NormalScanExecState
                            Scores: false
                            Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
-                           SubPlan 1
+                           SubPlan any_1
                              ->  Seq Scan on i6834_wide2
 (16 rows)
 
@@ -633,13 +633,13 @@ $$);
      :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[i, t]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, item_id@1)], projection=[ctid_0@0, id@1, ctid_2@2]
-     :         HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(amt@2, amt@0)], projection=[ctid_0@0, id@1], null_aware
-     :           CooperativeExec
-     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+     :         HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(amt@0, amt@2)], projection=[ctid_0@0, id@1], null_aware
      :           CooperativeExec
      :             PgSearchScan: table=i6834_scale2, segments=1, visibility=eager, query="all"
+     :           CooperativeExec
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t, segments=1, dynamic_filters=2, query="all"
 (17 rows)
 
 SELECT i.id, t.tag FROM i6834_items i

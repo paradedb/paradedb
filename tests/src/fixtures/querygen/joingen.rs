@@ -138,6 +138,22 @@ impl JoinExpr {
             .any(|s| matches!(s.on_condition, Some(OnCondition::NonEqui { .. })))
     }
 
+    /// If this is a 2-table equi-join with no lateral unnests, returns `(outer, inner, col)`.
+    pub fn as_equi_pair(&self) -> Option<(&str, &str, &str)> {
+        if self.steps.len() == 1
+            && self.unnests.is_empty()
+            && let Some(OnCondition::Equi { col }) = &self.steps[0].on_condition
+        {
+            Some((
+                self.initial_table.as_str(),
+                self.steps[0].table.as_str(),
+                col.as_str(),
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Whether PostgreSQL's `reduce_outer_joins` and `remove_useless_joins` can prune
     /// every joined relation, reducing the join to a single-table scan on `initial_table`.
     ///
@@ -251,6 +267,15 @@ impl SemiJoinExpr {
     }
 }
 
+/// Controls which join `ON` condition shapes [`arb_joins_with`] generates.
+#[derive(Clone, Copy, Debug)]
+pub enum JoinConditionPolicy {
+    /// Mix of equi (50%), non-equi (25%), and mixed (25%) join conditions.
+    Any,
+    /// Pure single-column equi-joins (`ON a.col = b.col`) on every join step.
+    EquiOnly,
+}
+
 ///
 /// Generate an arbitrary join expression chaining the given tables in sequence.
 ///
@@ -263,6 +288,25 @@ pub fn arb_joins<J, S>(
     join_types: J,
     tables_to_join: Vec<S>,
     columns: &[Column],
+) -> impl Strategy<Value = JoinExpr> + use<J, S>
+where
+    J: Strategy<Value = JoinType>,
+    S: AsRef<str>,
+{
+    arb_joins_with(
+        join_types,
+        tables_to_join,
+        columns,
+        JoinConditionPolicy::Any,
+    )
+}
+
+/// Like [`arb_joins`], but restricts join `ON` condition shapes according to `condition_policy`.
+pub fn arb_joins_with<J, S>(
+    join_types: J,
+    tables_to_join: Vec<S>,
+    columns: &[Column],
+    condition_policy: JoinConditionPolicy,
 ) -> impl Strategy<Value = JoinExpr> + use<J, S>
 where
     J: Strategy<Value = JoinType>,
@@ -311,13 +355,19 @@ where
         orderable_cols
     };
 
-    let step_strategy = (
-        join_types,
-        prop_oneof![
+    let condition_kind_strategy = match condition_policy {
+        JoinConditionPolicy::Any => prop_oneof![
             2 => Just(ConditionKind::Equi),
             1 => Just(ConditionKind::NonEqui),
             1 => Just(ConditionKind::Mixed),
-        ],
+        ]
+        .boxed(),
+        JoinConditionPolicy::EquiOnly => Just(ConditionKind::Equi).boxed(),
+    };
+
+    let step_strategy = (
+        join_types,
+        condition_kind_strategy,
         0..table_cols.len(),
         0..orderable_cols.len(),
         0..NON_EQUI_OPS.len(),

@@ -1379,7 +1379,8 @@ impl RelNode {
         }
     }
 
-    /// Examines output sources only. Pruned semi/anti sides are excluded so RTIs from lifted subqueries can't alias
+    /// Output-visible sources only. A lifted subquery nested in this subtree can reuse an outer RTI,
+    /// and its pruned side must not win the lookup.
     pub fn source_for_rti_in_subtree(&self, rti: pg_sys::Index) -> Option<&JoinSource> {
         self.output_sources()
             .into_iter()

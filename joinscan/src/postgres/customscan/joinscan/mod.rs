@@ -154,7 +154,8 @@ pub mod window_func;
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
 use self::planning::{
     collect_join_sources_base_rel, collect_required_fields, ensure_score_bubbling, extract_orderby,
-    get_score_func_rti, pathkey_uses_scores_from_source, validate_join_keys, validate_order_by,
+    get_score_func_rti, pathkey_uses_scores_from_source, rewrite_and_validate_join_keys,
+    validate_order_by,
 };
 use self::privdat::{LogicalPlanMode, PrivateData};
 use self::window_func::{
@@ -203,7 +204,7 @@ use arrow_buffer::ScalarBuffer;
 use datafusion::logical_expr::LogicalPlan;
 
 use crate::postgres::ParallelScanArgs;
-use crate::postgres::customscan::aggregatescan::datafusion_build::{self};
+use crate::postgres::customscan::aggregatescan::datafusion_build;
 use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
@@ -563,7 +564,7 @@ impl JoinScan {
     /// before returning, so a caller cannot add predicates to the clause afterwards.
     unsafe fn validate_and_build_clause(
         root: *mut pg_sys::PlannerInfo,
-        plan: RelNode,
+        mut plan: RelNode,
         has_distinct: bool,
     ) -> Result<(JoinCSClause, Option<LimitOffset>), JoinDeclineReason> {
         let all_sources = plan.sources();
@@ -742,7 +743,7 @@ impl JoinScan {
             }
         }
 
-        validate_join_keys(&plan)
+        rewrite_and_validate_join_keys(&mut plan, root)
             .map_err(|e| JoinDeclineReason::new(format!("JoinScan not used: {e}")))?;
 
         // --- Build JoinCSClause ---

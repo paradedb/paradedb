@@ -744,47 +744,6 @@ unsafe fn collect_join_sources_join_rel(
             }
         }
 
-        // Validate that all join keys are fast fields.
-        for jk in &join_conditions.equi_keys {
-            // Find source by RTI
-            let outer_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.outer_rti))
-                .map(|s| s.to_source_context());
-            let inner_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.inner_rti))
-                .map(|s| s.to_source_context());
-
-            match (outer_source, inner_source) {
-                (Some(outer), Some(inner)) => {
-                    let (Some(outer_resolved), Some(inner_resolved)) = (
-                        outer.resolve_fast_field(ResTarget::Attno(jk.outer_attno), Access::Scalar),
-                        inner.resolve_fast_field(ResTarget::Attno(jk.inner_attno), Access::Scalar),
-                    ) else {
-                        return None;
-                    };
-
-                    // A `NumericBytes` key is hashed on its stored bytes, so both indexes must
-                    // encode negative values the same way or equal values never match.
-                    if numeric_bytes_layouts_differ(
-                        &outer_resolved.field,
-                        outer.indexrel()?,
-                        &inner_resolved.field,
-                        inner.indexrel()?,
-                    ) {
-                        crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
-                            "join key NUMERIC columns are stored in different byte layouts; \
-                             reindex the older index",
-                            (),
-                        );
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-
         let parsed_jointype = match build::JoinType::try_from(jointype) {
             Ok(v) => v,
             Err(e) => {
@@ -853,10 +812,12 @@ unsafe fn collect_join_sources_join_rel(
         join_node.canonicalize_orientation();
 
         let mut plan = RelNode::Join(Box::new(join_node));
-        if !plan.unsupported_join_types().is_empty() {
+        if let Err(reason) = rewrite_and_validate_join_keys(&mut plan, root) {
+            crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(reason, ());
             return None;
         }
-        if !plan.rewrite_pruned_join_keys(root) {
+
+        if !plan.unsupported_join_types().is_empty() {
             return None;
         }
         plan.prune_redundant_transitive_equi_keys();
@@ -1354,64 +1315,52 @@ fn numeric_bytes_layouts_differ(
                 .stores_sortable_negative_numeric_bytes()
 }
 
-/// Whether a NUMERIC join key pair is safe to push down into the scan's
-/// generated DataFusion plan.
-///
-/// NUMERIC fast fields with precision <= 18 are stored as scaled Int64
-/// values (`Numeric64`, e.g. numeric(10,2) 1.23 -> 123, numeric(10,3)
-/// 1.230 -> 1230) and lower to Arrow `DataType::Int64`. NUMERIC fields
-/// with precision > 18, or unbounded NUMERIC, are stored as
-/// lexicographically sortable bytes (`NumericBytes`) and lower to Arrow
-/// `DataType::BinaryView`.
-///
-/// Three hazards follow from this:
-/// - Two `Numeric64` sides with *different* scales: the generated
-///   `HashJoinExec` compares raw, unscaled Int64 values directly, so
-///   logically-equal decimals at different scales never compare equal.
-///   See <https://github.com/paradedb/paradedb/issues/6100>.
-/// - A `Numeric64` side paired with a `NumericBytes` side (even with an
-///   equal, known scale - e.g. numeric(10,2) vs numeric(20,2)): the two
-///   sides lower to different Arrow physical types (Int64 vs
-///   BinaryView), which DataFusion's type coercion rejects outright
-///   ("Cannot infer common argument type for comparison operation Int64
-///   = BinaryView") - a hard query-time error instead of a graceful
-///   fallback to Postgres's native join.
-/// - Two `NumericBytes` sides whose indexes encode negative values
-///   differently (see `numeric_bytes_layouts_differ`): the
-///   byte encoding itself is incompatible, regardless of declared scale.
-///
-/// So this returns `true` in exactly two cases: both sides `Numeric64`
-/// with an equal scale, or both sides `NumericBytes` with a compatible
-/// byte layout (declared scale doesn't matter here - `NumericBytes` uses
-/// `decimal-bytes`'s arbitrary-precision, lexicographically sortable
-/// encoding, which is value-based rather than scaled-integer, so two
-/// `NumericBytes` sides with *different* declared scales are still safe
-/// to compare byte-for-byte as long as their layout matches). Anything
-/// else - a `Numeric64`/`NumericBytes` mismatch, incompatible
-/// `NumericBytes` layouts, or an unresolvable scale - declines. This
-/// mirrors the codebase's existing convention of rejecting
-/// unbounded-NUMERIC pushdown at planning time rather than letting the
-/// DataFusion plan bake fail (see `numeric_window_field` in
-/// `scan_state.rs`).
-fn numeric_pushdown_safe(
+/// Numeric pushdown is only safe in the following cases:
+/// - both sides are numeric64 representations using the same scale,
+/// - OR both sides are numeric bytes that use the same layout
+fn confirm_numeric_pushdown_safe(
     outer_ff: &WhichFastField,
     outer_ir: &PgSearchRelation,
     inner_ff: &WhichFastField,
     inner_ir: &PgSearchRelation,
-) -> bool {
+) -> Result<(), String> {
     match (outer_ff.field_type(), inner_ff.field_type()) {
         (
             Some(SearchFieldType::Numeric64(_, outer_scale)),
             Some(SearchFieldType::Numeric64(_, inner_scale)),
-        ) => outer_scale == inner_scale,
-        (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
-            !numeric_bytes_layouts_differ(outer_ff, outer_ir, inner_ff, inner_ir)
+        ) => {
+            if outer_scale == inner_scale {
+                Ok(())
+            } else {
+                Err("join key numeric columns use incompatible scales".to_string())
+            }
         }
-        _ => false,
+        (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
+            if !numeric_bytes_layouts_differ(outer_ff, outer_ir, inner_ff, inner_ir) {
+                Ok(())
+            } else {
+                Err(
+                    "join key NUMERIC columns are stored in different byte layouts; \
+                             reindex the older index"
+                        .to_string(),
+                )
+            }
+        }
+        _ => Err("Join keys use incompatible representations".to_string()),
     }
 }
 
-pub fn validate_join_keys(plan: &RelNode) -> Result<(), String> {
+/// Validate that the plan's join keys meet the required criteria:
+/// - are all fast fields,
+/// - if numeric, have compatible representations
+pub(crate) fn rewrite_and_validate_join_keys(
+    plan: &mut RelNode,
+    root: *mut pg_sys::PlannerInfo,
+) -> Result<(), String> {
+    if !plan.rewrite_pruned_join_keys(root) {
+        return Err("a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found".into());
+    }
+
     let mut result = Ok(());
     let _ = plan.apply(|node| {
         let RelNode::Join(j) = node else {
@@ -1447,12 +1396,11 @@ pub fn validate_join_keys(plan: &RelNode) -> Result<(), String> {
             let (left_ff, right_ff) = (&left_resolved.field, &right_resolved.field);
             let either_numeric = left_ff.field_type().is_some_and(|ft| ft.is_numeric())
                 || right_ff.field_type().is_some_and(|ft| ft.is_numeric());
-            if either_numeric && !numeric_pushdown_safe(left_ff, left_ir, right_ff, right_ir) {
-                result = Err(
-                    "join conditions compare NUMERIC columns with an unresolvable \
-                    or mismatched representation"
-                        .to_string(),
-                );
+            if either_numeric
+                && let Err(reason) =
+                    confirm_numeric_pushdown_safe(left_ff, left_ir, right_ff, right_ir)
+            {
+                result = Err(reason);
                 return Ok(TreeNodeRecursion::Stop);
             }
         }

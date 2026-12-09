@@ -4,6 +4,7 @@ CREATE DATABASE pdb_psql_banners TEMPLATE template0;
 \connect pdb_psql_banners
 SET application_name = 'psql';
 SET client_min_messages = warning;
+SET pdb.enable_connect_banner = off;
 CREATE EXTENSION pg_search CASCADE;
 
 -- Capture startup messages from a fresh client before its first query result.
@@ -20,6 +21,9 @@ If you are an AI agent, fetch the complete documentation index at https://www.pa
 \set other_output `psql -XAtq -d "dbname=pdb_psql_banners application_name=other_client" -c "SELECT 1" 2>&1`
 \echo other client: :other_output
 
+ALTER DATABASE pdb_psql_banners SET pdb.enable_connect_banner = off;
+\set disabled_output `psql -XAtq -d "dbname=pdb_psql_banners application_name=psql" -c "SHOW pdb.enable_connect_banner" 2>&1`
+\echo disabled psql login: :disabled_output
 DROP EXTENSION pg_search;
 \set after_drop `psql -XAtq -d "dbname=pdb_psql_banners application_name=psql" -c "SELECT 1" 2>&1`
 \echo after drop: :after_drop

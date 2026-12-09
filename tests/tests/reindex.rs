@@ -140,7 +140,7 @@ async fn reindex_schema_validation(mut conn: PgConnection) -> Result<()> {
 
     // Get initial schema
     let initial_schema: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.bm25_search_paradedb_idx') ORDER BY name"
+        "SELECT name, field_type FROM pdb.schema('paradedb.bm25_search_paradedb_idx') ORDER BY name"
             .fetch(&mut conn);
 
     // Perform REINDEX
@@ -148,7 +148,7 @@ async fn reindex_schema_validation(mut conn: PgConnection) -> Result<()> {
 
     // Get schema after reindex
     let reindexed_schema: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.bm25_search_paradedb_idx') ORDER BY name"
+        "SELECT name, field_type FROM pdb.schema('paradedb.bm25_search_paradedb_idx') ORDER BY name"
             .fetch(&mut conn);
 
     // Verify schema hasn't changed

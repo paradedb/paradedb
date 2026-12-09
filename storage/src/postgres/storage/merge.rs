@@ -478,7 +478,7 @@ mod tests {
         drop(indexrel);
 
         let reaped_pid = Spi::get_one::<i32>(
-            "SELECT paradedb.merge_lock_garbage_collect('merge_list_pid_test_idx'::regclass)",
+            "SELECT pdb.merge_lock_garbage_collect('merge_list_pid_test_idx'::regclass)",
         )?;
         assert_eq!(reaped_pid, Some(-1));
 

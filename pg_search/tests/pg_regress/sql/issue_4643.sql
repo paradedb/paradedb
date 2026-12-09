@@ -187,7 +187,7 @@ CREATE INDEX ml_part_idx ON ml_part USING paradedb (id, body);
 ANALYZE ml_part;
 
 -- the walk reaches leaves under an intermediate parent, which has no storage either
-SELECT name FROM paradedb.schema('ml_part_idx') ORDER BY name;
+SELECT name FROM pdb.schema('ml_part_idx') ORDER BY name;
 
 SELECT count(*) FROM ml_part WHERE body ||| 'red';
 SELECT count(*) FROM ml_part o JOIN ml_part p ON o.id = p.id

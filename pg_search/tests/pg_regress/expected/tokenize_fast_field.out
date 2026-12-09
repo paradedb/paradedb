@@ -11,7 +11,7 @@ CALL paradedb.create_paradedb_test_table(
 );
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.simple('columnar=true')));
-SELECT * FROM paradedb.schema('search_idx');
+SELECT * FROM pdb.schema('search_idx');
     name     | field_type | stored | indexed | fast | fieldnorms | expand_dots | tokenizer |  record  | normalizer 
 -------------+------------+--------+---------+------+------------+-------------+-----------+----------+------------
  ctid        | U64        | f      | t       | t    | f          |             |           |          | 
@@ -172,7 +172,7 @@ WARNING:  Aggregate Scan not used: grouping column description is indexed as a c
 DROP INDEX search_idx;
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (metadata::pdb.simple('columnar=true')));
-SELECT * FROM paradedb.schema('search_idx');
+SELECT * FROM pdb.schema('search_idx');
    name   | field_type | stored | indexed | fast | fieldnorms | expand_dots | tokenizer |  record  | normalizer 
 ----------+------------+--------+---------+------+------------+-------------+-----------+----------+------------
  ctid     | U64        | f      | t       | t    | f          |             |           |          | 

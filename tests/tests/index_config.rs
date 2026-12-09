@@ -83,7 +83,7 @@ async fn drop_column(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('test_index')".fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('test_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("fulltext".into(), "Str".into()));
@@ -100,8 +100,7 @@ fn default_text_field(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("description".into(), "Str".into()));
@@ -119,8 +118,7 @@ fn text_field_with_tokenizer(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("description".into(), "Str".into()));
@@ -139,8 +137,7 @@ fn multiple_text_fields(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("category".into(), "Str".into()));
     assert_eq!(rows[1], ("ctid".into(), "U64".into()));
@@ -158,8 +155,7 @@ fn default_numeric_field(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("id".into(), "I64".into()));
@@ -176,8 +172,7 @@ fn default_boolean_field(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("id".into(), "I64".into()));
@@ -194,8 +189,7 @@ fn default_json_field(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("id".into(), "I64".into()));
@@ -212,8 +206,7 @@ fn json_field_with_tokenizer(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));
     assert_eq!(rows[1], ("id".into(), "I64".into()));
@@ -230,8 +223,7 @@ fn default_datetime_field(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("created_at".into(), "I64".into()));
     assert_eq!(rows[1], ("ctid".into(), "U64".into()));
@@ -249,8 +241,7 @@ fn multiple_fields(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index')"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index')".fetch(&mut conn);
 
     assert_eq!(rows[0], ("category".into(), "Str".into()));
     assert_eq!(rows[1], ("ctid".into(), "U64".into()));
@@ -263,9 +254,7 @@ fn multiple_fields(mut conn: PgConnection) {
 
 #[rstest]
 fn missing_schema_index(mut conn: PgConnection) {
-    match "SELECT paradedb.schema('paradedb.missing_paradedb_index')"
-        .fetch_result::<(i64,)>(&mut conn)
-    {
+    match "SELECT pdb.schema('paradedb.missing_paradedb_index')".fetch_result::<(i64,)>(&mut conn) {
         Err(err) => assert!(
             err.to_string()
                 .contains(r#"relation "paradedb.missing_paradedb_index" does not exist"#)
@@ -351,8 +340,7 @@ fn partitioned_schema(mut conn: PgConnection) {
     PartitionedTable::setup().execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('sales_index') ORDER BY name"
-            .fetch(&mut conn);
+        "SELECT name, field_type FROM pdb.schema('sales_index') ORDER BY name".fetch(&mut conn);
 
     assert_eq!(rows[0], ("amount".into(), "F64".into()));
     assert_eq!(rows[1], ("ctid".into(), "U64".into()));
@@ -375,7 +363,7 @@ fn partitioned_info(mut conn: PgConnection) {
 
     // And validate that we see at least one segment for each.
     let segments_per_partition: Vec<(String, i64)> = "
-        SELECT index_name, COUNT(*) FROM paradedb.index_info('sales_index') GROUP BY index_name
+        SELECT index_name, COUNT(*) FROM pdb.index_info('sales_index') GROUP BY index_name
     "
     .fetch(&mut conn);
     assert_eq!(segments_per_partition.len(), 2);
@@ -979,7 +967,7 @@ fn expression_with_options(mut conn: PgConnection) {
         .execute(&mut conn);
 
     let rows: Vec<(String, String)> =
-        "SELECT name, field_type FROM paradedb.schema('paradedb.index_config_index') ORDER BY name"
+        "SELECT name, field_type FROM pdb.schema('paradedb.index_config_index') ORDER BY name"
             .fetch(&mut conn);
 
     assert_eq!(rows[0], ("ctid".into(), "U64".into()));

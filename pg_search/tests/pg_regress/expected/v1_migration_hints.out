@@ -350,6 +350,55 @@ SELECT title FROM v1_hints_fields WHERE meta->>'color' ||| 'red' AND in_stock;
  Running Shoes
 (1 row)
 
+-- The diagnostic functions, such as paradedb.index_info(): each one has a pdb function with the
+-- same name and definition.
+SELECT v.proname,
+       (pg_get_function_arguments(p.oid), pg_get_function_result(p.oid),
+        p.provolatile, p.proisstrict, p.proparallel)
+     = (pg_get_function_arguments(v.oid), pg_get_function_result(v.oid),
+        v.provolatile, v.proisstrict, v.proparallel) AS same_definition
+FROM pg_proc v
+JOIN pg_proc p ON p.proname = v.proname AND p.prosrc = v.prosrc
+WHERE v.pronamespace = 'paradedb'::regnamespace AND p.pronamespace = 'pdb'::regnamespace
+ORDER BY 1;
+          proname           | same_definition 
+----------------------------+-----------------
+ background_layer_sizes     | t
+ combined_layer_sizes       | t
+ find_ctid                  | t
+ index_created_at           | t
+ index_created_by           | t
+ index_fields               | t
+ index_info                 | t
+ layer_sizes                | t
+ merge_info                 | t
+ merge_lock_garbage_collect | t
+ page_info                  | t
+ schema                     | t
+ storage_info               | t
+ vacuum_info                | t
+ vector_clusters            | t
+ vector_config              | t
+ vector_dims                | t
+ vector_estimator_info      | t
+ vector_info                | t
+ version_info               | t
+(20 rows)
+
+-- paradedb.is_merging(), paradedb.validate_checksum(), paradedb.force_merge()
+SELECT EXISTS (SELECT 1 FROM pdb.merge_info('v1_hints_idx')) IS NOT NULL AS ran;
+ ran 
+-----
+ t
+(1 row)
+
+SELECT bool_and(passed) AS passed FROM pdb.verify_index('v1_hints_idx');
+ passed 
+--------
+ t
+(1 row)
+
+VACUUM v1_hints;
 DROP TABLE v1_hints_fields;
 DROP TABLE v1_hints;
 RESET paradedb.planner_warnings;

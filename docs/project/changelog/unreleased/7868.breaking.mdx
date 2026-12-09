@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- The index diagnostic and maintenance functions are now in the `pdb` schema, for example `pdb.index_info`, `pdb.schema` and `pdb.version_info`. The `paradedb` names still work and emit a V1 migration warning. Sessions using `paradedb.planner_warnings = 'error'` reject them.

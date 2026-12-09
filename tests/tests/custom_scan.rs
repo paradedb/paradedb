@@ -1209,7 +1209,7 @@ fn custom_scan_respects_parentheses_issue2526(mut conn: PgConnection) {
 }
 
 /// The plan's segment count for a query matching everything and the snapshot's segments, as
-/// `paradedb.index_info` lists them.
+/// `pdb.index_info` lists them.
 fn planned_and_visible_segments(conn: &mut PgConnection) -> (i64, i64) {
     fn segment_count(node: &Value) -> Option<i64> {
         node.get("Segment Count")
@@ -1227,7 +1227,7 @@ fn planned_and_visible_segments(conn: &mut PgConnection) -> (i64, i64) {
             .fetch_one::<(Value,)>(conn);
     let planned = segment_count(&plan[0]["Plan"]).expect("a ParadeDB scan with a segment count");
     let (visible,) =
-        "SELECT count(*) FROM paradedb.index_info('planned_segments_idx') WHERE NOT recyclable"
+        "SELECT count(*) FROM pdb.index_info('planned_segments_idx') WHERE NOT recyclable"
             .fetch_one::<(i64,)>(conn);
     (planned, visible)
 }

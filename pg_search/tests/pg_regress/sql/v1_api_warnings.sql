@@ -45,6 +45,9 @@ WHERE id @@@ paradedb.disjunction_max(
     ]
 );
 
+-- Check the V1 name of a diagnostic function.
+SELECT count(*) AS segments FROM paradedb.index_info('v1_api_idx');
+
 -- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
 DO $$
 DECLARE
@@ -77,6 +80,19 @@ EXPLAIN (ANALYZE, COSTS OFF) SELECT paradedb.all();
 -- One error lists every deprecated feature of the statement.
 SELECT id, paradedb.score(id), paradedb.snippet(body)
 FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
+-- Each diagnostic function has a V1 name in the paradedb schema.
+SELECT paradedb.schema('v1_api_idx'), paradedb.index_fields('v1_api_idx'),
+       paradedb.index_info('v1_api_idx'), paradedb.vector_info('v1_api_idx', 'body'),
+       paradedb.vector_config('v1_api_idx', 'body'), paradedb.vector_clusters('v1_api_idx', 'body'),
+       paradedb.vector_estimator_info('v1_api_idx', 'body'), paradedb.vector_dims('[1,2]'),
+       paradedb.merge_info('v1_api_idx'), paradedb.vacuum_info('v1_api_idx'),
+       paradedb.layer_sizes('v1_api_idx'), paradedb.background_layer_sizes('v1_api_idx'),
+       paradedb.combined_layer_sizes('v1_api_idx'), paradedb.storage_info('v1_api_idx'),
+       paradedb.page_info('v1_api_idx', 0), paradedb.find_ctid('v1_api_idx', '(0,1)'),
+       paradedb.index_created_at('v1_api_idx'), paradedb.index_created_by('v1_api_idx'),
+       paradedb.version_info(), paradedb.merge_lock_garbage_collect('v1_api_idx'),
+       paradedb.is_merging('v1_api_idx'), paradedb.validate_checksum('v1_api_idx'),
+       paradedb.force_merge('v1_api_idx', 1);
 ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ALTER INDEX v1_api_idx SET (text_fields = '{}');
 ALTER INDEX v1_api_idx SET (mutable_segment_rows = 0);
@@ -86,7 +102,7 @@ SELECT id FROM v1_api_items WHERE v1_api_items @@@ pdb.parse('body:shoes');
 SELECT id, pdb.score(id) FROM v1_api_items
 WHERE v1_api_items @@@ pdb.all()::pdb.const(0) ORDER BY id;
 SELECT pdb.more_like_this(document => '{"body": "running shoes"}') IS NOT NULL AS has_query;
-SELECT paradedb.index_fields('v1_api_idx') IS NOT NULL AS has_fields;
+SELECT pdb.index_fields('v1_api_idx') IS NOT NULL AS has_fields;
 
 CREATE FUNCTION public.all() RETURNS integer LANGUAGE sql IMMUTABLE RETURN 1;
 SELECT public.all();

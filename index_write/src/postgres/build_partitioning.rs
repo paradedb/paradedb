@@ -995,7 +995,7 @@ mod tests {
                         }
                         assert_eq!(
                             Spi::get_one::<i64>(
-                                "SELECT count(*) FROM paradedb.index_info('vector_partition_idx')"
+                                "SELECT count(*) FROM pdb.index_info('vector_partition_idx')"
                             )
                             .unwrap(),
                             Some(PARTITIONS as i64)
@@ -1009,7 +1009,7 @@ mod tests {
                         );
                         assert_eq!(
                             Spi::get_one::<bool>(
-                                "SELECT bool_and(vector_format = 'ivf') FROM paradedb.vector_info('vector_partition_idx', 'emb')"
+                                "SELECT bool_and(vector_format = 'ivf') FROM pdb.vector_info('vector_partition_idx', 'emb')"
                             ).unwrap(),
                             Some(true)
                         );
@@ -1031,7 +1031,7 @@ mod tests {
                         drop(indexrel);
                         assert_eq!(Spi::get_one::<bool>(r#"
                     SELECT bool_and(regions = 1) FROM (
-                        SELECT unnest(paradedb.find_ctid('vector_partition_idx', ctid)), count(DISTINCT region) AS regions
+                        SELECT unnest(pdb.find_ctid('vector_partition_idx', ctid)), count(DISTINCT region) AS regions
                         FROM vector_partition_src GROUP BY 1
                     ) partitions
                 "#).unwrap(), Some(true));

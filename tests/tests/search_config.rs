@@ -419,7 +419,7 @@ fn default_config_is_stored_false(mut conn: PgConnection) {
 
     // we are using our default configurations for this index and none of them should be `stored = true`
     let count: (i64,) =
-        r#"SELECT COUNT(*) FROM paradedb.schema('paradedb.bm25_search_idx') WHERE stored = true"#
+        r#"SELECT COUNT(*) FROM pdb.schema('paradedb.bm25_search_idx') WHERE stored = true"#
             .fetch_one(&mut conn);
     assert_eq!(count.0, 0);
 }

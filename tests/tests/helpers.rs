@@ -139,7 +139,7 @@ fn test_index_fields(mut conn: PgConnection) {
 
     // Get the index fields
     let row: (serde_json::Value,) = r#"
-        SELECT paradedb.index_fields('idx_test_fields')::jsonb;
+        SELECT pdb.index_fields('idx_test_fields')::jsonb;
     "#
     .fetch_one(&mut conn);
 

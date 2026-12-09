@@ -10,7 +10,7 @@ CALL paradedb.create_paradedb_test_table(
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, ((metadata->>'color')::pdb.ngram(2, 3)));
 
-SELECT * FROM paradedb.schema('search_idx') ORDER BY name;
+SELECT * FROM pdb.schema('search_idx') ORDER BY name;
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT COUNT(*) FROM mock_items WHERE metadata->>'color' ||| 'white';

@@ -819,7 +819,7 @@ mod tests {
 
     #[pg_test]
     unsafe fn test_linked_items_truncate_across_pages() {
-        let relation_oid = init_bm25_index();
+        let relation_oid = init_paradedb_index();
         let indexrel = PgSearchRelation::open(relation_oid);
 
         let ctids =

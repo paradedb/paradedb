@@ -190,6 +190,7 @@ ORDER BY id;
 SELECT id FROM json_numeric_pushdown
 WHERE id @@@ pdb.all() AND (data->>'n')::numeric NOT IN (-42, 42.5, 100, 18446744073709551615)
 ORDER BY id;
+WARNING:  Query on table "json_numeric_pushdown" has predicate not covered by the index: (((data ->> 'n'::text))::numeric <> ALL ('{-42,42.5,100,18446744073709551615}'::numeric[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   5
@@ -210,6 +211,7 @@ ORDER BY id;
 SELECT id FROM json_numeric_pushdown
 WHERE id @@@ pdb.all() AND (data->>'n')::numeric > 18446744073709551614
 ORDER BY id;
+WARNING:  Query on table "json_numeric_pushdown" has predicate not covered by the index: (((data ->> 'n'::text))::numeric > '18446744073709551614'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   9
@@ -220,6 +222,7 @@ SELECT id FROM json_numeric_pushdown
 WHERE id @@@ pdb.all()
   AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994
 ORDER BY id;
+WARNING:  Query on table "json_numeric_pushdown" has predicates not covered by the index: (((data ->> 'n'::text))::numeric < '9007199254740994'::numeric), (((data ->> 'n'::text))::numeric >= '9007199254740993'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
   6

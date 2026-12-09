@@ -1,5 +1,5 @@
 name: Set Up PostgreSQL
-description: Set up system or pgrx-managed PostgreSQL with the required pgvector dependency
+description: Set up system or pgrx-managed PostgreSQL with optional pgvector compatibility support
 
 inputs:
   source_directory:
@@ -21,6 +21,10 @@ inputs:
   pg_version:
     description: "PostgreSQL major version to install (e.g. 19)"
     required: true
+  install_pgvector:
+    description: "Install pgvector for compatibility tests or legacy upgrade tests"
+    required: false
+    default: "false"
   extra_packages:
     description: "Additional apt packages to install alongside PostgreSQL"
     required: false
@@ -52,7 +56,7 @@ runs:
         packages: >-
           postgresql-${{ inputs.pg_version }}
           postgresql-server-dev-${{ inputs.pg_version }}
-          postgresql-${{ inputs.pg_version }}-pgvector
+          ${{ inputs.install_pgvector == 'true' && format('postgresql-{0}-pgvector', inputs.pg_version) || '' }}
           libicu-dev clang llvm libclang-dev
           ${{ inputs.extra_packages }}
 
@@ -104,8 +108,8 @@ runs:
       run: cargo pgrx init "--pg${INPUTS_PG_VERSION}=${PG_CONFIG}"
 
     # System packages cannot install into pgrx's private PostgreSQL prefix, so we compile it from source.
-    - name: Install pgvector Dependency (pgrx)
-      if: inputs.pg_impl == 'pgrx'
+    - name: Install pgvector (pgrx)
+      if: inputs.pg_impl == 'pgrx' && inputs.install_pgvector == 'true'
       shell: bash
       env:
         PG_CONFIG: ${{ steps.postgres.outputs.pg_config }}

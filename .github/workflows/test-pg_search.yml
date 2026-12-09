@@ -142,6 +142,7 @@ jobs:
         uses: ./.github/actions/setup-postgres
         with:
           pg_version: ${{ matrix.pg_version }}
+          install_pgvector: "true" # Cover pgvector columns alongside native pdb.vector columns.
 
       # ---------- pgrx-managed Postgres setup ----------
       - name: Cache pgrx-compiled Postgres
@@ -159,6 +160,7 @@ jobs:
         with:
           pg_version: ${{ matrix.pg_version }}
           pg_impl: pgrx
+          install_pgvector: "true" # Cover pgvector columns alongside native pdb.vector columns.
           pgrx_cache_hit: ${{ steps.cache-pgrx-pg.outputs.cache-hit == 'true' }}
 
       # Needed for Citus compatibility tests

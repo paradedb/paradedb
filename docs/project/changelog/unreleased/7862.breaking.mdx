@@ -1,0 +1,6 @@
+---
+header: breaking
+title: pdb.more_like_this return type
+---
+
+`pdb.more_like_this(document => ...)` and `pdb.more_like_this()` now return `pdb.query` instead of `paradedb.searchqueryinput`. A `paradedb.*` query builder no longer accepts the document form directly. Use SQL `AND`, `OR` and `NOT` with the `pdb.boost` and `pdb.const` casts, or wrap the call in `paradedb.to_search_query_input(...)`.

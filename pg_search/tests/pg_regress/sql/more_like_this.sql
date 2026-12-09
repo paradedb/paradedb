@@ -60,6 +60,20 @@ SELECT ARRAY(SELECT id FROM mlt WHERE id @@@ pdb.more_like_this(3, ARRAY['text_f
 SELECT pdb.more_like_this(1, '{text_field_a}')::text::jsonb
      = pdb.more_like_this(1, ARRAY['text_field_a'])::text::jsonb AS legacy_fields_literal;
 
+-- A custom document, with a column and with the row on the left-hand side.
+EXPLAIN (COSTS OFF)
+SELECT id FROM mlt WHERE id @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+SELECT id FROM mlt WHERE id @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+EXPLAIN (COSTS OFF)
+SELECT id FROM mlt WHERE mlt @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+SELECT id FROM mlt WHERE mlt @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+SELECT id FROM mlt WHERE id @@@ pdb.more_like_this('{"not_indexed": "aaa"}') ORDER BY id;
+
+-- A pdb.query parameter can hold the document form.
+PREPARE mlt_document(pdb.query) AS SELECT id FROM mlt WHERE id @@@ $1 ORDER BY id;
+EXECUTE mlt_document(pdb.more_like_this('{"text_field_a": "aaa"}'));
+DEALLOCATE mlt_document;
+
 DROP TABLE mlt;
 
 -- Field-less more_like_this skips vector columns (issue #5826)

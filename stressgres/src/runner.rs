@@ -15,9 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use crate::fault_tolerance::{
-    GraceWindow, is_transient_connection_error, mark_connection_failure, tolerate_transient,
-};
+use crate::fault_tolerance::{GraceWindow, is_transient_connection_error, tolerate_transient};
 use crate::sqlscanner::StatementDestination;
 use crate::suite::{Job, Server, ServerStyle, Suite};
 use anyhow::{Context, Result, anyhow};
@@ -299,19 +297,14 @@ impl Conn {
 
     fn open_client(server: &Server, job: &Job, policy: &IoPolicy) -> Result<WorkerClient> {
         let sanitized = job.title().replace(|c: char| !c.is_alphanumeric(), "_");
-        let mut config = tokio_connstr(&server.connstr()).parse::<tokio_postgres::Config>()?;
-        if !matches!(server.style, ServerStyle::With { .. })
-            || config.get_application_name().is_none()
-        {
-            config.application_name(&sanitized);
-        }
-        let conn = WorkerClient::connect(&config, policy).with_context(|| {
-            format!(
-                "connecting job `{}` to server `{}`",
-                job.title(),
-                server.name
-            )
-        })?;
+        let connstr = match server.style {
+            // For ServerStyle::With, the connection string is expected to already
+            // include the application_name if needed, so it is not appended here.
+            ServerStyle::With { .. } => server.connstr(),
+            _ => format!("{} application_name={}", server.connstr(), sanitized),
+        };
+        let conn = WorkerClient::connect(&connstr, policy)
+            .with_context(|| format!("connecting to server `{}`", server.name))?;
 
         for query in job.on_connect() {
             conn.io
@@ -420,17 +413,17 @@ pub(crate) struct WorkerClient {
 }
 
 impl WorkerClient {
-    fn connect(config: &tokio_postgres::Config, policy: &IoPolicy) -> Result<Self> {
+    fn connect(connstr: &str, policy: &IoPolicy) -> Result<Self> {
         let runtime = Builder::new_current_thread().enable_all().build()?;
+        let connstr = tokio_connstr(connstr);
         let (client, connection) = runtime
-            .block_on(policy.wait(config.connect(Conn::tls_connector())))
+            .block_on(policy.wait(tokio_postgres::connect(&connstr, Conn::tls_connector())))
             .ok_or_else(|| {
                 std::io::Error::new(
                     std::io::ErrorKind::TimedOut,
                     "database connection exceeded its deadline",
                 )
-            })?
-            .map_err(mark_connection_failure)?;
+            })??;
         let connection = runtime.spawn(connection).abort_handle();
         Ok(Self {
             client,

@@ -75,9 +75,7 @@ fn shutdown_closes_query_socket_after_cancel_request_is_sent() {
         &format!(
             "host=127.0.0.1 port={} user=test sslmode=disable",
             addr.port()
-        )
-        .parse()
-        .unwrap(),
+        ),
         &policy,
     )
     .unwrap();

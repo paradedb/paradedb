@@ -163,31 +163,10 @@ pub(crate) fn is_transient_connection_error(e: &postgres::Error) -> bool {
     }
 }
 
-#[derive(Debug)]
-struct ConnectionSlotsExhausted;
-
-impl std::fmt::Display for ConnectionSlotsExhausted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("server rejected the connection because its slots are full (SQLSTATE 53300)")
-    }
-}
-
-/// Recognize capacity errors during connection startup, where retrying cannot repeat SQL.
-pub(crate) fn mark_connection_failure(error: postgres::Error) -> anyhow::Error {
-    if error.code() == Some(&postgres::error::SqlState::TOO_MANY_CONNECTIONS) {
-        anyhow::Error::new(error).context(ConnectionSlotsExhausted)
-    } else {
-        error.into()
-    }
-}
-
 /// Classifies an `anyhow::Error` as a transient connectivity failure by walking its
 /// cause chain for a `postgres::Error`/IO error, falling back to string matching for
 /// errors that have already been flattened to a message.
 fn is_transient_error(err: &anyhow::Error) -> bool {
-    if err.downcast_ref::<ConnectionSlotsExhausted>().is_some() {
-        return true;
-    }
     for cause in err.chain() {
         if let Some(pg) = cause.downcast_ref::<postgres::Error>() {
             return is_transient_connection_error(pg);
@@ -336,29 +315,6 @@ mod tests {
                 "should be real: {msg}"
             );
         }
-    }
-
-    #[test]
-    fn retries_slot_exhaustion_only_when_marked_as_connection_startup() {
-        let alive = AtomicBool::new(true);
-        let grace = fixed(LONG_GRACE);
-        let mut attempts = 0;
-
-        let result = tolerate_transient(&alive, &grace, || {
-            attempts += 1;
-            if attempts == 1 {
-                Err(anyhow!("too many clients already").context(ConnectionSlotsExhausted))
-            } else {
-                Ok(())
-            }
-        })
-        .unwrap();
-
-        assert_eq!(result, Some(()));
-        assert_eq!(attempts, 2);
-        assert!(!is_transient_error(&anyhow!(
-            "too many clients already (SQLSTATE 53300)"
-        )));
     }
 
     #[test]

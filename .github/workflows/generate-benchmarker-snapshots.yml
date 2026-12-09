@@ -4,7 +4,7 @@
 #
 # Loads a dataset's heap using benchmarker (pre.sql + CSV load with LOAD_ONLY=1)
 # and captures the cold Postgres data directory as a compressed archive,
-# uploading to s3://paradedb-ci-benchmarks/snapshots/benchmarker/{dataset}/heap.tar.zst.
+# uploading to s3://paradedb-benchmark/snapshots/pg{major}/{dataset}/v1/{size}/zst/heap.tar.zst.
 # Runs on the same metal CI runners as the benchmark workflow, so the snapshot's
 # Postgres data directory is platform-compatible with the cluster that restores it.
 
@@ -14,10 +14,11 @@ on:
   workflow_dispatch:
     inputs:
       dataset:
-        description: "Which dataset to snapshot (e.g. stackexchange, wikipedia)."
+        description: "Which dataset to snapshot."
         required: false
-        type: string
-        default: "stackexchange"
+        type: choice
+        options: [stackexchange, wikipedia]
+        default: stackexchange
       benchmarker_repo:
         description: "benchmarker repo to clone."
         required: false
@@ -36,6 +37,10 @@ permissions:
 
 jobs:
   generate-snapshot:
+    if: github.ref == 'refs/heads/0.26.x'
+    permissions:
+      contents: read
+      id-token: write
     name: Snapshot ${{ inputs.dataset || 'stackexchange' }}
     runs-on:
       - runs-on=${{ github.run_id }}
@@ -44,8 +49,8 @@ jobs:
       - image=ubuntu26-full-arm64
       - extras=s3-cache
     env:
-      BACKREST_REPO_BUCKET: paradedb-ci-benchmarks
-      SNAPSHOT_PREFIX: snapshots/benchmarker
+      BACKREST_REPO_BUCKET: paradedb-benchmark
+      SNAPSHOT_SIZE: ${{ inputs.dataset == 'wikipedia' && '5m' || '150m' }}
       DATASET: ${{ inputs.dataset || 'stackexchange' }}
       PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
 
@@ -65,8 +70,11 @@ jobs:
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v6
         with:
-          aws-access-key-id: ${{ secrets.AWS_CI_SUBACCOUNT_GITHUB_ACTIONS_USER_AWS_ACCESS_KEY }}
-          aws-secret-access-key: ${{ secrets.AWS_CI_SUBACCOUNT_GITHUB_ACTIONS_USER_AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-write
+          role-session-name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 21600
+          allowed-account-ids: "858265286872"
+          unset-current-credentials: true
           aws-region: us-east-1
 
       - name: Set Up Benchmarker
@@ -100,7 +108,12 @@ jobs:
           archive="${RUNNER_TEMP}/heap-${DATASET}.tar.zst"
           sudo tar -I 'zstd -3 -T0' -cf "${archive}" -C "${pgdata_dir}" .
 
-          s3_dest="s3://${BACKREST_REPO_BUCKET}/${SNAPSHOT_PREFIX}/${DATASET}/heap.tar.zst"
+          major=$(sudo cat "${pgdata_dir}/PG_VERSION")
+          if [[ ! "$major" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid PostgreSQL major version '$major' in ${pgdata_dir}/PG_VERSION" >&2
+            exit 1
+          fi
+          s3_dest="s3://${BACKREST_REPO_BUCKET}/snapshots/pg${major}/${DATASET}/v1/${SNAPSHOT_SIZE}/zst/heap.tar.zst"
           echo "Uploading ${archive} to ${s3_dest}..."
           aws s3 cp "${archive}" "${s3_dest}"
           rm -f "${archive}"

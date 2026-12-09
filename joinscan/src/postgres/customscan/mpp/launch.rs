@@ -317,6 +317,15 @@ fn gated_by_min_rows(
     if min_rows == 0 {
         return false;
     }
+    match gate_rows(sources) {
+        Some(largest) => largest < min_rows,
+        None => false,
+    }
+}
+
+/// The row count the `paradedb.mpp_min_rows` gate compares against: the largest source's
+/// estimated match count, or `None` when any source's estimate is unknown (left ungated).
+fn gate_rows(sources: impl IntoIterator<Item = (RowEstimate, bool)>) -> Option<u64> {
     let mut largest: u64 = 0;
     for (estimate, from_total_docs) in sources {
         let rows = match estimate {
@@ -324,11 +333,23 @@ fn gated_by_min_rows(
                 (n as f64 * crate::PARAMETERIZED_SELECTIVITY) as u64
             }
             RowEstimate::Known(n) => n,
-            RowEstimate::Unknown => return false,
+            RowEstimate::Unknown => return None,
         };
         largest = largest.max(rows);
     }
-    largest < min_rows
+    Some(largest)
+}
+
+/// EXPLAIN text for the `paradedb.mpp_min_rows` gate input of `plan`, used to calibrate the GUC.
+pub(crate) fn mpp_gate_rows_text(plan: &RelNode) -> String {
+    match gate_rows(
+        plan.sources()
+            .iter()
+            .map(|s| (s.scan_info.estimate, s.scan_info.estimate_from_total_docs)),
+    ) {
+        Some(n) => n.to_string(),
+        None => "unknown".to_string(),
+    }
 }
 
 /// Plan-first MPP launch (#5667): size the worker pool from the finished physical plan, build

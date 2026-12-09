@@ -1191,6 +1191,14 @@ impl CustomScan for AggregateScan {
                 {
                     explainer.add_text("MPP Launch", t.explain_text());
                 }
+                if explainer.is_verbose() && !debug_parallel_query_is_regress() {
+                    explainer.add_text(
+                        "MPP Gate Rows",
+                        crate::postgres::customscan::mpp::launch::mpp_gate_rows_text(
+                            &df_state.plan,
+                        ),
+                    );
+                }
             }
             return;
         }

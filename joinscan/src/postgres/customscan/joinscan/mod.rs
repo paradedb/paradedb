@@ -1740,6 +1740,12 @@ impl CustomScan for JoinScan {
             {
                 explainer.add_text("MPP Launch", t.explain_text());
             }
+            if explainer.is_verbose() && !debug_parallel_query_is_regress() {
+                explainer.add_text(
+                    "MPP Gate Rows",
+                    crate::postgres::customscan::mpp::launch::mpp_gate_rows_text(&join_clause.plan),
+                );
+            }
         } else if let Some(ref logical_plan) = state.custom_state().logical_plan {
             // For plain EXPLAIN, reconstruct the physical plan without executor state using the
             // same session configuration as execution so operators like `VisibilityFilterExec`

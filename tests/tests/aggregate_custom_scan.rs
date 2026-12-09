@@ -583,6 +583,81 @@ fn test_ordered_aggregate_is_not_a_group_key(mut conn: PgConnection) {
 }
 
 #[rstest]
+fn test_aggregate_key_collations(mut conn: PgConnection) {
+    r#"
+    SET paradedb.enable_aggregate_custom_scan TO on;
+    CREATE COLLATION aggregate_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+    CREATE COLLATION aggregate_icu (provider = icu, locale = 'en-US');
+    CREATE TABLE collated_names (
+        id bigint PRIMARY KEY,
+        account_id bigint,
+        name text COLLATE "C",
+        name_ci text COLLATE aggregate_ci,
+        name_icu text COLLATE aggregate_icu
+    );
+    INSERT INTO collated_names VALUES
+        (1, 1, 'apple', 'apple', 'apple'),
+        (2, 1, 'APPLE', 'APPLE', 'APPLE'),
+        (3, 1, 'Apple', 'Apple', 'Apple');
+    CREATE INDEX ON collated_names USING paradedb
+        (id, account_id, (name::pdb.literal), (name_ci::pdb.literal), (name_icu::pdb.literal));
+    CREATE TABLE collated_accounts (id bigint PRIMARY KEY);
+    INSERT INTO collated_accounts VALUES (1);
+    CREATE INDEX ON collated_accounts USING paradedb (id);
+    "#
+    .execute(&mut conn);
+
+    let join = "
+        FROM collated_names n JOIN collated_accounts a ON n.account_id = a.id
+        WHERE n.id @@@ pdb.all() AND a.id @@@ pdb.all()";
+    let grouped_join = format!("{join} GROUP BY a.id");
+
+    // PostgreSQL can pick the first aggregate's keys for the presorted path.
+    // The second DISTINCT still needs its own collation check.
+    for (key, pushdown, expected) in [("n.name_ci", false, 1), ("n.name_icu", true, 3)] {
+        let query = format!("SELECT COUNT(DISTINCT n.id), COUNT(DISTINCT {key}) {grouped_join}");
+        if pushdown {
+            assert_uses_datafusion_aggregate_scan(&mut conn, &query);
+        } else {
+            assert_uses_custom_scan(&mut conn, false, &query);
+        }
+        assert_eq!(query.fetch_one::<(i64, i64)>(&mut conn), (3, expected));
+    }
+
+    // The sort key's collation can differ from the aggregate input's collation.
+    for (key, pushdown, expected) in [
+        ("n.name_icu", false, "apple,Apple,APPLE"),
+        ("n.name", true, "APPLE,Apple,apple"),
+    ] {
+        let query = format!("SELECT string_agg(n.name, ',' ORDER BY {key}) {grouped_join}");
+        if pushdown {
+            assert_uses_datafusion_aggregate_scan(&mut conn, &query);
+        } else {
+            assert_uses_custom_scan(&mut conn, false, &query);
+        }
+        assert_eq!(query.fetch_one::<(String,)>(&mut conn).0, expected);
+    }
+
+    let query = format!("SELECT array_agg(n.name ORDER BY n.name_icu) {grouped_join}");
+    assert_uses_custom_scan(&mut conn, false, &query);
+    assert_eq!(
+        query.fetch_one::<(Vec<String>,)>(&mut conn).0,
+        ["apple", "Apple", "APPLE"]
+    );
+
+    // COUNT does not use the sort order. Including pdb.agg() makes an
+    // accidental decline an error instead of a PostgreSQL fallback.
+    let query = format!(
+        r#"SELECT pdb.agg('{{"value_count":{{"field":"n.id"}}}}'::jsonb),
+                  COUNT(n.id ORDER BY n.name_icu) {join}"#,
+    );
+    assert_uses_datafusion_aggregate_scan(&mut conn, &query);
+    let (agg, count) = query.fetch_one::<(Value, i64)>(&mut conn);
+    assert_eq!(agg, serde_json::json!({ "value": 3.0 }));
+    assert_eq!(count, 3);
+}
+
+#[rstest]
 fn test_no_paradedb_index(mut conn: PgConnection) {
     "CALL paradedb.create_paradedb_test_table(table_name => 'no_bm25', schema_name => 'paradedb');"
         .execute(&mut conn);

@@ -43,9 +43,7 @@ use crate::postgres::utils::{
     collect_composites_for_unpacking, get_field_value, row_to_search_document,
 };
 use crate::schema::{CategorizedFieldData, SearchField};
-use common::alloc::{
-    THREAD_MEMORY_BUDGET, check_if_thread_memory_budget_has_been_exceeded_with_error,
-};
+use common::alloc::{maybe_memory_budget_exceeded, with_budget};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{
     PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTupleDesc, check_for_interrupts, function_name,
@@ -404,120 +402,119 @@ impl<'a> BuildWorker<'a> {
             let per_worker_memory_budget =
                 gucs::adjust_maintenance_work_mem(nparticipants).get() / nparticipants;
 
-            THREAD_MEMORY_BUDGET.with(|b| {
-                // TODO: make less conservative
-                b.set_budget(
-                    per_worker_memory_budget * 4,
-                    Some(per_worker_memory_budget * 6),
-                )
-            });
+            // TODO: make less conservative
+            with_budget(
+                per_worker_memory_budget * 4,
+                Some(per_worker_memory_budget * 6),
+                || {
+                    let target_segment_count = self.partitioning.as_ref().map_or_else(
+                        || plan::adjusted_target_segment_count(&self.heaprel, &self.indexrel),
+                        BuildPartitioning::partition_count,
+                    );
+                    // Workers are numbered from 0 and a participating leader runs as one more, so the
+                    // leader takes the last participant slot.
+                    let participant = if is_leader {
+                        nparticipants - 1
+                    } else {
+                        worker_number as usize
+                    };
+                    assert!(target_segment_count.is_multiple_of(nparticipants));
+                    let worker_segment_target = target_segment_count / nparticipants;
 
-            let target_segment_count = self.partitioning.as_ref().map_or_else(
-                || plan::adjusted_target_segment_count(&self.heaprel, &self.indexrel),
-                BuildPartitioning::partition_count,
-            );
-            // Workers are numbered from 0 and a participating leader runs as one more, so the
-            // leader takes the last participant slot.
-            let participant = if is_leader {
-                nparticipants - 1
-            } else {
-                worker_number as usize
-            };
-            assert!(target_segment_count.is_multiple_of(nparticipants));
-            let worker_segment_target = target_segment_count / nparticipants;
+                    pgrx::debug1!(
+                        "build_worker {worker_number}: target_segment_count: {target_segment_count}, nparticipants: {nparticipants}, worker_segment_target: {worker_segment_target}"
+                    );
 
-            pgrx::debug1!(
-                "build_worker {worker_number}: target_segment_count: {target_segment_count}, nparticipants: {nparticipants}, worker_segment_target: {worker_segment_target}"
-            );
+                    // `None` without `partition_by`: the worker then takes the regular per-row path.
+                    let partitioning = self.partitioning.take();
+                    if let Some(partitioning) = &partitioning {
+                        pgrx::debug1!(
+                            "build_worker {worker_number}: {} partitions over {:?}",
+                            partitioning.partition_count(),
+                            partitioning.dims()
+                        );
+                    }
 
-            // `None` without `partition_by`: the worker then takes the regular per-row path.
-            let partitioning = self.partitioning.take();
-            if let Some(partitioning) = &partitioning {
-                pgrx::debug1!(
-                    "build_worker {worker_number}: {} partitions over {:?}",
-                    partitioning.partition_count(),
-                    partitioning.dims()
-                );
-            }
+                    // Only a partitioned drain re-fetches, and only a concurrent one has to land on the
+                    // versions its scan chose. The snapshot for that comes off the shared scan
+                    // descriptor on the parallel path, and from `build_index` on the serial one. The
+                    // scan ends before the drain runs and unregisters what it registered, so this
+                    // registration keeps the snapshot alive until the drain is done with it.
+                    let build_snapshot = (partitioning.is_some() && self.config.concurrent())
+                        .then(|| {
+                            self.table_scan_desc
+                                .map(|scan| (*scan.as_ptr()).rs_snapshot)
+                                .or(self.serial_snapshot)
+                        })
+                        .flatten()
+                        .map(|snapshot| pg_sys::RegisterSnapshot(snapshot));
 
-            // Only a partitioned drain re-fetches, and only a concurrent one has to land on the
-            // versions its scan chose. The snapshot for that comes off the shared scan
-            // descriptor on the parallel path, and from `build_index` on the serial one. The
-            // scan ends before the drain runs and unregisters what it registered, so this
-            // registration keeps the snapshot alive until the drain is done with it.
-            let build_snapshot = (partitioning.is_some() && self.config.concurrent())
-                .then(|| {
-                    self.table_scan_desc
-                        .map(|scan| (*scan.as_ptr()).rs_snapshot)
-                        .or(self.serial_snapshot)
-                })
-                .flatten()
-                .map(|snapshot| pg_sys::RegisterSnapshot(snapshot));
+                    let mut build_state = WorkerBuildState::new(
+                        &self.heaprel,
+                        &self.indexrel,
+                        NonZeroUsize::new(per_worker_memory_budget)
+                            .expect("per worker memory budget should be non-zero"),
+                        worker_segment_target.max(1),
+                        target_segment_count,
+                        self.coordination,
+                        status,
+                        worker_number,
+                        partitioning,
+                        PartitionSpillFiles::new(self.fileset, participant, nparticipants),
+                        build_snapshot,
+                    )?;
 
-            let mut build_state = WorkerBuildState::new(
-                &self.heaprel,
-                &self.indexrel,
-                NonZeroUsize::new(per_worker_memory_budget)
-                    .expect("per worker memory budget should be non-zero"),
-                worker_segment_target.max(1),
-                target_segment_count,
-                self.coordination,
-                status,
-                worker_number,
-                partitioning,
-                PartitionSpillFiles::new(self.fileset, participant, nparticipants),
-                build_snapshot,
-            )?;
+                    build_state
+                        .status
+                        .enter(if build_state.partitioning.is_some() {
+                            BuildPhase::Scanning
+                        } else {
+                            BuildPhase::Indexing
+                        });
+                    let scan = Instant::now();
+                    let reltuples = pg_sys::table_index_build_scan(
+                        self.heaprel.as_ptr(),
+                        self.indexrel.as_ptr(),
+                        index_info,
+                        true,
+                        true,
+                        Some(build_callback),
+                        addr_of_mut!(build_state).cast(),
+                        self.table_scan_desc
+                            .as_ref()
+                            .map(|x| x.as_ptr())
+                            .unwrap_or(std::ptr::null_mut()),
+                    );
 
-            build_state
-                .status
-                .enter(if build_state.partitioning.is_some() {
-                    BuildPhase::Scanning
-                } else {
-                    BuildPhase::Indexing
-                });
-            let scan = Instant::now();
-            let reltuples = pg_sys::table_index_build_scan(
-                self.heaprel.as_ptr(),
-                self.indexrel.as_ptr(),
-                index_info,
-                true,
-                true,
-                Some(build_callback),
-                addr_of_mut!(build_state).cast(),
-                self.table_scan_desc
-                    .as_ref()
-                    .map(|x| x.as_ptr())
-                    .unwrap_or(std::ptr::null_mut()),
-            );
+                    pgrx::debug1!(
+                        "build_worker {worker_number}: scanned {reltuples} tuples in {:.3}s",
+                        scan.elapsed().as_secs_f64()
+                    );
+                    if build_state.partitioning.is_none() {
+                        // The scan indexed every row it delivered.
+                        let indexed = build_state.status.indexed();
+                        build_state.status.add_scanned(indexed);
+                    }
 
-            pgrx::debug1!(
-                "build_worker {worker_number}: scanned {reltuples} tuples in {:.3}s",
-                scan.elapsed().as_secs_f64()
-            );
-            if build_state.partitioning.is_none() {
-                // The scan indexed every row it delivered.
-                let indexed = build_state.status.indexed();
-                build_state.status.add_scanned(indexed);
-            }
+                    let drained = if build_state.partitioning.is_some() {
+                        build_state.drain_partitioned()
+                    } else {
+                        build_state.commit()
+                    };
 
-            let drained = if build_state.partitioning.is_some() {
-                build_state.drain_partitioned()
-            } else {
-                build_state.commit()
-            };
+                    let budget_exceeded = maybe_memory_budget_exceeded();
 
-            check_if_thread_memory_budget_has_been_exceeded_with_error()?;
-            THREAD_MEMORY_BUDGET.with(|b| b.reset());
-
-            if let Some(snapshot) = build_snapshot {
-                pg_sys::UnregisterSnapshot(snapshot);
-            }
-            drained?;
-            build_state
-                .status
-                .record_share(reltuples as f64, build_state.nmerges);
-            Ok(())
+                    if let Some(snapshot) = build_snapshot {
+                        pg_sys::UnregisterSnapshot(snapshot);
+                    }
+                    budget_exceeded?;
+                    drained?;
+                    build_state
+                        .status
+                        .record_share(reltuples as f64, build_state.nmerges);
+                    Ok(())
+                },
+            )
         }
     }
 }
@@ -1058,7 +1055,7 @@ impl<'a> WorkerBuildState<'a> {
                 return Err(error);
             }
         };
-        check_if_thread_memory_budget_has_been_exceeded_with_error()?;
+        maybe_memory_budget_exceeded()?;
         if let Some(built) = built {
             self.status.segment_built(&built);
             self.on_segment_flushed();
@@ -1287,7 +1284,7 @@ impl<'a> WorkerBuildState<'a> {
                 }
                 unsafe { self.per_row_context.reset() };
                 self.count_tuple_done();
-                check_if_thread_memory_budget_has_been_exceeded_with_error()?;
+                maybe_memory_budget_exceeded()?;
             }
             // The sort is done with; release it before the partition's commit and merge stack on
             // top of the writer.

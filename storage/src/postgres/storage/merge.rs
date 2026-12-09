@@ -437,7 +437,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(",");
             let reclaimed = Spi::get_one::<i64>(&format!(
-                "SELECT count(DISTINCT free_blockno) FROM paradedb.fsm_info('merge_list_reclaim_test_idx') WHERE free_blockno IN ({blocks})"
+                "SELECT count(DISTINCT free_blockno) FROM pdb.fsm_info('merge_list_reclaim_test_idx') WHERE free_blockno IN ({blocks})"
             ))?.unwrap();
             assert_eq!(reclaimed as usize, expected_blocks.len());
         }

@@ -301,3 +301,143 @@ from (select relname,
       where low < high
       group by relname, low, high
       order by relname, low desc) x;
+
+CREATE FUNCTION pdb."fsm_info"(
+    "index" regclass
+) RETURNS TABLE (
+    "xid" xid,
+    "fsm_blockno" bigint,
+    "tag" bigint,
+    "free_blockno" bigint
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'fsm_info_wrapper';
+
+CREATE FUNCTION pdb."fsm_size"(
+    "index" regclass
+) RETURNS bigint
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'fsm_size_wrapper';
+
+CREATE FUNCTION pdb."reset_bgworker_state"(
+    "index" regclass
+) RETURNS void
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'reset_bgworker_state_wrapper';
+
+CREATE FUNCTION pdb."bgmerger_state"(
+    "index" regclass
+) RETURNS TABLE (
+    "pid" INT,
+    "state" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'bgmerger_state_wrapper';
+
+CREATE FUNCTION pdb."random_words"(
+    "num_words" INT
+) RETURNS TEXT
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'random_words_wrapper';
+
+CREATE FUNCTION pdb."match_conjunction_search_query_input"(
+    "field" FieldName,
+    "query" pdb.Query
+) RETURNS SearchQueryInput
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'match_conjunction_search_query_input_wrapper';
+
+CREATE FUNCTION pdb."match_disjunction_search_query_input"(
+    "field" FieldName,
+    "query" pdb.Query
+) RETURNS SearchQueryInput
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'match_disjunction_search_query_input_wrapper';
+
+CREATE FUNCTION pdb."term_search_query_input"(
+    "field" FieldName,
+    "query" pdb.Query
+) RETURNS SearchQueryInput
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'term_search_query_input_wrapper';
+
+CREATE FUNCTION pdb."phrase_search_query_input"(
+    "field" FieldName,
+    "query" pdb.Query
+) RETURNS SearchQueryInput
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'phrase_search_query_input_wrapper';
+
+CREATE FUNCTION pdb."expand_with_index"(
+    "query" TEXT,
+    "index" regclass
+) RETURNS pdb.Query
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'expand_with_index_wrapper';
+
+CREATE FUNCTION pdb."ctid_is_valid"(
+    "ctid" tid
+) RETURNS bool
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'ctid_is_valid_wrapper';
+
+CREATE FUNCTION pdb."xmin_is_visible"(
+    "xmin" xid,
+    "tableoid" oid,
+    "ctid" tid
+) RETURNS bool
+STRICT STABLE PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'xmin_is_visible_wrapper';
+
+CREATE OR REPLACE PROCEDURE pdb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'bm25_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type paradedb.TestTable DEFAULT 'Items')
+LANGUAGE c AS 'MODULE_PATHNAME', 'create_paradedb_test_table_wrapper';
+
+CREATE OR REPLACE FUNCTION pdb._save_typmod(typmod_in text[])
+RETURNS integer SECURITY DEFINER STRICT VOLATILE PARALLEL UNSAFE
+SET search_path = pg_catalog, pg_temp
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_id integer;
+BEGIN
+    INSERT INTO paradedb._typmod_cache (typmod)
+    VALUES (typmod_in)
+    ON CONFLICT (typmod) DO NOTHING
+    RETURNING id INTO v_id;
+
+    IF v_id IS NOT NULL THEN
+        RETURN v_id;
+    END IF;
+
+    -- someone else inserted it concurrently, go read it again
+    SELECT id INTO v_id
+    FROM paradedb._typmod_cache
+    WHERE typmod = typmod_in;
+
+    IF v_id IS NULL THEN
+        RAISE EXCEPTION 'typmod "%" not found after upsert', typmod_in;
+    END IF;
+
+    RETURN v_id;
+END;
+$$;
+
+DROP FUNCTION IF EXISTS match_conjunction_search_query_input(fieldname, pdb.query);
+DROP FUNCTION IF EXISTS match_disjunction_search_query_input(fieldname, pdb.query);
+DROP FUNCTION IF EXISTS term_search_query_input(fieldname, pdb.query);
+DROP FUNCTION IF EXISTS phrase_search_query_input(fieldname, pdb.query);
+DROP FUNCTION IF EXISTS expand_with_index(text, regclass);
+DROP FUNCTION IF EXISTS ctid_is_valid(tid);
+DROP FUNCTION IF EXISTS xmin_is_visible(xid, oid, tid);
+DROP FUNCTION IF EXISTS paradedb._save_typmod(text[]);

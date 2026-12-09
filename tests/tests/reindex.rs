@@ -160,7 +160,7 @@ async fn reindex_schema_validation(mut conn: PgConnection) -> Result<()> {
 #[rstest]
 #[async_std::test]
 async fn reindex_partial_index(mut conn: PgConnection) -> Result<()> {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');"
+    "CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');"
         .execute(&mut conn);
 
     // Create a partial index
@@ -268,7 +268,7 @@ async fn concurrent_index_creation(mut conn: PgConnection) -> Result<()> {
 #[rstest]
 fn concurrent_index_replacement(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'mock_items'
     );

@@ -48,6 +48,10 @@ WHERE id @@@ paradedb.disjunction_max(
 -- Check the V1 name of a diagnostic function.
 SELECT count(*) AS segments FROM paradedb.index_info('v1_api_idx');
 
+-- The planner does not run for the procedure of a CALL. Check the V1 name of a procedure.
+CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'v1_api_test_table');
+DROP TABLE v1_api_test_table;
+
 -- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
 DO $$
 DECLARE
@@ -92,7 +96,10 @@ SELECT paradedb.schema('v1_api_idx'), paradedb.index_fields('v1_api_idx'),
        paradedb.index_created_at('v1_api_idx'), paradedb.index_created_by('v1_api_idx'),
        paradedb.version_info(), paradedb.merge_lock_garbage_collect('v1_api_idx'),
        paradedb.is_merging('v1_api_idx'), paradedb.validate_checksum('v1_api_idx'),
-       paradedb.force_merge('v1_api_idx', 1);
+       paradedb.force_merge('v1_api_idx', 1), paradedb.fsm_info('v1_api_idx'),
+       paradedb.fsm_size('v1_api_idx'), paradedb.reset_bgworker_state('v1_api_idx'),
+       paradedb.bgmerger_state('v1_api_idx'), paradedb.random_words(1);
+CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'v1_api_test_table');
 ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ALTER INDEX v1_api_idx SET (text_fields = '{}');
 ALTER INDEX v1_api_idx SET (mutable_segment_rows = 0);

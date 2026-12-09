@@ -1738,7 +1738,7 @@ mod tests {
         let free: HashSet<pg_sys::BlockNumber> = Spi::connect(|client| {
             client
                 .select(
-                    "SELECT free_blockno FROM paradedb.fsm_info('checkpointed_idx')",
+                    "SELECT free_blockno FROM pdb.fsm_info('checkpointed_idx')",
                     None,
                     &[],
                 )

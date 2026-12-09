@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use pgrx::{FromDatum, IntoDatum, pg_sys};
+use pgrx::{FromDatum, IntoDatum, direct_function_call, pg_sys};
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
@@ -391,6 +391,24 @@ pub fn lookup_procoid(
         pg_sys::pfree(argvec.cast());
         (procoid != pg_sys::InvalidOid).then_some(procoid)
     }
+}
+
+// A database that still has the SQL objects of an older release has these functions in `paradedb`.
+// TODO: Remove `paradedb` after every database has run `ALTER EXTENSION pg_search UPDATE`.
+const INTERNAL_FUNCTION_SCHEMAS: [&str; 2] = ["pdb", "paradedb"];
+
+/// Returns the schema and the oid of a function that the extension calls by name.
+/// `signature` is the name and the argument types without the schema.
+pub fn lookup_internal_function(signature: &str) -> Option<(&'static str, pg_sys::Oid)> {
+    INTERNAL_FUNCTION_SCHEMAS.into_iter().find_map(|schema| {
+        let oid = unsafe {
+            direct_function_call::<pg_sys::Oid>(
+                pg_sys::to_regprocedure,
+                &[format!("{schema}.{signature}").into_datum()],
+            )
+        }?;
+        Some((schema, oid))
+    })
 }
 
 /// Returns `true` if `oid` is the OID of the `ltree` type.

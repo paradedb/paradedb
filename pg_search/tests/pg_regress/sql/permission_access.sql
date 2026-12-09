@@ -41,8 +41,8 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
   'SELECT * FROM pdb.merge_info(''permission_access.docs_idx'')',
   'SELECT paradedb.is_merging(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.vacuum_info(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.fsm_info(''permission_access.docs_idx'')',
-  'SELECT paradedb.fsm_size(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.fsm_info(''permission_access.docs_idx'')',
+  'SELECT pdb.fsm_size(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.index_info(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.index_segments(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.synonym_expansion(''permission_access.docs_idx'', ''sofa'')',
@@ -86,8 +86,8 @@ RESET ROLE;
 GRANT SELECT ON permission_access.docs TO permission_access_reader;
 SET ROLE permission_access_reader;
 SELECT count(*) AS allowed_fields FROM pdb.schema('permission_access.docs_idx');
-SELECT paradedb.fsm_size('permission_access.docs_idx') > 0 AS allowed_fsm_size;
-SELECT count(*) >= 0 AS allowed_fsm_info FROM paradedb.fsm_info('permission_access.docs_idx');
+SELECT pdb.fsm_size('permission_access.docs_idx') > 0 AS allowed_fsm_size;
+SELECT count(*) >= 0 AS allowed_fsm_info FROM pdb.fsm_info('permission_access.docs_idx');
 SELECT sum(num_docs) AS allowed_docs FROM pdb.index_segments('permission_access.docs_idx');
 SELECT count(*) AS visible_inventory FROM pdb.indexes() WHERE schemaname = 'permission_access';
 SELECT bool_and(passed) AS allowed_verification FROM pdb.verify_index('permission_access.docs_idx');

@@ -1230,6 +1230,49 @@ IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c
 AS 'MODULE_PATHNAME', 'vector_dims_wrapper';
 
+CREATE FUNCTION "fsm_info"(
+    "index" regclass
+) RETURNS TABLE (
+    "xid" xid,
+    "fsm_blockno" bigint,
+    "tag" bigint,
+    "free_blockno" bigint
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'fsm_info_wrapper';
+
+CREATE FUNCTION "fsm_size"(
+    "index" regclass
+) RETURNS bigint
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'fsm_size_wrapper';
+
+CREATE FUNCTION "reset_bgworker_state"(
+    "index" regclass
+) RETURNS void
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'reset_bgworker_state_wrapper';
+
+CREATE FUNCTION "bgmerger_state"(
+    "index" regclass
+) RETURNS TABLE (
+    "pid" INT,
+    "state" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'bgmerger_state_wrapper';
+
+CREATE FUNCTION "random_words"(
+    "num_words" INT
+) RETURNS TEXT
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'random_words_wrapper';
+
 CREATE FUNCTION paradedb.vector_estimator_info(
     index regclass,
     field text,

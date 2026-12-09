@@ -131,12 +131,12 @@ SELECT title FROM v1_hints_fields WHERE title::pdb.alias('title_simple') ||| 'sh
 SELECT title FROM v1_hints_fields WHERE title === 'Running Shoes';
 SELECT title FROM v1_hints_fields WHERE meta->>'color' ||| 'red' AND in_stock;
 
--- The diagnostic functions, such as paradedb.index_info(): each one has a pdb function with the
--- same name and definition.
+-- The functions that keep a paradedb name, such as paradedb.index_info(): each one has a pdb
+-- function with the same name and definition. A procedure has no result type, which is NULL here.
 SELECT v.proname,
        (pg_get_function_arguments(p.oid), pg_get_function_result(p.oid),
         p.provolatile, p.proisstrict, p.proparallel)
-     = (pg_get_function_arguments(v.oid), pg_get_function_result(v.oid),
+     IS NOT DISTINCT FROM (pg_get_function_arguments(v.oid), pg_get_function_result(v.oid),
         v.provolatile, v.proisstrict, v.proparallel) AS same_definition
 FROM pg_proc v
 JOIN pg_proc p ON p.proname = v.proname AND p.prosrc = v.prosrc

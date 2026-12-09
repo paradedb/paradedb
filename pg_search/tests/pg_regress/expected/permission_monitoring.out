@@ -83,10 +83,10 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
  'SELECT * FROM paradedb.is_merging(''permission_monitoring.rls_docs_idx'')',
  'SELECT * FROM pdb.vacuum_info(''permission_monitoring.docs_idx'')',
  'SELECT * FROM pdb.vacuum_info(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.fsm_info(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.fsm_info(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.fsm_size(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.fsm_size(''permission_monitoring.rls_docs_idx'')'
+ 'SELECT * FROM pdb.fsm_info(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.fsm_info(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.fsm_size(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.fsm_size(''permission_monitoring.rls_docs_idx'')'
 ] $$;
 CREATE FUNCTION permission_monitoring.content_queries() RETURNS text[]
 LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[

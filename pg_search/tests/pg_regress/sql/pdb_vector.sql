@@ -130,7 +130,7 @@ CREATE EXTENSION pg_search;
 SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector') AS pgvector_installed;
 
 -- Sample embeddings always use the native vector type
-CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 SELECT format_type(atttypid, atttypmod) AS embedding_type
 FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
 SELECT count(*) AS rows, bool_and(pdb.vector_dims(embedding) = 8) AS dimensions_match
@@ -150,7 +150,7 @@ ORDER BY embedding <=> '[1,0,0]' LIMIT 2;
 CREATE EXTENSION vector;
 
 -- Sample embeddings remain native when pgvector is installed
-CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 SELECT format_type(atttypid, atttypmod) AS embedding_type
 FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
 SELECT count(*) AS rows, bool_and(pdb.vector_dims(embedding) = 8) AS dimensions_match

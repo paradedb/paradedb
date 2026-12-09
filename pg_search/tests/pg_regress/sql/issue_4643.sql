@@ -248,8 +248,8 @@ DROP TABLE ml_part CASCADE;
 \echo '=== the schema and queries from the issue ==='
 DROP TABLE IF EXISTS items CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
-CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'items', table_type => 'Items');
-CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'orders', table_type => 'Orders');
+CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'items', table_type => 'Items');
+CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'orders', table_type => 'Orders');
 CREATE INDEX items_idx ON items USING paradedb (id, description);
 CREATE TABLE orders_part (
     LIKE orders,

@@ -146,6 +146,12 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
         "is_merging" => "Use EXISTS (SELECT 1 FROM pdb.merge_info(index)).".into(),
         "validate_checksum" => "Use pdb.verify_index(index).".into(),
         "force_merge" => "Run VACUUM on the table.".into(),
+        "fsm_info" => "Use pdb.fsm_info(...) with the same arguments.".into(),
+        "fsm_size" => "Use pdb.fsm_size(...) with the same arguments.".into(),
+        "reset_bgworker_state" => "Use pdb.reset_bgworker_state(...) with the same arguments.".into(),
+        "bgmerger_state" => "Use pdb.bgmerger_state(...) with the same arguments.".into(),
+        "random_words" => "Use pdb.random_words(...) with the same arguments.".into(),
+        "create_paradedb_test_table" => "Use CALL pdb.create_paradedb_test_table(...) with the same arguments.".into(),
         "field" => MigrationHint {
             text: "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct replacement.",
             link: FeatureRequestLink::Include,
@@ -326,7 +332,7 @@ impl QueryCalls {
     }
 }
 
-unsafe fn walk_query(query: *mut pg_sys::Query, calls: &mut QueryCalls) {
+unsafe fn walk_node(root: *mut pg_sys::Node, calls: &mut QueryCalls) {
     #[pg_guard]
     unsafe extern "C-unwind" fn push_child(node: *mut pg_sys::Node, context: *mut c_void) -> bool {
         if !node.is_null() {
@@ -336,7 +342,7 @@ unsafe fn walk_query(query: *mut pg_sys::Query, calls: &mut QueryCalls) {
     }
 
     // Row-value IN lists can be deeply nested before planner rewrites.
-    let mut pending = vec![query.cast::<pg_sys::Node>()];
+    let mut pending = vec![root];
     while let Some(node) = pending.pop() {
         match (*node).type_ {
             pg_sys::NodeTag::T_Query => {
@@ -394,6 +400,10 @@ pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oi
     if pg_sys::creating_extension && pg_sys::CurrentExtensionObject == extension {
         return;
     }
+    warn_calls(mode, query.cast(), extension);
+}
+
+unsafe fn warn_calls(mode: PlannerWarnings, node: *mut pg_sys::Node, extension: pg_sys::Oid) {
     let Some(namespace) = lookup_namespace(c"paradedb") else {
         return;
     };
@@ -404,7 +414,7 @@ pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oi
         seen_functions: HashMap::new(),
         found: BTreeMap::new(),
     };
-    walk_query(query, &mut calls);
+    walk_node(node, &mut calls);
     report_v1_deprecations(mode, calls.found);
 }
 
@@ -484,7 +494,7 @@ unsafe fn alter_index_am(relation: *mut pg_sys::RangeVar) -> pg_sys::Oid {
     am
 }
 
-unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
+unsafe fn warn_utility(node: *mut pg_sys::Node) {
     let mode = planner_warnings();
     if mode == PlannerWarnings::Off || node.is_null() || pg_sys::creating_extension {
         return;
@@ -520,6 +530,14 @@ unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
         if !options.is_empty() && is_paradedb_am(alter_index_am((*alter).relation)) {
             report_v1_deprecations(mode, options);
         }
+    } else if let Some(call) = nodecast!(CallStmt, node)
+        && !(*call).funcexpr.is_null()
+    {
+        // The planner hook does not get the procedure and the arguments of a `CALL`.
+        let extension = pg_sys::get_extension_oid(c"pg_search".as_ptr(), true);
+        if extension != pg_sys::InvalidOid {
+            warn_calls(mode, (*call).funcexpr.cast(), extension);
+        }
     }
 }
 
@@ -537,7 +555,7 @@ unsafe extern "C-unwind" fn process_utility(
     dest: *mut pg_sys::DestReceiver,
     qc: *mut pg_sys::QueryCompletion,
 ) {
-    warn_index_utility((*plan).utilityStmt);
+    warn_utility((*plan).utilityStmt);
     if let Some(previous) = PREV_PROCESS_UTILITY_HOOK {
         pg_sys::ffi::pg_guard_ffi_boundary(|| {
             previous(

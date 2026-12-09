@@ -31,7 +31,7 @@ fn fmt_err<T: std::error::Error>(err: T) -> String {
 
 #[rstest]
 fn prevent_duplicate(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -92,7 +92,7 @@ async fn drop_column(mut conn: PgConnection) {
 
 #[rstest]
 fn default_text_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -109,7 +109,7 @@ fn default_text_field(mut conn: PgConnection) {
 
 #[rstest]
 fn text_field_with_tokenizer(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -127,7 +127,7 @@ fn text_field_with_tokenizer(mut conn: PgConnection) {
 
 #[rstest]
 fn multiple_text_fields(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -147,7 +147,7 @@ fn multiple_text_fields(mut conn: PgConnection) {
 
 #[rstest]
 fn default_numeric_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -164,7 +164,7 @@ fn default_numeric_field(mut conn: PgConnection) {
 
 #[rstest]
 fn default_boolean_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -181,7 +181,7 @@ fn default_boolean_field(mut conn: PgConnection) {
 
 #[rstest]
 fn default_json_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -198,7 +198,7 @@ fn default_json_field(mut conn: PgConnection) {
 
 #[rstest]
 fn json_field_with_tokenizer(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -215,7 +215,7 @@ fn json_field_with_tokenizer(mut conn: PgConnection) {
 
 #[rstest]
 fn default_datetime_field(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -233,7 +233,7 @@ fn default_datetime_field(mut conn: PgConnection) {
 
 #[rstest]
 fn multiple_fields(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config
@@ -265,7 +265,7 @@ fn missing_schema_index(mut conn: PgConnection) {
 
 #[rstest]
 fn null_values(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     "INSERT INTO paradedb.index_config (description, category, rating) VALUES ('Null Item 1', NULL, NULL), ('Null Item 2', NULL, 2)"
@@ -959,7 +959,7 @@ fn view_no_order_by_limit_pushdown(mut conn: PgConnection) {
 
 #[rstest]
 fn expression_with_options(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'index_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX index_config_index ON paradedb.index_config

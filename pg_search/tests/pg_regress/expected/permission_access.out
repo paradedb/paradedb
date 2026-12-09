@@ -45,8 +45,8 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
   'SELECT * FROM pdb.merge_info(''permission_access.docs_idx'')',
   'SELECT paradedb.is_merging(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.vacuum_info(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.fsm_info(''permission_access.docs_idx'')',
-  'SELECT paradedb.fsm_size(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.fsm_info(''permission_access.docs_idx'')',
+  'SELECT pdb.fsm_size(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.index_info(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.index_segments(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.synonym_expansion(''permission_access.docs_idx'', ''sofa'')',
@@ -81,7 +81,6 @@ ORDER BY 1;
  paradedb.background_layer_sizes(index regclass)
  paradedb.bgmerger_state(index regclass)
  paradedb.combined_layer_sizes(index regclass)
- paradedb.expand_with_index(query text, index regclass)
  paradedb.find_ctid(index regclass, ctid tid)
  paradedb.force_merge(_index regclass, _oversized_layer_size_bytes bigint)
  paradedb.force_merge(_index regclass, _oversized_layer_size_pretty text)
@@ -107,8 +106,12 @@ ORDER BY 1;
  paradedb.vector_info(index regclass, field text)
  paradedb.with_index(index regclass, query paradedb.searchqueryinput)
  pdb.background_layer_sizes(index regclass)
+ pdb.bgmerger_state(index regclass)
  pdb.combined_layer_sizes(index regclass)
+ pdb.expand_with_index(query text, index regclass)
  pdb.find_ctid(index regclass, ctid tid)
+ pdb.fsm_info(index regclass)
+ pdb.fsm_size(index regclass)
  pdb.index_created_at(index regclass)
  pdb.index_created_by(index regclass)
  pdb.index_fields(index regclass)
@@ -118,6 +121,7 @@ ORDER BY 1;
  pdb.merge_info(index regclass)
  pdb.merge_lock_garbage_collect(index regclass)
  pdb.page_info(index regclass, blockno bigint)
+ pdb.reset_bgworker_state(index regclass)
  pdb.schema(index regclass)
  pdb.storage_info(index regclass)
  pdb.synonym_expansion(index regclass, input text)
@@ -127,7 +131,7 @@ ORDER BY 1;
  pdb.vector_estimator_info(index regclass, field text, queries pdb.vector[])
  pdb.vector_info(index regclass, field text)
  pdb.verify_index(index regclass, heapallindexed boolean, sample_rate double precision, report_progress boolean, "verbose" boolean, on_error_stop boolean, segment_ids integer[])
-(49 rows)
+(53 rows)
 
 SET ROLE permission_access_reader;
 SELECT permission_access.assert_denied(permission_access.read_queries()) AS no_grant_denials;
@@ -167,13 +171,13 @@ SELECT count(*) AS allowed_fields FROM pdb.schema('permission_access.docs_idx');
               3
 (1 row)
 
-SELECT paradedb.fsm_size('permission_access.docs_idx') > 0 AS allowed_fsm_size;
+SELECT pdb.fsm_size('permission_access.docs_idx') > 0 AS allowed_fsm_size;
  allowed_fsm_size 
 ------------------
  t
 (1 row)
 
-SELECT count(*) >= 0 AS allowed_fsm_info FROM paradedb.fsm_info('permission_access.docs_idx');
+SELECT count(*) >= 0 AS allowed_fsm_info FROM pdb.fsm_info('permission_access.docs_idx');
  allowed_fsm_info 
 ------------------
  t

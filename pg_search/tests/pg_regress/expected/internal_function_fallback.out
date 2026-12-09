@@ -1,0 +1,105 @@
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+-- The extension calls these functions by name. A database that has not run
+-- ALTER EXTENSION pg_search UPDATE has them in the paradedb schema.
+CREATE TABLE fallback_rules (rule pdb.synonym_rule NOT NULL);
+INSERT INTO fallback_rules VALUES ('sofa, couch');
+CREATE INDEX fallback_rules_idx ON fallback_rules USING paradedb (rule);
+CREATE TABLE fallback_items (id int PRIMARY KEY, body text NOT NULL, keep boolean NOT NULL DEFAULT true);
+INSERT INTO fallback_items VALUES (1, 'red couch'), (2, 'leather sofa'), (3, 'oak table');
+CREATE INDEX fallback_items_idx ON fallback_items USING paradedb (id, body) WHERE keep;
+BEGIN;
+ALTER FUNCTION pdb.match_conjunction_search_query_input(paradedb.fieldname, pdb.query) SET SCHEMA paradedb;
+ALTER FUNCTION pdb.match_disjunction_search_query_input(paradedb.fieldname, pdb.query) SET SCHEMA paradedb;
+ALTER FUNCTION pdb.term_search_query_input(paradedb.fieldname, pdb.query) SET SCHEMA paradedb;
+ALTER FUNCTION pdb.phrase_search_query_input(paradedb.fieldname, pdb.query) SET SCHEMA paradedb;
+ALTER FUNCTION pdb.expand_with_index(text, regclass) SET SCHEMA paradedb;
+ALTER FUNCTION pdb.ctid_is_valid(tid) SET SCHEMA paradedb;
+ALTER FUNCTION pdb.xmin_is_visible(xid, oid, tid) SET SCHEMA paradedb;
+ALTER FUNCTION pdb._save_typmod(text[]) SET SCHEMA paradedb;
+-- Each search operator with a right-hand side that the planner cannot fold.
+SET LOCAL plan_cache_mode = force_generic_plan;
+PREPARE fallback_any(text) AS SELECT id FROM fallback_items
+WHERE keep AND body ||| (SELECT pdb.expand($1, rule) FROM fallback_rules) ORDER BY id;
+EXPLAIN (COSTS OFF) EXECUTE fallback_any('sofa');
+                                                                                                                               QUERY PLAN                                                                                                                               
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on fallback_items
+         Table: fallback_items
+         Index: fallback_items_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('fallback_items_idx'::regclass, paradedb.match_disjunction_search_query_input('body'::paradedb.fieldname, paradedb.expand_with_index($1, 'fallback_rules_idx'::regclass)))"}}}
+(9 rows)
+
+EXECUTE fallback_any('sofa');
+ id 
+----
+  1
+  2
+(2 rows)
+
+PREPARE fallback_all(text) AS SELECT id FROM fallback_items
+WHERE keep AND body &&& (SELECT pdb.expand($1, rule) FROM fallback_rules) ORDER BY id;
+EXECUTE fallback_all('red sofa');
+ id 
+----
+  1
+(1 row)
+
+PREPARE fallback_term(text) AS SELECT id FROM fallback_items
+WHERE keep AND body === $1::pdb.boost(2) ORDER BY id;
+EXECUTE fallback_term('sofa');
+ id 
+----
+  2
+(1 row)
+
+PREPARE fallback_phrase(text) AS SELECT id FROM fallback_items
+WHERE keep AND body ### (SELECT pdb.expand($1, rule) FROM fallback_rules) ORDER BY id;
+EXECUTE fallback_phrase('red sofa');
+ id 
+----
+  1
+(1 row)
+
+-- A search predicate that runs as a scan filter.
+SELECT explain_redact_oid($$SELECT id FROM fallback_items WHERE body ||| 'couch' ORDER BY id$$);
+                                                                                                                                                                                                                                                                                           explain_redact_oid                                                                                                                                                                                                                                                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Seq Scan on fallback_items
+         Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"match":{"field":"body","value":"couch","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (paradedb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[fallback_items.*])::record[] WHEN (paradedb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[fallback_items.*])::record[] WHEN (keep IS NOT TRUE) THEN (ARRAY[fallback_items.*])::record[] ELSE '{}'::record[] END, ROW())
+(4 rows)
+
+SELECT id FROM fallback_items WHERE body ||| 'couch' ORDER BY id;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id 
+----
+  1
+(1 row)
+
+-- A tokenizer option that the typmod cache does not have yet.
+SELECT 'Red Couch'::pdb.simple('alias=internal_function_fallback')::text[];
+    text     
+-------------
+ {red,couch}
+(1 row)
+
+SELECT count(*) FROM paradedb._typmod_cache WHERE typmod = ARRAY['alias=internal_function_fallback'];
+ count 
+-------
+     1
+(1 row)
+
+ROLLBACK;
+DROP TABLE fallback_items, fallback_rules;

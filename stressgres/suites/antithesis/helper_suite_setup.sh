@@ -96,6 +96,7 @@ setup() {
   local toml="$1" topology="$2"
   local path="${SUITE_DIR}/${toml}"
 
+  # Record whether fsync was enabled before any failover or WAL recovery errors.
   log_fsync
 
   echo ""

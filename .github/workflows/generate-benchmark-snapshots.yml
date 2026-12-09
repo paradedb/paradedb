@@ -3,10 +3,10 @@
 # Generate Benchmark Heap Snapshots
 #
 # Stack Overflow, Cohere, and MS MARCO: native pgrx clusters backed up with pgBackRest to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Sampled source
+# s3://paradedb-benchmark/snapshots/pg{major}/{dataset}/v1/{size}/pg_backrest/. Sampled source
 # data must exist at datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in that bucket.
 # Stack Exchange and Wikipedia: benchmarker Docker heaps archived to
-# s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/zst/heap.tar.zst.
+# s3://paradedb-benchmark/snapshots/pg{major}/{dataset}/v1/{size}/zst/heap.tar.zst.
 # Each path uses the same platform and format as its benchmark's restore path.
 
 name: Generate Benchmark Snapshots
@@ -122,7 +122,7 @@ jobs:
       pg_version: 18
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      BACKREST_REPO_PATH_PREFIX: /snapshots
+      BACKREST_REPO_PATH_PREFIX: /snapshots/pg18
       BACKREST_REPO_REGION: us-east-1
       BACKREST_REPO_ENDPOINT: s3.us-east-1.amazonaws.com
       BACKREST_REPO_S3_KEY_TYPE: shared
@@ -253,7 +253,7 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     env:
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      SNAPSHOT_KEY: snapshots/${{ matrix.dataset }}/v1/${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}/zst/heap.tar.zst
+      SNAPSHOT_SIZE: ${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}
       DATASET: ${{ matrix.dataset }}
       DATASET_SOURCE: ${{ inputs.dataset_source || format('s3://paradedb-benchmark/benchmarker/{0}/', matrix.dataset) }}
       PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
@@ -328,7 +328,12 @@ jobs:
           archive="${RUNNER_TEMP}/heap-${DATASET}.tar.zst"
           sudo tar -I 'zstd -3 -T0' -cf "${archive}" -C "${pgdata_dir}" .
 
-          s3_dest="s3://${BACKREST_REPO_BUCKET}/${SNAPSHOT_KEY}"
+          major=$(sudo cat "${pgdata_dir}/PG_VERSION")
+          if [[ ! "$major" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid PostgreSQL major version '$major' in ${pgdata_dir}/PG_VERSION" >&2
+            exit 1
+          fi
+          s3_dest="s3://${BACKREST_REPO_BUCKET}/snapshots/pg${major}/${DATASET}/v1/${SNAPSHOT_SIZE}/zst/heap.tar.zst"
           echo "Uploading ${archive} to ${s3_dest}..."
           aws s3 cp "${archive}" "${s3_dest}"
           rm -f "${archive}"

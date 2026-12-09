@@ -18,12 +18,13 @@
 
 use crate::api::{CTID_FIELD_NAME, FieldName, HashMap, HashSet};
 use crate::index::directory::utils::load_index_settings;
-use crate::index::fast_fields_helper::FFType;
+use crate::index::fast_fields_helper::{FFHelper, FFType};
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
 use crate::index::stats::SegmentStats;
 use crate::postgres::access::{IndexAccess, IndexOid};
+use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::index::{IndexKind, is_partitioned_index, leaf_partition_index_accesses};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -485,9 +486,6 @@ fn vector_info(
     Ok(TableIterator::new(rows))
 }
 
-const VECTOR_SNAPSHOT_OLDER_PER_SEGMENT: usize = 32;
-const VECTOR_SNAPSHOT_MAX_OLDER: usize = 512;
-
 #[derive(Serialize)]
 struct VectorSnapshotSegment {
     id: String,
@@ -497,27 +495,19 @@ struct VectorSnapshotSegment {
     format: Option<&'static str>,
     cells: usize,
     points: Vec<VectorSnapshotPoint>,
-    awaiting_cleanup_omitted: usize,
-    index_deleted_omitted: usize,
 }
 
 #[derive(Serialize)]
 struct VectorSnapshotPoint {
     id: i64,
     ctid: String,
-    index_alive: bool,
     xy: Option<[f32; 2]>,
     cells: Vec<usize>,
 }
 
-/// Reads obsolete tuple versions for the session-local Stressgres diagnostic.
+/// Reads live vectors and their segment and IVF assignments for Stressgres.
 #[pg_extern(sql = false)]
-fn stressgres_vector_snapshot_with_live_rows(
-    index: IndexOid,
-    field: String,
-    key: String,
-    live_ctids: Vec<String>,
-) -> Result<JsonB> {
+fn stressgres_live_vector_snapshot(index: IndexOid, field: String, key: String) -> Result<JsonB> {
     ensure!(unsafe { pg_sys::superuser() }, "superuser required");
     let index = index.read();
     ensure!(
@@ -529,11 +519,13 @@ fn stressgres_vector_snapshot_with_live_rows(
         options.dim() == 2 && options.metric() == Metric::L2 && options.dtype() == VectorDType::F32,
         "expected a two-dimensional L2 vector field"
     );
-    let live_ctids: HashSet<_> = live_ctids.into_iter().collect();
+    let heap = index.heap_relation().context("missing heap relation")?;
+    let mut visibility =
+        VisibilityChecker::with_rel_and_snap(&heap, unsafe { pg_sys::GetActiveSnapshot() })
+            .with_ffhelper(Arc::new(FFHelper::for_ctid(&reader)));
     let entries = reader.segment_meta_entries();
     let mut snapshot = Vec::new();
-    let mut older_budget = VECTOR_SNAPSHOT_MAX_OLDER;
-    for segment in reader.segment_readers() {
+    for (ord, segment) in reader.segment_readers().iter().enumerate() {
         let id = segment.segment_id();
         let centroid = SegmentStats::of_reader(segment)?
             .map(|stats| stats.vector_partition(field))
@@ -550,33 +542,19 @@ fn stressgres_vector_snapshot_with_live_rows(
         });
         let cells = info.and_then(|info| info.num_centroids).unwrap_or_default();
         let keys = segment.fast_fields().i64(&key)?;
-        let ctids = FFType::new_ctid(segment.fast_fields());
+        let docs: Vec<_> = segment.doc_ids_alive().collect();
+        let mut ctids = Vec::new();
+        visibility.check_segment_docs(u32::try_from(ord)?, &docs, &mut ctids);
         let mut points = Vec::new();
-        let mut retained = HashMap::default();
-        let mut segment_budget = VECTOR_SNAPSHOT_OLDER_PER_SEGMENT;
-        let mut awaiting_cleanup_omitted = 0;
-        let mut index_deleted_omitted = 0;
-        for doc in 0..segment.max_doc() {
-            let ctid = ctids.as_u64(doc).context("missing CTID")?;
+        let mut point_by_doc = HashMap::default();
+        for (doc, ctid) in docs.into_iter().zip(ctids) {
+            let Some(ctid) = ctid else { continue };
             let mut item_pointer = pg_sys::ItemPointerData::default();
             u64_to_item_pointer(ctid, &mut item_pointer);
             let (block, offset) = item_pointer_get_both(item_pointer);
             let ctid = format!("({block},{offset})");
-            let index_alive = segment.alive_bitset().is_none_or(|bits| bits.is_alive(doc));
-            if !index_alive || !live_ctids.contains(&ctid) {
-                if older_budget == 0 || segment_budget == 0 {
-                    if index_alive {
-                        awaiting_cleanup_omitted += 1;
-                    } else {
-                        index_deleted_omitted += 1;
-                    }
-                    continue;
-                }
-                older_budget -= 1;
-                segment_budget -= 1;
-            }
             let id = keys.first(doc).context("missing bigint key")?;
-            retained.insert(doc, points.len());
+            point_by_doc.insert(doc, points.len());
             let xy = vectors
                 .vector_bytes(doc)?
                 .map(|bytes| -> Result<_> {
@@ -589,7 +567,6 @@ fn stressgres_vector_snapshot_with_live_rows(
             points.push(VectorSnapshotPoint {
                 id,
                 ctid,
-                index_alive,
                 xy,
                 cells: Vec::new(),
             });
@@ -597,7 +574,7 @@ fn stressgres_vector_snapshot_with_live_rows(
         for cell in 0..cells {
             let docs = vectors.cluster_doc_ids(cell)?.context("missing IVF cell")?;
             for doc in docs {
-                if let Some(&point) = retained.get(&doc) {
+                if let Some(&point) = point_by_doc.get(&doc) {
                     points[point].cells.push(cell);
                 }
             }
@@ -610,8 +587,6 @@ fn stressgres_vector_snapshot_with_live_rows(
             format,
             cells,
             points,
-            awaiting_cleanup_omitted,
-            index_deleted_omitted,
         });
     }
     Ok(JsonB(serde_json::to_value(snapshot)?))

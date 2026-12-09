@@ -104,11 +104,11 @@ ANN query latency, and committed write batches per second of unpaused time. Each
 uses a custom plan so PostgreSQL can plan for the supplied vector and limit.
 
 Press **Space** to pause, **n** to step, **←/→** to inspect checkpoints, **↑/↓** to select a
-segment, **a** to clear selection, **c** to cycle colors, **o** to show older versions,
+segment, **a** to clear selection, **c** to cycle colors,
 **m** to toggle movement, **t** to expand the charts, and **q** to quit.
 
 For a repeatable headless run, stream each checkpoint to a new JSONL file. Each record
-contains segment metadata and points, sampled older versions and counts, probe results,
+contains segment metadata, live points and their IVF assignments, probe results,
 the query plan, and any index check failures.
 
 ```sh

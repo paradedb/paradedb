@@ -104,7 +104,6 @@ pub(super) fn run(args: &VectorArgs) -> Result<()> {
             history: None,
             selected: None,
             color: ColorMode::Position,
-            older: false,
             show_moves: true,
             limits: Vec::new(),
             probe_budget: None,
@@ -128,7 +127,6 @@ pub(super) fn run(args: &VectorArgs) -> Result<()> {
         (Event::Key(Key::Down), Action::NextSegment),
         (Event::Char('a'), Action::AllSegments),
         (Event::Char('c'), Action::CycleColor),
-        (Event::Char('o'), Action::Older),
         (Event::Char('m'), Action::ToggleMoves),
         (Event::Char('t'), Action::ToggleTrends),
     ] {
@@ -275,7 +273,6 @@ enum Action {
     NextSegment,
     AllSegments,
     CycleColor,
-    Older,
     ToggleMoves,
     ToggleTrends,
 }
@@ -348,8 +345,6 @@ struct LiveSegment {
     bytes: Option<u64>,
     centroid: Option<Point>,
     format: Option<String>,
-    older_omitted: usize,
-    live: usize,
     points: Vec<LivePoint>,
 }
 
@@ -364,14 +359,10 @@ impl From<&Segment> for LiveSegment {
                     id: point.id,
                     rank: mix_seed(0, point.id as u64),
                     xy: point.xy,
-                    live: point.live,
                     position: turn.map_or(MUTED, wheel_color),
                     cell: point.cells.first().copied(),
                 };
-                (
-                    (!point.live, turn.unwrap_or_default().to_bits(), point.id),
-                    visual,
-                )
+                ((turn.unwrap_or_default().to_bits(), point.id), visual)
             })
             .collect();
         points.sort_unstable_by_key(|(order, _)| *order);
@@ -381,8 +372,6 @@ impl From<&Segment> for LiveSegment {
             bytes: segment.bytes,
             centroid: segment.centroid,
             format: segment.format.clone(),
-            older_omitted: segment.awaiting_cleanup_omitted + segment.index_deleted_omitted,
-            live: points.iter().take_while(|(_, point)| point.live).count(),
             points: points.into_iter().map(|(_, point)| point).collect(),
         }
     }
@@ -392,7 +381,6 @@ struct LivePoint {
     id: i64,
     rank: u64,
     xy: Option<Point>,
-    live: bool,
     position: Color,
     cell: Option<usize>,
 }
@@ -406,7 +394,6 @@ struct LiveView {
     history: Option<usize>,
     selected: Option<String>,
     color: ColorMode,
-    older: bool,
     show_moves: bool,
     limits: Vec<i64>,
     probe_budget: Option<i32>,
@@ -442,7 +429,6 @@ impl LiveView {
             Action::PreviousSegment => self.select_segment(-1),
             Action::AllSegments => self.selected = None,
             Action::CycleColor => self.color = self.color.next(),
-            Action::Older => self.older = !self.older,
             Action::ToggleMoves => self.show_moves = !self.show_moves,
             Action::ToggleTrends => self.expanded_trends = !self.expanded_trends,
         }
@@ -595,7 +581,7 @@ impl LiveView {
         let width = printer.size.x;
         let bottom = printer.size.y - 1;
         let border = if selected || added { ACCENT } else { MUTED };
-        let live = segment.live;
+        let live = segment.points.len();
         let kind = if segment.mutable {
             "mut"
         } else {
@@ -610,22 +596,13 @@ impl LiveView {
             );
         });
 
-        let visible = if self.older {
-            segment.points.len()
-        } else {
-            live
-        };
-        let points = &segment.points[..visible];
+        let points = &segment.points;
         let stride = width - 4;
         let cell_count = stride * (bottom - 1);
         let density = points.len().div_ceil(cell_count).max(1);
         for (index, group) in points.chunks(density).enumerate() {
             let point = &group[group.len() / 2];
-            let color = if point.live {
-                point_color(self.color, segment, point)
-            } else {
-                MUTED
-            };
+            let color = point_color(self.color, segment, point);
             paint(printer, color, |p| {
                 p.print((2 + index % stride, 1 + index / stride), "●")
             });
@@ -633,15 +610,8 @@ impl LiveView {
         let mut details = segment
             .bytes
             .map_or_else(|| "memory".to_owned(), |bytes| human_bytes(bytes as f64));
-        let hidden = if self.older { segment.older_omitted } else { 0 };
         if density > 1 {
             details.push_str(&format!(" · ~{density}/dot"));
-        }
-        if hidden > 0 {
-            let more = format!(" · +{hidden}");
-            if details.len() + more.len() <= width - 4 {
-                details.push_str(&more);
-            }
         }
         printer.print((2, bottom), &format!(" {details} "));
     }
@@ -764,12 +734,7 @@ impl View for LiveView {
             );
             printer.print(
                 (0, 1),
-                &format!(
-                    "Live {}   Unpartitioned {}   Older {}",
-                    m.live,
-                    m.unpartitioned,
-                    m.awaiting_cleanup + m.index_deleted,
-                ),
+                &format!("Live {}   Unpartitioned {}", m.live, m.unpartitioned),
             );
             if let Some(issue) = &frame.first_issue {
                 paint(&printer, WARNING, |p| {
@@ -838,7 +803,7 @@ impl View for LiveView {
             (0, y + 1),
             "Space Pause  n Step  ←→ History  ↑↓ Segment  a All",
         );
-        printer.print((0, y + 2), "t Trends  c Color  o Older  m Moves  q Quit");
+        printer.print((0, y + 2), "t Trends  c Color  m Moves  q Quit");
     }
 
     fn required_size(&mut self, available: Vec2) -> Vec2 {

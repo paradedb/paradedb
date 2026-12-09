@@ -156,27 +156,20 @@ struct Segment {
     format: Option<String>,
     cells: usize,
     points: Vec<IndexedPoint>,
-    awaiting_cleanup_omitted: usize,
-    index_deleted_omitted: usize,
 }
 
 #[derive(Deserialize, Serialize)]
 struct IndexedPoint {
     id: i64,
     ctid: String,
-    index_alive: bool,
     xy: Option<Point>,
     cells: Vec<usize>,
-    #[serde(default)]
-    live: bool,
 }
 
 #[derive(Clone, Default, Serialize)]
 struct Metrics {
     live: usize,
     unpartitioned: usize,
-    awaiting_cleanup: usize,
-    index_deleted: usize,
     relocated: usize,
     added_segments: Vec<String>,
     retired_segments: Vec<String>,
@@ -275,8 +268,8 @@ fn execute(args: &VectorArgs, observer: &mut impl Observer) -> Result<()> {
         .connect(NoTls)
         .context("connect to the development database")?;
     db.batch_execute(
-        "CREATE FUNCTION pg_temp.stressgres_vector_snapshot(regclass, text, text, text[]) RETURNS jsonb
-         AS 'pg_search', 'stressgres_vector_snapshot_with_live_rows_wrapper' LANGUAGE C STRICT",
+        "CREATE FUNCTION pg_temp.stressgres_live_vector_snapshot(regclass, text, text) RETURNS jsonb
+         AS 'pg_search', 'stressgres_live_vector_snapshot_wrapper' LANGUAGE C STRICT",
     )
     .context("load the vector diagnostic (install pg_search from this checkout and connect as a superuser)")?;
     let pid: i32 = db.query_one("SELECT pg_backend_pid()", &[])?.get(0);
@@ -570,24 +563,23 @@ impl Run {
             .isolation_level(IsolationLevel::RepeatableRead)
             .read_only(true)
             .start()?;
-        let heap: BTreeMap<i64, (String, Point)> = tx
-            .query("SELECT id, ctid::text, embedding::real[] FROM points", &[])?
+        let heap: Rows = tx
+            .query("SELECT id, embedding::real[] FROM points", &[])?
             .into_iter()
             .map(|row| {
-                let xy: Vec<f32> = row.get(2);
-                (row.get(0), (row.get(1), [xy[0], xy[1]]))
+                let xy: Vec<f32> = row.get(1);
+                (row.get(0), [xy[0], xy[1]])
             })
             .collect();
-        let live_ctids: Vec<_> = heap.values().map(|(ctid, _)| ctid.as_str()).collect();
         let json: String = tx
-        .query_one(
-            "SELECT pg_temp.stressgres_vector_snapshot('points_idx', 'embedding', 'id', $1)::text",
-            &[&live_ctids],
-        )?
-        .get(0);
+            .query_one(
+                "SELECT pg_temp.stressgres_live_vector_snapshot('points_idx', 'embedding', 'id')::text",
+                &[],
+            )?
+            .get(0);
         let mut segments: Vec<Segment> = serde_json::from_str(&json)?;
         segments.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-        let (metrics, mut issues) = inspect(&mut segments, self.previous.as_ref(), expected, &heap);
+        let (metrics, mut issues) = inspect(&segments, self.previous.as_ref(), expected, &heap);
 
         if self.previous.is_none() {
             let mut centroids = segments.iter().filter_map(|segment| segment.centroid);
@@ -687,10 +679,10 @@ impl Run {
 }
 
 fn inspect(
-    segments: &mut [Segment],
+    segments: &[Segment],
     previous: Option<&Frame>,
     expected: &Rows,
-    heap: &BTreeMap<i64, (String, Point)>,
+    heap: &Rows,
 ) -> (Metrics, Vec<String>) {
     let mut metrics = Metrics::default();
     let mut issues = Vec::new();
@@ -707,42 +699,26 @@ fn inspect(
             segment
                 .points
                 .iter()
-                .filter(|point| point.live)
-                .map(|point| (point.id, (point, segment.id.as_str())))
+                .map(|point| ((point.id, point.ctid.as_str()), segment.id.as_str()))
         })
         .collect();
-    for segment in segments.iter_mut() {
-        metrics.awaiting_cleanup += segment.awaiting_cleanup_omitted;
-        metrics.index_deleted += segment.index_deleted_omitted;
+    for segment in segments {
         if !old_segments.contains(segment.id.as_str()) {
             metrics.added_segments.push(segment.id.clone());
         }
-        for point in &mut segment.points {
-            point.live = point.index_alive
-                && heap
-                    .get(&point.id)
-                    .is_some_and(|(ctid, _)| *ctid == point.ctid);
-            if !point.index_alive {
-                metrics.index_deleted += 1;
-            } else if !point.live {
-                metrics.awaiting_cleanup += 1;
-            } else {
-                metrics.live += 1;
-                let prior = old_locations
-                    .get(&point.id)
-                    .filter(|(old, _)| old.ctid == point.ctid);
-                if segment.centroid.is_none() {
-                    metrics.unpartitioned += 1;
-                }
-                if !seen.insert(point.id) {
-                    issues.push(format!("Duplicate live index row {}", point.id));
-                }
-                if point.xy.as_ref() != expected.get(&point.id) {
-                    issues.push(format!("Indexed coordinates differ for row {}", point.id));
-                }
-                if let Some((_, old_segment)) = prior {
-                    metrics.relocated += usize::from(*old_segment != segment.id);
-                }
+        metrics.live += segment.points.len();
+        if segment.centroid.is_none() {
+            metrics.unpartitioned += segment.points.len();
+        }
+        for point in &segment.points {
+            if !seen.insert(point.id) {
+                issues.push(format!("Duplicate live index row {}", point.id));
+            }
+            if point.xy.as_ref() != expected.get(&point.id) {
+                issues.push(format!("Indexed coordinates differ for row {}", point.id));
+            }
+            if let Some(&prior) = old_locations.get(&(point.id, point.ctid.as_str())) {
+                metrics.relocated += usize::from(prior != segment.id);
             }
         }
     }
@@ -755,7 +731,7 @@ fn inspect(
         if !seen.contains(id) {
             issues.push(format!("Missing live index row {id}"));
         }
-        if heap.get(id).map(|(_, point)| point) != Some(xy) {
+        if heap.get(id) != Some(xy) {
             issues.push(format!("Heap differs from workload at row {id}"));
         }
     }

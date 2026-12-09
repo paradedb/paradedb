@@ -118,24 +118,18 @@ impl Scatter {
         let mut in_view = 0;
         for segment in &frame.segments {
             let selected = visible_selection.is_none_or(|id| id == &segment.id);
-            let displayed = if view.older {
-                segment.points.len()
-            } else {
-                segment.live
-            };
-            for point in &segment.points[..displayed] {
+            for point in &segment.points {
                 let Some(index) = point.xy.and_then(|xy| cell_index(project(xy))) else {
                     continue;
                 };
                 in_view += 1;
                 let tint = rgb(point_color(view.color, segment, point));
-                let (priority, tint) = match (point.live, selected) {
-                    (true, true) if show_moves && frame.moved_ids.contains(&point.id) => {
-                        (MOVED_PRIORITY, tint)
-                    }
-                    (true, true) => (2, tint),
-                    (true, false) => (1, blend(tint, NEUTRAL_POINT, 0.7)),
-                    (false, _) => (0, NEUTRAL_POINT),
+                let (priority, tint) = if !selected {
+                    (1, blend(tint, NEUTRAL_POINT, 0.7))
+                } else if show_moves && frame.moved_ids.contains(&point.id) {
+                    (MOVED_PRIORITY, tint)
+                } else {
+                    (2, tint)
                 };
                 let dot = Dot {
                     tint,

@@ -168,6 +168,20 @@ SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.exists() ORDER BY id
 DROP TABLE jd_inferred;
 
 --
+-- `alias=<name>` names the field, so the column can also be indexed without the rules. Like other
+-- aliased JSON fields, queries name the alias in the path.
+--
+CREATE TABLE jd_alias AS SELECT * FROM jd;
+CREATE INDEX jd_alias_idx ON jd_alias USING paradedb (id, attrs,
+    (attrs::pdb.json_dynamic('match_key(*_int)=i64', 'alias=attrs_typed')));
+SELECT name, field_type FROM paradedb.schema('jd_alias_idx') WHERE name LIKE 'attrs%' ORDER BY name;
+-- only the aliased field types "30" as an integer
+SELECT id FROM jd_alias WHERE id @@@ pdb.parse('attrs_typed.count_int:[10 TO 40]') ORDER BY id;
+SELECT id FROM jd_alias WHERE ((attrs -> 'count_int')::pdb.alias('attrs_typed.count_int')) @@@ pdb.range('[10,40]'::int4range) ORDER BY id;
+SELECT id FROM jd_alias WHERE (attrs -> 'count_int') @@@ pdb.range('[10,40]'::int4range) ORDER BY id;
+DROP TABLE jd_alias;
+
+--
 -- Option validation.
 --
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x)=decimal')));
@@ -184,7 +198,9 @@ CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(bitmap_postings=maybe)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(unknown=true)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(columnar=true)')));
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=a')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=1')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=a', 'alias=b')));
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(alias=x)')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('tokenizer=simple')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=literal')));
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=literal')));

@@ -444,6 +444,38 @@ SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.exists() ORDER BY id
 ERROR:  Schema error: 'Exists query on JSON path 'attrs.other' requires complete columnar coverage'
 DROP TABLE jd_inferred;
 --
+-- `alias=<name>` names the field, so the column can also be indexed without the rules. Like other
+-- aliased JSON fields, queries name the alias in the path.
+--
+CREATE TABLE jd_alias AS SELECT * FROM jd;
+CREATE INDEX jd_alias_idx ON jd_alias USING paradedb (id, attrs,
+    (attrs::pdb.json_dynamic('match_key(*_int)=i64', 'alias=attrs_typed')));
+SELECT name, field_type FROM paradedb.schema('jd_alias_idx') WHERE name LIKE 'attrs%' ORDER BY name;
+    name     | field_type 
+-------------+------------
+ attrs       | JsonObject
+ attrs_typed | JsonObject
+(2 rows)
+
+-- only the aliased field types "30" as an integer
+SELECT id FROM jd_alias WHERE id @@@ pdb.parse('attrs_typed.count_int:[10 TO 40]') ORDER BY id;
+ id 
+----
+  2
+  4
+(2 rows)
+
+SELECT id FROM jd_alias WHERE ((attrs -> 'count_int')::pdb.alias('attrs_typed.count_int')) @@@ pdb.range('[10,40]'::int4range) ORDER BY id;
+ id 
+----
+  2
+  4
+(2 rows)
+
+SELECT id FROM jd_alias WHERE (attrs -> 'count_int') @@@ pdb.range('[10,40]'::int4range) ORDER BY id;
+ERROR:  Range queries require a columnar JSON path: 'attrs.count_int'
+DROP TABLE jd_alias;
+--
 -- Option validation.
 --
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x)=decimal')));
@@ -451,13 +483,13 @@ ERROR:  unknown type or tokenizer: `decimal` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x)=auto')));
 ERROR:  `auto` is not a rule type (in `match_key(*_x)=auto`): leaves matching no rule already have their type inferred at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('columnar=true')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `columnar=true` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `columnar=true` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('i64')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `i64` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `i64` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('*_x=i64')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `*_x=i64` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `*_x=i64` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback=literal')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `fallback=literal` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `fallback=literal` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key()=i64')));
 ERROR:  the rule `match_key()=i64` needs a non-empty pattern at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(*_x=i64')));
@@ -477,14 +509,18 @@ CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_ke
 ERROR:  Invalid option: 'unknown'. Allowed options: alias, alpha_num_only, ascii_folding, b, bitmap_postings, columnar, fieldnorms, k1, lowercase, normalizer, pnorms, remove_long, remove_short, stemmer, stopwords, stopwords_language, trim. at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(columnar=true)')));
 ERROR:  `columnar` is not supported inside a `pdb.json_dynamic` rule at character 55
-CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=a')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `alias=a` at character 55
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=1')));
+ERROR:  `alias` in `pdb.json_dynamic` must be a non-empty name, got `alias=1` at character 55
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=a', 'alias=b')));
+ERROR:  `alias` may only be given once in `pdb.json_dynamic` at character 55
+CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(alias=x)')));
+ERROR:  `alias` is not supported inside a `pdb.json_dynamic` rule at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('tokenizer=simple')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `tokenizer=simple` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `tokenizer=simple` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match(x)=literal')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `match(x)=literal` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `match(x)=literal` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_type(string)=literal')));
-ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `match_type(string)=literal` at character 55
+ERROR:  `pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `match_type(string)=literal` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback_tokenizer=i64')));
 ERROR:  unknown type or tokenizer: `i64` at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('fallback_tokenizer=simple', 'match_key(x)=literal')));

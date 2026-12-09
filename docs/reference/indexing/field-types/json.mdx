@@ -315,7 +315,17 @@ The left-hand side of the string accepts a match pattern.
   Configures values that remain strings after type inference and match neither a key rule nor a path rule.
   For example, `fallback_tokenizer=simple(stemmer=english)` applies English stemming to the description in the example.
 
-`fallback_tokenizer` must be the last entry in `pdb.json_dynamic`.
+`fallback_tokenizer` must be the last rule in `pdb.json_dynamic`. Only `alias` may follow it.
+
+</ParamField>
+
+<ParamField body="alias=<alias_name>">
+  Names the indexed field, as for the [tokenizer casts](/reference/tokenizers/multiple-per-field).
+  This lets the same JSON column be indexed both with and without rules. It may appear anywhere in the list.
+
+Queries on an aliased field name the alias in the path, for example
+`pdb.parse('attrs_typed.count_int:[10 TO 40]')` or
+`((attrs -> 'count_int')::pdb.alias('attrs_typed.count_int')) @@@ pdb.range('[10,40]'::int4range)`.
 
 </ParamField>
 

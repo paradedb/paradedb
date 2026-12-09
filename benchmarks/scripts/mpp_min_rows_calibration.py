@@ -17,13 +17,13 @@ import statistics
 import sys
 
 # `gh run view --log` prefixes every line with `job<TAB>step<TAB>timestamp `.
-PREFIX = re.compile(r"^([^\t]*)\t[^\t]*\t\S+Z ")
+PREFIX = re.compile(r"^([^\t]*\t[^\t]*)\t\S+Z ")
 QUERY_TYPE = re.compile(r"^Query Type: (.+)$")
 PLAN_FOR = re.compile(r"^plan for `(.+)`:$")
 GATE_ROWS = re.compile(r"MPP Gate Rows: (\S+)")
 MPP_LAUNCH = re.compile(r"MPP Launch: workers=(\d+)")
 RESULTS = re.compile(r"^Results: \[cold: [^\]]*\] \[([^\]]*)\]")
-SIZE = re.compile(r"\b(100k|1m|20m)\b")
+SIZE = re.compile(r"\b(100k|1m|20m)\b", re.IGNORECASE)
 VARIANT = re.compile(r"^(.*)_force_(mpp|serial)$")
 
 
@@ -38,9 +38,10 @@ def parse(path):
             line = raw.rstrip("\n")
             m = PREFIX.match(line)
             if m:
+                # The job or step name carries the size, e.g. `Dataset (100K)`.
                 job_size = SIZE.search(m.group(1))
                 if job_size:
-                    size = job_size.group(1)
+                    size = job_size.group(1).lower()
                 line = line[m.end() :]
             elif "--size" in line:
                 local_size = SIZE.search(line)

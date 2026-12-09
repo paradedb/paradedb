@@ -25,6 +25,7 @@ use std::ffi::CStr;
 use std::num::NonZeroUsize;
 use tantivy::aggregation::DEFAULT_BUCKET_LIMIT;
 use tantivy::vector::AdaptiveProbeParams;
+use tantivy::vector::clustering::ClusteringParallelism;
 
 pub const MAX_MUTABLE_SEGMENT_ROWS: usize = 10000;
 pub const MAX_TARGET_SEGMENT_COUNT: i32 = 1024;
@@ -470,6 +471,16 @@ static VECTOR_CLUSTERING_THRESHOLD: GucSetting<i32> = GucSetting::<i32>::new(500
 /// Returns the IVF clustering threshold.
 pub fn vector_clustering_threshold() -> usize {
     VECTOR_CLUSTERING_THRESHOLD.get().max(1) as usize
+}
+
+static VECTOR_CLUSTERING_THREADS: GucSetting<i32> = GucSetting::<i32>::new(1);
+
+pub fn vector_clustering_parallelism() -> ClusteringParallelism {
+    match VECTOR_CLUSTERING_THREADS.get() {
+        0 => ClusteringParallelism::Available,
+        n if n <= 1 => ClusteringParallelism::Sequential,
+        n => ClusteringParallelism::Threads(NonZeroUsize::new(n as usize).expect("n >= 2")),
+    }
 }
 
 /// Allows the user to toggle caching read-time indexed mutable segments in shared memory.
@@ -942,6 +953,17 @@ pub fn init() {
         c"A merge whose target segment has at least this many docs writes clustered (IVF) vector storage; below it, flat. Captured into the index's stored settings at CREATE INDEX time.",
         &VECTOR_CLUSTERING_THRESHOLD,
         1,
+        i32::MAX,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"paradedb.vector_clustering_threads",
+        c"Number of threads used for vector clustering during index builds and merges",
+        c"1 (default) runs clustering sequentially on the calling thread; 0 uses all available CPUs on the host; values >= 2 use a dedicated thread pool of that size. Applies to IVF training, router building, assignment, quantized row encoding, and vector partition boundary training.",
+        &VECTOR_CLUSTERING_THREADS,
+        0,
         i32::MAX,
         GucContext::Userset,
         GucFlags::default(),
@@ -1730,6 +1752,46 @@ mod tests {
     )]
     fn test_vector_probe_budget_rejects_above_max() {
         Spi::run("SET paradedb.vector_cluster_max_probe = 1000001;").unwrap();
+    }
+
+    #[pg_test]
+    fn test_vector_clustering_threads() {
+        Spi::run("RESET paradedb.vector_clustering_threads;").unwrap();
+        assert_eq!(
+            vector_clustering_parallelism(),
+            ClusteringParallelism::Sequential
+        );
+
+        Spi::run("SET paradedb.vector_clustering_threads = 0;").unwrap();
+        assert_eq!(
+            vector_clustering_parallelism(),
+            ClusteringParallelism::Available
+        );
+
+        Spi::run("SET paradedb.vector_clustering_threads = 1;").unwrap();
+        assert_eq!(
+            vector_clustering_parallelism(),
+            ClusteringParallelism::Sequential
+        );
+
+        Spi::run("SET paradedb.vector_clustering_threads = 4;").unwrap();
+        assert_eq!(
+            vector_clustering_parallelism(),
+            ClusteringParallelism::Threads(NonZeroUsize::new(4).unwrap())
+        );
+
+        Spi::run("RESET paradedb.vector_clustering_threads;").unwrap();
+        assert_eq!(
+            vector_clustering_parallelism(),
+            ClusteringParallelism::Sequential
+        );
+    }
+
+    #[pg_test(
+        error = "-1 is outside the valid range for parameter \"paradedb.vector_clustering_threads\" (0 .. 2147483647)"
+    )]
+    fn test_vector_clustering_threads_rejects_negative() {
+        Spi::run("SET paradedb.vector_clustering_threads = -1;").unwrap();
     }
 
     #[pg_test]

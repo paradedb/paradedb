@@ -89,6 +89,7 @@ These settings affect vector queries over `pdb.vector` and pgvector `vector` col
 | `paradedb.vector_cluster_max_probe`     | `100`   | user    | Probe budget for one query, in units of one average-sized cluster (`1`–`1000000`). Scaled down by the filter's estimated selectivity. |
 | `paradedb.vector_adaptive_probing`      | `on`    | user    | Lets a query stop before its budget is spent once newly opened clusters have stopped contributing results.                            |
 | `paradedb.vector_clustering_threshold`  | `500`   | user    | Row count at which a segment's vector storage switches from flat to clustered. Read when an index is created or rebuilt.              |
+| `paradedb.vector_clustering_threads`    | `1`     | user    | Threads used for vector clustering during index builds and merges. `1` runs sequentially on the calling thread; `0` uses all host CPUs; `2` or more uses a dedicated thread pool of that size. |
 | `paradedb.vector_stats`                 | `off`   | user    | Adds per-segment vector scan statistics as JSON to `EXPLAIN (ANALYZE, VERBOSE)`. For diagnosis.                                       |
 | `paradedb.vector_fixed_probe_cost_rows` | `1.64`  | user    | Work charged for opening one cluster, in rows, in the probe budget (`0.001`–`10000`). A fitted value. For testing.                    |
 

@@ -42,8 +42,9 @@ use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 use superkmeans::common::Y_BATCH_SIZE;
 use superkmeans::distance::l2_squared;
-use superkmeans::{SuperKMeans, SuperKMeansConfig};
+use superkmeans::{Parallelism, SuperKMeans, SuperKMeansConfig, Vectors};
 use tantivy::schema::{Field, FieldType, Schema, VectorOptions};
+use tantivy::vector::clustering::ClusteringParallelism;
 
 use crate::api::FieldName;
 use crate::api::version::Version;
@@ -272,12 +273,17 @@ impl VectorPartitioning {
         let count = target.min(distinct.len());
         drop(distinct);
         let centroids = if count > 1 {
-            let mut clusterer = SuperKMeans::with_config(
-                count,
+            let parallelism = match crate::gucs::vector_clustering_parallelism() {
+                ClusteringParallelism::Sequential => Parallelism::Sequential,
+                ClusteringParallelism::Threads(n) if n.get() <= 1 => Parallelism::Sequential,
+                ClusteringParallelism::Threads(n) => Parallelism::Threads(n),
+                ClusteringParallelism::Available => Parallelism::available(),
+            };
+            let clusterer = SuperKMeans::with_config(
                 dimensions,
                 SuperKMeansConfig {
                     seed: SAMPLE_SEED as u64,
-                    n_threads: 1,
+                    parallelism,
                     angular: metric.is_angular(),
                     use_blas_only: true,
                     data_already_rotated: true,
@@ -286,7 +292,10 @@ impl VectorPartitioning {
                     ..Default::default()
                 },
             );
-            clusterer.train_owned(data, rows)
+            clusterer
+                .train(&mut Vectors::new(data, dimensions), count)
+                .expect("in-memory vector partition training is infallible")
+                .centroids
         } else {
             Vec::new()
         };
@@ -1040,6 +1049,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[pg_test]
+    fn vector_build_with_clustering_threads_settings() {
+        const PARTITIONS: usize = 2;
+        const ROWS: usize = VECTOR_MIN_SAMPLES_PER_PARTITION * 4;
+        const CLUSTERING_THRESHOLD: usize = ROWS / 4;
+
+        Spi::run(&format!(
+            r#"
+            SET paradedb.vector_clustering_threshold = {CLUSTERING_THRESHOLD};
+            CREATE TABLE vector_threads_src (id BIGINT, emb pdb.vector(64));
+            INSERT INTO vector_threads_src
+            SELECT i, ARRAY(
+                SELECT CASE WHEN i % 2 = 0 THEN -10.0 ELSE 10.0 END + ((i + d) % 7) * 0.01
+                FROM generate_series(1, 64) d
+            )::real[]::pdb.vector
+            FROM generate_series(1, {ROWS}) i;
+            "#
+        ))
+        .unwrap();
+
+        for threads in [1, 2, 0] {
+            Spi::run(&format!(
+                r#"
+                SET paradedb.vector_clustering_threads = {threads};
+                CREATE INDEX vector_threads_idx ON vector_threads_src
+                USING paradedb (id, emb pdb.vector_l2_ops)
+                WITH (target_segment_count = {PARTITIONS}, quantization = '[1,1]');
+                "#
+            ))
+            .unwrap();
+
+            assert_eq!(
+                Spi::get_one::<i64>(
+                    "SELECT count(*) FROM paradedb.index_info('vector_threads_idx')"
+                )
+                .unwrap(),
+                Some(PARTITIONS as i64)
+            );
+            assert_eq!(
+                Spi::get_one::<bool>(
+                    "SELECT bool_and(vector_format = 'ivf') FROM paradedb.vector_info('vector_threads_idx', 'emb')"
+                )
+                .unwrap(),
+                Some(true)
+            );
+            assert_eq!(
+                Spi::get_one::<i64>(
+                    "SELECT count(*) FROM vector_threads_src WHERE id @@@ pdb.all()"
+                )
+                .unwrap(),
+                Some(ROWS as i64)
+            );
+            assert_eq!(
+                Spi::get_one::<bool>(
+                    r#"
+                    SELECT bool_and(id % 2 = 0) FROM (
+                        SELECT id FROM vector_threads_src
+                        ORDER BY emb <-> ARRAY(SELECT -10.0::real FROM generate_series(1, 64))::pdb.vector
+                        LIMIT 5
+                    ) q
+                    "#
+                )
+                .unwrap(),
+                Some(true)
+            );
+            Spi::run("DROP INDEX vector_threads_idx").unwrap();
+        }
+        Spi::run("RESET paradedb.vector_clustering_threads;").unwrap();
     }
 
     #[pg_test]

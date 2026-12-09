@@ -52,8 +52,11 @@ ORDER BY id;
 DROP TABLE data_docstore_query;
 
 -- Materializing many distinct terms must grow the writer without splitting the segment.
+-- Autovacuum is off so a concurrent autoanalyze can't hold back the xmin horizon: VACUUM only
+-- converts the mutable segment if it can remove the deleted rows and so calls ambulkdelete.
 DROP TABLE IF EXISTS mutable_many_terms;
-CREATE TABLE mutable_many_terms (id INTEGER PRIMARY KEY, message TEXT);
+CREATE TABLE mutable_many_terms (id INTEGER PRIMARY KEY, message TEXT)
+WITH (autovacuum_enabled = false);
 CREATE INDEX mutable_many_terms_idx ON mutable_many_terms USING paradedb (id, message)
 WITH (mutable_segment_rows = 1000, layer_sizes = '0', background_layer_sizes = '0');
 INSERT INTO mutable_many_terms

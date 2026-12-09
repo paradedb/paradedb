@@ -2,7 +2,7 @@
 
 The HN workflow benchmarks filtered top-10 vector search on 28.7 million rows,
 including 24.1 million 1,536-dimensional `text-embedding-3-small` embeddings.
-It restores the PostgreSQL 18 heap and uses the first 100 held-out query vectors
+It restores the PostgreSQL 18 heap by default and uses the first 100 held-out query vectors
 with published ground truth. Fixtures, row counts, and holdout exclusion are
 checked before each run.
 
@@ -29,6 +29,12 @@ benchmark another revision. Runs restore a cached indexed snapshot from
 restore the heap, build the index, and publish the snapshot on a miss (pass
 `-f rebuild_index=true` to force a rebuild; index build metrics are only published
 on misses).
+
+A manual run can select `postgres_version=19` for ParadeDB or VectorChord.
+It requires a PostgreSQL 19 heap at
+`s3://paradedb-benchmark/snapshots/pg19/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`.
+The run uses the latest backup in that repository and skips updating the
+published benchmark baseline.
 
 ## Workloads and results
 

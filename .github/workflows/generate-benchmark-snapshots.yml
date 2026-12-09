@@ -126,7 +126,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: ${{ inputs.pg_major || '18' }}
+      pg_version: ${{ inputs.pg_major }}
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
       BACKREST_REPO_REGION: us-east-1

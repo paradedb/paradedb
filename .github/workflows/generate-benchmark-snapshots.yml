@@ -3,7 +3,7 @@
 # Generate Benchmark Heap Snapshots
 #
 # Loads a dataset's heap (load-heap) and captures it as a pgBackRest snapshot (snapshot-heap),
-# uploading to s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/. Runs on the same CI runners
+# uploading to s3://paradedb-benchmark/snapshots/pg18/{dataset}/v1/{size}/pg_backrest/. Runs on the same CI runners
 # as the benchmark workflow, so the snapshot's Postgres data directory is platform-compatible with
 # the cluster that restores it. The benchmark workflow then just restore-heaps these.
 #
@@ -81,7 +81,7 @@ jobs:
       pg_version: 18
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      BACKREST_REPO_PATH_PREFIX: /snapshots
+      BACKREST_REPO_PATH_PREFIX: /snapshots/pg18
       BACKREST_REPO_REGION: us-east-1
       BACKREST_REPO_ENDPOINT: s3.us-east-1.amazonaws.com
       BACKREST_REPO_S3_KEY_TYPE: shared

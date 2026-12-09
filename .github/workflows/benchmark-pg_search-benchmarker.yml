@@ -213,7 +213,7 @@ jobs:
     env:
       DATASET: stackexchange
       BACKREST_REPO_BUCKET: paradedb-benchmark
-      SNAPSHOT_KEY: snapshots/stackexchange/v1/150m/zst/heap.tar.zst
+      SNAPSHOT_KEY: snapshots/pg18/stackexchange/v1/150m/zst/heap.tar.zst
       IMAGE_TAG: paradedb-source:ci
 
     steps:

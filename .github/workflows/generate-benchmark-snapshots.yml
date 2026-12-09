@@ -30,14 +30,13 @@ on:
         required: false
         default: ""
       pg_major:
-        description: "PostgreSQL major for pgBackRest snapshots. Auto uses 19 for Stack Overflow and 18 for Cohere and MS MARCO."
+        description: "PostgreSQL major for pgBackRest snapshots."
         required: false
         type: choice
         options:
-          - auto
           - "18"
           - "19"
-        default: auto
+        default: "18"
       load_workers:
         description: "MS MARCO Parquet loader workers. Positive integer; blank uses the dataset default (16)."
         required: false
@@ -127,7 +126,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: ${{ (inputs.pg_major != 'auto' && inputs.pg_major) || (matrix.dataset == 'stackoverflow' && '19' || '18') }}
+      pg_version: ${{ inputs.pg_major || '18' }}
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
       BACKREST_REPO_REGION: us-east-1

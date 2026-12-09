@@ -1,7 +1,5 @@
 # ParadeDB Benchmarks
 
-To generate PG19 heaps for Cohere or MS MARCO, dispatch **Generate Benchmark Snapshots** on `main` with `pg_major=19` and `dataset=cohere` or `dataset=msmarco`. Leave `size` blank for all sizes of the selected dataset. The Docker-based Stack Exchange and Wikipedia jobs use `base_paradedb_image` to select PostgreSQL.
-
 ## How CI Benchmarks Work
 
 Benchmark CI runs in three stages:

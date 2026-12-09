@@ -37,7 +37,6 @@ permissions:
 
 jobs:
   generate-snapshot:
-    if: github.ref == 'refs/heads/0.26.x'
     permissions:
       contents: read
       id-token: write

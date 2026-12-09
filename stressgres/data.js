@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796786206801,
+  "lastUpdate": 1796786237247,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -543346,6 +543346,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15804991277-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786233423,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 23.89575542691074,
+            "unit": "median tps",
+            "extra": "avg tps: 61.023173446890546, max tps: 678.5478540045484, count: 58642"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 12.318242552138125,
+            "unit": "median tps",
+            "extra": "avg tps: 32.51077938636522, max tps: 429.2109528912365, count: 58642"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 80.08707414574778,
+            "unit": "median tps",
+            "extra": "avg tps: 232.0266833421977, max tps: 1234.009423101623, count: 58642"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 12.286344475654712,
+            "unit": "median tps",
+            "extra": "avg tps: 31.1330280868965, max tps: 377.10671950280846, count: 58642"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 28.93349898007029,
+            "unit": "median tps",
+            "extra": "avg tps: 66.01345789538998, max tps: 661.6481240816663, count: 58642"
+          }
+        ],
+        "publication_id": "16244133108-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -559054,6 +559107,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15804991277-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786237139,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 124.265625,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 105.14701147428464, max partition_index_size:MB: 143.671875, count: 58642"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 13.892908,
+            "unit": "median cpu",
+            "extra": "avg cpu: 15.109153160757566, max cpu: 32.40116, count: 58642"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 87.87890625,
+            "unit": "median mem",
+            "extra": "avg mem: 82.74427458135807, max mem: 143.0078125, count: 58642"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 23.076923,
+            "unit": "median cpu",
+            "extra": "avg cpu: 22.101742700896317, max cpu: 32.973503, count: 58642"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 108.359375,
+            "unit": "median mem",
+            "extra": "avg mem: 103.76280558835818, max mem: 174.36328125, count: 58642"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 4.657933,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.655132417583143, max cpu: 32.15311, count: 58642"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 90.76953125,
+            "unit": "median mem",
+            "extra": "avg mem: 84.42327171651718, max mem: 158.78125, count: 58642"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 23.054754,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.334111694177935, max cpu: 34.45491, count: 58642"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 103.296875,
+            "unit": "median mem",
+            "extra": "avg mem: 100.28705761762048, max mem: 169.30078125, count: 58642"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.988506,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.42678272828207, max cpu: 32.65306, count: 58642"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 97.93359375,
+            "unit": "median mem",
+            "extra": "avg mem: 94.25298201107994, max mem: 169.9375, count: 58642"
+          }
+        ],
+        "publication_id": "16244133108-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

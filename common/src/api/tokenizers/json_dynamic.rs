@@ -27,6 +27,7 @@
 //! their full dotted path. A pattern is either simple, where `*` matches any characters, or a
 //! `/regex/` that must match the whole name or path. The first matching rule wins. ParadeDB infers
 //! the type of unmatched leaves. A final `fallback_tokenizer` can set the tokenizer for inferred strings.
+//! An `alias=<name>` option, anywhere in the list, names the indexed field.
 
 use crate::api::tokenizers::typmod::ParsedTypmod;
 use crate::api::tokenizers::{FieldConfigKind, parse_tokenizer_expression};
@@ -50,8 +51,24 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
             config: SearchFieldConfig::default_json(),
         };
         let mut has_fallback_tokenizer = false;
+        let mut has_alias = false;
         for prop in parsed.iter() {
             let raw = prop.to_string_unescaped();
+            // `alias=<name>` names the indexed field, as for the tokenizer casts. It isn't a rule,
+            // so it may appear anywhere, including after `fallback_tokenizer`. The field name is
+            // read back from the typmod (see `UncheckedTypmod::alias`), which expects a string.
+            if prop.key() == Some("alias") {
+                if has_alias {
+                    return Err("`alias` may only be given once in `pdb.json_dynamic`".into());
+                }
+                if !prop.as_str().is_some_and(|alias| !alias.is_empty()) {
+                    return Err(format!(
+                        "`alias` in `pdb.json_dynamic` must be a non-empty name, got `{raw}`"
+                    ));
+                }
+                has_alias = true;
+                continue;
+            }
             if has_fallback_tokenizer {
                 return Err(
                     "`fallback_tokenizer` must be the final rule of `pdb.json_dynamic`".into(),
@@ -74,7 +91,7 @@ impl TryFrom<&ParsedTypmod> for JsonDynamicSpec {
                 spec.rules.push(JsonDynamicRule::try_from(raw.as_str())?);
             } else {
                 return Err(format!(
-                    "`pdb.json_dynamic` takes only `match_key`, `match_path`, or `fallback_tokenizer` rules, got `{raw}`"
+                    "`pdb.json_dynamic` takes only `match_key`, `match_path`, `fallback_tokenizer`, or `alias` options, got `{raw}`"
                 ));
             }
         }
@@ -313,6 +330,24 @@ mod tests {
     }
 
     #[pg_test]
+    fn test_alias() {
+        let rules = ["match_key(*_int)=i64", "fallback_tokenizer=literal"];
+        let plain = parse(&rules).unwrap();
+        for options in [
+            &["alias=a", rules[0], rules[1]][..],
+            &[rules[0], "alias=a", rules[1]],
+            &[rules[0], rules[1], "alias=a"],
+        ] {
+            assert_eq!(parse(options).unwrap(), plain, "{options:?}");
+        }
+        assert_eq!(
+            parse(&["alias=a"]).unwrap(),
+            parse(&[]).unwrap(),
+            "an alias alone is a plain dynamic JSON field"
+        );
+    }
+
+    #[pg_test]
     fn test_errors() {
         assert!(JsonDynamicRule::try_from("tokenizer=simple").is_err());
         for options in [
@@ -327,7 +362,10 @@ mod tests {
             &["match_key(*_x)=decimal"],
             &["fallback=auto"],
             &["columnar=true"],
-            &["alias=a"],
+            &["alias="],
+            &["alias=1"],
+            &["alias=true"],
+            &["alias=a", "alias=b"],
             &["tokenizer=simple"],
             &["match(x)=literal"],
             &["match_type(string)=literal"],

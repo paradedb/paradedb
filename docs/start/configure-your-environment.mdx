@@ -144,7 +144,7 @@ Use Python 3.11 or later and a [Django](https://www.djangoproject.com/) project 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.19.0
+pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.20.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -233,7 +233,7 @@ With Python 3.11 or later, install [SQLAlchemy](https://www.sqlalchemy.org/), [A
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.18.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.19.0
 ```
 
 Initialize Alembic:
@@ -413,7 +413,7 @@ cd paradedb
 Add the [rails-paradedb](https://rubygems.org/gems/rails-paradedb) gem to your `Gemfile`:
 
 ```ruby Gemfile
-gem "rails-paradedb", "0.17.0", require: "parade_db"
+gem "rails-paradedb", "0.18.0", require: "parade_db"
 ```
 
 Then install it:

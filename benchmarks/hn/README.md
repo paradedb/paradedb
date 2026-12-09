@@ -33,8 +33,8 @@ on misses).
 A manual run can select `postgres_version=19` for ParadeDB or VectorChord.
 It requires a PostgreSQL 19 heap at
 `s3://paradedb-benchmark/snapshots/pg19/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`.
-The snapshot workflow does not generate this fixture. The run uses the latest
-backup in that repository and skips updating the published benchmark baseline.
+The run uses the latest backup in that repository and skips updating the
+published benchmark baseline.
 
 ## Workloads and results
 
@@ -73,7 +73,7 @@ Diagnostics include fixtures, plans, raw reports, k6 dashboards, and database lo
 
 ## Fixtures
 
-- Heap: `s3://paradedb-benchmark/snapshots/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
+- Heap: `s3://paradedb-benchmark/snapshots/pg18/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
   (stanza `bench`, backup `20261018-214625F`).
 - Queries and ground truth: `s3://paradedb-benchmark/datasets/hackernews/vector/v1/`.
 

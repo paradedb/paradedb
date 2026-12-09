@@ -198,13 +198,16 @@ impl Expr {
         }
     }
 
-    /// Upper bound on BM25 `must_sum` matching `SearchQueryInput::estimate_max_score` for a
-    /// positive indexed search expression (`is_positive_indexed_search`).
-    pub fn positive_score_clauses(&self) -> usize {
+    /// Upper bound on the planner's score estimate for a positive search predicate or a
+    /// scalar filter pushed into the same index query.
+    pub fn rank_join_score_bound(&self) -> usize {
         match self {
-            Expr::Atom { is_indexed, .. } if *is_indexed && self.has_search_operator() => 1,
-            Expr::And(l, r) => l.positive_score_clauses() + r.positive_score_clauses(),
-            Expr::Or(l, r) => l.positive_score_clauses().max(r.positive_score_clauses()),
+            Expr::Atom {
+                is_indexed: true, ..
+            }
+            | Expr::IsNotNull(_) => 1,
+            Expr::And(l, r) => l.rank_join_score_bound() + r.rank_join_score_bound(),
+            Expr::Or(l, r) => l.rank_join_score_bound().max(r.rank_join_score_bound()),
             _ => 0,
         }
     }

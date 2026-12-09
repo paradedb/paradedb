@@ -267,7 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
-            -c "SELECT json_agg(v) FROM paradedb.vector_info('msmarco_bm25_idx', 'emb') AS v" \
+            -c "SELECT json_agg(v) FROM pdb.vector_info('msmarco_bm25_idx', 'emb') AS v" \
             > benchmark-artifacts/vector-info.json
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
             -c "SELECT to_json(reloptions) FROM pg_class WHERE oid = 'msmarco_bm25_idx'::regclass" \

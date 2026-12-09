@@ -245,7 +245,7 @@ SELECT
     pg_relation_size('wide_table_idx') / current_setting('block_size')::int AS block_count,
     (
       SELECT COUNT(*)::bigint
-      FROM paradedb.index_info('wide_table_idx')
+      FROM pdb.index_info('wide_table_idx')
     ) AS segment_count
 """
 

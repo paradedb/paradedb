@@ -67,7 +67,8 @@ jobs:
       - retry=when-interrupted
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      - extras=s3-cache+git-cache+apt-cache
+      # Keep PostgreSQL disk flushes enabled for benchmark measurements.
+      - extras=s3-cache+git-cache+apt-cache+real-fsync
     env:
       MSMARCO_SIZE: 113m
       PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}

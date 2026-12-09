@@ -1,4 +1,4 @@
-# Holds the Antithesis bootstrap phase open until the ParadeDB instances accept connections.
+# Holds the Antithesis bootstrap phase open until the ParadeDB cluster accepts connections.
 # Fault injection starts when `kapp deploy` succeeds, and kapp has no wait rule for CNPG's
 # `Cluster` CRD -- it treats the cluster as done at resource creation, so faults would land while
 # initdb is still running. kapp does wait for a Job, so this Job extends the fault-free phase over
@@ -22,39 +22,10 @@ spec:
         - name: wait-for-paradedb
           image: docker.io/postgres:19
           command: ["/bin/bash", "-c"]
-          env:
-            - name: PGPASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: paradedb-superuser
-                  key: password
-            - name: PGCONNECT_TIMEOUT
-              value: "5"
-            - name: PARADEDB_INSTANCES
-              value: "1"
+          # pg_isready needs no credentials and returns 0 only after initdb + post-init SQL.
+          # The timeout turns a broken cluster into a failed deploy instead of a hung run.
           args:
             - |
               set -Eeuo pipefail
-              timeout 600 bash -seu <<'BASH'
-              query() {
-                psql -XAt -w -h "$1" -U postgres -d paradedb -v ON_ERROR_STOP=1 -c "$2"
-              }
-
-              until primary_fsync=$(query paradedb-rw 'SHOW fsync' 2>/dev/null); do sleep 2; done
-              echo "bootstrap-gate: paradedb-rw fsync=${primary_fsync}"
-
-              # CNPG uses the replica pod name as the WAL receiver's application_name.
-              replica_query="SELECT application_name, host(client_addr) FROM pg_stat_replication
-                             WHERE state = 'streaming' AND application_name ~ '^paradedb-[0-9]+$'
-                             ORDER BY application_name"
-              replica_count=$((PARADEDB_INSTANCES - 1))
-              if (( replica_count > 0 )); then
-                until replicas=$(query paradedb-rw "${replica_query}") &&
-                      [[ -n "${replicas}" ]] &&
-                      (( $(wc -l <<< "${replicas}") == replica_count )); do sleep 2; done
-                while IFS='|' read -r pod address; do
-                  until fsync=$(query "${address}" 'SHOW fsync' 2>/dev/null); do sleep 2; done
-                  echo "bootstrap-gate: ${pod} fsync=${fsync}"
-                done <<< "${replicas}"
-              fi
-              BASH
+              timeout 600 bash -c 'until pg_isready -q -h paradedb-rw -p 5432 -U postgres -d paradedb; do sleep 2; done'
+              echo "bootstrap-gate: paradedb-rw is accepting connections"

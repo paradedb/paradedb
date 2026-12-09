@@ -58,3 +58,69 @@ AND numeric_col::int > 1
 ORDER BY id LIMIT 10;
 
 DROP TABLE numeric_pushdown;
+
+-- ============================================================================
+-- PART 2: Numeric predicates on JSON fields
+-- ============================================================================
+
+CREATE TABLE json_numeric_pushdown (id integer PRIMARY KEY, data jsonb);
+INSERT INTO json_numeric_pushdown VALUES
+    (1, '{"n": 100}'),
+    (2, '{"n": 100.0}'),
+    (3, '{"n": -42}'),
+    (4, '{"n": 42.5}'),
+    (5, '{"n": 9007199254740992}'),
+    (6, '{"n": 9007199254740993}'),
+    (7, '{"n": 9007199254740994}'),
+    (8, '{"n": 18446744073709551614}'),
+    (9, '{"n": 18446744073709551615}');
+CREATE INDEX json_numeric_pushdown_idx ON json_numeric_pushdown USING paradedb (id, data);
+
+-- Equality and membership include both JSON representations of 100.
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 100;
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 100
+ORDER BY id;
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric IN (-42, 42.5, 100, 18446744073709551615)
+ORDER BY id;
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric NOT IN (-42, 42.5, 100, 18446744073709551615)
+ORDER BY id;
+
+-- Distinguish adjacent integers above the exact float8 range and at the uint64 limit.
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 9007199254740993
+ORDER BY id;
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric > 18446744073709551614
+ORDER BY id;
+
+-- The exact numeric range contains only 2^53 + 1.
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994
+ORDER BY id;
+
+-- With float8 bounds, 2^53 and 2^53 + 1 round to the same number.
+DROP INDEX json_numeric_pushdown_idx;
+CREATE INDEX json_numeric_v2_columnar_idx ON json_numeric_pushdown
+USING paradedb (id, (data::pdb.unicode_words('columnar=true')));
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::float8 >= 9007199254740993 AND (data->>'n')::float8 < 9007199254740994;
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::float8 >= 9007199254740993 AND (data->>'n')::float8 < 9007199254740994
+ORDER BY id;
+
+DROP TABLE json_numeric_pushdown;

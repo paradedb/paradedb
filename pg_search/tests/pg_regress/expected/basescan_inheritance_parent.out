@@ -17,9 +17,9 @@ ANALYZE inh_parent;
 ANALYZE inh_child;
 -- The query from the issue: one Base Scan per table, 4 rows.
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
-                               QUERY PLAN                                
--------------------------------------------------------------------------
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
  Sort
    Sort Key: inh_parent.id
    ->  Append
@@ -29,17 +29,17 @@ SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
          ->  Custom Scan (ParadeDB Base Scan) on inh_child inh_parent_2
                Table: inh_child
                Index: inh_child_idx
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (17 rows)
 
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
  id | kind 
 ----+------
   1 | a
@@ -50,7 +50,7 @@ SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
 
 -- The same rows without the custom scan.
 SET paradedb.enable_custom_scan = off;
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  id | kind 
@@ -63,7 +63,7 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 
 RESET paradedb.enable_custom_scan;
 -- The highest ids are in the child.
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id DESC LIMIT 2;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id DESC LIMIT 2;
  id | kind 
 ----+------
   4 | d
@@ -73,9 +73,9 @@ SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id DESC LIM
 -- A DELETE on the parent removes the matching rows of the child too.
 BEGIN;
 EXPLAIN (COSTS OFF)
-DELETE FROM inh_parent WHERE id @@@ paradedb.all();
-                               QUERY PLAN                                
--------------------------------------------------------------------------
+DELETE FROM inh_parent WHERE id @@@ pdb.all();
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
  Delete on inh_parent
    Delete on inh_parent inh_parent_1
    Delete on inh_child inh_parent_2
@@ -86,18 +86,18 @@ DELETE FROM inh_parent WHERE id @@@ paradedb.all();
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
          ->  Custom Scan (ParadeDB Base Scan) on inh_child inh_parent_2
                Table: inh_child
                Index: inh_child_idx
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (18 rows)
 
 WITH deleted AS (
-    DELETE FROM inh_parent WHERE id @@@ paradedb.all() RETURNING id, kind
+    DELETE FROM inh_parent WHERE id @@@ pdb.all() RETURNING id, kind
 )
 SELECT id, kind FROM deleted ORDER BY id;
  id | kind 
@@ -148,9 +148,9 @@ SELECT tbl, id, kind FROM updated ORDER BY id;
 ROLLBACK;
 -- `FROM ONLY` names just the parent, so Base Scan still scans its index.
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
-                      QUERY PLAN                       
--------------------------------------------------------
+SELECT id, kind FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on inh_parent
@@ -159,10 +159,10 @@ SELECT id, kind FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
          Exec Method: NormalScanExecState
          Scores: false
          Full Index Scan: true
-         Tantivy Query: {"with_index":{"query":"all"}}
+         Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (9 rows)
 
-SELECT id, kind FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id;
  id | kind 
 ----+------
   1 | a
@@ -262,7 +262,7 @@ FROM ONLY inh_parent WHERE kind ||| 'a c' ORDER BY id;
 
 -- A window function on the parent counts the rows of every table.
 SELECT id, kind, count(*) OVER () AS total
-FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
  id | kind | total 
 ----+------+-------
   1 | a    |     4
@@ -271,7 +271,7 @@ FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
 
 -- With `FROM ONLY`, the window function counts the parent's rows.
 SELECT id, kind, count(*) OVER () AS total
-FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
  id | kind | total 
 ----+------+-------
   1 | a    |     2
@@ -281,15 +281,15 @@ FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
 -- `pdb.agg()` as a window function on the parent fails, with or without ORDER BY.
 -- PostgreSQL computes it above the `Append`, where no Base Scan can.
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 ERROR:  Cannot execute window aggregate: pdb.agg() does not support the parent of an inheritance tree. Use FROM ONLY to read the parent table alone, or run ANALYZE on the table if it has no child tables left
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM inh_parent WHERE id @@@ paradedb.all() LIMIT 2;
+FROM inh_parent WHERE id @@@ pdb.all() LIMIT 2;
 ERROR:  Cannot execute window aggregate: pdb.agg() does not support the parent of an inheritance tree. Use FROM ONLY to read the parent table alone, or run ANALYZE on the table if it has no child tables left
 -- The same through a view or a subquery over the parent.
 CREATE VIEW inh_parent_v AS SELECT id, kind FROM inh_parent;
 SELECT id, kind, count(*) OVER () AS total
-FROM inh_parent_v WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent_v WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
  id | kind | total 
 ----+------+-------
   1 | a    |     4
@@ -297,15 +297,15 @@ FROM inh_parent_v WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
 (2 rows)
 
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM inh_parent_v WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent_v WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 ERROR:  Cannot execute window aggregate: pdb.agg() does not support the parent of an inheritance tree. Use FROM ONLY to read the parent table alone, or run ANALYZE on the table if it has no child tables left
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM (SELECT id, kind FROM inh_parent) s WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM (SELECT id, kind FROM inh_parent) s WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 ERROR:  Cannot execute window aggregate: pdb.agg() does not support the parent of an inheritance tree. Use FROM ONLY to read the parent table alone, or run ANALYZE on the table if it has no child tables left
 DROP VIEW inh_parent_v;
 -- With `FROM ONLY`, `pdb.agg()` counts the parent's rows.
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
  id |      agg       
 ----+----------------
   1 | {"value": 2.0}
@@ -314,10 +314,10 @@ FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
 
 -- `pdb.agg()` as an aggregate on the parent fails: Aggregate Scan declines the parent.
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb) FROM inh_parent
-WHERE id @@@ paradedb.all();
+WHERE id @@@ pdb.all();
 ERROR:  Cannot execute pdb.agg: unsupported relation type (e.g., partitioned table or view)
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb) FROM ONLY inh_parent
-WHERE id @@@ paradedb.all();
+WHERE id @@@ pdb.all();
       agg       
 ----------------
  {"value": 2.0}
@@ -333,9 +333,9 @@ DROP TABLE inh_former_child;
 INSERT INTO inh_former_parent (kind) VALUES ('a'), ('b'), ('c');
 CREATE INDEX inh_former_parent_idx ON inh_former_parent USING paradedb (id, kind);
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
-                            QUERY PLAN                             
--------------------------------------------------------------------
+SELECT id, kind FROM inh_former_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
  Limit
    ->  Sort
          Sort Key: inh_former_parent.id
@@ -345,10 +345,10 @@ SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id L
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (10 rows)
 
-SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+SELECT id, kind FROM inh_former_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
  id | kind 
 ----+------
   1 | a
@@ -377,9 +377,9 @@ ERROR:  Cannot execute window aggregate: pdb.agg() does not support the parent o
 -- ANALYZE clears `relhassubclass`, and the scan gets the LIMIT again.
 ANALYZE inh_former_parent;
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
-                         QUERY PLAN                          
--------------------------------------------------------------
+SELECT id, kind FROM inh_former_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+                               QUERY PLAN                               
+------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Base Scan) on inh_former_parent
          Table: inh_former_parent
@@ -389,7 +389,7 @@ SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id L
             TopK Order By: id asc
             TopK Limit: 2
          Full Index Scan: true
-         Tantivy Query: {"with_index":{"query":"all"}}
+         Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (10 rows)
 
 DROP TABLE inh_former_parent;
@@ -463,9 +463,9 @@ INSERT INTO part_parent VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd');
 CREATE INDEX part_parent_idx ON part_parent USING paradedb (id, kind);
 ANALYZE part_parent;
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM part_parent WHERE id @@@ paradedb.all() ORDER BY id;
-                               QUERY PLAN                                
--------------------------------------------------------------------------
+SELECT id, kind FROM part_parent WHERE id @@@ pdb.all() ORDER BY id;
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
  Sort
    Sort Key: part_parent.id
    ->  Append
@@ -475,17 +475,17 @@ SELECT id, kind FROM part_parent WHERE id @@@ paradedb.all() ORDER BY id;
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
          ->  Custom Scan (ParadeDB Base Scan) on part_high part_parent_2
                Table: part_high
                Index: part_high_id_kind_idx
                Exec Method: NormalScanExecState
                Scores: false
                Full Index Scan: true
-               Tantivy Query: {"with_index":{"query":"all"}}
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
 (17 rows)
 
-SELECT id, kind FROM part_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM part_parent WHERE id @@@ pdb.all() ORDER BY id;
  id | kind 
 ----+------
   1 | a

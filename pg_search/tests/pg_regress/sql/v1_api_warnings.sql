@@ -1,11 +1,21 @@
 -- Check V1 diagnostics before planner rewrites.
 \set VERBOSITY default
 \pset format unaligned
+-- pg_search looks up the citext type once per backend. Create citext before the first index.
+CREATE EXTENSION IF NOT EXISTS citext;
 SHOW paradedb.planner_warnings;
 CREATE TABLE v1_api_items (id integer PRIMARY KEY, body text);
 INSERT INTO v1_api_items VALUES (1, 'running shoes'), (2, 'walking boots');
 CREATE INDEX v1_api_idx ON v1_api_items USING bm25 (id, body)
 WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default"}}}');
+
+-- key_field and datetime_fields no longer have an effect. An index with them is still built.
+CREATE TABLE v1_api_noop (id integer, body text, created_at timestamptz);
+INSERT INTO v1_api_noop VALUES (NULL, 'running shoes', '2026-01-01');
+CREATE INDEX v1_api_noop_idx ON v1_api_noop USING paradedb (body, created_at)
+WITH (key_field = 'nonexistent', datetime_fields = '{"created_at": {"fast": true}}');
+SELECT body FROM v1_api_noop WHERE body ||| 'shoes' AND created_at >= '2026-01-01';
+DROP TABLE v1_api_noop;
 
 SELECT id, pdb.score(id) = paradedb.score(id) AS same_score,
        paradedb.snippet(body) AS snippet
@@ -17,12 +27,23 @@ WITH matches AS (
 SELECT id FROM matches;
 
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::text);
+-- A citext value has its own branch in this function, and no pdb form reaches it.
+SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::citext);
 
 -- Check V1 literals and builders.
 SELECT '{"all":null}'::paradedb.searchqueryinput;
 SELECT '{"all":null}'::jsonb::paradedb.searchqueryinput;
 SELECT paradedb.searchqueryinput_in('"all"');
 SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
+-- DisMax and its tie_breaker have no pdb form.
+SELECT id, pdb.score(id) FROM v1_api_items
+WHERE id @@@ paradedb.disjunction_max(
+    tie_breaker => 0.75,
+    disjuncts => ARRAY[
+        paradedb.boost(2.0, paradedb.match('body', 'shoes')),
+        paradedb.match('body', 'running')
+    ]
+);
 
 -- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
 DO $$

@@ -404,8 +404,8 @@ impl<'a> BuildWorker<'a> {
 
             // TODO: make less conservative
             with_budget(
-                per_worker_memory_budget * 4,
-                Some(per_worker_memory_budget * 6),
+                per_worker_memory_budget * 6,
+                Some(per_worker_memory_budget * 8),
                 || {
                     let target_segment_count = self.partitioning.as_ref().map_or_else(
                         || plan::adjusted_target_segment_count(&self.heaprel, &self.indexrel),

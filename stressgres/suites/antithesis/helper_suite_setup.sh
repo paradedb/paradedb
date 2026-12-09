@@ -67,11 +67,38 @@ rewrite_pub_multi_sub() {
   rewrite_subscriber_database "${path}" stressgres_subscriber_b
 }
 
+# Sample the primary and attached CNPG replicas without waiting for replicas to join.
+log_fsync() {
+  local fsync replicas pod address
+  local -a psql_args=("${PARADEDB_ADMIN_CONN}" -XAt -v ON_ERROR_STOP=1)
+
+  if fsync=$(psql "${psql_args[@]}" -c 'SHOW fsync'); then
+    echo "stressgres: paradedb-rw fsync=${fsync}"
+  fi
+
+  replicas=$(psql "${psql_args[@]}" -c "
+    SELECT application_name, host(client_addr)
+    FROM pg_stat_replication
+    WHERE state = 'streaming' AND application_name ~ '^paradedb-[0-9]+$'
+    ORDER BY application_name") || return 0
+
+  while IFS='|' read -r pod address; do
+    [[ -n "${address}" ]] || continue
+    if fsync=$(PGHOSTADDR="${address}" psql "${psql_args[@]}" -c 'SHOW fsync'); then
+      echo "stressgres: ${pod} fsync=${fsync}"
+    fi
+  done <<<"${replicas}"
+}
+
 # Point <toml> at its cluster(s) using <topology>, build its schema fault-free, and publish
 # it for the paired singleton_driver.
 setup() {
   local toml="$1" topology="$2"
   local path="${SUITE_DIR}/${toml}"
+
+  # With fsync=off, a crash can lose WAL. Log fsync to see whether it was
+  # enabled when investigating recovery failures.
+  log_fsync
 
   echo ""
   echo "Pointing ${toml} at its cluster(s)..."

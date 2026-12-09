@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796354282336,
+  "lastUpdate": 1796786092125,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -114128,6 +114128,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15804961654-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786088884,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 1682.7190424947435,
+            "unit": "median tps",
+            "extra": "avg tps: 1692.6981153109562, max tps: 1879.277084437438, count: 59208"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - tps",
+            "value": 7.050423612137712,
+            "unit": "median tps",
+            "extra": "avg tps: 7.110581960250441, max tps: 7.754748534345919, count: 59208"
+          },
+          {
+            "name": "Single Insert - Primary - tps",
+            "value": 1840.6857749394756,
+            "unit": "median tps",
+            "extra": "avg tps: 1830.3492774961917, max tps: 1847.2500360873373, count: 59208"
+          },
+          {
+            "name": "Single Update - Primary - tps",
+            "value": 2695.991236844148,
+            "unit": "median tps",
+            "extra": "avg tps: 2630.9705688647223, max tps: 2890.180981514632, count: 59208"
+          }
+        ],
+        "publication_id": "16244671831-tps"
       }
     ],
     "pg_search wide-table.toml Performance - Other Metrics": [
@@ -161622,6 +161669,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15804961654-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786092021,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Background Merger - Primary - background_merging",
+            "value": 0,
+            "unit": "median background_merging",
+            "extra": "avg background_merging: 0.00043912984731793003, max background_merging: 1.0, count: 59208"
+          },
+          {
+            "name": "Background Merger - Primary - cpu",
+            "value": 4.5823393,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.309446991945691, max cpu: 9.795918, count: 59208"
+          },
+          {
+            "name": "Background Merger - Primary - mem",
+            "value": 27.6484375,
+            "unit": "median mem",
+            "extra": "avg mem: 27.626022876976084, max mem: 27.6484375, count: 59208"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 4.5933013,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.6294681841766865, max cpu: 9.805924, count: 59208"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 45.25390625,
+            "unit": "median mem",
+            "extra": "avg mem: 45.21301360246926, max mem: 45.25390625, count: 59208"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 45051,
+            "unit": "median block_count",
+            "extra": "avg block_count: 44811.66102553709, max block_count: 45051.0, count: 59208"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 14,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 14.309873665720849, max segment_count: 22.0, count: 59208"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - cpu",
+            "value": 23.244553,
+            "unit": "median cpu",
+            "extra": "avg cpu: 22.976723868156533, max cpu: 34.285717, count: 59208"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - mem",
+            "value": 40.51953125,
+            "unit": "median mem",
+            "extra": "avg mem: 40.490103810401465, max mem: 40.51953125, count: 59208"
+          },
+          {
+            "name": "Single Insert - Primary - cpu",
+            "value": 4.591105,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.479279728177261, max cpu: 9.297821, count: 59208"
+          },
+          {
+            "name": "Single Insert - Primary - mem",
+            "value": 43.44140625,
+            "unit": "median mem",
+            "extra": "avg mem: 43.394448913153624, max mem: 43.44140625, count: 59208"
+          },
+          {
+            "name": "Single Update - Primary - cpu",
+            "value": 4.58891,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.543728783811333, max cpu: 9.825998, count: 59208"
+          },
+          {
+            "name": "Single Update - Primary - mem",
+            "value": 45.16015625,
+            "unit": "median mem",
+            "extra": "avg mem: 45.15939351259543, max mem: 45.16015625, count: 59208"
+          }
+        ],
+        "publication_id": "16244671831-other"
       }
     ],
     "pg_search background-merge.toml Performance - TPS": [

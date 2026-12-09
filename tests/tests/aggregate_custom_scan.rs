@@ -593,12 +593,13 @@ fn test_aggregate_key_collations(mut conn: PgConnection) {
         account_id bigint,
         name text COLLATE "C",
         name_ci text COLLATE aggregate_ci,
-        name_icu text COLLATE aggregate_icu
+        name_icu text COLLATE aggregate_icu,
+        unindexed_name_ci text COLLATE aggregate_ci
     );
     INSERT INTO collated_names VALUES
-        (1, 1, 'apple', 'apple', 'apple'),
-        (2, 1, 'APPLE', 'APPLE', 'APPLE'),
-        (3, 1, 'Apple', 'Apple', 'Apple');
+        (1, 1, 'apple', 'apple', 'apple', 'apple'),
+        (2, 1, 'APPLE', 'APPLE', 'APPLE', 'APPLE'),
+        (3, 1, 'Apple', 'Apple', 'Apple', 'Apple');
     CREATE INDEX ON collated_names USING paradedb
         (id, account_id, (name::pdb.literal), (name_ci::pdb.literal), (name_icu::pdb.literal));
     CREATE TABLE collated_accounts (id bigint PRIMARY KEY);
@@ -645,11 +646,11 @@ fn test_aggregate_key_collations(mut conn: PgConnection) {
         ["apple", "Apple", "APPLE"]
     );
 
-    // COUNT does not use the sort order. Including pdb.agg() makes an
-    // accidental decline an error instead of a PostgreSQL fallback.
+    // COUNT does not need a fast field for its sort key. Including pdb.agg()
+    // makes an accidental decline an error instead of a PostgreSQL fallback.
     let query = format!(
         r#"SELECT pdb.agg('{{"value_count":{{"field":"n.id"}}}}'::jsonb),
-                  COUNT(n.id ORDER BY n.name_icu) {join}"#,
+                  COUNT(n.id ORDER BY n.unindexed_name_ci) {join}"#,
     );
     assert_uses_datafusion_aggregate_scan(&mut conn, &query);
     let (agg, count) = query.fetch_one::<(Value, i64)>(&mut conn);

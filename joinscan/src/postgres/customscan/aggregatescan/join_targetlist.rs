@@ -1474,6 +1474,11 @@ unsafe fn extract_aggref_field_refs(
         if arg_idx >= num_field_args {
             break;
         }
+        // PostgreSQL puts ORDER BY-only expressions in args as resjunk entries.
+        // extract_aggref_order_by handles those separately.
+        if (*arg_ptr).resjunk {
+            continue;
+        }
         let expr = (*arg_ptr).expr;
 
         // The argument must be a bare Var (possibly wrapped in RelabelType).
@@ -1513,7 +1518,7 @@ unsafe fn extract_aggref_field_refs(
 /// matches a `TargetEntry.ressortgroupref` in the aggref's `args` list, identifying
 /// which column to sort by.
 ///
-/// Returns an empty Vec for aggregates without ORDER BY (the common case).
+/// Returns an empty Vec when the aggregate does not use ORDER BY keys.
 unsafe fn extract_aggref_order_by(
     aggref: *mut pg_sys::Aggref,
     sources: &[SourceContext],
@@ -1550,12 +1555,15 @@ unsafe fn extract_aggref_order_by(
         let var = unwrap_to_var((*te).expr as *mut pg_sys::Node)
             .ok_or("ORDER BY within aggregate must reference a direct column")?;
 
-        if uses_ordering
-            && !collation_supports(
-                pg_sys::exprCollation((*te).expr.cast()),
-                CollationOperation::Ordering,
-            )
-        {
+        // The direct-column requirement above stays for an unused sort key,
+        // because PostgreSQL still evaluates the expression.
+        if !uses_ordering {
+            continue;
+        }
+        if !collation_supports(
+            pg_sys::exprCollation((*te).expr.cast()),
+            CollationOperation::Ordering,
+        ) {
             return Err(
                 "aggregate ORDER BY uses a collation whose ordering cannot be pushed down".into(),
             );

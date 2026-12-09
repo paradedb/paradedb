@@ -124,6 +124,27 @@ SELECT SUM(amount), COUNT(DISTINCT kind COLLATE ordered_agg_case_insensitive)
 FROM ordered_agg_items
 WHERE id @@@ pdb.all();
 
+\echo 'Test 8: Tantivy count ignores the collation of its sort key'
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT COUNT(id ORDER BY kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+
+SELECT COUNT(id ORDER BY kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+
+\echo 'Test 9: DataFusion does not take the argument type from the sort key'
+-- SUM(amount) routes to DataFusion. SUM(price) reads FLOAT8.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT SUM(price ORDER BY amount), SUM(amount)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+
+SELECT SUM(price ORDER BY amount), SUM(amount)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+
 \echo 'Same results from PostgreSQL'
 SET paradedb.enable_aggregate_custom_scan TO off;
 
@@ -156,6 +177,14 @@ GROUP BY account_id
 ORDER BY account_id;
 
 SELECT SUM(amount), COUNT(DISTINCT kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+
+SELECT COUNT(id ORDER BY kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+
+SELECT SUM(price ORDER BY amount), SUM(amount)
 FROM ordered_agg_items
 WHERE id @@@ pdb.all();
 

@@ -336,7 +336,7 @@ GROUP BY account_id;
    Output: account_id, (count(id ORDER BY kind))
    Backend: DataFusion
    Indexes: pinned_key_items_idx (pinned_key_items)
-   Aggregates: COUNT(id, kind)
+   Aggregates: COUNT(id)
    DataFusion Physical Plan: 
      : AggregateExec: mode=Single, gby=[true as __one_group], aggr=[count(pinned_key_items_0.id) as agg_0, first_value(pinned_key_items_0.account_id) ORDER BY [pinned_key_items_0.ctid_0 ASC NULLS LAST] as row_0]
      :   ProjectionExec: expr=[ctid@0 as ctid_0, account_id@1 as account_id, id@2 as id]

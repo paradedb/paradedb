@@ -6,9 +6,9 @@ SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
 SELECT pg_typeof(pdb.more_like_this(1)) AS value_type,
        pg_typeof(pdb.more_like_this(document => '{"body":"alpha"}')) AS document_type;
- value_type |       document_type       
-------------+---------------------------
- pdb.query  | paradedb.searchqueryinput
+ value_type | document_type 
+------------+---------------
+ pdb.query  | pdb.query
 (1 row)
 
 CREATE TABLE mlt (
@@ -158,6 +158,66 @@ SELECT pdb.more_like_this(1, '{text_field_a}')::text::jsonb
  t
 (1 row)
 
+-- A custom document, with a column and with the row on the left-hand side.
+EXPLAIN (COSTS OFF)
+SELECT id FROM mlt WHERE id @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+                                                                                                                                                      QUERY PLAN                                                                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on mlt
+         Table: mlt
+         Index: mlt_id_text_field_a_text_field_b_json_field_numeric_field_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: true
+         Tantivy Query: {"with_index":{"query":{"more_like_this_document":{"field":"id","document":[["text_field_a","aaa"]],"min_doc_frequency":null,"max_doc_frequency":null,"min_term_frequency":null,"max_query_terms":null,"min_word_length":null,"max_word_length":null,"boost_factor":null,"stopwords":null}}}}
+(9 rows)
+
+SELECT id FROM mlt WHERE id @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+ id 
+----
+  1
+  2
+  4
+(3 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM mlt WHERE mlt @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+                                                                                                                                           QUERY PLAN                                                                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on mlt
+         Table: mlt
+         Index: mlt_id_text_field_a_text_field_b_json_field_numeric_field_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: true
+         Tantivy Query: {"with_index":{"query":{"more_like_this":{"min_doc_frequency":null,"max_doc_frequency":null,"min_term_frequency":null,"max_query_terms":null,"min_word_length":null,"max_word_length":null,"boost_factor":null,"stopwords":null,"document":[["text_field_a","aaa"]]}}}}
+(9 rows)
+
+SELECT id FROM mlt WHERE mlt @@@ pdb.more_like_this('{"text_field_a": "aaa"}') ORDER BY id;
+ id 
+----
+  1
+  2
+  4
+(3 rows)
+
+SELECT id FROM mlt WHERE id @@@ pdb.more_like_this('{"not_indexed": "aaa"}') ORDER BY id;
+ERROR:  field 'not_indexed' is not part of the pg_search index
+-- A pdb.query parameter can hold the document form.
+PREPARE mlt_document(pdb.query) AS SELECT id FROM mlt WHERE id @@@ $1 ORDER BY id;
+EXECUTE mlt_document(pdb.more_like_this('{"text_field_a": "aaa"}'));
+ id 
+----
+  1
+  2
+  4
+(3 rows)
+
+DEALLOCATE mlt_document;
 DROP TABLE mlt;
 -- Field-less more_like_this skips vector columns (issue #5826)
 CREATE EXTENSION IF NOT EXISTS vector;

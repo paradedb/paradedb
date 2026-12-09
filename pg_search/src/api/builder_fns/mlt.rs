@@ -21,12 +21,12 @@ mod pdb {
     use crate::api::HashMap;
     use crate::postgres::pdb_owned_value::PdbOwnedValue;
     use crate::postgres::types::TantivyValue;
+    use crate::query::MoreLikeThisOptions;
     use crate::query::pdb_query::pdb::Query;
-    use crate::query::{MoreLikeThisOptions, SearchQueryInput};
     use pgrx::{AnyElement, PgOid, default, pg_extern};
 
     #[pg_extern(name = "more_like_this", immutable, parallel_safe)]
-    pub fn more_like_this_empty() -> SearchQueryInput {
+    pub fn more_like_this_empty() -> Query {
         panic!("more_like_this must be called with either key_value or document");
     }
 
@@ -42,11 +42,11 @@ mod pdb {
         max_word_length: default!(Option<i32>, "NULL"),
         boost_factor: default!(Option<f32>, "NULL"),
         stopwords: default!(Option<Vec<String>>, "NULL"),
-    ) -> SearchQueryInput {
+    ) -> Query {
         let document: HashMap<String, PdbOwnedValue> =
             serde_json::from_str(&document).expect("could not parse document_fields");
 
-        SearchQueryInput::MoreLikeThis {
+        Query::MoreLikeThisDocument {
             options: MoreLikeThisOptions {
                 min_doc_frequency: min_doc_frequency.map(|n| n as u64),
                 max_doc_frequency: max_doc_frequency.map(|n| n as u64),

@@ -39,7 +39,7 @@ HINT:  Use pdb.score(...) with the same arguments.
 WARNING:  paradedb.snippet() uses the deprecated ParadeDB V1 API
 HINT:  Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API
-HINT:  Use field @@@ pdb.term(value), or use field === value for text tokens.
+HINT:  Use field === value for an indexed text token. For other column types, use field = value.
 id|same_score|snippet
 1|t|running <b>shoes</b>
 (1 row)
@@ -52,33 +52,33 @@ id
 (1 row)
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::text);
 WARNING:  paradedb.term_with_operator() uses the deprecated ParadeDB V1 API
-HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field @@@ pdb.term(value).
+HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.
 id
 1
 (1 row)
 -- A citext value has its own branch in this function, and no pdb form reaches it.
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::citext);
 WARNING:  paradedb.term_with_operator() uses the deprecated ParadeDB V1 API
-HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field @@@ pdb.term(value).
+HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.
 id
 1
 (1 row)
 -- Check V1 literals and builders.
 SELECT '{"all":null}'::paradedb.searchqueryinput;
 WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API
-HINT:  Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).
+HINT:  Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.
 searchqueryinput
 "all"
 (1 row)
 SELECT '{"all":null}'::jsonb::paradedb.searchqueryinput;
 WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API
-HINT:  Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).
+HINT:  Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.
 searchqueryinput
 "all"
 (1 row)
 SELECT paradedb.searchqueryinput_in('"all"');
 WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API
-HINT:  Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).
+HINT:  Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.
 searchqueryinput_in
 "all"
 (1 row)
@@ -100,11 +100,11 @@ WHERE id @@@ paradedb.disjunction_max(
     ]
 );
 WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API
-HINT:  Use pdb.boost(factor) to boost an individual search operand only. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API
 HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 WARNING:  paradedb.match() uses the deprecated ParadeDB V1 API
-HINT:  Use field @@@ pdb.match(value, ...) with the same options, or use field ||| value for the default match.
+HINT:  Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.
 id|score
 1|1.9061548
 (1 row)
@@ -139,7 +139,7 @@ id
 SET paradedb.planner_warnings = 'error';
 EXECUTE v1_api_search('shoes');
 ERROR:  paradedb.term() uses the deprecated ParadeDB V1 API
-HINT:  Use field @@@ pdb.term(value), or use field === value for text tokens.
+HINT:  Use field === value for an indexed text token. For other column types, use field = value.
 PREPARE v1_api_literal AS SELECT paradedb.all();
 EXPLAIN (COSTS OFF) EXECUTE v1_api_literal;
 WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API
@@ -160,7 +160,7 @@ FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
 ERROR:  paradedb.score(), paradedb.snippet(), paradedb.term() use the deprecated ParadeDB V1 API
 HINT:  paradedb.score(): Use pdb.score(...) with the same arguments.
 paradedb.snippet(): Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).
-paradedb.term(): Use field @@@ pdb.term(value), or use field === value for text tokens.
+paradedb.term(): Use field === value for an indexed text token. For other column types, use field = value.
 ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ERROR:  key_field, text_fields use the deprecated ParadeDB V1 API
 HINT:  key_field: Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.

@@ -30,6 +30,7 @@ SELECT id FROM v1_hints WHERE v1_hints @@@ pdb.empty() ORDER BY id;
 
 -- paradedb.parse(), paradedb.parse_with_field()
 SELECT id FROM v1_hints WHERE v1_hints @@@ pdb.parse('body:shoes', true, true) ORDER BY id;
+SELECT id FROM v1_hints WHERE body @@@ 'running AND shoes' ORDER BY id;
 SELECT id FROM v1_hints WHERE body @@@ pdb.parse_with_field('shoes', true, true) ORDER BY id;
 
 -- paradedb.boolean(): must, should and must_not
@@ -51,33 +52,29 @@ SELECT id, pdb.score(id) FROM v1_hints WHERE body ||| 'shoes'::pdb.const(3) ORDE
 SELECT id FROM v1_hints WHERE body ||| 'shoes' OR category ||| 'apparel' ORDER BY id;
 
 -- paradedb.exists()
-SELECT id FROM v1_hints WHERE rating @@@ pdb.exists() ORDER BY id;
+SELECT id FROM v1_hints WHERE body ||| 'running' AND rating IS NOT NULL ORDER BY id;
 
 -- paradedb.fuzzy_term()
-SELECT id FROM v1_hints WHERE body @@@ pdb.fuzzy_term('shoez', 1, true, false) ORDER BY id;
+SELECT id FROM v1_hints WHERE body === 'hsoes'::pdb.fuzzy(1, f, t) ORDER BY id;
 
 -- paradedb.match(), paradedb.match_conjunction(), paradedb.match_disjunction()
-SELECT id FROM v1_hints WHERE body @@@ pdb.match('shoez', distance => 1) ORDER BY id;
+SELECT id FROM v1_hints WHERE body ||| 'hsoes boots'::pdb.fuzzy(1, f, t) ORDER BY id;
+SELECT id FROM v1_hints WHERE body ||| 'Running'::pdb.whitespace ORDER BY id;
 SELECT id FROM v1_hints WHERE body &&& 'running shoes' ORDER BY id;
 SELECT id FROM v1_hints WHERE body ||| 'shoes boots' ORDER BY id;
 
 -- paradedb.phrase(), paradedb.phrase_array(), paradedb.phrase_prefix()
-SELECT id FROM v1_hints WHERE body @@@ pdb.phrase(ARRAY['running', 'shoes'], 0) ORDER BY id;
 SELECT id FROM v1_hints WHERE body ### 'running shoes' ORDER BY id;
+SELECT id FROM v1_hints WHERE body ### 'shoes running'::pdb.slop(2) ORDER BY id;
 SELECT id FROM v1_hints WHERE body ### ARRAY['running', 'shoes'] ORDER BY id;
-SELECT id FROM v1_hints WHERE body @@@ pdb.phrase_array(ARRAY['running', 'shoes']) ORDER BY id;
 SELECT id FROM v1_hints WHERE body @@@ pdb.phrase_prefix(ARRAY['running', 'sh'], 10) ORDER BY id;
 
 -- paradedb.proximity(), paradedb.proximity_in_order()
 SELECT id FROM v1_hints WHERE body @@@ ('shoes' ## 1 ## 'running') ORDER BY id;
 SELECT id FROM v1_hints WHERE body @@@ ('running' ##> 1 ##> 'shoes') ORDER BY id;
-SELECT id FROM v1_hints
-WHERE body @@@ pdb.proximity(pdb.prox_term('shoes'), 1, pdb.prox_term('running')) ORDER BY id;
-SELECT id FROM v1_hints
-WHERE body @@@ pdb.proximity_in_order(pdb.prox_term('running'), 1, pdb.prox_term('shoes')) ORDER BY id;
 
 -- paradedb.range(), paradedb.range_term()
-SELECT id FROM v1_hints WHERE rating @@@ pdb.range(int4range(4, 6)) ORDER BY id;
+SELECT id FROM v1_hints WHERE body ||| 'running walking' AND rating >= 4 AND rating < 6 ORDER BY id;
 SELECT id FROM v1_hints WHERE span @@@ pdb.range_term(7) ORDER BY id;
 SELECT id FROM v1_hints WHERE span @@@ pdb.range_term(int4range(1, 6), 'Intersects') ORDER BY id;
 
@@ -86,9 +83,10 @@ SELECT id FROM v1_hints WHERE body @@@ pdb.regex('sho.*') ORDER BY id;
 SELECT id FROM v1_hints WHERE body @@@ pdb.regex_phrase(ARRAY['run.*', 'so.*'], 0, 100) ORDER BY id;
 
 -- paradedb.term(), paradedb.term_set()
-SELECT id FROM v1_hints WHERE body @@@ pdb.term('shoes') ORDER BY id;
 SELECT id FROM v1_hints WHERE body === 'shoes' ORDER BY id;
-SELECT id FROM v1_hints WHERE body @@@ pdb.term_set(ARRAY['shoes', 'boots']) ORDER BY id;
+SELECT id FROM v1_hints WHERE body ||| 'running' AND rating = 5 ORDER BY id;
+SELECT id FROM v1_hints WHERE body === ARRAY['shoes', 'boots'] ORDER BY id;
+SELECT id FROM v1_hints WHERE body ||| 'running walking' AND rating IN (3, 4) ORDER BY id;
 SELECT id FROM v1_hints WHERE body === 'socks' OR category === 'footwear' ORDER BY id;
 
 -- paradedb.term_with_operator(), paradedb.terms_with_operator()
@@ -116,7 +114,8 @@ SELECT 'Running Shoes'::pdb.simple::text[];
 SELECT 'Running Shoes'::pdb.simple('stemmer=english')::text[];
 SELECT id FROM v1_hints WHERE body ||| 'RUNNING'::pdb.simple ORDER BY id;
 SELECT id FROM v1_hints
-WHERE body @@@ pdb.match('running', tokenizer => '{"type": "whitespace"}'::jsonb) ORDER BY id;
+WHERE body @@@ pdb.match('running shoes', tokenizer => '{"type": "default", "stopwords": ["running"]}'::jsonb)
+ORDER BY id;
 
 -- paradedb.field(), text_fields, json_fields, boolean_fields
 CREATE TABLE v1_hints_fields (title text, meta jsonb, in_stock boolean);

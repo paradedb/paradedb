@@ -67,7 +67,7 @@ fn feature_request(features: &str) -> String {
 
 const LEGACY_QUERY_TYPE: &str = "paradedb.searchqueryinput";
 const LEGACY_QUERY_HINT: MigrationHint = MigrationHint {
-    text: "Rewrite the query using pdb query builders or search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase).",
+    text: "Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.",
     link: FeatureRequestLink::Omit,
 };
 
@@ -76,44 +76,44 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
         "all" => "Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).".into(),
         "empty" => "Use table_alias @@@ pdb.empty().".into(),
         "parse" => "Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).".into(),
-        "parse_with_field" => "Use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).".into(),
+        "parse_with_field" => "Use field @@@ query_string. To set lenient or conjunction_mode, use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).".into(),
         "boolean" => MigrationHint {
             text: "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, write the accepted combinations with AND and OR. Optional clauses that affect only scoring have no direct replacement.",
             link: FeatureRequestLink::Include,
         },
         "boost" => MigrationHint {
-            text: "Use pdb.boost(factor) to boost an individual search operand only.",
+            text: "Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted.",
             link: FeatureRequestLink::Include,
         },
         "const_score" => MigrationHint {
-            text: "Use pdb.const(score) to assign a constant score to an individual search operand only.",
+            text: "Cast an individual search operand to pdb.const, such as field ||| value::pdb.const(score). A compound query cannot take a constant score.",
             link: FeatureRequestLink::Include,
         },
         "disjunction_max" => MigrationHint {
             text: "DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores.",
             link: FeatureRequestLink::Include,
         },
-        "exists" => "Use field @@@ pdb.exists().".into(),
-        "fuzzy_term" => "Use field @@@ pdb.fuzzy_term(value, distance, transposition_cost_one, prefix).".into(),
-        "match" => "Use field @@@ pdb.match(value, ...) with the same options, or use field ||| value for the default match.".into(),
+        "exists" => "Use field IS NOT NULL.".into(),
+        "fuzzy_term" => "Use field === value::pdb.fuzzy(distance, prefix, transposition_cost_one). Set distance and transposition_cost_one explicitly. paradedb.fuzzy_term defaults them to 2 and true, and the cast defaults transposition_cost_one to false.".into(),
+        "match" => "Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.".into(),
         "match_conjunction" => "Use field &&& value.".into(),
         "match_disjunction" => "Use field ||| value.".into(),
-        "phrase" => "Use field @@@ pdb.phrase(phrases, slop), or use field ### phrase for the default phrase match.".into(),
-        "phrase_array" => "Use field ### tokens or field @@@ pdb.phrase_array(tokens).".into(),
+        "phrase" => "Use field ### phrase with the phrase as one text value, such as field ### 'running shoes'. A text array on the right side is not tokenized. For slop, use field ### phrase::pdb.slop(slop).".into(),
+        "phrase_array" => "Use field ### tokens, where tokens is a text array.".into(),
         "phrase_prefix" => "Use field @@@ pdb.phrase_prefix(phrases, max_expansion).".into(),
-        "proximity" => "Use field @@@ pdb.proximity(...), or use field @@@ (left_term ## distance ## right_term).".into(),
-        "proximity_in_order" => "Use field @@@ pdb.proximity_in_order(...), or use field @@@ (left_term ##> distance ##> right_term).".into(),
-        "range" => "Use field @@@ pdb.range(range).".into(),
+        "proximity" => "Use field @@@ (left_term ## distance ## right_term).".into(),
+        "proximity_in_order" => "Use field @@@ (left_term ##> distance ##> right_term).".into(),
+        "range" => "Use the SQL comparison operators on the column, such as field >= lower AND field < upper.".into(),
         "range_term" => "Use field @@@ pdb.range_term(value) or field @@@ pdb.range_term(range, relation).".into(),
         "regex" => "Use field @@@ pdb.regex(pattern).".into(),
         "regex_phrase" => "Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).".into(),
-        "term" => "Use field @@@ pdb.term(value), or use field === value for text tokens.".into(),
+        "term" => "Use field === value for an indexed text token. For other column types, use field = value.".into(),
         "term_set" => MigrationHint {
-            text: "Use field @@@ pdb.term_set(values) for a single field. For terms spanning multiple fields, combine per-field predicates with SQL OR. This can change scores.",
+            text: "For a single field, use field === tokens for indexed text tokens, where tokens is a text array, or field IN (...) for other column types. For terms spanning multiple fields, combine per-field predicates with SQL OR. This can change scores.",
             link: FeatureRequestLink::Include,
         },
-        "term_with_operator" => "Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field @@@ pdb.term(value).".into(),
-        "terms_with_operator" => "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in an array, use field @@@ pdb.term_set(values).".into(),
+        "term_with_operator" => "Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.".into(),
+        "terms_with_operator" => "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in a text array, use field === tokens.".into(),
         "to_search_query_input" => "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query.".into(),
         "with_index" => MigrationHint {
             text: "Apply the search predicate to the indexed table or column. ParadeDB selects the index automatically.",
@@ -128,7 +128,7 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
             link: FeatureRequestLink::Include,
         },
         "tokenizer" => MigrationHint {
-            text: "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a query-time override, cast the search text or pass tokenizer JSON directly to pdb.match. Tokenizer casts do not support custom stopword lists.",
+            text: "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a query-time override, cast the search text, such as value::pdb.whitespace. Tokenizer casts do not support custom stopword lists. For a query-time list, pass tokenizer JSON to pdb.match.",
             link: FeatureRequestLink::Include,
         },
         "tokenize" => MigrationHint {

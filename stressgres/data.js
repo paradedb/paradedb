@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796786268866,
+  "lastUpdate": 1796786296530,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -569022,6 +569022,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15804901077-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786293205,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - tps",
+            "value": 3868.1509208318917,
+            "unit": "median tps",
+            "extra": "avg tps: 3858.890878441752, max tps: 4190.009856192415, count: 58903"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - tps",
+            "value": 4566.681725306243,
+            "unit": "median tps",
+            "extra": "avg tps: 4566.559657414203, max tps: 5106.98774541812, count: 58903"
+          },
+          {
+            "name": "Replicated Updates - Publisher - tps",
+            "value": 507.937428287721,
+            "unit": "median tps",
+            "extra": "avg tps: 669.3077129431991, max tps: 2678.1293642468477, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - tps",
+            "value": 12.606735299439933,
+            "unit": "median tps",
+            "extra": "avg tps: 34.42719700664586, max tps: 746.3308416705019, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - tps",
+            "value": 14.68637833475337,
+            "unit": "median tps",
+            "extra": "avg tps: 33.822149850295126, max tps: 695.1213873320638, count: 58903"
+          }
+        ],
+        "publication_id": "16244871669-tps"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - Other Metrics": [
@@ -586944,6 +586997,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15804901077-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f290caea65fff99f6747196c2a9629aef7f96f15",
+          "message": "ci: make PostgreSQL 19 the default and extend publishing coverage (#7729)\n\nSwitches the remaining benchmark and source-image workflows to\nPostgreSQL 19, including Benchmarker, Antithesis and the Cloud\nsource-image workflow. Tracks #5405.\n\n- **Stack Overflow:** The [snapshot\nrun](https://github.com/paradedb/paradedb/actions/runs/47972350456)\ngenerated PG19 heap snapshots for 100k, 1m and 20m. A benchmark run\nstill needs to verify the restores.\n- **Benchmarker:** Stack Exchange and Wikipedia still need PG19 heap\nsnapshots and restore checks. Hacker News loads its data during the run.\n- **Base image:** Benchmarker, Antithesis and the Cloud source-image\nworkflow need `paradedb/paradedb:latest-pg19`. Hold the rollout until\nthat image is published and the remaining snapshots are ready.\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-09T00:18:43Z",
+          "url": "https://github.com/paradedb/paradedb/commit/f290caea65fff99f6747196c2a9629aef7f96f15"
+        },
+        "date": 1796786296400,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - cpu",
+            "value": 4.5605702,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.3108199251163395, max cpu: 4.624277, count: 58903"
+          },
+          {
+            "name": "Replicated Deletes - Publisher - mem",
+            "value": 22.65625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.617531152912417, max mem: 22.65625, count: 58903"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - cpu",
+            "value": 4.5649076,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.5058558672391795, max cpu: 4.6715326, count: 58903"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - mem",
+            "value": 21.78125,
+            "unit": "median mem",
+            "extra": "avg mem: 21.779031309950255, max mem: 21.78125, count: 58903"
+          },
+          {
+            "name": "Replicated Updates - Publisher - cpu",
+            "value": 4.569253,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.5986755636169, max cpu: 9.2441025, count: 58903"
+          },
+          {
+            "name": "Replicated Updates - Publisher - mem",
+            "value": 23.75,
+            "unit": "median mem",
+            "extra": "avg mem: 23.737434319983702, max mem: 23.75, count: 58903"
+          },
+          {
+            "name": "Subscriber A Documents - SubscriberA - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.703037196747, max document_count: 10002.0, count: 58903"
+          },
+          {
+            "name": "Subscriber B Documents - SubscriberB - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.67826766039, max document_count: 10002.0, count: 58903"
+          },
+          {
+            "name": "Subscriber Lag - Publisher - subscriber_count",
+            "value": 2,
+            "unit": "median subscriber_count",
+            "extra": "avg subscriber_count: 2.0, max subscriber_count: 2.0, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - cpu",
+            "value": 22.253128,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.88200429375574, max cpu: 32.74854, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - mem",
+            "value": 92.7109375,
+            "unit": "median mem",
+            "extra": "avg mem: 92.02033620157293, max mem: 166.72265625, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - cpu",
+            "value": 22.51407,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.57902453610568, max cpu: 32.230217, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - mem",
+            "value": 96.23046875,
+            "unit": "median mem",
+            "extra": "avg mem: 97.22352552872944, max mem: 174.234375, count: 58903"
+          }
+        ],
+        "publication_id": "16244871669-other"
       }
     ]
   }

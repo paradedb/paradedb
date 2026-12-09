@@ -43,6 +43,7 @@ pub struct DatasetConfig {
     pub root_table: RootTableConfig,
     pub sampling_seed: u64,
     pub tables: Vec<TableConfig>,
+    /// The last segment is the data version, such as `v2`. The heap snapshot path includes it.
     #[serde(default)]
     pub s3_base_path: Option<String>,
     /// Storage format LoadHeap reads from `sampled/{size}/{load_format}/`. Defaults to CSV.
@@ -95,6 +96,22 @@ impl Default for IndexConfig {
 impl DatasetConfig {
     pub(crate) fn index(&self, name: &str) -> IndexConfig {
         self.indexes.get(name).cloned().unwrap_or_default()
+    }
+
+    /// A heap snapshot holds the data of one version, so a new version gets new snapshots.
+    pub(crate) fn data_version(&self) -> Result<&str> {
+        let path = self
+            .s3_base_path
+            .as_deref()
+            .context("`s3_base_path` is not set, so the data version is unknown")?;
+        let version = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+        let is_version = version
+            .strip_prefix('v')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !is_version {
+            bail!("`s3_base_path` '{path}' does not end in a data version such as `v1`");
+        }
+        Ok(version)
     }
 
     /// Returns an iterator containing the root table name, then all of the other table names
@@ -342,6 +359,23 @@ mod tests {
             ],
         );
         assert!(validate_config_and_table_order(&config).is_err());
+    }
+
+    #[test]
+    fn data_version_is_the_last_segment_of_the_base_path() {
+        let mut config = make_config("posts", vec![]);
+        assert!(config.data_version().is_err());
+
+        config.s3_base_path = Some("s3://bucket/datasets/posts/v2/".to_string());
+        assert_eq!(config.data_version().unwrap(), "v2");
+
+        for path in [
+            "benchmark-artifacts/fixtures",
+            "s3://bucket/datasets/posts/v",
+        ] {
+            config.s3_base_path = Some(path.to_string());
+            assert!(config.data_version().is_err(), "{path}");
+        }
     }
 
     #[test]

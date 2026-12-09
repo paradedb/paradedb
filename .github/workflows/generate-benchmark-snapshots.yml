@@ -3,8 +3,9 @@
 # Generate Benchmark Heap Snapshots
 #
 # Run manually on main. Stack Overflow, Cohere and MS MARCO read sampled data from
-# datasets/{dataset}/v1/sampled/{size}/{csv|parquet}/ in s3://paradedb-benchmark.
-# Native heaps use snapshots/pg{major}/{dataset}/v1/{size}/pg_backrest/.
+# sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config.
+# Native heaps use snapshots/pg{major}/{dataset}/{version}/{size}/pg_backrest/, where {version}
+# is the last segment of that s3_base_path.
 # Stack Exchange and Wikipedia use snapshots/pg{major}/{dataset}/v1/{size}/zst/heap.tar.zst.
 
 name: Generate Benchmark Snapshots
@@ -45,7 +46,7 @@ on:
       base_paradedb_image:
         description: "Released image for benchmarker heap loading."
         required: false
-        default: "paradedb/paradedb:latest-pg18"
+        default: "paradedb/paradedb:latest-pg19"
 
 permissions:
   contents: read
@@ -85,10 +86,10 @@ jobs:
             all='[{"dataset":"msmarco","size":"113m"}]'
           fi
           include=$(echo "$all" | jq -c \
-            --arg ds "${DATASET:-all}" --arg sz "${SIZE}" \
+            --arg ds "${DATASET}" --arg sz "${SIZE}" \
             '[ .[] | select(($ds=="all" or .dataset==$ds) and ($sz=="" or .size==$sz)) ]')
           echo "Selected entries: $include"
-          docker=$(jq -cn --arg ds "${DATASET:-all}" --arg sz "$SIZE" \
+          docker=$(jq -cn --arg ds "${DATASET}" --arg sz "$SIZE" \
             '["stackexchange", "wikipedia"] | map(select(($ds=="all" or .==$ds) and $sz==""))')
           if [ "$include" = '[]' ] && [ "$docker" = '[]' ]; then
             echo "No snapshot matches dataset=$DATASET size=$SIZE" >&2
@@ -117,7 +118,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: ${{ matrix.dataset == 'stackoverflow' && '19' || '18' }}
+      pg_version: "19"
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
       BACKREST_REPO_REGION: us-east-1
@@ -256,7 +257,7 @@ jobs:
       SNAPSHOT_SIZE: ${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}
       DATASET: ${{ matrix.dataset }}
       DATASET_SOURCE: ${{ inputs.dataset_source || format('s3://paradedb-benchmark/benchmarker/{0}/', matrix.dataset) }}
-      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg18' }}
+      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image }}
 
     steps:
       - name: Initialize Environment
@@ -284,7 +285,7 @@ jobs:
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker
         with:
-          ref: ${{ inputs.benchmarker_ref || 'main' }}
+          ref: ${{ inputs.benchmarker_ref }}
 
       - name: Load Heap (no index)
         working-directory: benchmarker

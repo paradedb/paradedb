@@ -38,9 +38,9 @@ The figure shows the trade-off on a toy table. Move the budget to see which clus
 
 ## Measuring Recall
 
-ParadeDB does not estimate recall for a query. Measure it by comparing the index's answer with the exact answer for a sample of real queries.
+To measure recall, run a sample of your queries with and without the vector index and compare the results.
 
-The exact answer comes from the same query with the custom scan disabled:
+Disable the custom scan to get the exact nearest neighbors:
 
 ```sql
 BEGIN;
@@ -105,12 +105,12 @@ For reference, this is the curve for a table of 1M Cohere Wikipedia embeddings w
 
 ## Reading EXPLAIN ANALYZE
 
-`EXPLAIN ANALYZE` on a vector search adds a `Vector Search` group that shows what the query did:
+`EXPLAIN ANALYZE` on a vector search adds a `Vector Search` group that shows what the query did. In this example, the ParadeDB index includes both `category` and `embedding`:
 
 ```sql
 EXPLAIN (ANALYZE, COSTS OFF, BUFFERS OFF, TIMING OFF, SUMMARY OFF)
 SELECT id FROM items
-WHERE category @@@ pdb.range(int4range(0, 50, '[)'))
+WHERE category >= 0 AND category < 50
 ORDER BY embedding <-> '[0.9, -0.59, ...]'
 LIMIT 10;
 ```

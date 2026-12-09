@@ -33,3 +33,33 @@ python3 stackoverflow/embed.py queries
 The fixture creates the `bench_query_vectors` table and the `bench_query_vector(name)` function. `benchmark` runs it before the queries of the `vector` set, with and without `--skip-index`. A query calls the function with a constant name, so the planner folds the call into a vector constant and the query text stays short.
 
 The query vectors and the corpus must come from the same model. After a change of model, run both commands again.
+
+## Measure how hard a query is
+
+The selectivity of a filter does not say how hard a filtered vector query is, and neither does the correlation of the filter with the query vector. The over-fetch factor does. It is the number of rows that a scan in distance order reads before it has `LIMIT` rows that pass the filter ([Lim et al., VLDB 2026](https://arxiv.org/abs/2606.14193)). A scan that ranks first and filters after reads that many rows. A scan that filters first does not, so a large factor favors it.
+
+A filter that is independent of the query vector has a factor of `LIMIT` divided by its selectivity. A larger factor means that the rows that pass are far from the query vector.
+
+This query measures both numbers for the semantic side of `join_hybrid_comments_posts_high_selectivity`, with exact scans:
+
+```sql
+SET paradedb.enable_custom_scan TO off;
+SET paradedb.enable_join_custom_scan TO off;
+
+WITH result AS MATERIALIZED (
+    SELECT c.embedding <=> bench_query_vector('python_pandas_merge') AS distance
+    FROM comments c
+    JOIN stackoverflow_posts p ON p.id = c.post_id
+    WHERE p.score >= 10
+    ORDER BY distance
+    LIMIT 400
+)
+SELECT
+    (SELECT count(*) FROM comments
+     WHERE embedding <=> bench_query_vector('python_pandas_merge')
+           <= (SELECT max(distance) FROM result)) AS over_fetch,
+    round(400 / (SELECT avg((p.score >= 10)::int)
+                 FROM comments c JOIN stackoverflow_posts p ON p.id = c.post_id)) AS independent_over_fetch;
+```
+
+Two queries with the same shape and different filters are worth keeping only when their over-fetch factors differ.

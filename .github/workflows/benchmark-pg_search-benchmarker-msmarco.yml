@@ -84,7 +84,7 @@ jobs:
       LOAD_CONFIG: ${{ matrix.engine == 'pg_vectorsearch' && '../benchmarks/msmarco/pg_vectorsearch/load.yaml' || format('configs/load/msmarco-113m-{0}.yaml', matrix.engine == 'pg_search' && 'paradedb' || matrix.engine) }}
       RESULTS_DATASET: ${{ matrix.engine == 'pg_search' && 'msmarco-113m' || format('msmarco-113m-{0}{1}', matrix.engine, matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '') }}-8cpu-32gb
       # Pigsty vchord 1.5.0 for PG19, existing upstream revision for PG18.
-      VECTORCHORD_REF: ${{ inputs.postgres_version == '19' && '68886c5590de12f756dc8161f71e20552b05900e' || 'f9b5e234c44cee69b266b8431f92b7deed4e99d3' }}
+      VECTORCHORD_REF: 68886c5590de12f756dc8161f71e20552b05900e
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
 
     steps:
@@ -202,8 +202,6 @@ jobs:
         uses: ./.github/actions/setup-vectorchord
         with:
           ref: ${{ env.VECTORCHORD_REF }}
-          repository: ${{ inputs.postgres_version == '19' && 'pgsty/vchord' || 'supervc-stack/VectorChord' }}
-          rust_toolchain: ${{ inputs.postgres_version == '19' && '1.100.0' || '1.97.1' }}
 
       - name: Prepare pg_vectorsearch Load Scripts
         if: matrix.engine == 'pg_vectorsearch'

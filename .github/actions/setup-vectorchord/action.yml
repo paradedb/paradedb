@@ -2,12 +2,6 @@ name: Set Up VectorChord
 description: Build and install VectorChord in the benchmark container
 
 inputs:
-  repository:
-    description: "VectorChord source repository"
-    default: "supervc-stack/VectorChord"
-  rust_toolchain:
-    description: "Rust toolchain for the selected VectorChord revision"
-    default: "1.97.1"
   ref:
     description: "VectorChord commit"
     required: true
@@ -18,19 +12,17 @@ runs:
     - name: Checkout VectorChord
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
-        repository: ${{ inputs.repository }}
+        repository: pgsty/vchord
         ref: ${{ inputs.ref }}
         path: vectorchord
         persist-credentials: false
 
     - name: Build and Install VectorChord
       shell: bash
-      env:
-        VECTORCHORD_RUST_TOOLCHAIN: ${{ inputs.rust_toolchain }}
       run: |
         set -euo pipefail
         docker cp vectorchord paradedb:/tmp/vectorchord
-        docker exec -i --user root --env VECTORCHORD_RUST_TOOLCHAIN paradedb bash <<'BUILD'
+        docker exec -i --user root paradedb bash <<'BUILD'
         set -euo pipefail
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
@@ -40,7 +32,7 @@ runs:
         export PATH="$CARGO_HOME/bin:$PATH"
         export PG_CONFIG="/usr/lib/postgresql/${PG_MAJOR}/bin/pg_config" CARGO_BUILD_JOBS=8
         curl -fsSL --retry 5 --retry-all-errors https://sh.rustup.rs -o /tmp/vectorchord-rustup.sh
-        sh /tmp/vectorchord-rustup.sh -y --profile minimal --default-toolchain "$VECTORCHORD_RUST_TOOLCHAIN"
+        sh /tmp/vectorchord-rustup.sh -y --profile minimal --default-toolchain 1.100.0
         cd /tmp/vectorchord
         cargo run --locked -p xtask -- build
         make install

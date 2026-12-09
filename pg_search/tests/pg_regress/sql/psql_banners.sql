@@ -7,6 +7,8 @@ SET client_min_messages = warning;
 CREATE EXTENSION pg_search CASCADE;
 
 -- Capture startup messages from a fresh client before its first query result.
+-- cargo pgrx regress sets client_min_messages to warning for the test cluster.
+\setenv PGOPTIONS '-c client_min_messages=notice'
 \set login_output `psql -XAtq -d "dbname=pdb_psql_banners application_name=psql" -c "SELECT 1" 2>&1`
 SELECT :'login_output' = CASE WHEN current_setting('server_version_num')::integer >= 170000
     THEN 'NOTICE:  ParadeDB is enabled in this database

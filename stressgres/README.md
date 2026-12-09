@@ -79,3 +79,39 @@ If it behaves as desired, merge your new singleton driver to `main`. The new sui
 For DST, we deploy the ParadeDB CloudNativePG cluster with a manifest that hardcodes a dummy password. This ensures we can modify the Stressgres suite `connection_string` without needing to extract passwords dynamically.
 
 The manifests can be found at `docker/manifests/antithesis-paradedb.yaml` in `paradedb/paradedb`/`paradedb/paradedb-enterprise` and the password used in the singleton driver files must match.
+
+## Vector maintenance
+
+Run the workload against a development database with pgvector and this checkout’s build of
+`pg_search`. Connect as a superuser so Stressgres can register its session-local index
+diagnostic. Each run creates a scratch schema and drops it on exit.
+
+```sh
+PGDATABASE=vector_lab cargo run -p stressgres --no-default-features -- vectors --tui
+```
+
+The update workload bulk builds 10,000 two-dimensional vectors into four partitions, then
+moves random rows between regions and rotates two of the ten nearest neighbors at one query
+location per batch. The cohort schedule supplies exact neighbors for ten queries at the
+default size. Stressgres periodically checks them against an exact scan. Use
+`--workload growth` to append batches, `--probe-budget` to vary ANN probing, and
+`--mutable-rows` to set the mutable segment row limit (default zero).
+
+The segment pane groups segments with partition centroids by size and gives unpartitioned
+segments their own lane. The scatter samples live vectors by position and marks recent
+moves with larger dots. The charts share a time axis for mean recall@10, client-side p50/p90
+ANN query latency, and committed write batches per second of unpaused time. Each ANN probe
+uses a custom plan so PostgreSQL can plan for the supplied vector and limit.
+
+Press **Space** to pause, **n** to step, **←/→** to inspect checkpoints, **↑/↓** to select a
+segment, **a** to clear selection, **c** to cycle colors, **o** to show older versions,
+**m** to toggle movement, **t** to expand the charts, and **q** to quit.
+
+For a repeatable headless run, stream each checkpoint to a new JSONL file. Each record
+contains segment metadata and points, sampled older versions and counts, probe results,
+the query plan, and any index check failures.
+
+```sh
+PGDATABASE=vector_lab cargo run -p stressgres --no-default-features -- vectors \
+  --seed 42 --batches 20 --reindex --output checkpoints.jsonl
+```

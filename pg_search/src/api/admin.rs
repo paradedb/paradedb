@@ -22,6 +22,7 @@ use crate::index::fast_fields_helper::FFType;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
+use crate::index::stats::SegmentStats;
 use crate::postgres::access::{IndexAccess, IndexOid};
 use crate::postgres::index::{IndexKind, is_partitioned_index, leaf_partition_index_accesses};
 use crate::postgres::rel::PgSearchRelation;
@@ -33,13 +34,15 @@ use crate::postgres::utils::{item_pointer_to_u64, u64_to_item_pointer};
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb as pdb_query;
 use crate::schema::{FastFieldNormalizerExt, IndexRecordOption, SearchFieldType};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use pgrx::JsonB;
 use pgrx::datum::DatumWithOid;
+use pgrx::itemptr::item_pointer_get_both;
 use pgrx::prelude::*;
+use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
-use tantivy::schema::FieldType;
+use tantivy::schema::{FieldType, Metric, VectorDType};
 use tantivy::vector::diagnostics::VectorStorageFormat;
 
 #[allow(clippy::type_complexity)]
@@ -480,6 +483,138 @@ fn vector_info(
     }
 
     Ok(TableIterator::new(rows))
+}
+
+const VECTOR_SNAPSHOT_OLDER_PER_SEGMENT: usize = 32;
+const VECTOR_SNAPSHOT_MAX_OLDER: usize = 512;
+
+#[derive(Serialize)]
+struct VectorSnapshotSegment {
+    id: String,
+    mutable: bool,
+    bytes: Option<u64>,
+    centroid: Option<Vec<f32>>,
+    format: Option<&'static str>,
+    cells: usize,
+    points: Vec<VectorSnapshotPoint>,
+    awaiting_cleanup_omitted: usize,
+    index_deleted_omitted: usize,
+}
+
+#[derive(Serialize)]
+struct VectorSnapshotPoint {
+    id: i64,
+    ctid: String,
+    index_alive: bool,
+    xy: Option<[f32; 2]>,
+    cells: Vec<usize>,
+}
+
+/// Reads obsolete tuple versions for the session-local Stressgres diagnostic.
+#[pg_extern(sql = false)]
+fn stressgres_vector_snapshot_with_live_rows(
+    index: IndexOid,
+    field: String,
+    key: String,
+    live_ctids: Vec<String>,
+) -> Result<JsonB> {
+    ensure!(unsafe { pg_sys::superuser() }, "superuser required");
+    let index = index.read();
+    ensure!(
+        index.is_usable() && !is_partitioned_index(index.oid()),
+        "expected a usable ParadeDB index on one table"
+    );
+    let (reader, field, options) = open_vector_field(&index, &field)?;
+    ensure!(
+        options.dim() == 2 && options.metric() == Metric::L2 && options.dtype() == VectorDType::F32,
+        "expected a two-dimensional L2 vector field"
+    );
+    let live_ctids: HashSet<_> = live_ctids.into_iter().collect();
+    let entries = reader.segment_meta_entries();
+    let mut snapshot = Vec::new();
+    let mut older_budget = VECTOR_SNAPSHOT_MAX_OLDER;
+    for segment in reader.segment_readers() {
+        let id = segment.segment_id();
+        let centroid = SegmentStats::of_reader(segment)?
+            .map(|stats| stats.vector_partition(field))
+            .transpose()?
+            .flatten();
+        let entry = entries.get(&id).context("missing segment entry")?;
+        let mutable = entry.is_mutable();
+        let bytes = (!mutable).then(|| entry.byte_size());
+        let vectors = segment.vector_index(field)?;
+        let info = vectors.info()?;
+        let format = info.as_ref().map(|info| match info.format {
+            VectorStorageFormat::Flat => "flat",
+            VectorStorageFormat::Ivf => "ivf",
+        });
+        let cells = info.and_then(|info| info.num_centroids).unwrap_or_default();
+        let keys = segment.fast_fields().i64(&key)?;
+        let ctids = FFType::new_ctid(segment.fast_fields());
+        let mut points = Vec::new();
+        let mut retained = HashMap::default();
+        let mut segment_budget = VECTOR_SNAPSHOT_OLDER_PER_SEGMENT;
+        let mut awaiting_cleanup_omitted = 0;
+        let mut index_deleted_omitted = 0;
+        for doc in 0..segment.max_doc() {
+            let ctid = ctids.as_u64(doc).context("missing CTID")?;
+            let mut item_pointer = pg_sys::ItemPointerData::default();
+            u64_to_item_pointer(ctid, &mut item_pointer);
+            let (block, offset) = item_pointer_get_both(item_pointer);
+            let ctid = format!("({block},{offset})");
+            let index_alive = segment.alive_bitset().is_none_or(|bits| bits.is_alive(doc));
+            if !index_alive || !live_ctids.contains(&ctid) {
+                if older_budget == 0 || segment_budget == 0 {
+                    if index_alive {
+                        awaiting_cleanup_omitted += 1;
+                    } else {
+                        index_deleted_omitted += 1;
+                    }
+                    continue;
+                }
+                older_budget -= 1;
+                segment_budget -= 1;
+            }
+            let id = keys.first(doc).context("missing bigint key")?;
+            retained.insert(doc, points.len());
+            let xy = vectors
+                .vector_bytes(doc)?
+                .map(|bytes| -> Result<_> {
+                    let ([x, y], []) = bytes.as_chunks::<{ size_of::<f32>() }>() else {
+                        bail!("invalid 2D vector bytes");
+                    };
+                    Ok([f32::from_le_bytes(*x), f32::from_le_bytes(*y)])
+                })
+                .transpose()?;
+            points.push(VectorSnapshotPoint {
+                id,
+                ctid,
+                index_alive,
+                xy,
+                cells: Vec::new(),
+            });
+        }
+        for cell in 0..cells {
+            let docs = vectors.cluster_doc_ids(cell)?.context("missing IVF cell")?;
+            for doc in docs {
+                if let Some(&point) = retained.get(&doc) {
+                    points[point].cells.push(cell);
+                }
+            }
+        }
+        snapshot.push(VectorSnapshotSegment {
+            id: id.uuid_string(),
+            mutable,
+            bytes,
+            centroid,
+            format,
+            cells,
+            points,
+            awaiting_cleanup_omitted,
+            index_deleted_omitted,
+        });
+    }
+    Ok(JsonB(serde_json::to_value(snapshot)?))
 }
 
 /// The field's quantization build target. The format version describes settings serialization.

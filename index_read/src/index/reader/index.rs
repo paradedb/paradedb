@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
+use crate::api::{
+    CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
+};
 use crate::gucs;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
@@ -47,6 +49,7 @@ use crate::postgres::options::{SortByDirection, SortByField};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::KeySet;
+use crate::postgres::storage::block::SegmentMetaEntry;
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
 use crate::postgres::types::TantivyValue;
 use crate::query::SearchQueryInput;
@@ -1830,6 +1833,10 @@ impl SearchIndexReader {
                 self.pruning_estimate_from_candidates(&candidates)
             }
         })
+    }
+
+    pub fn segment_meta_entries(&self) -> HashMap<SegmentId, SegmentMetaEntry> {
+        self.directory.all_entries()
     }
 
     pub fn segment_stats_snapshot(&self) -> &Arc<SegmentStatsSnapshot> {

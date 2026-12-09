@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796810488007,
+  "lastUpdate": 1796810518474,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -120304,6 +120304,164 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15827447163-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "James Sewell",
+            "username": "jamessewell",
+            "email": "james.sewell@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bdd6982180b324fa607edca5695bc587f000babc",
+          "message": "docs: add SQL guidance to the Mintlify documentation index (#7859)\n\n#7855 increases the chance of agents using ParadeDB pulling `llms.txt`.\nThis PR puts more information into the top-level `llms.txt`.\n\nThe idea is to add things which need to be known or are common catches\nwhen using ParadeDB. This PR adds the following to\n`markdown.instructions` in `docs/docs.json`, which will show up in\n`llms.txt` at the top.\n\n```\n- Create a ParadeDB index with CREATE INDEX products_search ON products USING paradedb (id, description, price);. Omit the deprecated key_field option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.\n- For full-text search, prefer ||| to match any token, &&& to match all tokens, === to match an exact indexed token, and ### to match a phrase.\n- Use pdb.vector(N) for new embeddings. ParadeDB also indexes existing pgvector vector(N) columns.\n- Use EXPLAIN to verify that the query uses a ParadeDB scan. If a vector search has no ParadeDB predicate, add id @@@ pdb.all() on an indexed ID column and check the plan again.\n```\n\n---------\n\nSigned-off-by: James Sewell <james.sewell@gmail.com>",
+          "timestamp": "2026-12-09T04:53:09Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bdd6982180b324fa607edca5695bc587f000babc"
+        },
+        "date": 1796810510804,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p50 latency",
+            "value": 8.047,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p95 latency",
+            "value": 8.987,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p99 latency",
+            "value": 9.5,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p50 latency",
+            "value": 11.423,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p95 latency",
+            "value": 13.306,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p99 latency",
+            "value": 13.941,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p50 latency",
+            "value": 25.707,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p95 latency",
+            "value": 31.046,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p99 latency",
+            "value": 32.084,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p50 latency",
+            "value": 7.42,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p95 latency",
+            "value": 9.623,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p99 latency",
+            "value": 10.033,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p50 latency",
+            "value": 11.51,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p95 latency",
+            "value": 15.293,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p99 latency",
+            "value": 15.852,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p50 latency",
+            "value": 40.146,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p95 latency",
+            "value": 46.008,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p99 latency",
+            "value": 46.682,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p50 latency",
+            "value": 3.677,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p95 latency",
+            "value": 4.297,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p99 latency",
+            "value": 4.677,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p50 latency",
+            "value": 6.814,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p95 latency",
+            "value": 7.731,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p99 latency",
+            "value": 8.658,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p50 latency",
+            "value": 28.999,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p95 latency",
+            "value": 34.169,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p99 latency",
+            "value": 34.937,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "16270347427-latency"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (throughput)": [
@@ -121462,6 +121620,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15827447163-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "James Sewell",
+            "username": "jamessewell",
+            "email": "james.sewell@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bdd6982180b324fa607edca5695bc587f000babc",
+          "message": "docs: add SQL guidance to the Mintlify documentation index (#7859)\n\n#7855 increases the chance of agents using ParadeDB pulling `llms.txt`.\nThis PR puts more information into the top-level `llms.txt`.\n\nThe idea is to add things which need to be known or are common catches\nwhen using ParadeDB. This PR adds the following to\n`markdown.instructions` in `docs/docs.json`, which will show up in\n`llms.txt` at the top.\n\n```\n- Create a ParadeDB index with CREATE INDEX products_search ON products USING paradedb (id, description, price);. Omit the deprecated key_field option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.\n- For full-text search, prefer ||| to match any token, &&& to match all tokens, === to match an exact indexed token, and ### to match a phrase.\n- Use pdb.vector(N) for new embeddings. ParadeDB also indexes existing pgvector vector(N) columns.\n- Use EXPLAIN to verify that the query uses a ParadeDB scan. If a vector search has no ParadeDB predicate, add id @@@ pdb.all() on an indexed ID column and check the plan again.\n```\n\n---------\n\nSigned-off-by: James Sewell <james.sewell@gmail.com>",
+          "timestamp": "2026-12-09T04:53:09Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bdd6982180b324fa607edca5695bc587f000babc"
+        },
+        "date": 1796810512792,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) QPS",
+            "value": 124.18531363136644,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) QPS",
+            "value": 87.56225825167148,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) QPS",
+            "value": 40.2235394440415,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) QPS",
+            "value": 130.68058205771555,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) QPS",
+            "value": 83.64269320651843,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) QPS",
+            "value": 26.216132179362674,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) QPS",
+            "value": 267.6139486294087,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) QPS",
+            "value": 147.2431115923731,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) QPS",
+            "value": 41.68375620065836,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "16270347427-throughput"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (buffers)": [
@@ -122620,6 +122846,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15827447163-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "James Sewell",
+            "username": "jamessewell",
+            "email": "james.sewell@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bdd6982180b324fa607edca5695bc587f000babc",
+          "message": "docs: add SQL guidance to the Mintlify documentation index (#7859)\n\n#7855 increases the chance of agents using ParadeDB pulling `llms.txt`.\nThis PR puts more information into the top-level `llms.txt`.\n\nThe idea is to add things which need to be known or are common catches\nwhen using ParadeDB. This PR adds the following to\n`markdown.instructions` in `docs/docs.json`, which will show up in\n`llms.txt` at the top.\n\n```\n- Create a ParadeDB index with CREATE INDEX products_search ON products USING paradedb (id, description, price);. Omit the deprecated key_field option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.\n- For full-text search, prefer ||| to match any token, &&& to match all tokens, === to match an exact indexed token, and ### to match a phrase.\n- Use pdb.vector(N) for new embeddings. ParadeDB also indexes existing pgvector vector(N) columns.\n- Use EXPLAIN to verify that the query uses a ParadeDB scan. If a vector search has no ParadeDB predicate, add id @@@ pdb.all() on an indexed ID column and check the plan again.\n```\n\n---------\n\nSigned-off-by: James Sewell <james.sewell@gmail.com>",
+          "timestamp": "2026-12-09T04:53:09Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bdd6982180b324fa607edca5695bc587f000babc"
+        },
+        "date": 1796810514649,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_10pct@r90 shared hits/query",
+            "value": 2862.11,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r95 shared hits/query",
+            "value": 5044.9,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r99 shared hits/query",
+            "value": 13392.2,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r90 shared hits/query",
+            "value": 3868.16,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r95 shared hits/query",
+            "value": 6539.72,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r99 shared hits/query",
+            "value": 23729.57,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 1383.15,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 2668.86,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 10083.98,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "16270347427-buffers"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (router)": [
@@ -123470,6 +123764,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15827447163-router"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "James Sewell",
+            "username": "jamessewell",
+            "email": "james.sewell@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bdd6982180b324fa607edca5695bc587f000babc",
+          "message": "docs: add SQL guidance to the Mintlify documentation index (#7859)\n\n#7855 increases the chance of agents using ParadeDB pulling `llms.txt`.\nThis PR puts more information into the top-level `llms.txt`.\n\nThe idea is to add things which need to be known or are common catches\nwhen using ParadeDB. This PR adds the following to\n`markdown.instructions` in `docs/docs.json`, which will show up in\n`llms.txt` at the top.\n\n```\n- Create a ParadeDB index with CREATE INDEX products_search ON products USING paradedb (id, description, price);. Omit the deprecated key_field option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.\n- For full-text search, prefer ||| to match any token, &&& to match all tokens, === to match an exact indexed token, and ### to match a phrase.\n- Use pdb.vector(N) for new embeddings. ParadeDB also indexes existing pgvector vector(N) columns.\n- Use EXPLAIN to verify that the query uses a ParadeDB scan. If a vector search has no ParadeDB predicate, add id @@@ pdb.all() on an indexed ID column and check the plan again.\n```\n\n---------\n\nSigned-off-by: James Sewell <james.sewell@gmail.com>",
+          "timestamp": "2026-12-09T04:53:09Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bdd6982180b324fa607edca5695bc587f000babc"
+        },
+        "date": 1796810516343,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 router vs flat, clusters",
+            "value": 1.2741839762611276,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vs flat, clusters",
+            "value": 1.365093869413524,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 adaptive on vs off, vectors probed",
+            "value": 0.9778610946562319,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vs flat, clusters",
+            "value": 1.2037474011811073,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 adaptive on vs off, vectors probed",
+            "value": 0.7436324491057932,
+            "unit": "ratio"
+          }
+        ],
+        "publication_id": "16270347427-router"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (router detail)": [
@@ -124560,6 +124907,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15827447163-router-detail"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "James Sewell",
+            "username": "jamessewell",
+            "email": "james.sewell@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bdd6982180b324fa607edca5695bc587f000babc",
+          "message": "docs: add SQL guidance to the Mintlify documentation index (#7859)\n\n#7855 increases the chance of agents using ParadeDB pulling `llms.txt`.\nThis PR puts more information into the top-level `llms.txt`.\n\nThe idea is to add things which need to be known or are common catches\nwhen using ParadeDB. This PR adds the following to\n`markdown.instructions` in `docs/docs.json`, which will show up in\n`llms.txt` at the top.\n\n```\n- Create a ParadeDB index with CREATE INDEX products_search ON products USING paradedb (id, description, price);. Omit the deprecated key_field option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.\n- For full-text search, prefer ||| to match any token, &&& to match all tokens, === to match an exact indexed token, and ### to match a phrase.\n- Use pdb.vector(N) for new embeddings. ParadeDB also indexes existing pgvector vector(N) columns.\n- Use EXPLAIN to verify that the query uses a ParadeDB scan. If a vector search has no ParadeDB predicate, add id @@@ pdb.all() on an indexed ID column and check the plan again.\n```\n\n---------\n\nSigned-off-by: James Sewell <james.sewell@gmail.com>",
+          "timestamp": "2026-12-09T04:53:09Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bdd6982180b324fa607edca5695bc587f000babc"
+        },
+        "date": 1796810517417,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 flat vectors probed",
+            "value": 25385.73,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router vectors probed, adaptive on",
+            "value": 32261.85,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router routing time",
+            "value": 0.33117046,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 flat vectors probed",
+            "value": 59849.7,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vectors probed, adaptive on",
+            "value": 79730.98,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router routing time",
+            "value": 0.6739547399999999,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 flat vectors probed",
+            "value": 389847.87,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vectors probed, adaptive on",
+            "value": 348555.29,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router routing time",
+            "value": 3.08078816,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "16270347427-router-detail"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (index build)": [
@@ -125123,6 +125538,39 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "15827447163-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "James Sewell",
+            "username": "jamessewell",
+            "email": "james.sewell@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bdd6982180b324fa607edca5695bc587f000babc",
+          "message": "docs: add SQL guidance to the Mintlify documentation index (#7859)\n\n#7855 increases the chance of agents using ParadeDB pulling `llms.txt`.\nThis PR puts more information into the top-level `llms.txt`.\n\nThe idea is to add things which need to be known or are common catches\nwhen using ParadeDB. This PR adds the following to\n`markdown.instructions` in `docs/docs.json`, which will show up in\n`llms.txt` at the top.\n\n```\n- Create a ParadeDB index with CREATE INDEX products_search ON products USING paradedb (id, description, price);. Omit the deprecated key_field option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.\n- For full-text search, prefer ||| to match any token, &&& to match all tokens, === to match an exact indexed token, and ### to match a phrase.\n- Use pdb.vector(N) for new embeddings. ParadeDB also indexes existing pgvector vector(N) columns.\n- Use EXPLAIN to verify that the query uses a ParadeDB scan. If a vector search has no ParadeDB predicate, add id @@@ pdb.all() on an indexed ID column and check the plan again.\n```\n\n---------\n\nSigned-off-by: James Sewell <james.sewell@gmail.com>",
+          "timestamp": "2026-12-09T04:53:09Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bdd6982180b324fa607edca5695bc587f000babc"
+        },
+        "date": 1796810518446,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cohere_wiki_bm25_idx build time",
+            "value": 9.602904424133333,
+            "unit": "min"
+          },
+          {
+            "name": "cohere_wiki_bm25_idx index size",
+            "value": 45940.3515625,
+            "unit": "MiB"
+          }
+        ],
+        "publication_id": "16270347427-index"
       }
     ],
     "benchmarker hackernews-vector-28m-8cpu-32gb (latency)": [

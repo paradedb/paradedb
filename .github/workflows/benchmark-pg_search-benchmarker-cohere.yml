@@ -24,6 +24,11 @@ on:
         options:
           [pg_search, pg_vectorsearch, vectorchord, vectorchord-prefilter]
         default: pg_search
+      postgres_version:
+        description: "PostgreSQL major version for pg_search and VectorChord (pg_vectorsearch requires PG18)."
+        type: choice
+        options: ["18", "19"]
+        default: "18"
       runner_type:
         description: "Runner availability"
         type: choice
@@ -156,7 +161,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
+          base_image: paradedb/paradedb:latest-pg${{ inputs.postgres_version || '18' }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: cohere
           size: ${{ matrix.size }}
@@ -479,7 +484,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish_baseline) }}",
+             "publish_baseline":"${{ inputs.postgres_version != '19' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish_baseline) }}",
              "context_file":"benchmark-artifacts/context.md",
              "sweep_reports_dir":"benchmark-artifacts/comparison",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
@@ -521,7 +526,8 @@ jobs:
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
       BENCHMARK_ENGINE: ${{ matrix.engine }}
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
-      VECTORCHORD_REF: f9b5e234c44cee69b266b8431f92b7deed4e99d3
+      # Pigsty vchord 1.5.0 for PG19, existing upstream revision for PG18.
+      VECTORCHORD_REF: ${{ inputs.postgres_version == '19' && '68886c5590de12f756dc8161f71e20552b05900e' || 'f9b5e234c44cee69b266b8431f92b7deed4e99d3' }}
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
       RESULTS_DATASET: cohere-10m-${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '' }}-8cpu-32gb
       COHERE_CONFIG: benchmarks/cohere/10m-${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '' }}.toml
@@ -600,11 +606,17 @@ jobs:
           token: ${{ steps.pdbench_token.outputs.token }}
           persist-credentials: false
 
+      - name: Check pg_vectorsearch PostgreSQL Compatibility
+        if: matrix.engine == 'pg_vectorsearch' && inputs.postgres_version == '19'
+        run: |
+          echo "::error::pg_vectorsearch is only configured for PostgreSQL 18"
+          exit 1
+
       - name: Set Up Docker Benchmark Cluster
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
+          base_image: paradedb/paradedb:latest-pg${{ inputs.postgres_version || '18' }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: cohere
           size: ${{ env.COHERE_SIZE }}
@@ -634,6 +646,8 @@ jobs:
         uses: ./.github/actions/setup-vectorchord
         with:
           ref: ${{ env.VECTORCHORD_REF }}
+          repository: ${{ inputs.postgres_version == '19' && 'pgsty/vchord' || 'supervc-stack/VectorChord' }}
+          rust_toolchain: ${{ inputs.postgres_version == '19' && '1.100.0' || '1.97.1' }}
 
       - name: Verify VectorChord Filter Mode
         if: matrix.engine == 'vectorchord'
@@ -843,7 +857,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' && inputs.publish_baseline }}",
+             "publish_baseline":"${{ inputs.postgres_version != '19' && github.ref == 'refs/heads/main' && inputs.commit == '' && inputs.publish_baseline }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
              "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}

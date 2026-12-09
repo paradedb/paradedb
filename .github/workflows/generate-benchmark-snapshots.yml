@@ -29,6 +29,11 @@ on:
         description: "Optional size for stackoverflow/cohere/msmarco (e.g. 100k, 1m, 20m, 113m). Blank = all sizes. Not supported for stackexchange/wikipedia."
         required: false
         default: ""
+      vector_postgres_version:
+        description: "PostgreSQL major version for Cohere and MS MARCO heap snapshots."
+        type: choice
+        options: ["18", "19"]
+        default: "18"
       load_workers:
         description: "MS MARCO Parquet loader workers. Positive integer; blank uses the dataset default (16)."
         required: false
@@ -118,7 +123,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: ${{ matrix.dataset == 'stackoverflow' && '19' || '18' }}
+      pg_version: ${{ matrix.dataset == 'stackoverflow' && '19' || inputs.vector_postgres_version || '18' }}
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
       BACKREST_REPO_REGION: us-east-1

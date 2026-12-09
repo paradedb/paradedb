@@ -19,6 +19,11 @@ on:
         options:
           [pg_search, pg_vectorsearch, vectorchord, vectorchord-prefilter]
         default: pg_search
+      postgres_version:
+        description: "PostgreSQL major version for pg_search and VectorChord (pg_vectorsearch requires PG18)."
+        type: choice
+        options: ["18", "19"]
+        default: "18"
       runner_type:
         description: "Runner availability"
         type: choice
@@ -78,7 +83,8 @@ jobs:
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
       LOAD_CONFIG: ${{ matrix.engine == 'pg_vectorsearch' && '../benchmarks/msmarco/pg_vectorsearch/load.yaml' || format('configs/load/msmarco-113m-{0}.yaml', matrix.engine == 'pg_search' && 'paradedb' || matrix.engine) }}
       RESULTS_DATASET: ${{ matrix.engine == 'pg_search' && 'msmarco-113m' || format('msmarco-113m-{0}{1}', matrix.engine, matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '') }}-8cpu-32gb
-      VECTORCHORD_REF: f9b5e234c44cee69b266b8431f92b7deed4e99d3
+      # Pigsty vchord 1.5.0 for PG19, existing upstream revision for PG18.
+      VECTORCHORD_REF: ${{ inputs.postgres_version == '19' && '68886c5590de12f756dc8161f71e20552b05900e' || 'f9b5e234c44cee69b266b8431f92b7deed4e99d3' }}
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
 
     steps:
@@ -152,15 +158,21 @@ jobs:
           token: ${{ steps.pdbench_token.outputs.token }}
           persist-credentials: false
 
+      - name: Check pg_vectorsearch PostgreSQL Compatibility
+        if: matrix.engine == 'pg_vectorsearch' && inputs.postgres_version == '19'
+        run: |
+          echo "::error::pg_vectorsearch is only configured for PostgreSQL 18"
+          exit 1
+
       - name: Set Up Docker Benchmark Cluster
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
+          base_image: paradedb/paradedb:latest-pg${{ inputs.postgres_version || '18' }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: msmarco
           size: ${{ env.MSMARCO_SIZE }}
-          backup: "20261102-224214F"
+          backup: ${{ inputs.postgres_version != '19' && '20261102-224214F' || '' }}
           compose_file: pdbench/datasets/msmarco/docker-compose.yml
           cpu_limit: "8"
           max_parallel_workers: "8"
@@ -190,6 +202,8 @@ jobs:
         uses: ./.github/actions/setup-vectorchord
         with:
           ref: ${{ env.VECTORCHORD_REF }}
+          repository: ${{ inputs.postgres_version == '19' && 'pgsty/vchord' || 'supervc-stack/VectorChord' }}
+          rust_toolchain: ${{ inputs.postgres_version == '19' && '1.100.0' || '1.97.1' }}
 
       - name: Prepare pg_vectorsearch Load Scripts
         if: matrix.engine == 'pg_vectorsearch'
@@ -378,9 +392,9 @@ jobs:
 
           $CACHE_SUMMARY
 
-          Engine: \`$BENCHMARK_ENGINE\`. Uses heap backup \`20261102-224214F\` and the same 100 held-out query vectors for all engines. Each engine runs on its own runner, with a 8-CPU / 32-GiB database container with 16 GiB shared memory, 8 GiB shared buffers, 8 GiB maintenance_work_mem, 24 GiB effective_cache_size, and 256 MiB work_mem.
+          Engine: \`$BENCHMARK_ENGINE\`. Uses ${{ inputs.postgres_version == '19' && 'the latest PG19 heap backup' || 'PG18 heap backup 20261102-224214F' }} and the same 100 held-out query vectors for all engines. Each engine runs on its own runner, with a 8-CPU / 32-GiB database container with 16 GiB shared memory, 8 GiB shared buffers, 8 GiB maintenance_work_mem, 24 GiB effective_cache_size, and 256 MiB work_mem.
 
-          ParadeDB uses eight index segments, a 0.32 training sample ratio, quantized routing, and adaptive probing. Its integer max_probe sweep starts at 100 and searches 1–100000. pg_vectorsearch at timescale/pg_vectorsearch commit \`$PG_VECTORSEARCH_REF\` includes the parallel-build detoast memory fix and uses PRISM with automatic nlist and an integer prism.nprobe sweep starting at 64, searching 1–4096. VectorChord 1.1.1 uses the pdbench load profile (100,000 lists, residual quantization, spherical centroids, build.pin=2, hierarchical k-means in 100 dimensions, sampling factor 64, and eight build threads) and sweeps vchordrq.probes from 1–100000, starting at 100. Settings are selected independently for top-10 and top-100 at R90/R95/R99.
+          ParadeDB uses eight index segments, a 0.32 training sample ratio, quantized routing, and adaptive probing. Its integer max_probe sweep starts at 100 and searches 1–100000. pg_vectorsearch at timescale/pg_vectorsearch commit \`$PG_VECTORSEARCH_REF\` includes the parallel-build detoast memory fix and uses PRISM with automatic nlist and an integer prism.nprobe sweep starting at 64, searching 1–4096. VectorChord revision \`$VECTORCHORD_REF\` uses the pdbench load profile (100,000 lists, residual quantization, spherical centroids, build.pin=2, hierarchical k-means in 100 dimensions, sampling factor 64, and eight build threads) and sweeps vchordrq.probes from 1–100000, starting at 100. Settings are selected independently for top-10 and top-100 at R90/R95/R99.
 
           VectorChord prefilter setting: \`$VECTORCHORD_PREFILTER\`. MS MARCO queries have no scalar filter in either mode.
 
@@ -409,7 +423,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' }}",
+             "publish_baseline":"${{ inputs.postgres_version != '19' && github.ref == 'refs/heads/main' && inputs.commit == '' }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
              "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}

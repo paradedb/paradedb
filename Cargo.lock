@@ -1889,6 +1889,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "datafusion-cost-model"
+version = "5.0.0"
+source = "git+https://github.com/paradedb/datafusion-distributed.git#d9122b285d5645bb4001b2178aa22116cc57405d"
+dependencies = [
+ "datafusion",
+ "itertools 0.14.0",
+]
+
+[[package]]
 name = "datafusion-datasource"
 version = "56.0.0"
 source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
@@ -1991,8 +2000,8 @@ dependencies = [
 
 [[package]]
 name = "datafusion-distributed"
-version = "5.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git#854b744f37414bd13153c3133477f7a40f0026c2"
+version = "6.0.0"
+source = "git+https://github.com/paradedb/datafusion-distributed.git#d9122b285d5645bb4001b2178aa22116cc57405d"
 dependencies = [
  "arrow-flight",
  "arrow-ipc",
@@ -2004,6 +2013,7 @@ dependencies = [
  "crossbeam-queue",
  "dashmap",
  "datafusion",
+ "datafusion-cost-model",
  "datafusion-proto",
  "delegate",
  "futures",
@@ -2821,7 +2831,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5083,7 +5093,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5900,7 +5910,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "log",
  "multimap",
  "once_cell",
@@ -5920,7 +5930,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -5933,7 +5943,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6498,7 +6508,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7537,7 +7547,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -8416,7 +8426,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

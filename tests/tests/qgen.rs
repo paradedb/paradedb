@@ -1974,22 +1974,25 @@ async fn generated_rank_join(database: Db) {
             Some(base_w) if base_where_is_pushdown_filter => base_w.is_pushdown_filter_shape(),
             Some(base_w) => !use_disjunctive && base_w.is_positive_indexed_search(),
         };
-        // Gate 2 (`SCORE_BALANCE_THRESHOLD = 0.20`) requires comparable score contributions across
-        // joined inputs. Keeping every table's effective BM25 `must_sum <= 2` guarantees
-        // `min / max >= 1 / 4 = 0.25 >= 0.20` for 2-way and 3-way additive score joins under any
-        // PostgreSQL join order.
-        let scores_balanced = n_scored < 2
-            || use_disjunctive
-            || table_wheres.iter().enumerate().all(|(i, w)| {
-                let extra = if i == 0 && !base_where_is_pushdown_filter {
-                    extra_base_where
-                        .as_ref()
-                        .map_or(0, WhereExpr::positive_score_clauses)
-                } else {
-                    0
-                };
-                w.positive_score_clauses() + extra <= 2
-            });
+        // At any join level a scored leaf can face a subtree containing the other
+        // scored tables. Include pushed scalar filters, which can increase a leaf's
+        // score estimate, and bound the largest such subtree for any join order.
+        let scores_balanced = n_scored < 2 || use_disjunctive || {
+            let extra = extra_base_where
+                .as_ref()
+                .map_or(0, WhereExpr::rank_join_score_bound);
+            let (total, smallest) = table_wheres
+                .iter()
+                .take(n_scored)
+                .enumerate()
+                .map(|(i, w)| w.rank_join_score_bound() + if i == 0 { extra } else { 0 })
+                .fold((0, usize::MAX), |(total, smallest), bound| {
+                    (total + bound, smallest.min(bound))
+                });
+            // Each scored input contributes at least 1. A subtree bounded by 5
+            // therefore meets the planner's 0.20 balance threshold.
+            total - smallest <= 5
+        };
 
         // When the filter makes the leading `quantity` a constant, the `ORDER BY` starts with its
         // next key. That key can be one that a rank join does not accept as its first key.

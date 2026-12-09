@@ -4,7 +4,7 @@ CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
--- Test: create bm25 index on unlogged table
+-- Test: create ParadeDB index on unlogged table
 CREATE UNLOGGED TABLE test_unlogged (
     id SERIAL PRIMARY KEY,
     description TEXT

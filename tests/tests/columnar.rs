@@ -135,7 +135,7 @@ fn complex_aggregation_setup() -> &'static str {
 fn test_complex_aggregation_with_columnar(mut conn: PgConnection) {
     complex_aggregation_setup().execute(&mut conn);
 
-    // Force disable regular index scans to ensure BM25 index is used
+    // Force disable regular index scans to ensure ParadeDB index is used
     "SET enable_indexscan = off;".execute(&mut conn);
 
     // Get execution plan for the complex query

@@ -26,7 +26,7 @@ use std::time::Duration;
 pub struct ReconnectGraceArgs {
     /// How long (in milliseconds) to tolerate one continuous transient database fault
     /// (dropped/refused sockets, server restarting) by reconnecting before failing the
-    /// run. The window restarts after a successful reconnect. Defaults to 0, i.e. any
+    /// run. A completed workload iteration resets the window. Defaults to 0, i.e. any
     /// error fails the run immediately.
     ///
     /// Under fault injection set this longer than `--runtime`, so a connectivity fault
@@ -45,6 +45,11 @@ pub struct ReconnectGraceArgs {
     /// this from their recovery-liveness command.
     #[arg(long)]
     pub reconnect_grace_file: Option<PathBuf>,
+
+    /// Maximum time in milliseconds to wait for a database operation. On expiry,
+    /// close the connection and apply the reconnect policy. Defaults to no timeout.
+    #[arg(long)]
+    pub operation_timeout: Option<std::num::NonZeroU64>,
 }
 
 impl ReconnectGraceArgs {
@@ -55,6 +60,11 @@ impl ReconnectGraceArgs {
             Some(file) => GraceWindow::pokeable(baseline, file),
             None => GraceWindow::fixed(baseline),
         }
+    }
+
+    pub fn operation_timeout(&self) -> Option<Duration> {
+        self.operation_timeout
+            .map(|ms| Duration::from_millis(ms.get()))
     }
 }
 
@@ -76,6 +86,7 @@ pub enum Command {
     Headless(HeadlessArgs),
 
     /// Parse a log file and generate metric graphs from the contained data
+    #[cfg(feature = "graph")]
     Graph(GraphArgs),
 
     /// Parse a log file and generate an aggregated CSV report of contained data
@@ -97,8 +108,8 @@ pub struct UiArgs {
     #[arg(long, default_value = "false")]
     pub paused: bool,
 
-    /// PostgreSQL version to use (pg15, pg16, pg17, or pg18).
-    #[arg(long, default_value = "pg18")]
+    /// PostgreSQL version to use (pg15, pg16, pg17, pg18, or pg19).
+    #[arg(long, default_value = "pg19")]
     pub pgversion: Option<PgVersion>,
 
     #[command(flatten)]
@@ -120,8 +131,8 @@ pub struct HeadlessArgs {
     /// Runtime (in milliseconds)
     #[arg(long, default_value = "600000")]
     pub runtime: u128,
-    /// PostgreSQL version to use (pg15, pg16, pg17, or pg18).
-    #[arg(long, default_value = "pg18")]
+    /// PostgreSQL version to use (pg15, pg16, pg17, pg18, or pg19).
+    #[arg(long, default_value = "pg19")]
     pub pgversion: Option<PgVersion>,
     /// Build the schema (run the `setup` job) and exit, running no workload. Lets a caller
     /// build the schema up front, before any fault injection begins.
@@ -136,6 +147,7 @@ pub struct HeadlessArgs {
 }
 
 /// Arguments for parsing a log file and generating the desired charts.
+#[cfg(feature = "graph")]
 #[derive(Debug, Args)]
 pub struct GraphArgs {
     /// Path to the log file produced by a headless run.

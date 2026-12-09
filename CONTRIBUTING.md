@@ -14,16 +14,9 @@ Ideal issues for external contributors include well-scoped, individual features 
 
 ### Claiming GitHub Issues
 
-This repository has a workflow that automatically assigns issues to new contributors. This ensures that you don't need approval
-from a maintainer to pick an issue.
+Before claiming an issue, check that it is not already assigned and that nobody else is working on it. Comment `/take` on an unassigned issue to have the workflow automatically assign it to you. If you can no longer work on an assigned issue, let us know in the issue comments and release the assignment.
 
-1. Before claiming an issue, ensure that:
-   - It's not already assigned to someone else.
-   - There are no comments indicating ongoing work.
-
-2. To claim an unassigned issue, comment `/take` on the issue. This will automatically assign the issue to you.
-
-If you find yourself unable to make progress, don't hesitate to seek help in the issue comments or the [ParadeDB Community Slack](https://paradedb.com/slack). If you no longer wish to work on the issue(s) you self-assigned, please use the `unassign me` link at the top of the issue(s) page to release them.
+If you are an external contributor, please work on one pull request at a time. Wait until it is merged or closed before opening another.
 
 ### Development Workflow
 
@@ -88,11 +81,21 @@ All changes to ParadeDB happen through GitHub pull requests. Here is the recomme
 
 7. Open a pull request towards the `main` branch. Ensure that all tests and checks pass. Note that the ParadeDB repository has pull request title linting in place and follows the [Conventional Commits spec](https://github.com/amannn/action-semantic-pull-request).
 8. Keep your pull request focused on the scope of its associated issue. Pull requests that balloon in scope (e.g. bundling unrelated refactors, tangential cleanups, or additional features into a single change) will not be reviewed or merged. If you discover related work that should be done, please open a separate issue and pull request for it.
-9. Congratulations! Our team will review your pull request.
+9. Include evidence that the change solves the problem:
+   - Bug fixes need a reproducer and a regression test that fails before the fix and passes with it.
+   - Performance changes need a reproducible benchmark with before and after results.
+   - Features need a clear description of the intended behavior and relevant tests.
+   - Explain what you tested, the results, and any limitations. Passing CI alone does not establish correctness or usefulness.
+
+### Review Expectations
+
+Maintainer time is limited, and not every pull request will be reviewed. We may close pull requests that lack tests or evidence, go beyond the scope of the issue, or need substantial work from maintainers before they can be merged. Repeated spam may result in an account being blocked.
 
 ### Use of AI Tools
 
 We don't care what tools you use to write your code. You are free to use AI agents and assistants to help you write, refactor, or debug your contributions. However, by submitting a pull request, you confirm that you fully understand the code you are submitting and that you stand behind it. AI slop will be rejected.
+
+Write pull request descriptions and review replies in your own words. You should be able to explain your changes and answer questions yourself. Do not use an AI agent to respond to maintainers on your behalf. Pull requests whose authors cannot explain their code or engage in the review themselves will be closed.
 
 ### Documentation
 
@@ -107,7 +110,7 @@ ParadeDB has four main test categories. For a full overview of how and when to u
 Located in `pg_search/tests/pg_regress`.
 
 - **Purpose:** These are golden-output tests, useful when the output is small enough to inspect visually for correctness.
-- **Running:** From `pg_search/`, run them with `cargo pgrx regress --auto`. To run a specific test, pass its name, for example `cargo pgrx regress --auto pg18 PREFIX_your_test`. There is no need to manually install the extension: it is handled automatically.
+- **Running:** From `pg_search/`, run them with `cargo pgrx regress --auto`. To run a specific test, pass its name, for example `cargo pgrx regress --auto pg19 PREFIX_your_test`. There is no need to manually install the extension: it is handled automatically.
 - **Details:** See [`pg_search/tests/pg_regress/README.md`](pg_search/tests/pg_regress/README.md) for more details.
 
 #### 2. Integration tests
@@ -120,13 +123,13 @@ Located in the `tests/` directory.
 
 #### 3. Unit tests
 
-Located in the `pg_search/src` directory.
+Located across `pg_search` and its internal workspace crates (see [`pg_search/README.md`](pg_search/README.md#crate-layout)).
 
 - **Purpose:** They are either:
   - **Unit tests without Postgres** (`#[test]` inside `#[cfg(test)] mod tests`). These run directly in the standalone test binary and must not reference any Postgres (`pgrx` / `pg_sys`) symbols, even transitively (for example via GUC readers, session builders, or plan codecs).
   - **Unit tests which run in Postgres as UDFs** (`#[pg_test]` inside `#[cfg(any(test, feature = "pg_test"))] #[pgrx::pg_schema] mod tests`). These have access to Postgres APIs via `pgrx`.
 - **Troubleshooting missing symbol / linker errors:** If a plain `#[test]` transitively references Postgres backend symbols (such as `_BufferBlocks` or `_CurrentMemoryContext`), the standalone `cargo test` binary will fail to link on Linux or abort at startup on macOS with `dyld: symbol not found in flat namespace`. Prefer simplifying the test so it does not pull in `pgrx`/`pg_sys` symbols transitively; if the test genuinely needs Postgres, use `#[pg_test]` inside a `#[cfg(any(test, feature = "pg_test"))]` and `#[pgrx::pg_schema]` module.
-- **Running:** Run them with `cargo test -p pg_search -- a_specific_method_to_run`. There is no need to pre-install the extension for `#[pg_test]` annotated tests (the annotation automatically handles it).
+- **Running:** Run them with `cargo test -p <crate> -- a_specific_method_to_run`. There is no need to pre-install the extension for `#[pg_test]` annotated tests (the annotation automatically handles it).
 - **Details:** See [`pg_search/README.md`](pg_search/README.md#testing) for more details.
 
 #### 4. Stress tests (Stressgres)
@@ -141,8 +144,8 @@ Located in the `stressgres/` directory.
 
 Two scripts in `scripts/` wrap the install-and-start dance for a throwaway instance, for when you want a psql prompt or a test run against a freshly built extension:
 
-- `PGVER=18.6 ./scripts/pg_search_run.sh [--release] [psql arguments]` installs the extension, starts Postgres, creates a database, and connects to it.
-- `PGVER=18.6 ./scripts/pg_search_test.sh [--release] [--test test_name]` does the same, then runs the integration tests against it.
+- `PGVER=19.0 ./scripts/pg_search_run.sh [--release] [psql arguments]` installs the extension, starts Postgres, creates a database, and connects to it.
+- `PGVER=19.0 ./scripts/pg_search_test.sh [--release] [--test test_name]` does the same, then runs the integration tests against it.
 
 ## Legal Info
 

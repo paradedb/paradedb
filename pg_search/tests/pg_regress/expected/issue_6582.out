@@ -30,53 +30,53 @@ FROM generate_series(1, 2000) AS g;
 INSERT INTO issue_6582_terms (term_id, chunk_id)
 SELECT 1 + g % 2, g FROM generate_series(21, 2000, 21) AS g;
 CREATE INDEX issue_6582_chunks_idx ON issue_6582_chunks
-USING bm25 (id, name, kind, body);
+USING paradedb (id, name, kind, body);
 ANALYZE issue_6582_chunks;
 ANALYZE issue_6582_terms;
 -- 1) The reported shape: a hashed `SubPlan` in the `ORDER BY` of a scan with a
 --    score and a snippet.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id, name, kind,
-       paradedb.snippet(body, start_tag => '', end_tag => '', max_num_chars => 64) AS snip,
-       round(paradedb.score(id)::numeric, 6) AS score
+       pdb.snippet(body, start_tag => '', end_tag => '', max_num_chars => 64) AS snip,
+       round(pdb.score(id)::numeric, 6) AS score
 FROM issue_6582_chunks
 WHERE body @@@ 'fred'
 ORDER BY (id IN (SELECT chunk_id FROM issue_6582_terms WHERE term_id = ANY(ARRAY[1]))) DESC,
          (name = 'fn_84') DESC,
          (kind = 'file') ASC,
-         paradedb.score(id) DESC,
+         pdb.score(id) DESC,
          id
 LIMIT 5;
-                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                  
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: issue_6582_chunks.id, issue_6582_chunks.name, issue_6582_chunks.kind, (paradedb.snippet(issue_6582_chunks.body, ''::text, ''::text, 64, NULL::integer, NULL::integer)), (round((paradedb.score(issue_6582_chunks.id))::numeric, 6)), ((ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1))), ((issue_6582_chunks.name = 'fn_84'::text)), ((issue_6582_chunks.kind = 'file'::text)), (paradedb.score(issue_6582_chunks.id))
+   Output: issue_6582_chunks.id, issue_6582_chunks.name, issue_6582_chunks.kind, (pdb.snippet(issue_6582_chunks.body, ''::text, ''::text, 64, NULL::integer, NULL::integer)), (round((pdb.score(issue_6582_chunks.id))::numeric, 6)), ((ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1))), ((issue_6582_chunks.name = 'fn_84'::text)), ((issue_6582_chunks.kind = 'file'::text)), (pdb.score(issue_6582_chunks.id))
    ->  Sort
-         Output: issue_6582_chunks.id, issue_6582_chunks.name, issue_6582_chunks.kind, (paradedb.snippet(issue_6582_chunks.body, ''::text, ''::text, 64, NULL::integer, NULL::integer)), (round((paradedb.score(issue_6582_chunks.id))::numeric, 6)), ((ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1))), ((issue_6582_chunks.name = 'fn_84'::text)), ((issue_6582_chunks.kind = 'file'::text)), (paradedb.score(issue_6582_chunks.id))
-         Sort Key: ((ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1))) DESC, ((issue_6582_chunks.name = 'fn_84'::text)) DESC, ((issue_6582_chunks.kind = 'file'::text)), (paradedb.score(issue_6582_chunks.id)) DESC, issue_6582_chunks.id
+         Output: issue_6582_chunks.id, issue_6582_chunks.name, issue_6582_chunks.kind, (pdb.snippet(issue_6582_chunks.body, ''::text, ''::text, 64, NULL::integer, NULL::integer)), (round((pdb.score(issue_6582_chunks.id))::numeric, 6)), ((ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1))), ((issue_6582_chunks.name = 'fn_84'::text)), ((issue_6582_chunks.kind = 'file'::text)), (pdb.score(issue_6582_chunks.id))
+         Sort Key: ((ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1))) DESC, ((issue_6582_chunks.name = 'fn_84'::text)) DESC, ((issue_6582_chunks.kind = 'file'::text)), (pdb.score(issue_6582_chunks.id)) DESC, issue_6582_chunks.id
          ->  Custom Scan (ParadeDB Base Scan) on public.issue_6582_chunks
-               Output: issue_6582_chunks.id, issue_6582_chunks.name, issue_6582_chunks.kind, paradedb.snippet(issue_6582_chunks.body, ''::text, ''::text, 64, NULL::integer, NULL::integer), round((paradedb.score(issue_6582_chunks.id))::numeric, 6), (ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1)), (issue_6582_chunks.name = 'fn_84'::text), (issue_6582_chunks.kind = 'file'::text), paradedb.score(issue_6582_chunks.id)
+               Output: issue_6582_chunks.id, issue_6582_chunks.name, issue_6582_chunks.kind, pdb.snippet(issue_6582_chunks.body, ''::text, ''::text, 64, NULL::integer, NULL::integer), round((pdb.score(issue_6582_chunks.id))::numeric, 6), (ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1)), (issue_6582_chunks.name = 'fn_84'::text), (issue_6582_chunks.kind = 'file'::text), pdb.score(issue_6582_chunks.id)
                Table: issue_6582_chunks
                Index: issue_6582_chunks_idx
                Worker Selection: Cost model
                Exec Method: NormalScanExecState
                Scores: true
                Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"fred","lenient":null,"conjunction_mode":null}}}}
-               SubPlan 1
+               SubPlan any_1
                  ->  Seq Scan on public.issue_6582_terms
                        Output: issue_6582_terms.chunk_id
                        Filter: (issue_6582_terms.term_id = ANY ('{1}'::integer[]))
 (17 rows)
 
 SELECT id, name, kind,
-       paradedb.snippet(body, start_tag => '', end_tag => '', max_num_chars => 64) AS snip,
-       round(paradedb.score(id)::numeric, 6) AS score
+       pdb.snippet(body, start_tag => '', end_tag => '', max_num_chars => 64) AS snip,
+       round(pdb.score(id)::numeric, 6) AS score
 FROM issue_6582_chunks
 WHERE body @@@ 'fred'
 ORDER BY (id IN (SELECT chunk_id FROM issue_6582_terms WHERE term_id = ANY(ARRAY[1]))) DESC,
          (name = 'fn_84') DESC,
          (kind = 'file') ASC,
-         paradedb.score(id) DESC,
+         pdb.score(id) DESC,
          id
 LIMIT 5;
   id  |  name   |   kind   |            snip            |  score   
@@ -100,8 +100,8 @@ END;
 $$ LANGUAGE plpgsql;
 SELECT issue_6582_subplan_loops($$
     SELECT id,
-           paradedb.snippet(body, start_tag => '', end_tag => '', max_num_chars => 64) AS snip,
-           paradedb.score(id) AS score
+           pdb.snippet(body, start_tag => '', end_tag => '', max_num_chars => 64) AS snip,
+           pdb.score(id) AS score
     FROM issue_6582_chunks
     WHERE body @@@ 'fred'
     ORDER BY (id IN (SELECT chunk_id FROM issue_6582_terms WHERE term_id = ANY(ARRAY[1]))) DESC,
@@ -117,7 +117,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT count(*), sum(n), count(*) FILTER (WHERE score > 0) AS scored
 FROM (
     SELECT (SELECT count(*) FROM issue_6582_terms t WHERE t.chunk_id = c.id) AS n,
-           paradedb.score(c.id) AS score
+           pdb.score(c.id) AS score
     FROM issue_6582_chunks c
     WHERE c.body @@@ 'swing'
     OFFSET 0
@@ -125,16 +125,16 @@ FROM (
                                                                      QUERY PLAN                                                                      
 -----------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
-   Output: count(*), sum(((SubPlan 1))), count(*) FILTER (WHERE ((paradedb.score(c.id)) > '0'::double precision))
+   Output: count(*), sum(((SubPlan expr_1))), count(*) FILTER (WHERE ((pdb.score(c.id)) > '0'::double precision))
    ->  Custom Scan (ParadeDB Base Scan) on public.issue_6582_chunks c
-         Output: (SubPlan 1), paradedb.score(c.id)
+         Output: (SubPlan expr_1), pdb.score(c.id)
          Table: issue_6582_chunks
          Index: issue_6582_chunks_idx
          Worker Selection: Cost model
          Exec Method: NormalScanExecState
          Scores: true
          Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"swing","lenient":null,"conjunction_mode":null}}}}
-         SubPlan 1
+         SubPlan expr_1
            ->  Aggregate
                  Output: count(*)
                  ->  Seq Scan on public.issue_6582_terms t
@@ -145,7 +145,7 @@ FROM (
 SELECT count(*), sum(n), count(*) FILTER (WHERE score > 0) AS scored
 FROM (
     SELECT (SELECT count(*) FROM issue_6582_terms t WHERE t.chunk_id = c.id) AS n,
-           paradedb.score(c.id) AS score
+           pdb.score(c.id) AS score
     FROM issue_6582_chunks c
     WHERE c.body @@@ 'swing'
     OFFSET 0
@@ -157,7 +157,7 @@ FROM (
 
 -- 3) The score is an input of the `SubPlan`.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id, paradedb.score(id) > ALL (SELECT term_id::real / 4 FROM issue_6582_terms) AS above
+SELECT id, pdb.score(id) > ALL (SELECT term_id::real / 4 FROM issue_6582_terms) AS above
 FROM issue_6582_chunks
 WHERE body @@@ 'fred' AND id <= 60
 ORDER BY above DESC, id
@@ -165,26 +165,26 @@ LIMIT 5;
                                                                                                                         QUERY PLAN                                                                                                                         
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: issue_6582_chunks.id, ((ALL (paradedb.score(issue_6582_chunks.id) > (SubPlan 1).col1)))
+   Output: issue_6582_chunks.id, ((ALL (pdb.score(issue_6582_chunks.id) > (SubPlan all_1).col1)))
    ->  Sort
-         Output: issue_6582_chunks.id, ((ALL (paradedb.score(issue_6582_chunks.id) > (SubPlan 1).col1)))
-         Sort Key: ((ALL (paradedb.score(issue_6582_chunks.id) > (SubPlan 1).col1))) DESC, issue_6582_chunks.id
+         Output: issue_6582_chunks.id, ((ALL (pdb.score(issue_6582_chunks.id) > (SubPlan all_1).col1)))
+         Sort Key: ((ALL (pdb.score(issue_6582_chunks.id) > (SubPlan all_1).col1))) DESC, issue_6582_chunks.id
          ->  Custom Scan (ParadeDB Base Scan) on public.issue_6582_chunks
-               Output: issue_6582_chunks.id, (ALL (paradedb.score(issue_6582_chunks.id) > (SubPlan 1).col1))
+               Output: issue_6582_chunks.id, (ALL (pdb.score(issue_6582_chunks.id) > (SubPlan all_1).col1))
                Table: issue_6582_chunks
                Index: issue_6582_chunks_idx
                Worker Selection: Cost model
                Exec Method: NormalScanExecState
                Scores: true
                Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"fred","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":60}}}]}}
-               SubPlan 1
+               SubPlan all_1
                  ->  Materialize
                        Output: (((issue_6582_terms.term_id)::real / '4'::double precision))
                        ->  Seq Scan on public.issue_6582_terms
                              Output: ((issue_6582_terms.term_id)::real / '4'::double precision)
 (18 rows)
 
-SELECT id, paradedb.score(id) > ALL (SELECT term_id::real / 4 FROM issue_6582_terms) AS above
+SELECT id, pdb.score(id) > ALL (SELECT term_id::real / 4 FROM issue_6582_terms) AS above
 FROM issue_6582_chunks
 WHERE body @@@ 'fred' AND id <= 60
 ORDER BY above DESC, id
@@ -200,7 +200,7 @@ LIMIT 5;
 
 -- 4) A Top K scan.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id, paradedb.score(id) AS score,
+SELECT id, pdb.score(id) AS score,
        id IN (SELECT chunk_id - 4 FROM issue_6582_terms WHERE term_id = 2) AS tagged
 FROM issue_6582_chunks
 WHERE body @@@ 'fred' AND id <= 60
@@ -209,9 +209,9 @@ LIMIT 5;
                                                                                                                      QUERY PLAN                                                                                                                      
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: issue_6582_chunks.id, (paradedb.score(issue_6582_chunks.id)), ((ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1)))
+   Output: issue_6582_chunks.id, (pdb.score(issue_6582_chunks.id)), ((ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1)))
    ->  Custom Scan (ParadeDB Base Scan) on public.issue_6582_chunks
-         Output: issue_6582_chunks.id, paradedb.score(issue_6582_chunks.id), (ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1))
+         Output: issue_6582_chunks.id, pdb.score(issue_6582_chunks.id), (ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1))
          Table: issue_6582_chunks
          Index: issue_6582_chunks_idx
          Worker Selection: Cost model
@@ -220,13 +220,13 @@ LIMIT 5;
             TopK Order By: pdb.score() desc, id asc
             TopK Limit: 5
          Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"fred","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":60}}}]}}
-         SubPlan 1
+         SubPlan any_1
            ->  Seq Scan on public.issue_6582_terms
                  Output: (issue_6582_terms.chunk_id - 4)
                  Filter: (issue_6582_terms.term_id = 2)
 (16 rows)
 
-SELECT id, paradedb.score(id) AS score,
+SELECT id, pdb.score(id) AS score,
        id IN (SELECT chunk_id - 4 FROM issue_6582_terms WHERE term_id = 2) AS tagged
 FROM issue_6582_chunks
 WHERE body @@@ 'fred' AND id <= 60
@@ -246,7 +246,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT k, x.*
 FROM generate_series(1, 2) AS k,
      LATERAL (
-         SELECT c.id, paradedb.score(c.id) AS score
+         SELECT c.id, pdb.score(c.id) AS score
          FROM issue_6582_chunks c
          WHERE c.body @@@ 'fred' AND c.id <= 100
          ORDER BY (c.id IN (SELECT chunk_id FROM issue_6582_terms WHERE term_id = k)) DESC,
@@ -258,27 +258,27 @@ ORDER BY k, x.id;
                                                                                                                                QUERY PLAN                                                                                                                               
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: k.k, c.id, (paradedb.score(c.id))
+   Output: k.k, c.id, (pdb.score(c.id))
    Sort Key: k.k, c.id
    ->  Nested Loop
-         Output: k.k, c.id, (paradedb.score(c.id))
+         Output: k.k, c.id, (pdb.score(c.id))
          ->  Function Scan on pg_catalog.generate_series k
                Output: k.k
                Function Call: generate_series(1, 2)
          ->  Limit
-               Output: c.id, (paradedb.score(c.id)), ((ANY (c.id = (hashed SubPlan 1).col1)))
+               Output: c.id, (pdb.score(c.id)), ((ANY (c.id = (hashed SubPlan any_1).col1)))
                ->  Sort
-                     Output: c.id, (paradedb.score(c.id)), ((ANY (c.id = (hashed SubPlan 1).col1)))
-                     Sort Key: ((ANY (c.id = (hashed SubPlan 1).col1))) DESC, (paradedb.score(c.id)) DESC, c.id
+                     Output: c.id, (pdb.score(c.id)), ((ANY (c.id = (hashed SubPlan any_1).col1)))
+                     Sort Key: ((ANY (c.id = (hashed SubPlan any_1).col1))) DESC, (pdb.score(c.id)) DESC, c.id
                      ->  Custom Scan (ParadeDB Base Scan) on public.issue_6582_chunks c
-                           Output: c.id, paradedb.score(c.id), (ANY (c.id = (hashed SubPlan 1).col1))
+                           Output: c.id, pdb.score(c.id), (ANY (c.id = (hashed SubPlan any_1).col1))
                            Table: issue_6582_chunks
                            Index: issue_6582_chunks_idx
                            Worker Selection: Cost model
                            Exec Method: NormalScanExecState
                            Scores: true
                            Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"fred","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":100}}}]}}
-                           SubPlan 1
+                           SubPlan any_1
                              ->  Seq Scan on public.issue_6582_terms
                                    Output: issue_6582_terms.chunk_id
                                    Filter: (issue_6582_terms.term_id = k.k)
@@ -287,7 +287,7 @@ ORDER BY k, x.id;
 SELECT k, x.*
 FROM generate_series(1, 2) AS k,
      LATERAL (
-         SELECT c.id, paradedb.score(c.id) AS score
+         SELECT c.id, pdb.score(c.id) AS score
          FROM issue_6582_chunks c
          WHERE c.body @@@ 'fred' AND c.id <= 100
          ORDER BY (c.id IN (SELECT chunk_id FROM issue_6582_terms WHERE term_id = k)) DESC,
@@ -314,12 +314,12 @@ FROM issue_6582_chunks
 WHERE body @@@ 'fred' AND id <= 60
 ORDER BY id
 LIMIT 5;
-                                                                                                                        QUERY PLAN                                                                                                                         
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                          QUERY PLAN                                                                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: issue_6582_chunks.id, (pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), ((ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1)))
+   Output: issue_6582_chunks.id, (pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), ((ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1)))
    ->  Custom Scan (ParadeDB Base Scan) on public.issue_6582_chunks
-         Output: issue_6582_chunks.id, pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), (ANY (issue_6582_chunks.id = (hashed SubPlan 1).col1))
+         Output: issue_6582_chunks.id, pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), (ANY (issue_6582_chunks.id = (hashed SubPlan any_1).col1))
          Table: issue_6582_chunks
          Index: issue_6582_chunks_idx
          Worker Selection: Cost model
@@ -328,7 +328,7 @@ LIMIT 5;
             TopK Order By: id asc
             TopK Limit: 5
          Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"fred","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":60}}}]}}
-         SubPlan 1
+         SubPlan any_1
            ->  Seq Scan on public.issue_6582_terms
                  Output: (issue_6582_terms.chunk_id - 18)
                  Filter: (issue_6582_terms.term_id = 2)
@@ -359,7 +359,7 @@ INSERT INTO issue_6582_logs (description, category)
 SELECT 'error ' || g, 'c' || (g % 500)
 FROM generate_series(1, 1200) AS g;
 CREATE INDEX issue_6582_logs_idx ON issue_6582_logs
-USING bm25 (id, description, (category::pdb.literal));
+USING paradedb (id, description, (category::pdb.literal));
 ANALYZE issue_6582_logs;
 SET paradedb.enable_aggregate_custom_scan = on;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
@@ -372,16 +372,16 @@ LIMIT 5;
                                                                          QUERY PLAN                                                                         
 ------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: category, ((pdb.agg_fn('COUNT(*)'::text) + 1)), ((ANY (pdb.agg_fn('COUNT(*)'::text) = (hashed SubPlan 1).col1)))
+   Output: category, ((pdb.agg_fn('COUNT(*)'::text) + 1)), ((ANY (pdb.agg_fn('COUNT(*)'::text) = (hashed SubPlan any_1).col1)))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.issue_6582_logs
-         Output: category, (pdb.agg_fn('COUNT(*)'::text) + 1), (ANY (pdb.agg_fn('COUNT(*)'::text) = (hashed SubPlan 1).col1))
+         Output: category, (pdb.agg_fn('COUNT(*)'::text) + 1), (ANY (pdb.agg_fn('COUNT(*)'::text) = (hashed SubPlan any_1).col1))
          Index: issue_6582_logs_idx
          Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"error","lenient":null,"conjunction_mode":null}}}}
            Applies to Aggregates: COUNT(*), COUNT(*)
            Group By: category
            Limit: 5
            Aggregate Definition: {"grouped":{"terms":{"field":"category","order":{"_key":"asc"},"segment_size":65000,"size":65000}}}
-         SubPlan 1
+         SubPlan any_1
            ->  Seq Scan on public.issue_6582_terms
                  Output: issue_6582_terms.term_id
 (13 rows)

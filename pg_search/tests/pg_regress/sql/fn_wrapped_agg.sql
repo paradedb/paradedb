@@ -14,7 +14,7 @@ CREATE TABLE fn_wrapped_agg_logs (
     timestamp TIMESTAMP DEFAULT NOW()
 );
 
--- Create a BM25 index with fast fields for aggregation
+-- Create a ParadeDB index with fast fields for aggregation
 CREATE INDEX fn_wrapped_agg_logs_idx ON fn_wrapped_agg_logs
 USING paradedb (log_id, description, (category::pdb.unicode_words('columnar=true')));
 
@@ -27,29 +27,29 @@ INSERT INTO fn_wrapped_agg_logs (description, category) VALUES
     ('info message', 'app');
 
 -- Test 1: Basic pdb.agg() with window function (should work)
--- Use paradedb.all() to force custom scan
+-- Use pdb.all() to force custom scan
 -- Only select indexed fields
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER () 
 FROM fn_wrapped_agg_logs
-WHERE description @@@ paradedb.all()
+WHERE description @@@ pdb.all()
 ORDER BY log_id DESC LIMIT 3;
 
 SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER () 
 FROM fn_wrapped_agg_logs
-WHERE description @@@ paradedb.all()
+WHERE description @@@ pdb.all()
 ORDER BY log_id DESC LIMIT 3;
 
 -- Test 2: pdb.agg() wrapped in jsonb_pretty
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT log_id, description, category, jsonb_pretty(pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER ()) 
 FROM fn_wrapped_agg_logs
-WHERE description @@@ paradedb.all()
+WHERE description @@@ pdb.all()
 ORDER BY log_id DESC LIMIT 3;
 
 SELECT log_id, description, category, jsonb_pretty(pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER ()) 
 FROM fn_wrapped_agg_logs
-WHERE description @@@ paradedb.all()
+WHERE description @@@ pdb.all()
 ORDER BY log_id DESC LIMIT 3;
 
 -- Test 3: pdb.agg() in CTE
@@ -57,7 +57,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 WITH agg AS (
     SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER () as agg_result
     FROM fn_wrapped_agg_logs
-    WHERE description @@@ paradedb.all()
+    WHERE description @@@ pdb.all()
     ORDER BY log_id DESC LIMIT 3
 )
 SELECT * FROM agg;
@@ -65,7 +65,7 @@ SELECT * FROM agg;
 WITH agg AS (
     SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER () as agg_result
     FROM fn_wrapped_agg_logs
-    WHERE description @@@ paradedb.all()
+    WHERE description @@@ pdb.all()
     ORDER BY log_id DESC LIMIT 3
 )
 SELECT * FROM agg;
@@ -75,7 +75,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 WITH agg AS (
     SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER () as agg_result
     FROM fn_wrapped_agg_logs
-    WHERE description @@@ paradedb.all()
+    WHERE description @@@ pdb.all()
     ORDER BY log_id DESC LIMIT 3
 )
 SELECT log_id, description, category, jsonb_pretty(agg_result) FROM agg;
@@ -83,7 +83,7 @@ SELECT log_id, description, category, jsonb_pretty(agg_result) FROM agg;
 WITH agg AS (
     SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'::jsonb) OVER () as agg_result
     FROM fn_wrapped_agg_logs
-    WHERE description @@@ paradedb.all()
+    WHERE description @@@ pdb.all()
     ORDER BY log_id DESC LIMIT 3
 )
 SELECT log_id, description, category, jsonb_pretty(agg_result) FROM agg;
@@ -210,6 +210,19 @@ FROM fn_wrapped_agg_logs
 WHERE description ||| 'error';
 
 RESET paradedb.enable_aggregate_custom_scan;
+
+-- Test 14: A `VARIADIC` call around a window aggregate
+-- `concat_ws` must get the array elements as separate arguments, as in PostgreSQL.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT log_id, concat_ws('+', VARIADIC array_fill(COUNT(*) OVER (), ARRAY[2]))
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+ORDER BY log_id LIMIT 1;
+
+SELECT log_id, concat_ws('+', VARIADIC array_fill(COUNT(*) OVER (), ARRAY[2]))
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+ORDER BY log_id LIMIT 1;
 
 -- Cleanup
 DROP TABLE fn_wrapped_agg_logs CASCADE;

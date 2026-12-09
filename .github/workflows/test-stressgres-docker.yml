@@ -11,9 +11,15 @@ on:
     branches:
       - main
     paths:
+      - ".cargo/config.toml"
       - ".github/workflows/test-stressgres-docker.yml"
       - "docker/Dockerfile.stressgres"
+      - "dst/**"
       - "stressgres/**"
+      - ".dockerignore"
+      - "Cargo.lock"
+      - "Cargo.toml"
+      - "rust-toolchain.toml"
   workflow_dispatch:
 
 concurrency:
@@ -35,18 +41,18 @@ jobs:
       - cpu=8
       - ram=32
       - image=ubuntu26-full-arm64
-      - extras=s3-cache
+      - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
 
     steps:
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
-        uses: runs-on/action@v2
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Set Up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         with:
           platforms: linux/amd64,linux/arm64
 
@@ -56,6 +62,16 @@ jobs:
             -f docker/Dockerfile.stressgres \
             -t paradedb/stressgres:${{ github.sha }} \
             .
+
+      # Ensure the Stressgres image keeps the tools required by our DST framework.
+      - name: Check Stressgres and DST runtime tools
+        run: |
+          docker run --rm paradedb/stressgres:${{ github.sha }} bash -ec '
+            /symbols/stressgres --help >/dev/null
+            psql --version
+            flock --version
+            sed --version
+          '
 
       - name: Run the Stressgres Docker Image
         run: docker run -d --name stressgres paradedb/stressgres:${{ github.sha }}

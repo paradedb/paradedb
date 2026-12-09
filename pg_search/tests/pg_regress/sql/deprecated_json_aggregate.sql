@@ -18,7 +18,7 @@ INSERT INTO json_special_agg (payload) VALUES
     ('{"api-response": {"status_code": 200, "response.time": 150, "cache-hit": true}}'),
     ('{"api-response": {"status_code": 404, "response.time": 50, "cache-hit": false}}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_special_agg ON json_special_agg
 USING paradedb (id, payload)
 WITH (

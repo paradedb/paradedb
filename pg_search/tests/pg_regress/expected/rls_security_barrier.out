@@ -64,7 +64,7 @@ SELECT id,
        pdb.score(id) AS score,
        pdb.snippet(title, start_tag => '<b>', end_tag => '</b>') AS snippet
 FROM rls_score_bug_test
-WHERE id @@@ paradedb.match(field => 'title', value => 'sheriff');
+WHERE title ||| 'sheriff';
  id |             title              |   score   |                snippet                
 ----+--------------------------------+-----------+---------------------------------------
   1 | sheriff department los angeles | 0.6747451 | <b>sheriff</b> department los angeles
@@ -74,16 +74,16 @@ WHERE id @@@ paradedb.match(field => 'title', value => 'sheriff');
 EXPLAIN (COSTS OFF)
 SELECT id, pdb.score(id)
 FROM rls_score_bug_test
-WHERE id @@@ paradedb.match(field => 'title', value => 'sheriff');
-                                                                                          QUERY PLAN                                                                                          
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+WHERE title ||| 'sheriff';
+                                                                                          QUERY PLAN                                                                                           
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on rls_score_bug_test
    Table: rls_score_bug_test
    Index: rls_score_bug_bm25
    Exec Method: ColumnarExecState
    Columnar: id
    Scores: true
-   Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"sheriff","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}}}
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"sheriff","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (7 rows)
 
 COMMIT;
@@ -98,6 +98,7 @@ SELECT id,
        pdb.snippet(title, start_tag => '<b>', end_tag => '</b>') AS snippet
 FROM rls_score_bug_test
 WHERE title ||| 'sheriff';
+WARNING:  Query on table "rls_score_bug_test" has predicate not covered by the index: rls_bug_check_definer(org_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |             title              |   score   |                snippet                
 ----+--------------------------------+-----------+---------------------------------------
   1 | sheriff department los angeles | 0.6747451 | <b>sheriff</b> department los angeles
@@ -108,6 +109,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id)
 FROM rls_score_bug_test
 WHERE title ||| 'sheriff';
+WARNING:  Query on table "rls_score_bug_test" has predicate not covered by the index: rls_bug_check_definer(org_id). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                     QUERY PLAN                                                                                                                                                                    
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on rls_score_bug_test

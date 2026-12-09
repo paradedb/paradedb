@@ -145,12 +145,11 @@ impl<'a> SqlStatementScannerIterator<'a> {
                     }
                 }
 
-                // toggles
                 '"' if !(in_sl_comment || in_ml_comment || in_squote) => {
-                    in_dquote = !in_dquote;
+                    in_dquote.toggle();
                 }
                 '\'' if !(in_sl_comment || in_ml_comment || in_dquote) => {
-                    in_squote = !in_squote;
+                    in_squote.toggle();
                 }
 
                 // slash slash or dash dash for single line comments
@@ -261,7 +260,7 @@ fn test_scan_statement_with_sl_comment() {
     let input = r#"
 DROP EXTENSION IF EXISTS pg_search CASCADE;
 DROP TABLE IF EXISTS test CASCADE;
-CREATE EXTENSION pg_search CASCADE;
+CREATE EXTENSION pg_search;
 CREATE TABLE test (
     id SERIAL8 NOT NULL PRIMARY KEY,
     message TEXT,

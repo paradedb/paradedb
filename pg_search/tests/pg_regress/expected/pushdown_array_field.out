@@ -55,6 +55,7 @@ WHERE 'dog' = ANY(description)
 AND id @@@ pdb.all()
 ORDER BY id
 LIMIT 10;
+WARNING:  Query on table "pushdown" has predicate not covered by the index: ('dog'::text = ANY (description)). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                           QUERY PLAN                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

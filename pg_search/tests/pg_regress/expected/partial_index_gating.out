@@ -1,6 +1,6 @@
 -- Regression test: partial-index gating across every bm25 custom scan.
 --
--- A partial bm25 index only contains rows satisfying its WHERE predicate. A
+-- A partial ParadeDB index only contains rows satisfying its WHERE predicate. A
 -- custom scan may push a query down to it only when the query's clauses imply
 -- that predicate; otherwise it would answer from an index that is missing the
 -- excluded rows (e.g. undercounting). The base scan, the aggregate scan (Tantivy
@@ -87,6 +87,7 @@ SELECT plan_uses(
   $$SELECT l.id FROM pig_left l JOIN pig_right r ON r.left_id = l.id
     WHERE l.category ||| 'a' AND l.active ORDER BY l.id LIMIT 5$$,
   'ParadeDB Join Scan') AS join_when_predicate_present;
+WARNING:  Query on table "pig_left" has predicate not covered by the index: active. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  join_when_predicate_present 
 -----------------------------
  t

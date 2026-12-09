@@ -158,7 +158,7 @@ impl ScalarArrayExpr {
 }
 
 fn scalar_array_setup(conn: &mut PgConnection, tokenizer: TokenizerType) -> SetupScript {
-    "CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;".execute(conn);
+    "CREATE EXTENSION IF NOT EXISTS pg_search;".execute(conn);
     "SET log_error_verbosity TO VERBOSE;".execute(conn);
     "SET log_min_duration_statement TO 1000;".execute(conn);
 
@@ -191,7 +191,7 @@ INSERT INTO scalar_array_test (text_col, int_col, bool_col, ts_col, uuid_col) VA
     ('elderberry', 2, true, NULL, '12345678-1234-5678-9abc-123456789abe'),
     ('cherry', 1, false, '2024-07-01 14:00:00', NULL);
 
--- Create BM25 index with configurable tokenizer
+-- Create ParadeDB index with configurable tokenizer
 CREATE INDEX idx_scalar_array_test ON scalar_array_test
 USING paradedb (id, (text_col::{}), int_col, bool_col, ts_col, (uuid_col::{}));
 

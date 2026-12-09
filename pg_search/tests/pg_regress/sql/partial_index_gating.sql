@@ -1,6 +1,6 @@
 -- Regression test: partial-index gating across every bm25 custom scan.
 --
--- A partial bm25 index only contains rows satisfying its WHERE predicate. A
+-- A partial ParadeDB index only contains rows satisfying its WHERE predicate. A
 -- custom scan may push a query down to it only when the query's clauses imply
 -- that predicate; otherwise it would answer from an index that is missing the
 -- excluded rows (e.g. undercounting). The base scan, the aggregate scan (Tantivy

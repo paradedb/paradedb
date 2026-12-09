@@ -71,7 +71,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -112,14 +112,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@1 + 0 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_add(CAST(id@1 AS Int32), 0) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -195,14 +195,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@1 - 0 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_sub(CAST(id@1 AS Int32), 0) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -243,14 +243,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@1 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_mul(CAST(id@1 AS Int32), 1) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -298,7 +298,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -339,14 +339,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@1 + 0 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_add(CAST(id@1 AS Int32), 0) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -388,7 +388,7 @@ LIMIT 10;
    Limit: 10
    Order By: c.big_id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, big_id@2 + 0 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_add(big_id@2, 0) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[big_id@2 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
@@ -419,7 +419,7 @@ LIMIT 10;
    Limit: 10
    Order By: c.big_id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, big_id@2 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_mul(big_id@2, 1) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[big_id@2 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
@@ -450,14 +450,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, 0 + id@1 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_add(0, CAST(id@1 AS Int32)) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 -- const-on-left: 1 * id (commutative, should unwrap)
@@ -481,14 +481,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@1 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_mul(1, CAST(id@1 AS Int32)) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"round_type","value":"seed","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 -- =============================================================================
@@ -601,7 +601,7 @@ WHERE c.id IN (
 AND c.description ||| 'technology'
 ORDER BY c.id + 1 DESC
 LIMIT 10;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must match an indexed expression or be a sum of pdb.score() calls (tables: c, fr)
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: c, fr)
                                                                                                         QUERY PLAN                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -644,7 +644,7 @@ WHERE c.id IN (
 AND c.description ||| 'technology'
 ORDER BY 0 - c.id DESC
 LIMIT 10;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must match an indexed expression or be a sum of pdb.score() calls (tables: c, fr)
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: c, fr)
                                                                                                         QUERY PLAN                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -687,7 +687,7 @@ WHERE c.id IN (
 AND c.description ||| 'technology'
 ORDER BY c.id + c.id DESC
 LIMIT 10;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must match an indexed expression or be a sum of pdb.score() calls (tables: c, fr)
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: c, fr)
                                                                                                         QUERY PLAN                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -739,14 +739,14 @@ LIMIT 10;
    Limit: 10
    Order By: c.id desc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, id@1 + 0 as col_3, ctid_0@0 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb_int_add(CAST(id@1 AS Int32), 0) as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[c]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, company_id@0)]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"technology","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=fr, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"term":{"field":"round_type","value":"seed"}}}}
+     :           PgSearchScan: table=fr, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"term":{"field":"round_type","value":"seed"}}}}
 (15 rows)
 
 SELECT c.id, c.name
@@ -779,7 +779,7 @@ WHERE c.id IN (
 AND c.description ||| 'technology'
 ORDER BY c.id + 0::bigint DESC
 LIMIT 10;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must match an indexed expression or be a sum of pdb.score() calls (tables: c, fr)
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: c, fr)
                                                                                                         QUERY PLAN                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

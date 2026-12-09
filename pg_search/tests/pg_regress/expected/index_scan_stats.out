@@ -108,6 +108,7 @@ SELECT * FROM scan_counts();
 
 -- A rescan counts again, once per outer row.
 SELECT * FROM scan_nodes($$SELECT o.id, (SELECT count(*) FROM scan_stats s WHERE s.description @@@ 'shoes' AND s.category = o.category) FROM scan_stats o ORDER BY o.id$$);
+WARNING:  Query on table "scan_stats" has predicate not covered by the index: (category = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                       scan_nodes                       
 -------------------------------------------------------
  Seq Scan on scan_stats o
@@ -115,6 +116,7 @@ SELECT * FROM scan_nodes($$SELECT o.id, (SELECT count(*) FROM scan_stats s WHERE
 (2 rows)
 
 SELECT o.id, (SELECT count(*) FROM scan_stats s WHERE s.description @@@ 'shoes' AND s.category = o.category) FROM scan_stats o ORDER BY o.id;
+WARNING:  Query on table "scan_stats" has predicate not covered by the index: (category = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | count 
 ----+-------
   1 |     2

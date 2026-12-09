@@ -36,7 +36,7 @@ INSERT INTO books (author_id, content, titles, metadata) VALUES
 (2, 'Another test of the snippet snippet function with repeated snippet words', ARRAY['test', 'test', 'function'], '{"test": "test"}'),
 (1, 'Yet another test test test of the function function function', ARRAY['test', 'snippet', 'test'], '{"test": "test"}');
 
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX ON authors USING paradedb (
     id,
     name,

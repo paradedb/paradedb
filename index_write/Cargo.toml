@@ -1,0 +1,55 @@
+[package]
+name = "index_write"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = ["pg19"]
+pg15 = ["pgrx/pg15", "common/pg15", "storage/pg15"]
+pg16 = ["pgrx/pg16", "common/pg16", "storage/pg16"]
+pg17 = ["pgrx/pg17", "common/pg17", "storage/pg17"]
+pg18 = ["pgrx/pg18", "common/pg18", "storage/pg18"]
+pg19 = ["pgrx/pg19", "common/pg19", "storage/pg19"]
+pg_test = ["dep:proptest", "common/pg_test", "storage/pg_test"]
+
+# Keep this crate focused on Tantivy index building, merging, and vacuum/cleanup. Do NOT add
+# `index_read`, `datafusion`, or `arrow-*` here so `index_write` compiles in parallel with
+# `index_read`, `scan`, and `planner`, and so read-only query changes never invalidate CI index
+# build fingerprints.
+[dependencies]
+common = { path = "../common", default-features = false }
+storage = { path = "../storage", default-features = false }
+anyhow.workspace = true
+bytemuck.workspace = true
+log.workspace = true
+pgrx.workspace = true
+postcard.workspace = true
+proptest = { workspace = true, optional = true }
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tantivy.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+superkmeans = { git = "https://github.com/paradedb/superkmeans-rs", package = "superkmeans-rs", rev = "3b1186dfa88cb01e108873fa3a8500ce5ff25401", features = [
+  "accelerate",
+] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+superkmeans = { git = "https://github.com/paradedb/superkmeans-rs", package = "superkmeans-rs", rev = "3b1186dfa88cb01e108873fa3a8500ce5ff25401", features = [
+  "openblas",
+] }
+
+[dev-dependencies]
+common = { path = "../common", default-features = false, features = [
+  "pg_test",
+] }
+storage = { path = "../storage", default-features = false, features = [
+  "pg_test",
+] }
+pgrx-tests.workspace = true
+proptest.workspace = true

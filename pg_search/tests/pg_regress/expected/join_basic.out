@@ -42,7 +42,7 @@ INSERT INTO products (id, name, description, supplier_id, price) VALUES
 (206, 'Headphones', 'Wireless noise-canceling headphones with premium sound', 151, 199.99),
 (207, 'Mouse Pad', 'Large gaming mouse pad with wireless charging', 152, 39.69),
 (208, 'Cable Organizer', 'Desktop cable organizer for clean setup', 153, 14.99);
--- Create BM25 indexes on both tables
+-- Create ParadeDB indexes on both tables
 -- Note: JoinScan requires all join key columns and ORDER BY columns to be fast fields
 CREATE INDEX products_bm25_idx ON products USING paradedb (id, name, description, supplier_id, price);
 CREATE INDEX suppliers_bm25_idx ON suppliers USING paradedb (id, name, contact_info, country);
@@ -84,7 +84,7 @@ WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: p,
 -- =============================================================================
 -- TEST 2: JoinScan should be proposed with LIMIT and search predicate
 -- =============================================================================
--- Query with LIMIT and search predicate on products (which has BM25 index)
+-- Query with LIMIT and search predicate on products (which has ParadeDB index)
 -- JoinScan SHOULD be proposed
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT p.id, p.name, s.name AS supplier_name
@@ -191,7 +191,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"contact_info","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT p.id, p.name, s.name AS supplier_name
@@ -218,8 +218,8 @@ LEFT JOIN suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                           QUERY PLAN                                                                                                                            
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                    QUERY PLAN                                                                                                                                     
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.name, s.name
    Relation Tree: p LEFT s
@@ -229,12 +229,12 @@ LIMIT 10;
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, NULL as col_3, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
      :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
-     :     VisibilityFilterExec: tables=[p]
-     :       HashJoinExec: mode=CollectLeft, join_type=Left, on=[(supplier_id@1, id@1)], projection=[ctid_0@0, id@2, ctid_1@3]
+     :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(supplier_id@1, id@1)], projection=[ctid_0@0, id@2, ctid_1@3]
+     :       SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       CooperativeExec
+     :         PgSearchScan: table=s, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 -- =============================================================================

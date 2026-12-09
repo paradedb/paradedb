@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -52,6 +53,8 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
     public DbSet<MockItemGeo> MockItemsGeo => Set<MockItemGeo>();
     public DbSet<MockItemPath> MockItemsPaths => Set<MockItemPath>();
     public DbSet<Order> Orders => Set<Order>();
+    public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
+    public DbSet<Synonym> Synonyms => Set<Synonym>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -67,7 +70,7 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
             entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range");
-            entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("vector(8)");
+            entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
         });
 
         modelBuilder.Entity<ArrayDemo>(entity =>
@@ -101,6 +104,21 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Id).HasColumnName("id");
             entity.Property(item => item.Description).HasColumnName("description");
+        });
+
+        modelBuilder.Entity<ShopSynonym>(entity =>
+        {
+            entity.ToTable("shop_synonyms");
+            entity.HasNoKey();
+            entity.Property(synonym => synonym.Rule).HasColumnName("rule");
+        });
+
+        modelBuilder.Entity<Synonym>(entity =>
+        {
+            entity.ToTable("synonyms");
+            entity.HasNoKey();
+            entity.Property(synonym => synonym.SetName).HasColumnName("set_name");
+            entity.Property(synonym => synonym.Rule).HasColumnName("rule");
         });
 
         // __PARADEDB_MODEL_SNIPPET__
@@ -143,4 +161,15 @@ public sealed class MockItemPath
 {
     public int Id { get; set; }
     public string Description { get; set; } = "";
+}
+
+public sealed class ShopSynonym
+{
+    public string Rule { get; set; } = "";
+}
+
+public sealed class Synonym
+{
+    public string SetName { get; set; } = "";
+    public string Rule { get; set; } = "";
 }

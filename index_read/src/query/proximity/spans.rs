@@ -1,0 +1,887 @@
+// Copyright (c) 2023-2026 ParadeDB, Inc.
+//
+// This file is part of ParadeDB - Postgres for Search and Analytics
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <http://www.gnu.org/licenses/>.
+
+//! Per-document matching ranges of a [`ProximityClause`].
+//!
+//! A [`SpanSource`] keeps every match as a `[start, end)` range of token positions, so a nested
+//! clause is measured from its real ends at any depth.
+
+use crate::query::proximity::{ProximityClause, ProximityDistance};
+use std::cmp::Ordering;
+use tantivy::postings::Postings;
+use tantivy::query::SimpleUnion;
+use tantivy::schema::{Field, IndexRecordOption};
+use tantivy::{DocId, DocSet, SegmentReader, TERMINATED, Term};
+
+/// A half-open range of token positions, `[start, end)`.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub struct Span {
+    start: u32,
+    end: u32,
+}
+
+impl Span {
+    fn is_token(self) -> bool {
+        self.end == self.start + 1
+    }
+}
+
+/// A docset over the documents in which a clause matches, exposing the matching spans of the
+/// current document. Like any tantivy docset, it is built on its first document.
+pub enum SpanSource {
+    Terms {
+        postings: SimpleUnion<Box<dyn Postings>>,
+        positions: Vec<u32>,
+        spans: Vec<Span>,
+        spans_doc: DocId,
+    },
+    Union {
+        sources: Vec<SpanSource>,
+        doc: DocId,
+        spans: Vec<Span>,
+        spans_doc: DocId,
+    },
+    Near {
+        left: Box<SpanSource>,
+        right: Box<SpanSource>,
+        distance: ProximityDistance,
+        /// Stop at the first span of each document, when only the document matters.
+        first_only: bool,
+        max_doc: u32,
+        doc: DocId,
+        spans: Vec<Span>,
+        /// Scratch space of [`near_spans`].
+        ends: MinEnds,
+    },
+    /// The spans of `include` that no span of `exclude` reaches: see [`not_spans`].
+    Not {
+        include: Box<SpanSource>,
+        /// Only sought on the documents of `include`.
+        exclude: Box<SpanSource>,
+        pre: i64,
+        post: i64,
+        first_only: bool,
+        doc: DocId,
+        spans: Vec<Span>,
+        /// Scratch space of [`not_spans`].
+        reach: Vec<(u32, u32)>,
+    },
+}
+
+impl SpanSource {
+    /// Builds the source for `clause` on one segment. `first_only` applies to this source only:
+    /// a nested clause always needs all of its spans.
+    pub fn build(
+        field: Field,
+        reader: &SegmentReader,
+        clause: &ProximityClause,
+        first_only: bool,
+    ) -> tantivy::Result<Self> {
+        let build = |clause: &ProximityClause| Self::build(field, reader, clause, false);
+        Ok(match clause {
+            ProximityClause::Uninitialized => SpanSource::terms(Vec::new()),
+            ProximityClause::Term(_) | ProximityClause::Regex { .. } => {
+                let mut postings = Vec::new();
+                read_leaf(field, reader, clause, &mut postings)?;
+                SpanSource::terms(postings)
+            }
+            ProximityClause::Clauses(clauses) => {
+                // Plain terms share a single union; nested clauses keep their own spans.
+                let mut postings = Vec::new();
+                let mut sources = Vec::new();
+                for clause in clauses {
+                    match clause {
+                        ProximityClause::Term(_) | ProximityClause::Regex { .. } => {
+                            read_leaf(field, reader, clause, &mut postings)?
+                        }
+                        _ => sources.push(build(clause)?),
+                    }
+                }
+                if !postings.is_empty() || sources.is_empty() {
+                    sources.push(SpanSource::terms(postings));
+                }
+                if sources.len() == 1 {
+                    sources.pop().unwrap()
+                } else {
+                    SpanSource::Union {
+                        doc: min_doc(&sources),
+                        sources,
+                        spans: Vec::new(),
+                        spans_doc: TERMINATED,
+                    }
+                }
+            }
+            ProximityClause::Proximity {
+                left,
+                distance,
+                right,
+            } => {
+                let left = build(left)?;
+                if left.doc() == TERMINATED {
+                    return Ok(left);
+                }
+                let right = build(right)?;
+                if right.doc() == TERMINATED {
+                    return Ok(right);
+                }
+                let mut near = SpanSource::Near {
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    distance: *distance,
+                    first_only,
+                    max_doc: reader.max_doc(),
+                    doc: TERMINATED,
+                    spans: Vec::new(),
+                    ends: MinEnds::default(),
+                };
+                near.align();
+                near
+            }
+            ProximityClause::Not {
+                include,
+                exclude,
+                pre_distance,
+                post_distance,
+            } => {
+                // `exclude` is only read on a segment where `include` matches.
+                let mut include = build(include)?;
+                if include.doc() == TERMINATED {
+                    return Ok(include);
+                }
+                let exclude = build(exclude)?;
+                if exclude.doc() == TERMINATED {
+                    include.set_first_only(first_only);
+                    return Ok(include);
+                }
+                let mut not = SpanSource::Not {
+                    include: Box::new(include),
+                    exclude: Box::new(exclude),
+                    pre: window(*pre_distance),
+                    post: window(*post_distance),
+                    first_only,
+                    doc: TERMINATED,
+                    spans: Vec::new(),
+                    reach: Vec::new(),
+                };
+                not.align();
+                not
+            }
+        })
+    }
+
+    fn terms(postings: Vec<Box<dyn Postings>>) -> Self {
+        SpanSource::Terms {
+            postings: SimpleUnion::build(postings),
+            positions: Vec::new(),
+            spans: Vec::new(),
+            spans_doc: TERMINATED,
+        }
+    }
+
+    /// Lets a `Near` or a `Not` that stands in for its parent stop at its first span.
+    fn set_first_only(&mut self, value: bool) {
+        if let SpanSource::Near { first_only, .. } | SpanSource::Not { first_only, .. } = self {
+            *first_only = value;
+        }
+    }
+
+    /// The spans matched in the current document, sorted and deduplicated.
+    pub fn spans(&mut self) -> &[Span] {
+        let doc = self.doc();
+        match self {
+            SpanSource::Terms {
+                postings,
+                positions,
+                spans,
+                spans_doc,
+            } => {
+                if *spans_doc != doc {
+                    *spans_doc = doc;
+                    spans.clear();
+                    if doc != TERMINATED {
+                        positions.clear();
+                        postings.positions(positions);
+                        spans.extend(positions.iter().map(|&p| Span {
+                            start: p,
+                            end: p + 1,
+                        }));
+                    }
+                }
+                spans
+            }
+            SpanSource::Union {
+                sources,
+                spans,
+                spans_doc,
+                ..
+            } => {
+                if *spans_doc != doc {
+                    *spans_doc = doc;
+                    spans.clear();
+                    for source in sources.iter_mut().filter(|source| source.doc() == doc) {
+                        spans.extend_from_slice(source.spans());
+                    }
+                    spans.sort_unstable();
+                    spans.dedup();
+                }
+                spans
+            }
+            SpanSource::Near { spans, .. } | SpanSource::Not { spans, .. } => spans,
+        }
+    }
+
+    /// Moves a `Near` or a `Not` forward to the first document, at or after the current ones of
+    /// its children, that has at least one span.
+    fn align(&mut self) -> DocId {
+        match self {
+            SpanSource::Near {
+                left,
+                right,
+                distance,
+                first_only,
+                doc,
+                spans,
+                ends,
+                ..
+            } => loop {
+                let (l, r) = (left.doc(), right.doc());
+                if l == TERMINATED || r == TERMINATED {
+                    *doc = TERMINATED;
+                    spans.clear();
+                    return TERMINATED;
+                }
+                match l.cmp(&r) {
+                    Ordering::Less => {
+                        left.seek(r);
+                    }
+                    Ordering::Greater => {
+                        right.seek(l);
+                    }
+                    Ordering::Equal => {
+                        near_spans(
+                            left.spans(),
+                            right.spans(),
+                            *distance,
+                            *first_only,
+                            ends,
+                            spans,
+                        );
+                        if !spans.is_empty() {
+                            *doc = l;
+                            return l;
+                        }
+                        left.advance();
+                    }
+                }
+            },
+            SpanSource::Not {
+                include,
+                exclude,
+                pre,
+                post,
+                first_only,
+                doc,
+                spans,
+                reach,
+                ..
+            } => loop {
+                let current = include.doc();
+                if current == TERMINATED {
+                    *doc = TERMINATED;
+                    spans.clear();
+                    return TERMINATED;
+                }
+                // Seeking keeps `exclude` where it is when it is already past.
+                let excluded: &[Span] = if exclude.seek(current) == current {
+                    exclude.spans()
+                } else {
+                    &[]
+                };
+                not_spans(
+                    include.spans(),
+                    excluded,
+                    *pre,
+                    *post,
+                    *first_only,
+                    reach,
+                    spans,
+                );
+                if !spans.is_empty() {
+                    *doc = current;
+                    return current;
+                }
+                include.advance();
+            },
+            _ => self.doc(),
+        }
+    }
+
+    /// The fieldnorm of the current document, when the postings carry it.
+    pub fn fieldnorm_id(&self) -> Option<u8> {
+        match self {
+            SpanSource::Terms { postings, .. } => postings.fieldnorm_id(),
+            SpanSource::Union { sources, doc, .. } => sources
+                .iter()
+                .find(|source| source.doc() == *doc)
+                .and_then(SpanSource::fieldnorm_id),
+            SpanSource::Near { left, .. } => left.fieldnorm_id(),
+            SpanSource::Not { include, .. } => include.fieldnorm_id(),
+        }
+    }
+}
+
+impl DocSet for SpanSource {
+    fn advance(&mut self) -> DocId {
+        match self {
+            SpanSource::Terms { postings, .. } => postings.advance(),
+            SpanSource::Union { sources, doc, .. } => {
+                let current = *doc;
+                for source in sources.iter_mut().filter(|source| source.doc() == current) {
+                    source.advance();
+                }
+                *doc = min_doc(sources);
+                *doc
+            }
+            SpanSource::Near { left: lead, .. } | SpanSource::Not { include: lead, .. } => {
+                lead.advance();
+                self.align()
+            }
+        }
+    }
+
+    fn seek(&mut self, target: DocId) -> DocId {
+        if self.doc() >= target {
+            return self.doc();
+        }
+        match self {
+            SpanSource::Terms { postings, .. } => postings.seek(target),
+            SpanSource::Union { sources, doc, .. } => {
+                for source in sources.iter_mut() {
+                    source.seek(target);
+                }
+                *doc = min_doc(sources);
+                *doc
+            }
+            SpanSource::Near { left: lead, .. } | SpanSource::Not { include: lead, .. } => {
+                lead.seek(target);
+                self.align()
+            }
+        }
+    }
+
+    fn doc(&self) -> DocId {
+        match self {
+            SpanSource::Terms { postings, .. } => postings.doc(),
+            SpanSource::Union { doc, .. }
+            | SpanSource::Near { doc, .. }
+            | SpanSource::Not { doc, .. } => *doc,
+        }
+    }
+
+    fn size_hint(&self) -> u32 {
+        match self {
+            SpanSource::Terms { postings, .. } => postings.size_hint(),
+            SpanSource::Union { sources, .. } => {
+                sources.iter().map(SpanSource::size_hint).max().unwrap_or(0)
+            }
+            SpanSource::Near {
+                left,
+                right,
+                max_doc,
+                ..
+            } => estimate_intersection(left.size_hint(), right.size_hint(), *max_doc),
+            SpanSource::Not { include, .. } => include.size_hint(),
+        }
+    }
+}
+
+fn min_doc(sources: &[SpanSource]) -> DocId {
+    sources
+        .iter()
+        .map(SpanSource::doc)
+        .min()
+        .unwrap_or(TERMINATED)
+}
+
+/// Tantivy's estimate for the intersection of two docsets, which its `size_hint` module keeps
+/// private.
+fn estimate_intersection(left: u32, right: u32, max_doc: u32) -> u32 {
+    if max_doc == 0 {
+        return 0;
+    }
+    // Terms tend to be not really randomly distributed.
+    let co_loc_factor = 1.2;
+    let estimate = left as f64 * (right as f64 / max_doc as f64) * co_loc_factor;
+    (estimate.round() as u32).min(left).min(right)
+}
+
+/// Pairs the spans of `left` and `right` that lie at most `distance` tokens apart, and keeps the
+/// shortest pairing starting at each position.
+///
+/// In order, `b` follows `a` when it starts at or after the end of `a`; two single tokens may
+/// also share their position. In any order, two spans also pair when they overlap or one contains
+/// the other, and their pairing covers both.
+fn near_spans(
+    left: &[Span],
+    right: &[Span],
+    distance: ProximityDistance,
+    first_only: bool,
+    ends: &mut MinEnds,
+    out: &mut Vec<Span>,
+) {
+    out.clear();
+    let (gap, strict) = (distance.distance(), distance.in_order());
+    pair(left, right, gap, strict, first_only, ends, out);
+    if !strict && !(first_only && !out.is_empty()) {
+        pair(right, left, gap, false, first_only, ends, out);
+    }
+    if !first_only {
+        // Sorted by start then end: the first span of each start is the shortest.
+        out.sort_unstable();
+        out.dedup_by_key(|span| span.start);
+    }
+}
+
+/// For each span `a` of `first`, pushes its shortest pairing with a span `b` of `then`.
+///
+/// In order (`strict`), `b` starts in `[a.end, a.end + gap]`, or both are the same single token.
+/// Otherwise `a` leads: `b` starts in `[a.start, a.end + gap]`, which includes every `b` it
+/// overlaps or contains. Either way the shortest pairing is the one with the `b` that ends first.
+fn pair(
+    first: &[Span],
+    then: &[Span],
+    gap: u32,
+    strict: bool,
+    first_only: bool,
+    ends: &mut MinEnds,
+    out: &mut Vec<Span>,
+) {
+    if then.is_empty() {
+        return;
+    }
+    ends.build(then);
+    for &a in first {
+        let paired = if strict && a.is_token() && then.binary_search(&a).is_ok() {
+            Some(a)
+        } else {
+            let lowest = if strict { a.end } else { a.start };
+            let highest = a.end as u64 + gap as u64;
+            let from = then.partition_point(|b| b.start < lowest);
+            let to = then.partition_point(|b| b.start as u64 <= highest);
+            ends.min(then, from, to).map(|end| Span {
+                start: a.start,
+                end: end.max(a.end),
+            })
+        };
+        if let Some(span) = paired {
+            out.push(span);
+            if first_only {
+                return;
+            }
+        }
+    }
+}
+
+/// The tokens an exclusion may leave between itself and a match: `-1` when it must overlap.
+fn window(distance: Option<u32>) -> i64 {
+    distance.map_or(-1, i64::from)
+}
+
+/// Keeps the spans of `include` that no span of `exclude` reaches: an exclusion reaches a span
+/// when it ends at most `pre` tokens before it and starts at most `post` tokens after it.
+///
+/// `reach` holds each exclusion start with the furthest end of the exclusions up to it, so the
+/// exclusions starting early enough are a prefix whose furthest end decides.
+fn not_spans(
+    include: &[Span],
+    exclude: &[Span],
+    pre: i64,
+    post: i64,
+    first_only: bool,
+    reach: &mut Vec<(u32, u32)>,
+    out: &mut Vec<Span>,
+) {
+    out.clear();
+    reach.clear();
+    let mut end = 0;
+    reach.extend(exclude.iter().map(|exclusion| {
+        end = end.max(exclusion.end);
+        (exclusion.start, end)
+    }));
+    let survives = |span: &Span| {
+        let starting = reach.partition_point(|&(start, _)| start as i64 <= span.end as i64 + post);
+        starting == 0 || (reach[starting - 1].1 as i64) < span.start as i64 - pre
+    };
+    if first_only {
+        out.extend(include.iter().copied().find(survives));
+    } else {
+        out.extend(include.iter().copied().filter(survives));
+    }
+}
+
+/// Range minimum of the ends of spans sorted by start.
+///
+/// When the ends are sorted too, as they are for single tokens, the minimum is the first end;
+/// otherwise a sparse table answers each range in constant time. Its buffers are kept from one
+/// document to the next.
+#[derive(Default)]
+pub struct MinEnds {
+    /// `table[k][i]` is the smallest end of `spans[i..i + 2^k]`, for `k < levels`.
+    table: Vec<Vec<u32>>,
+    /// The levels built for the current spans; `0` when their ends are sorted.
+    levels: usize,
+}
+
+impl MinEnds {
+    fn build(&mut self, spans: &[Span]) {
+        self.levels = 0;
+        if spans.windows(2).all(|w| w[0].end <= w[1].end) {
+            return;
+        }
+        let mut width = 1;
+        loop {
+            if self.table.len() == self.levels {
+                self.table.push(Vec::new());
+            }
+            let (built, rest) = self.table.split_at_mut(self.levels);
+            let next = &mut rest[0];
+            next.clear();
+            match built.last() {
+                None => next.extend(spans.iter().map(|span| span.end)),
+                Some(previous) => {
+                    next.extend(
+                        (0..=spans.len() - width).map(|i| previous[i].min(previous[i + width / 2])),
+                    );
+                }
+            }
+            self.levels += 1;
+            if 2 * width > spans.len() {
+                return;
+            }
+            width *= 2;
+        }
+    }
+
+    /// The smallest end of `spans[from..to]`, if not empty, for the spans last built.
+    fn min(&self, spans: &[Span], from: usize, to: usize) -> Option<u32> {
+        if from >= to {
+            return None;
+        }
+        if self.levels == 0 {
+            return Some(spans[from].end);
+        }
+        let k = (to - from).ilog2() as usize;
+        Some(self.table[k][from].min(self.table[k][to - (1 << k)]))
+    }
+}
+
+/// Appends the postings of a `Term` or `Regex` clause.
+fn read_leaf(
+    field: Field,
+    reader: &SegmentReader,
+    clause: &ProximityClause,
+    postings: &mut Vec<Box<dyn Postings>>,
+) -> tantivy::Result<()> {
+    let inverted_index = reader.inverted_index(field)?;
+    for term in clause.terms(field, Some(reader))? {
+        let term = Term::from_field_text(field, &term);
+        if let Some(segment_postings) =
+            inverted_index.read_postings(&term, IndexRecordOption::WithFreqsAndPositions)?
+        {
+            postings.push(Box::new(segment_postings));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn spans(ranges: &[(u32, u32)]) -> Vec<Span> {
+        let mut spans: Vec<Span> = ranges
+            .iter()
+            .map(|&(start, end)| Span { start, end })
+            .collect();
+        spans.sort_unstable();
+        spans.dedup();
+        spans
+    }
+
+    /// Every pairing under the rules of `near_spans`, then the shortest one per start.
+    fn all_pairs(left: &[Span], right: &[Span], distance: ProximityDistance) -> Vec<Span> {
+        let gap = distance.distance() as i64;
+        let follows = |a: Span, b: Span| {
+            (b.start >= a.end && b.start as i64 - a.end as i64 <= gap) || (a.is_token() && a == b)
+        };
+        let near = |a: Span, b: Span| a.start.max(b.start) as i64 - a.end.min(b.end) as i64 <= gap;
+        let mut out = Vec::new();
+        for &l in left {
+            for &r in right {
+                let pairs = if distance.in_order() {
+                    follows(l, r)
+                } else {
+                    near(l, r)
+                };
+                if pairs {
+                    out.push(Span {
+                        start: l.start.min(r.start),
+                        end: l.end.max(r.end),
+                    });
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup_by_key(|span| span.start);
+        out
+    }
+
+    fn check(left: &[Span], right: &[Span]) {
+        // one scratch space for every call, as a source keeps it from one document to the next
+        let mut ends = MinEnds::default();
+        for gap in 0..6 {
+            for distance in [
+                ProximityDistance::InOrder(gap),
+                ProximityDistance::AnyOrder(gap),
+            ] {
+                let mut out = Vec::new();
+                near_spans(left, right, distance, false, &mut ends, &mut out);
+                assert_eq!(
+                    out,
+                    all_pairs(left, right, distance),
+                    "{left:?} {right:?} {distance:?}"
+                );
+                let mut first = Vec::new();
+                near_spans(left, right, distance, true, &mut ends, &mut first);
+                assert_eq!(
+                    first.len(),
+                    out.len().min(1),
+                    "{left:?} {right:?} {distance:?}"
+                );
+            }
+        }
+    }
+
+    fn near(left: &[(u32, u32)], right: &[(u32, u32)], distance: ProximityDistance) -> Vec<Span> {
+        let mut out = Vec::new();
+        near_spans(
+            &spans(left),
+            &spans(right),
+            distance,
+            false,
+            &mut MinEnds::default(),
+            &mut out,
+        );
+        out
+    }
+
+    #[test]
+    fn near_spans_pairs_contained_and_overlapping_spans_in_any_order() {
+        use ProximityDistance::*;
+        // `('a' ##> 3 ##> 'b') ## 100 ## 'c'` on `a c b`
+        assert_eq!(near(&[(0, 3)], &[(1, 2)], AnyOrder(100)), spans(&[(0, 3)]));
+        assert_eq!(near(&[(1, 2)], &[(0, 3)], AnyOrder(0)), spans(&[(0, 3)]));
+        // `('a' ##> 1 ##> 'c') ## 100 ## ('b' ##> 1 ##> 'd')` on `a b c d`
+        assert_eq!(near(&[(0, 3)], &[(1, 4)], AnyOrder(100)), spans(&[(0, 4)]));
+        // `('a' ##> 3 ##> 'b') ## 0 ## 'c'` on `a b x c d`: one token between
+        assert_eq!(near(&[(0, 2)], &[(3, 4)], AnyOrder(0)), spans(&[]));
+        // `'a' ## 0 ## 'a'` on `a`
+        assert_eq!(near(&[(0, 1)], &[(0, 1)], AnyOrder(0)), spans(&[(0, 1)]));
+        // `('a' ##> 5 ##> 'b') ## 0 ## 'c'` on `c a a x b`: `a(1) … b` touches `c`
+        assert_eq!(
+            near(&[(1, 5), (2, 5)], &[(0, 1)], AnyOrder(0)),
+            spans(&[(0, 5)])
+        );
+    }
+
+    #[test]
+    fn near_spans_follows_the_end_in_order() {
+        use ProximityDistance::*;
+        // `'a' ##> 0 ##> 'a'` on `a`: two single tokens may share their position
+        assert_eq!(near(&[(0, 1)], &[(0, 1)], InOrder(0)), spans(&[(0, 1)]));
+        // `('a' ##> 1 ##> 'b') ##> 0 ##> 'c'` on `a c b`: `c` is inside, not after
+        assert_eq!(near(&[(0, 3)], &[(1, 2)], InOrder(0)), spans(&[]));
+        // `('a' ##> 0 ##> 'b') ##> 0 ##> 'b'` on `a b`: the last `b` is not reused
+        assert_eq!(near(&[(0, 2)], &[(1, 2)], InOrder(0)), spans(&[]));
+        assert_eq!(near(&[(0, 2)], &[(2, 3)], InOrder(0)), spans(&[(0, 3)]));
+    }
+
+    #[test]
+    fn near_spans_keeps_the_shortest_pairing_per_start() {
+        // `a b` repeated
+        let a = spans(&[(0, 1), (2, 3), (4, 5), (6, 7)]);
+        let b = spans(&[(1, 2), (3, 4), (5, 6), (7, 8)]);
+        check(&a, &b);
+        check(&b, &a);
+        // same position, overlapping and nested spans, as a union can hold
+        let nested = spans(&[(0, 1), (0, 3), (2, 3), (2, 6), (4, 5), (9, 10)]);
+        let terms = spans(&[(0, 1), (1, 2), (3, 4), (5, 6), (8, 9), (12, 13)]);
+        check(&nested, &terms);
+        check(&terms, &nested);
+        check(&nested, &nested);
+        check(&a, &[]);
+        check(&[], &a);
+    }
+
+    /// Up to 8 sorted spans of 1 to 4 tokens, starting before 12.
+    fn arbitrary_spans() -> impl Strategy<Value = Vec<Span>> {
+        prop::collection::vec((0u32..12, 1u32..5), 0..8).prop_map(|ranges| {
+            spans(
+                &ranges
+                    .into_iter()
+                    .map(|(start, len)| (start, start + len))
+                    .collect::<Vec<_>>(),
+            )
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn near_spans_matches_every_pairing(
+            left in arbitrary_spans(),
+            right in arbitrary_spans(),
+        ) {
+            check(&left, &right);
+        }
+    }
+
+    /// The spans of `include` that no exclusion reaches, checking every exclusion.
+    fn all_survivors(include: &[Span], exclude: &[Span], pre: i64, post: i64) -> Vec<Span> {
+        include
+            .iter()
+            .copied()
+            .filter(|s| {
+                !exclude.iter().any(|e| {
+                    e.start as i64 <= s.end as i64 + post && e.end as i64 >= s.start as i64 - pre
+                })
+            })
+            .collect()
+    }
+
+    fn not(include: &[(u32, u32)], exclude: &[(u32, u32)], pre: i64, post: i64) -> Vec<Span> {
+        let mut out = Vec::new();
+        not_spans(
+            &spans(include),
+            &spans(exclude),
+            pre,
+            post,
+            false,
+            &mut Vec::new(),
+            &mut out,
+        );
+        out
+    }
+
+    fn check_not(include: &[Span], exclude: &[Span]) {
+        for pre in -1..4 {
+            for post in -1..4 {
+                let (mut out, mut first) = (Vec::new(), Vec::new());
+                not_spans(
+                    include,
+                    exclude,
+                    pre,
+                    post,
+                    false,
+                    &mut Vec::new(),
+                    &mut out,
+                );
+                assert_eq!(
+                    out,
+                    all_survivors(include, exclude, pre, post),
+                    "{include:?} {exclude:?} {pre} {post}"
+                );
+                not_spans(
+                    include,
+                    exclude,
+                    pre,
+                    post,
+                    true,
+                    &mut Vec::new(),
+                    &mut first,
+                );
+                assert_eq!(first, out.first().copied().into_iter().collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn not_spans_measures_the_windows_from_the_ends() {
+        // `timeout` after `no more`: overlap only, then adjacent, then one token between
+        assert_eq!(not(&[(2, 3)], &[(0, 2)], -1, -1), spans(&[(2, 3)]));
+        assert_eq!(not(&[(2, 3)], &[(0, 2)], 0, -1), spans(&[]));
+        assert_eq!(not(&[(3, 4)], &[(0, 2)], 0, -1), spans(&[(3, 4)]));
+        assert_eq!(not(&[(3, 4)], &[(0, 2)], 1, -1), spans(&[]));
+        // `pre` only looks back, `post` only ahead
+        assert_eq!(not(&[(0, 1)], &[(1, 2)], 5, -1), spans(&[(0, 1)]));
+        assert_eq!(not(&[(0, 1)], &[(1, 2)], -1, 0), spans(&[]));
+        // an exclusion containing the match removes it
+        assert_eq!(not(&[(4, 5)], &[(0, 9)], -1, -1), spans(&[]));
+        // `red ## 1 ## shoes` on `shoes not red shoes`: `not` removes one pairing only
+        assert_eq!(not(&[(0, 3), (2, 4)], &[(1, 2)], -1, -1), spans(&[(2, 4)]));
+    }
+
+    #[test]
+    fn not_spans_matches_every_exclusion() {
+        let nested = spans(&[(0, 1), (0, 3), (2, 3), (2, 6), (4, 5), (9, 10)]);
+        let terms = spans(&[(0, 1), (1, 2), (3, 4), (5, 6), (8, 9), (12, 13)]);
+        check_not(&nested, &terms);
+        check_not(&terms, &nested);
+        check_not(&terms, &[]);
+        check_not(&[], &terms);
+    }
+
+    proptest! {
+        #[test]
+        fn not_spans_matches_a_scan_of_every_exclusion(
+            include in arbitrary_spans(),
+            exclude in arbitrary_spans(),
+        ) {
+            check_not(&include, &exclude);
+        }
+    }
+
+    #[test]
+    fn near_spans_bounds_the_pairings() {
+        let n = 6000;
+        let a = (0..n).map(|i| (2 * i, 2 * i + 1)).collect::<Vec<_>>();
+        let b = (0..n).map(|i| (2 * i + 1, 2 * i + 2)).collect::<Vec<_>>();
+        // every position but the last `b` leads one pairing
+        let out = near(&a, &b, ProximityDistance::AnyOrder(2 * n));
+        assert_eq!(out.len(), 2 * n as usize - 1);
+    }
+
+    #[test]
+    fn near_spans_stays_fast_on_long_and_nested_spans() {
+        // `n` tokens, a long span over all of them, and nested spans whose ends are not sorted
+        let n = 40000;
+        let tokens = (0..n).map(|i| (i, i + 1)).collect::<Vec<_>>();
+        let mut nested = (0..n).map(|i| (i, i + 1 + (i % 7) * 3)).collect::<Vec<_>>();
+        nested.push((0, n + 1));
+        assert_eq!(
+            near(&nested, &tokens, ProximityDistance::AnyOrder(n)).len(),
+            n as usize
+        );
+        for distance in [
+            ProximityDistance::AnyOrder(n),
+            ProximityDistance::InOrder(n),
+        ] {
+            near(&nested, &tokens, distance);
+            near(&tokens, &nested, distance);
+        }
+    }
+}

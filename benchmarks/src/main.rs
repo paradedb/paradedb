@@ -16,23 +16,29 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use anyhow::{Context, bail};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use paradedb::{Window, confidence_interval_half_width, mean, percentile};
+use regex::Regex;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
-use std::path::Path;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 mod backrest;
 mod config;
 mod convert;
+mod fingerprint;
 mod sample;
 mod utils;
 
-use config::{LoadFormat, load_dataset_config};
+use config::{DEFAULT_QUERY_SET, LoadFormat, load_dataset_config};
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -65,8 +71,32 @@ enum Commands {
     LoadHeap(LoadHeapArgs),
     /// Capture a loaded heap as a pgBackRest snapshot.
     SnapshotHeap(backrest::SnapshotHeapArgs),
-    /// Restore a heap snapshot with pgBackRest.
-    RestoreHeap(backrest::RestoreHeapArgs),
+    /// Restore a cached indexed snapshot when `--index` is given (falling back to the heap
+    /// snapshot on a miss), or restore the heap snapshot directly when `--index` is omitted.
+    RestoreSnapshot(Box<backrest::RestoreSnapshotArgs>),
+    /// Compute the deterministic index cache fingerprint JSON for local inspection.
+    IndexFingerprint(fingerprint::IndexFingerprintArgs),
+    /// Capture a stopped indexed cluster as an S3-cached pgBackRest snapshot.
+    SnapshotIndex(backrest::SnapshotIndexArgs),
+    /// Refresh and verify the `pg_search` extension after restoring a heap or indexed snapshot.
+    RefreshExtension(RefreshExtensionArgs),
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum RefreshMode {
+    Heap,
+    Index,
+}
+
+#[derive(Parser)]
+struct RefreshExtensionArgs {
+    /// Postgres URL.
+    #[arg(long)]
+    url: String,
+
+    /// `heap` recreates `pg_search`; `index` preserves existing indexes and verifies them.
+    #[arg(long, value_enum)]
+    mode: RefreshMode,
 }
 
 #[derive(Parser)]
@@ -89,11 +119,9 @@ struct BenchmarkArgs {
     #[arg(long)]
     size: Option<String>,
 
-    /// Whether to pre-warm the dataset using `pg_prewarm`.
-    #[arg(long, default_value_t = true, num_args = 1)]
-    prewarm: bool,
-
-    /// Whether to run `VACUUM FULL ANALYZE`, then `VACUUM ANALYZE`, before executing queries.
+    /// Whether to vacuum before queries (`VACUUM FULL ANALYZE` before index creation on full
+    /// builds, `VACUUM (FREEZE, ANALYZE)` in `--build-only`, and visibility-map check +
+    /// `VACUUM ANALYZE` before running queries).
     #[arg(long, default_value_t = true, num_args = 1)]
     vacuum: bool,
 
@@ -106,9 +134,34 @@ struct BenchmarkArgs {
     dirty_fraction: f64,
 
     /// Skip index creation (and the after-create-index hook). Assumes the index already exists;
-    /// useful for iterating on queries against an already-indexed database.
+    /// useful for iterating on queries against an already-indexed database or running against a
+    /// restored index snapshot.
     #[arg(long, default_value_t = false)]
     skip_index: bool,
+
+    /// Build indexes, run after_create_index.sql, freeze/vacuum the heap, and exit before running
+    /// queries or dirtying tables. Used on an index-cache miss before capturing an index snapshot.
+    #[arg(long, default_value_t = false, conflicts_with = "skip_index")]
+    build_only: bool,
+
+    /// Print the names of the queries that would run, one per line, and exit. CI skips a size
+    /// when a `--query-filter` matches none of the queries of its index.
+    #[arg(long, default_value_t = false, conflicts_with = "build_only")]
+    list_queries: bool,
+
+    /// Optional JSON output path for index build metrics (used with --build-only or normal runs).
+    #[arg(long)]
+    build_metrics_out: Option<PathBuf>,
+
+    /// Optional JSON file of previously recorded index build metrics to prepend when running
+    /// queries with --skip-index (after a cache-miss build + snapshot).
+    #[arg(long)]
+    merge_build_metrics: Option<PathBuf>,
+
+    /// Only run the queries whose name matches this regex (e.g. `^bucket_` or
+    /// `count_filter - basescan`).
+    #[arg(long)]
+    query_filter: Option<Regex>,
 
     /// Number of runs to execute for each query.
     #[arg(long, default_value = "3", value_parser = parse_positive_usize)]
@@ -142,10 +195,13 @@ struct LoadHeapArgs {
     #[arg(long)]
     size: String,
 
-    /// Base path to external CSV data source (S3 or local). Overrides s3_base_path in
-    /// config.toml. CSVs are loaded from `{data_source}/sampled/{size}/csv/{table}/`.
+    /// Base path to external data (S3 or local). Overrides s3_base_path in config.toml.
     #[arg(long)]
     data_source: Option<String>,
+
+    /// Override the dataset's number of concurrent Parquet shard loaders.
+    #[arg(long)]
+    parquet_load_workers: Option<NonZeroUsize>,
 }
 
 #[tokio::main]
@@ -159,25 +215,187 @@ async fn main() -> anyhow::Result<()> {
         Commands::Convert(args) => convert::run_convert(args),
         Commands::Sample(args) => sample::run_sample(args),
         // Load the heap without building the index or running queries, leaving a heap-only cluster
-        // ready to be captured as a snapshot. The benchmark job rebuilds the index after restore.
+        // ready to be captured as a snapshot. Benchmark jobs restore a cached index snapshot on a
+        // cache hit, or rebuild the index from the heap snapshot on a miss.
         Commands::LoadHeap(args) => load_external_data(
             &args.url,
             &args.dataset,
             &args.size,
             args.data_source.as_deref(),
+            args.parquet_load_workers,
         ),
         Commands::SnapshotHeap(args) => backrest::run_snapshot_heap(args),
-        Commands::RestoreHeap(args) => backrest::run_restore_heap(args),
+        Commands::RestoreSnapshot(args) => backrest::run_restore_snapshot(*args),
+        Commands::IndexFingerprint(args) => fingerprint::run_index_fingerprint(args),
+        Commands::SnapshotIndex(args) => backrest::run_snapshot_index(args),
+        Commands::RefreshExtension(args) => run_refresh_extension(&args).await,
     }
 }
 
+async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()> {
+    let mut conn = PgConnection::connect(&args.url)
+        .await
+        .with_context(|| "Failed to connect to database")?;
+
+    match args.mode {
+        RefreshMode::Heap => {
+            // A build has the version number of the last release until the next release, so
+            // `ALTER EXTENSION pg_search UPDATE` would skip the SQL that the build adds or changes.
+            println!("Refreshing pg_search extension in heap mode (DROP + CREATE EXTENSION)...");
+            let mut tx = conn
+                .begin()
+                .await
+                .with_context(|| "Failed to begin extension refresh transaction")?;
+            sqlx::raw_sql("DROP EXTENSION IF EXISTS pg_search; CREATE EXTENSION pg_search;")
+                .execute(&mut *tx)
+                .await
+                .with_context(|| "Failed to recreate pg_search extension")?;
+            tx.commit()
+                .await
+                .with_context(|| "Failed to commit extension refresh transaction")?;
+        }
+        RefreshMode::Index => {
+            let installed: Option<String> = sqlx::query_scalar(
+                "SELECT extversion FROM pg_extension WHERE extname = 'pg_search'",
+            )
+            .fetch_optional(&mut conn)
+            .await
+            .with_context(|| "Failed to query installed pg_search version")?;
+            let Some(installed) = installed else {
+                bail!("pg_search extension is not installed in the restored index snapshot");
+            };
+
+            let default_version: Option<String> = sqlx::query_scalar(
+                "SELECT default_version FROM pg_available_extensions WHERE name = 'pg_search'",
+            )
+            .fetch_optional(&mut conn)
+            .await
+            .with_context(|| "Failed to query available pg_search version")?;
+            let Some(default_version) = default_version else {
+                bail!("pg_search extension is not available in this PostgreSQL installation");
+            };
+
+            println!(
+                "Restored pg_search catalog version: {installed}; installed build version: {default_version}"
+            );
+            if installed != default_version {
+                if !default_version
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_'))
+                {
+                    bail!("Unexpected pg_search default_version '{default_version}'");
+                }
+                println!("Running ALTER EXTENSION pg_search UPDATE TO '{default_version}'...");
+                sqlx::query(AssertSqlSafe(format!(
+                    "ALTER EXTENSION pg_search UPDATE TO '{default_version}'"
+                )))
+                .execute(&mut conn)
+                .await
+                .with_context(|| format!("Failed to update pg_search to '{default_version}'"))?;
+            }
+        }
+    }
+
+    let (version, build_mode): (String, String) =
+        sqlx::query_as("SELECT version, build_mode FROM paradedb.version_info()")
+            .fetch_one(&mut conn)
+            .await
+            .with_context(|| "Failed to verify paradedb.version_info()")?;
+    println!("Verified pg_search shared library: version={version}, build_mode={build_mode}");
+
+    if args.mode == RefreshMode::Index {
+        let indexes: Vec<String> = sqlx::query_scalar(
+            "SELECT c.oid::regclass::text \
+             FROM pg_class c \
+             JOIN pg_index i ON i.indexrelid = c.oid \
+             JOIN pg_am am ON am.oid = c.relam \
+             WHERE am.amhandler = 'paradedb.bm25_handler'::regproc \
+               AND i.indisvalid AND i.indisready AND i.indislive \
+             ORDER BY 1",
+        )
+        .fetch_all(&mut conn)
+        .await
+        .with_context(|| "Failed to list ParadeDB indexes")?;
+
+        if indexes.is_empty() {
+            bail!("No valid ParadeDB indexes found in restored index snapshot");
+        }
+        for idx in &indexes {
+            let seg_count: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM paradedb.index_info($1::regclass)")
+                    .bind(idx)
+                    .fetch_one(&mut conn)
+                    .await
+                    .with_context(|| format!("Failed to open ParadeDB index '{idx}'"))?;
+            println!("Verified ParadeDB index {idx} ({seg_count} segments).");
+        }
+    }
+
+    Ok(())
+}
+
 async fn run_sql_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<()> {
+    if args.build_only {
+        return run_build_only(args).await;
+    }
+    let queries = select_queries(args)?;
+    if args.list_queries {
+        for query in &queries {
+            println!("{}", query.query_type);
+        }
+        return Ok(());
+    }
+    if queries.is_empty() {
+        bail!(
+            "No query of index `{}` matches `{}`",
+            args.index,
+            args.query_filter.as_ref().map_or("", Regex::as_str)
+        );
+    }
     match args.output.as_str() {
-        "md" => generate_markdown_output(args).await,
-        "csv" => generate_csv_output(args).await,
-        "json" => generate_json_output(args).await,
+        "md" => generate_markdown_output(args, &queries).await,
+        "csv" => generate_csv_output(args, &queries).await,
+        "json" => generate_json_output(args, &queries).await,
         _ => unreachable!("Clap ensures only md, csv, or json are valid"),
     }
+}
+
+/// Build indexes, execute after_create_index.sql, freeze and vacuum the heap so the visibility
+/// map is fully populated prior to snapshotting, and persist index build metrics if requested.
+async fn run_build_only(args: &BenchmarkArgs) -> anyhow::Result<()> {
+    let build_results = process_index_creation(args).await?;
+    process_after_create_index_sql(args).await?;
+
+    let mut conn = PgConnection::connect(&args.url)
+        .await
+        .with_context(|| "Failed to connect to database")?;
+    if args.vacuum {
+        // Freeze and populate visibility map bits before snapshotting so subsequent cache-hit
+        // restores start all-visible without running VACUUM FULL.
+        vacuum(&mut conn, "VACUUM (FREEZE, ANALYZE)").await?;
+    }
+    sqlx::raw_sql("CHECKPOINT;")
+        .execute(&mut conn)
+        .await
+        .with_context(|| "Failed to execute checkpoint after index build")?;
+
+    let json_metrics: Vec<JSONBenchmarkResult> = build_results
+        .iter()
+        .flat_map(JSONBenchmarkResult::from_index_creation)
+        .collect();
+    if let Some(path) = &args.build_metrics_out {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("Failed to create '{}'", parent.display()))?;
+        }
+        let encoded = serde_json::to_string_pretty(&json_metrics)
+            .with_context(|| "Failed to serialize build metrics")?;
+        std::fs::write(path, format!("{encoded}\n"))
+            .with_context(|| format!("Failed to write '{}'", path.display()))?;
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -185,6 +403,8 @@ pub struct QueryRunResults {
     pub cold: f64,
     pub samples: Vec<f64>,
     pub num_results: usize,
+    /// The last run reached its `statement_timeout`, and its sample is the timeout.
+    pub timed_out: bool,
 }
 
 enum IndexCreationResult {
@@ -246,12 +466,25 @@ struct BenchmarkQuery {
     query_type: String,
     query: String,
     is_mvcc_sensitive: bool,
+    is_cache_sensitive: bool,
+    query_set: String,
 }
 
-#[derive(serde::Serialize)]
+/// When the runner clears the OS page cache and the Postgres buffer cache for a query.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CacheClearing {
+    /// Never.
+    Off,
+    /// Once, before the first run. The first run is the cold number, and the samples are warm.
+    FirstRun,
+    /// Before every run, so every sample is cold.
+    EveryRun,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
 struct JSONBenchmarkResult {
     name: String,
-    unit: &'static str,
+    unit: Cow<'static, str>,
     value: f64,
     range: String,
     extra: String,
@@ -266,24 +499,36 @@ impl JSONBenchmarkResult {
             .map(|(label, p)| format!("{label}={:.3}", percentile(&res.results.samples, *p)))
             .collect::<Vec<_>>()
             .join("; ");
+        let timed_out = if res.results.timed_out {
+            "timed_out=true; "
+        } else {
+            ""
+        };
         let extra = format!(
-            "cold_query_ms={:.3}; n={}; {percentiles}; query={}",
+            "cold_query_ms={:.3}; n={}; {percentiles}; {timed_out}query={}",
             res.results.cold,
             res.results.samples.len(),
             res.query
         );
 
-        let mean = mean(&res.results.samples);
-        let ci_half_width = confidence_interval_half_width(&res.results.samples, 0.95);
-        println!(
-            "Query results: {}: {mean:.3} ms ±{ci_half_width:.3} ms",
-            res.query
-        );
+        // A timed-out query publishes the timeout, not a mean. The runs before the timeout differ
+        // from one job to the next, so a mean would not compare across jobs.
+        let (value, range) = match res.results.samples.last() {
+            Some(&timeout) if res.results.timed_out => (timeout, "timed out".to_owned()),
+            _ => {
+                let ci_half_width = confidence_interval_half_width(&res.results.samples, 0.95);
+                (
+                    mean(&res.results.samples),
+                    format!("±{ci_half_width:.3} ms"),
+                )
+            }
+        };
+        println!("Query results: {}: {value:.3} ms {range}", res.query);
         vec![Self {
             name: res.query_type,
-            unit: "mean ms",
-            value: mean,
-            range: format!("±{ci_half_width:.3} ms"),
+            unit: Cow::Borrowed("mean ms"),
+            value,
+            range,
             extra,
         }]
     }
@@ -301,19 +546,30 @@ impl JSONBenchmarkResult {
         [
             Self {
                 name: format!("{} build time", result.index_name()),
-                unit: "min",
+                unit: Cow::Borrowed("min"),
                 value: result.duration_min_ms(),
                 range: String::new(),
                 extra: extra.clone(),
             },
-            Self {
-                name: format!("{} index size", result.index_name()),
-                unit: "MB",
-                value: result.index_size() as f64,
-                range: String::new(),
-                extra,
-            },
+            Self::index_size_only(
+                result.index_name(),
+                result.index_size(),
+                result.segment_count(),
+            ),
         ]
+    }
+
+    /// Index size series without build time, used on index-cache hits so size remains tracked
+    /// without recording synthetic build times.
+    fn index_size_only(index_name: &str, index_size: i64, segment_count: Option<i64>) -> Self {
+        let extra = segment_count.map_or_else(String::new, |c| format!("segments={c}"));
+        Self {
+            name: format!("{index_name} index size"),
+            unit: Cow::Borrowed("MB"),
+            value: index_size as f64,
+            range: String::new(),
+            extra,
+        }
     }
 }
 
@@ -435,6 +691,12 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database")?;
+    // `VACUUM FULL` rebuilds every index of a table, so it runs before the indexes exist.
+    // It also sets `reltuples`, and the `pg_search` build sizes its segments from it.
+    if args.vacuum {
+        vacuum(&mut conn, "VACUUM FULL ANALYZE").await?;
+    }
+
     let index_sql = format!("datasets/{}/indexes/{}.sql", args.dataset, args.index);
     let statements = queries(Path::new(&index_sql));
     let params =
@@ -463,27 +725,18 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
         .await
         .with_context(|| "Failed to get index metadata")?;
 
-        // `paradedb.index_info()` (segment count) only applies to pg_search (bm25) indexes;
-        // other access methods (e.g. pgvector's hnsw/ivfflat) have no segments.
-        let result = if amname == "bm25" {
-            let segment_count = sqlx::query_scalar(AssertSqlSafe(format!(
-                "SELECT count(*) FROM paradedb.index_info('{index_name}')"
-            )))
-            .fetch_one(&mut conn)
-            .await
-            .with_context(|| "Failed to get segment count")?;
-            IndexCreationResult::Bm25 {
+        let result = match segment_count(&mut conn, &index_name, &amname).await? {
+            Some(segment_count) => IndexCreationResult::Bm25 {
                 duration_min_ms,
                 index_name,
                 index_size,
                 segment_count,
-            }
-        } else {
-            IndexCreationResult::Other {
+            },
+            None => IndexCreationResult::Other {
                 duration_min_ms,
                 index_name,
                 index_size,
-            }
+            },
         };
         results.push(result);
     }
@@ -500,26 +753,46 @@ async fn process_after_create_index_sql(args: &BenchmarkArgs) -> anyhow::Result<
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database")?;
+    run_sql_file(&mut conn, args, Path::new(&after_create_index_sql)).await
+}
 
-    // Resolve `{{ params }}` (e.g. probes, sized to the dataset) and run each statement.
-    let statements = queries(Path::new(&after_create_index_sql));
+async fn run_sql_file(
+    conn: &mut PgConnection,
+    args: &BenchmarkArgs,
+    file: &Path,
+) -> anyhow::Result<()> {
+    let statements = queries(file);
     let params =
-        resolve_template_params(&mut conn, &args.dataset, args.size.as_deref(), &statements)
-            .await?;
+        resolve_template_params(conn, &args.dataset, args.size.as_deref(), &statements).await?;
     for statement in statements {
         let statement = substitute_vars(&statement, &params)?;
         sqlx::query(AssertSqlSafe(statement.as_str()))
-            .execute(&mut conn)
+            .execute(&mut *conn)
             .await
             .with_context(|| {
                 let preview: String = statement.chars().take(60).collect();
-                format!("Failed to run after_create_index statement: {preview}")
+                format!("Failed to run `{}` statement: {preview}", file.display())
             })?;
     }
     Ok(())
 }
 
-/// Database-level GUC holding the query vector that every query file orders by.
+/// `query_fixtures/{query_set}.sql` holds what the queries of a set read, such as query vectors.
+/// It is not an input of the index cache key, so a new query vector needs no index rebuild.
+async fn process_query_fixtures(
+    conn: &mut PgConnection,
+    args: &BenchmarkArgs,
+    query_sets: &[String],
+) -> anyhow::Result<()> {
+    for query_set in query_sets {
+        let fixture = format!("datasets/{}/query_fixtures/{query_set}.sql", args.dataset);
+        if Path::new(&fixture).exists() {
+            run_sql_file(conn, args, Path::new(&fixture)).await?;
+        }
+    }
+    Ok(())
+}
+
 fn format_percent(pct: f64) -> String {
     if (pct.round() - pct).abs() < 1e-6 {
         format!("{pct:.0}")
@@ -611,27 +884,37 @@ async fn execute_benchmark_query(
     args: &BenchmarkArgs,
     query_type: &str,
     query: &str,
+    clearing: CacheClearing,
+    statement_timeout_ms: Option<u64>,
 ) -> anyhow::Result<Option<QueryResult>> {
-    if args.clear_caches
-        && let Err(err) = clear_caches(conn).await
-    {
-        panic!("Failed to clear caches before query: {err}");
-    }
-
     sqlx::raw_sql("CHECKPOINT;")
         .execute(conn)
         .await
         .with_context(|| "Failed to execute checkpoint.")?;
 
     println!("Query Type: {query_type}\nQuery: {query}");
-    let result =
-        execute_query_multiple_times(&args.url, query_type, query, args.runs, args.fail_on_error)
-            .await?;
+    let result = execute_query_multiple_times(
+        &args.url,
+        query_type,
+        query,
+        args.runs,
+        args.fail_on_error,
+        clearing,
+        statement_timeout_ms,
+    )
+    .await?;
     match result {
         Some(query_results) => {
             println!(
-                "Results: [cold: {:?} ] {:?} | Rows Returned: {}\n",
-                query_results.cold, query_results.samples, query_results.num_results
+                "Results: [cold: {:?} ] {:?} | Rows Returned: {}{}\n",
+                query_results.cold,
+                query_results.samples,
+                query_results.num_results,
+                if query_results.timed_out {
+                    " | Timed out"
+                } else {
+                    ""
+                }
             );
             Ok(Some(QueryResult {
                 query_type: query_type.to_string(),
@@ -646,47 +929,178 @@ async fn execute_benchmark_query(
     }
 }
 
-async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>> {
+/// Runs a query with warm samples. Runs a cache-sensitive query again as `{query_type} (cold)`.
+async fn execute_benchmark_query_variants(
+    conn: &mut PgConnection,
+    args: &BenchmarkArgs,
+    query_type: &str,
+    query: &str,
+    is_cache_sensitive: bool,
+    statement_timeout_ms: Option<u64>,
+    results: &mut Vec<QueryResult>,
+) -> anyhow::Result<()> {
+    let clearing = if args.clear_caches {
+        CacheClearing::FirstRun
+    } else {
+        CacheClearing::Off
+    };
+    if let Some(res) = execute_benchmark_query(
+        conn,
+        args,
+        query_type,
+        query,
+        clearing,
+        statement_timeout_ms,
+    )
+    .await?
+    {
+        results.push(res);
+    }
+    if is_cache_sensitive && args.clear_caches {
+        let cold_query_type = format!("{query_type} (cold)");
+        if let Some(res) = execute_benchmark_query(
+            conn,
+            args,
+            &cold_query_type,
+            query,
+            CacheClearing::EveryRun,
+            statement_timeout_ms,
+        )
+        .await?
+        {
+            results.push(res);
+        }
+    }
+    Ok(())
+}
+
+async fn vacuum(conn: &mut PgConnection, statement: &'static str) -> anyhow::Result<()> {
+    println!("{statement}");
+    let start = Instant::now();
+    sqlx::query(statement)
+        .execute(&mut *conn)
+        .await
+        .with_context(|| "Failed to vacuum")?;
+    println!("{statement} took {:.2?}", start.elapsed());
+    Ok(())
+}
+
+async fn check_visibility_map(conn: &mut PgConnection, dataset: &str) -> anyhow::Result<()> {
+    let config_path = format!("datasets/{dataset}/config.toml");
+    let Ok((config, _)) = load_dataset_config(&config_path) else {
+        return Ok(());
+    };
+    let tables: Vec<String> = config.all_table_names().map(ToOwned::to_owned).collect();
+    let rows = sqlx::query_as::<_, (String, i32, i32)>(
+        "SELECT relname, relpages, relallvisible FROM pg_class WHERE relname = ANY($1) ORDER BY relname",
+    )
+    .bind(&tables)
+    .fetch_all(&mut *conn)
+    .await
+    .with_context(|| "Failed to inspect visibility map coverage")?;
+
+    let mut not_all_visible = Vec::new();
+    for (name, pages, all_visible) in rows {
+        if pages > 0 && all_visible < pages {
+            not_all_visible.push(format!("{name} ({all_visible}/{pages} pages visible)"));
+        }
+    }
+    if not_all_visible.is_empty() {
+        println!("Visibility map check: all dataset tables are 100% all-visible.");
+    } else {
+        println!(
+            "Visibility map check: {} table(s) not fully all-visible: {}; running VACUUM ANALYZE.",
+            not_all_visible.len(),
+            not_all_visible.join(", ")
+        );
+    }
+    Ok(())
+}
+
+async fn collect_existing_index_sizes(
+    args: &BenchmarkArgs,
+) -> anyhow::Result<Vec<JSONBenchmarkResult>> {
+    let index_sql = format!("datasets/{}/indexes/{}.sql", args.dataset, args.index);
+    if !Path::new(&index_sql).is_file() {
+        return Ok(Vec::new());
+    }
+    let mut conn = PgConnection::connect(&args.url)
+        .await
+        .with_context(|| "Failed to connect to database")?;
+    let statements = queries(Path::new(&index_sql));
+    let mut metrics = Vec::new();
+    for statement in statements {
+        let index_name = extract_index_name(&statement);
+        let row = sqlx::query_as::<_, (i64, String)>(
+            "SELECT pg_relation_size(c.oid) / (1024 * 1024), am.amname \
+             FROM pg_class c JOIN pg_am am ON am.oid = c.relam WHERE c.relname = $1",
+        )
+        .bind(index_name)
+        .fetch_optional(&mut conn)
+        .await
+        .with_context(|| format!("Failed to query index metadata for '{index_name}'"))?;
+        let Some((index_size, amname)) = row else {
+            continue;
+        };
+        let segment_count = segment_count(&mut conn, index_name, &amname).await?;
+        metrics.push(JSONBenchmarkResult::index_size_only(
+            index_name,
+            index_size,
+            segment_count,
+        ));
+    }
+    Ok(metrics)
+}
+
+/// `paradedb.index_info()` only applies to `pg_search` indexes, under either name of the access
+/// method. Other access methods (e.g. pgvector's hnsw/ivfflat) have no segments.
+async fn segment_count(
+    conn: &mut PgConnection,
+    index_name: &str,
+    amname: &str,
+) -> anyhow::Result<Option<i64>> {
+    if amname != "bm25" && amname != "paradedb" {
+        return Ok(None);
+    }
+    let count = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*) FROM paradedb.index_info('{index_name}')"
+    )))
+    .fetch_one(conn)
+    .await
+    .with_context(|| format!("Failed to get segment count for '{index_name}'"))?;
+    Ok(Some(count))
+}
+
+async fn run_benchmarks(
+    args: &BenchmarkArgs,
+    parsed_queries: &[BenchmarkQuery],
+) -> anyhow::Result<Vec<QueryResult>> {
     let mut utility_conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database")?;
 
-    println!("vacuuming...");
     if args.vacuum {
-        sqlx::query("VACUUM FULL ANALYZE")
-            .execute(&mut utility_conn)
-            .await
-            .with_context(|| "Failed to vacuum")?;
-        // VACUUM FULL does not update the visibility map. Run both types so that our heap file
-        // contains no wasted space and we get an updated vm
-        sqlx::query("VACUUM ANALYZE")
-            .execute(&mut utility_conn)
-            .await
-            .with_context(|| "Failed to vacuum")?;
+        if args.skip_index {
+            // Never run `VACUUM FULL` when `--skip-index` is set: `VACUUM FULL` rewrites the heap
+            // and rebuilds every restored index. Check visibility-map coverage and run a
+            // lightweight `VACUUM ANALYZE` (a fast no-op on already-frozen snapshot pages).
+            check_visibility_map(&mut utility_conn, &args.dataset).await?;
+        }
+        // `VACUUM FULL` (which runs before index creation when `!skip_index`) does not update the
+        // visibility map, so run `VACUUM ANALYZE` to ensure planner stats and VM bits are current.
+        vacuum(&mut utility_conn, "VACUUM ANALYZE").await?;
     }
 
-    if args.prewarm {
-        prewarm_indexes(&mut utility_conn, &args.dataset).await?;
-    }
+    let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
+    let index_config = config.index(&args.index);
 
     if let Err(err) = ensure_pg_buffercache_extension(&mut utility_conn).await {
         eprintln!("WARNING: Failed to initialize pg_buffercache extension: {err}");
     }
 
-    // Locate all query paths, sorted for stable output. An index may ship its own query set under
-    // `queries/{index}/`; otherwise fall back to the flat `queries/` dir.
-    let queries_dir = {
-        let index_specific = format!("datasets/{}/queries/{}", args.dataset, args.index);
-        if Path::new(&index_specific).is_dir() {
-            index_specific
-        } else {
-            format!("datasets/{}/queries", args.dataset)
-        }
-    };
-    // Parse each query once (reused below for execution). Resolve their `{{ param }}` references
-    // (e.g. per-query probes/ef_search scaled by dataset_size) from config.toml [params], the same
-    // templating used for index DDL.
-    let parsed_queries = load_benchmark_queries(Path::new(&queries_dir))?;
+    process_query_fixtures(&mut utility_conn, args, &index_config.query_sets).await?;
+    // Resolve the `{{ param }}` references of the queries (e.g. per-query probes/ef_search scaled
+    // by dataset_size) from config.toml [params], the same templating used for index DDL.
     let query_stmts: Vec<String> = parsed_queries.iter().map(|q| q.query.clone()).collect();
     let query_params = resolve_template_params(
         &mut utility_conn,
@@ -696,14 +1110,22 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     )
     .await?;
 
+    if !args.clear_caches && parsed_queries.iter().any(|q| q.is_cache_sensitive) {
+        println!("Skipping the cold runs of cache-sensitive queries: `--clear-caches` is false.");
+    }
     let mut results = Vec::new();
-    for query_item in &parsed_queries {
+    for query_item in parsed_queries {
         let query = substitute_vars(&query_item.query, &query_params)?;
-        if let Some(res) =
-            execute_benchmark_query(&mut utility_conn, args, &query_item.query_type, &query).await?
-        {
-            results.push(res);
-        }
+        execute_benchmark_query_variants(
+            &mut utility_conn,
+            args,
+            &query_item.query_type,
+            &query,
+            query_item.is_cache_sensitive,
+            index_config.statement_timeout_ms,
+            &mut results,
+        )
+        .await?;
     }
 
     let sensitive_queries: Vec<_> = parsed_queries
@@ -721,11 +1143,16 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
             let query = substitute_vars(&query_item.query, &query_params)?;
             let dirty_query_type =
                 format!("{} ({}% visible)", query_item.query_type, visible_pct_str);
-            if let Some(res) =
-                execute_benchmark_query(&mut utility_conn, args, &dirty_query_type, &query).await?
-            {
-                results.push(res);
-            }
+            execute_benchmark_query_variants(
+                &mut utility_conn,
+                args,
+                &dirty_query_type,
+                &query,
+                query_item.is_cache_sensitive,
+                index_config.statement_timeout_ms,
+                &mut results,
+            )
+            .await?;
         }
     }
 
@@ -734,7 +1161,10 @@ async fn run_benchmarks(args: &BenchmarkArgs) -> anyhow::Result<Vec<QueryResult>
     Ok(results)
 }
 
-async fn generate_markdown_output(args: &BenchmarkArgs) -> anyhow::Result<()> {
+async fn generate_markdown_output(
+    args: &BenchmarkArgs,
+    queries: &[BenchmarkQuery],
+) -> anyhow::Result<()> {
     let output_file = "results_pg_search.md";
     let mut file = File::create(output_file).with_context(|| "Failed to create output file")?;
 
@@ -745,35 +1175,55 @@ async fn generate_markdown_output(args: &BenchmarkArgs) -> anyhow::Result<()> {
         process_index_creation_md(&mut file, args).await?;
         process_after_create_index_sql(args).await?;
     }
-    run_benchmarks_md(&mut file, args).await?;
+    run_benchmarks_md(&mut file, args, queries).await?;
     Ok(())
 }
 
-async fn generate_csv_output(args: &BenchmarkArgs) -> anyhow::Result<()> {
+async fn generate_csv_output(
+    args: &BenchmarkArgs,
+    queries: &[BenchmarkQuery],
+) -> anyhow::Result<()> {
     write_test_info_csv(args).await?;
     write_postgres_settings_csv(&args.url).await?;
     if !args.skip_index {
         process_index_creation_csv(args).await?;
         process_after_create_index_sql(args).await?;
     }
-    run_benchmarks_csv(args).await?;
+    run_benchmarks_csv(args, queries).await?;
     Ok(())
 }
 
-async fn generate_json_output(args: &BenchmarkArgs) -> anyhow::Result<()> {
+async fn generate_json_output(
+    args: &BenchmarkArgs,
+    queries: &[BenchmarkQuery],
+) -> anyhow::Result<()> {
     // Keep index and query metrics together, with a separate result file per configuration.
     let mut results = Vec::new();
     if !args.skip_index {
-        results.extend(
-            process_index_creation(args)
-                .await?
-                .iter()
-                .flat_map(JSONBenchmarkResult::from_index_creation),
-        );
+        let build_metrics: Vec<JSONBenchmarkResult> = process_index_creation(args)
+            .await?
+            .iter()
+            .flat_map(JSONBenchmarkResult::from_index_creation)
+            .collect();
+        if let Some(path) = &args.build_metrics_out {
+            let encoded = serde_json::to_string_pretty(&build_metrics)
+                .with_context(|| "Failed to serialize build metrics")?;
+            std::fs::write(path, format!("{encoded}\n"))
+                .with_context(|| format!("Failed to write '{}'", path.display()))?;
+        }
+        results.extend(build_metrics);
         process_after_create_index_sql(args).await?;
+    } else if let Some(merge_path) = &args.merge_build_metrics {
+        let contents = std::fs::read_to_string(merge_path)
+            .with_context(|| format!("Failed to read '{}'", merge_path.display()))?;
+        let merged: Vec<JSONBenchmarkResult> = serde_json::from_str(&contents)
+            .with_context(|| format!("Failed to parse '{}'", merge_path.display()))?;
+        results.extend(merged);
+    } else {
+        results.extend(collect_existing_index_sizes(args).await?);
     }
     results.extend(
-        run_benchmarks(args)
+        run_benchmarks(args, queries)
             .await?
             .into_iter()
             .flat_map(JSONBenchmarkResult::from_query_result),
@@ -816,7 +1266,6 @@ async fn write_test_info_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
 
     writeln!(file, "Key,Value").unwrap();
     writeln!(file, "Dataset Rows,{}", root_table_row_count(args).await?)?;
-    writeln!(file, "Prewarm,{}", args.prewarm)?;
     writeln!(file, "Vacuum,{}", args.vacuum)?;
     writeln!(file, "Dirty,{}", args.dirty)?;
     writeln!(file, "Dirty Fraction,{}", args.dirty_fraction)?;
@@ -890,7 +1339,10 @@ async fn process_index_creation_csv(args: &BenchmarkArgs) -> anyhow::Result<()> 
     Ok(())
 }
 
-async fn run_benchmarks_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
+async fn run_benchmarks_csv(
+    args: &BenchmarkArgs,
+    queries: &[BenchmarkQuery],
+) -> anyhow::Result<()> {
     let filename = "results_pg_search_benchmark_results.csv";
     let mut file =
         File::create(filename).with_context(|| "Failed to create benchmark results CSV")?;
@@ -903,7 +1355,7 @@ async fn run_benchmarks_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
     header.push_str(",Rows Returned,Query");
     writeln!(file, "{header}")?;
 
-    for result in run_benchmarks(args).await? {
+    for result in run_benchmarks(args, queries).await? {
         let QueryResult {
             query_type,
             query,
@@ -911,8 +1363,8 @@ async fn run_benchmarks_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
         } = result;
 
         let mut result_line = query_type;
-        for &runtime_ms in &results.samples {
-            result_line.push_str(&format!(",{runtime_ms:.0}"));
+        for column in run_columns(&results, args.runs) {
+            result_line.push_str(&format!(",{column}"));
         }
         result_line.push_str(&format!(
             ",{},\"{}\"",
@@ -937,7 +1389,6 @@ async fn write_test_info(file: &mut File, args: &BenchmarkArgs) -> anyhow::Resul
         "| Dataset Rows | {} |",
         root_table_row_count(args).await?
     )?;
-    writeln!(file, "| Prewarm     | {} |", args.prewarm)?;
     writeln!(file, "| Vacuum      | {} |", args.vacuum)?;
     writeln!(
         file,
@@ -992,11 +1443,18 @@ fn load_external_data(
     dataset: &str,
     size_label: &str,
     data_source: Option<&str>,
+    parquet_load_workers: Option<NonZeroUsize>,
 ) -> anyhow::Result<()> {
     // Read dataset config for table names and S3 path.
     let config_path = format!("datasets/{dataset}/config.toml");
-    let (config, _) = config::load_dataset_config(&config_path)
+    let (mut config, _) = config::load_dataset_config(&config_path)
         .with_context(|| format!("Failed to load config '{config_path}'"))?;
+    if let Some(workers) = parquet_load_workers {
+        if config.load_format != LoadFormat::Parquet {
+            bail!("--parquet-load-workers requires a Parquet dataset");
+        }
+        config.parquet_load_workers = Some(workers);
+    }
 
     // Determine data source path.
     let base_path = match data_source {
@@ -1126,23 +1584,232 @@ fn load_tables_parquet(
     config: &config::DatasetConfig,
     source_path: &str,
 ) -> anyhow::Result<()> {
-    let conn = utils::open_duckdb_conn().with_context(|| "Failed to open DuckDB connection")?;
-    conn.execute_batch("INSTALL postgres; LOAD postgres;")
-        .with_context(|| "Failed to load DuckDB postgres extension")?;
-    conn.execute_batch(&format!("ATTACH '{url}' AS pg (TYPE postgres);"))
-        .with_context(|| "Failed to ATTACH target Postgres from DuckDB")?;
-
+    let conn = open_parquet_load_conn(url, config)?;
     for table_name in config.all_table_names() {
         let glob = format!("{source_path}/{table_name}/*.parquet");
         println!("Loading '{table_name}' from {glob} into PostgreSQL...");
-        conn.execute_batch(&format!(
-            "INSERT INTO pg.public.\"{table_name}\" SELECT * FROM read_parquet('{glob}');"
-        ))
-        .with_context(|| format!("Failed to load parquet into table '{table_name}'"))?;
+        let insert_sql = parquet_insert_sql(&conn, table_name)?;
+        if let Some(workers) = config.parquet_load_workers {
+            println!("  Reading shard metadata...");
+            let mut statement = conn.prepare(
+                "SELECT file_name, num_rows FROM parquet_file_metadata(?) ORDER BY file_name",
+            )?;
+            let files = statement
+                .query_map([&glob], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()
+                .with_context(|| format!("Failed to read parquet metadata at '{glob}'"))?;
+            if files.is_empty() {
+                bail!("No parquet files found at '{glob}'");
+            }
+            load_parquet_shards(url, config, table_name, &insert_sql, &files, workers.get())?;
+        } else {
+            conn.execute(&insert_sql, [&glob])
+                .with_context(|| format!("Failed to load parquet into table '{table_name}'"))?;
+        }
         println!("  Loaded '{table_name}'.");
     }
-
     Ok(())
+}
+
+/// The `INSERT` lists the columns, because Postgres rejects a value for a `GENERATED` column. A
+/// Parquet file must have every other column of its table.
+fn parquet_insert_sql(conn: &duckdb::Connection, table_name: &str) -> anyhow::Result<String> {
+    let table = format!("\"{}\"", table_name.replace('"', "\"\""));
+    let catalog_sql = format!(
+        "SELECT attname FROM pg_attribute \
+         WHERE attrelid = 'public.{}'::regclass AND attnum > 0 AND NOT attisdropped \
+         AND attgenerated = '' ORDER BY attnum",
+        table.replace('\'', "''")
+    );
+    let columns = conn
+        .prepare(&format!(
+            "SELECT attname FROM postgres_query('pg', '{}')",
+            catalog_sql.replace('\'', "''")
+        ))?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()
+        .with_context(|| format!("Failed to read the columns of table '{table_name}'"))?;
+    Ok(parquet_insert_statement(&table, &columns))
+}
+
+fn parquet_insert_statement(quoted_table: &str, columns: &[String]) -> String {
+    let columns = columns
+        .iter()
+        .map(|column| format!("\"{}\"", column.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "INSERT INTO pg.public.{quoted_table} ({columns}) SELECT {columns} FROM read_parquet(?)"
+    )
+}
+
+fn open_parquet_load_conn(
+    url: &str,
+    config: &config::DatasetConfig,
+) -> anyhow::Result<duckdb::Connection> {
+    let conn = utils::open_duckdb_conn().with_context(|| "Failed to open DuckDB connection")?;
+    if config.parquet_load_workers.is_some() {
+        conn.execute_batch("SET threads = 2; SET memory_limit = '2GB';")?;
+    }
+    conn.execute_batch("INSTALL postgres; LOAD postgres;")
+        .with_context(|| "Failed to load DuckDB postgres extension")?;
+    if let Some(replacement) = &config.pg_null_byte_replacement {
+        conn.execute("SET pg_null_byte_replacement = ?", [replacement])
+            .with_context(|| "Failed to configure Postgres NUL-byte replacement")?;
+    }
+    conn.execute_batch(&format!(
+        "ATTACH '{}' AS pg (TYPE postgres);",
+        url.replace('\'', "''")
+    ))
+    .with_context(|| "Failed to ATTACH target Postgres from DuckDB")?;
+    Ok(conn)
+}
+
+fn load_parquet_shards(
+    url: &str,
+    config: &config::DatasetConfig,
+    table_name: &str,
+    sql: &str,
+    files: &[(String, usize)],
+    workers: usize,
+) -> anyhow::Result<()> {
+    let workers = workers.min(files.len());
+    let next = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let total_rows = files.iter().map(|(_, rows)| rows).sum();
+    let started = Instant::now();
+    println!(
+        "  Loading {} shards ({total_rows} rows) with {workers} workers.",
+        files.len()
+    );
+
+    std::thread::scope(|scope| {
+        let (sender, receiver) = mpsc::channel();
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                let sender = sender.clone();
+                let next = &next;
+                let failed = &failed;
+                scope.spawn(move || {
+                    let result = (|| -> anyhow::Result<()> {
+                        let conn = open_parquet_load_conn(url, config)?;
+                        while !failed.load(Ordering::Relaxed) {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some((file, expected_rows)) = files.get(index) else {
+                                break;
+                            };
+                            let rows = conn.execute(sql, [file]).with_context(|| {
+                                format!("Failed to load shard '{file}' into '{table_name}'")
+                            })?;
+                            if rows != *expected_rows {
+                                bail!(
+                                    "Shard '{file}' loaded {rows} rows; expected {expected_rows}"
+                                );
+                            }
+                            sender.send(rows)?;
+                        }
+                        Ok(())
+                    })();
+                    if result.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+                    result
+                })
+            })
+            .collect();
+        drop(sender);
+        let mut shards = 0;
+        let mut rows = 0;
+        let mut last_rows = 0;
+        let mut last_report = Instant::now();
+        println!(
+            "{}",
+            parquet_load_progress(
+                (shards, files.len()),
+                (rows, total_rows),
+                started.elapsed(),
+                0.0
+            )
+        );
+        loop {
+            let wait = Duration::from_secs(60).saturating_sub(last_report.elapsed());
+            match receiver.recv_timeout(wait) {
+                Ok(loaded) => {
+                    shards += 1;
+                    rows += loaded;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if last_report.elapsed() >= Duration::from_secs(60) {
+                let rate = (rows - last_rows) as f64 / last_report.elapsed().as_secs_f64();
+                println!(
+                    "{}",
+                    parquet_load_progress(
+                        (shards, files.len()),
+                        (rows, total_rows),
+                        started.elapsed(),
+                        rate
+                    )
+                );
+                last_rows = rows;
+                last_report = Instant::now();
+            }
+        }
+        let mut error = None;
+        for handle in handles {
+            let result = handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("Parquet load worker panicked")));
+            if let Err(err) = result {
+                failed.store(true, Ordering::Relaxed);
+                error.get_or_insert(err);
+            }
+        }
+        let rate = (rows - last_rows) as f64 / last_report.elapsed().as_secs_f64().max(0.001);
+        println!(
+            "{}",
+            parquet_load_progress(
+                (shards, files.len()),
+                (rows, total_rows),
+                started.elapsed(),
+                rate
+            )
+        );
+        error.map_or(Ok(()), Err)
+    })
+}
+
+fn parquet_load_progress(
+    (shards, total_shards): (usize, usize),
+    (rows, total_rows): (usize, usize),
+    elapsed: Duration,
+    recent_rate: f64,
+) -> String {
+    let fraction = if total_rows == 0 {
+        shards as f64 / total_shards.max(1) as f64
+    } else {
+        rows as f64 / total_rows as f64
+    };
+    let filled = ((fraction * 30.0) as usize).min(30);
+    let bar = format!("{}{}", "#".repeat(filled), "-".repeat(30 - filled));
+    let average = rows as f64 / elapsed.as_secs_f64().max(0.001);
+    let eta = if shards == total_shards {
+        "0m 00s".to_string()
+    } else if rows == 0 {
+        "pending first committed shard".to_string()
+    } else {
+        let seconds = (total_rows.saturating_sub(rows) as f64 / average).ceil() as u64;
+        format!("{}m {:02}s", seconds / 60, seconds % 60)
+    };
+    format!(
+        "[{bar}] {:5.1}% | {shards}/{total_shards} shards | {rows}/{total_rows} rows committed | {recent_rate:.0} rows/s recent, {average:.0} avg | elapsed {}m {:02}s | ETA {eta}",
+        fraction * 100.0,
+        elapsed.as_secs() / 60,
+        elapsed.as_secs() % 60,
+    )
 }
 
 async fn process_index_creation_md(file: &mut File, args: &BenchmarkArgs) -> anyhow::Result<()> {
@@ -1173,12 +1840,16 @@ async fn process_index_creation_md(file: &mut File, args: &BenchmarkArgs) -> any
     Ok(())
 }
 
-async fn run_benchmarks_md(file: &mut File, args: &BenchmarkArgs) -> anyhow::Result<()> {
+async fn run_benchmarks_md(
+    file: &mut File,
+    args: &BenchmarkArgs,
+    queries: &[BenchmarkQuery],
+) -> anyhow::Result<()> {
     writeln!(file, "\n## Benchmark Results")?;
 
     write_benchmark_table_header(file, args.runs)?;
 
-    for result in run_benchmarks(args).await? {
+    for result in run_benchmarks(args, queries).await? {
         let QueryResult {
             query_type,
             query,
@@ -1188,12 +1859,29 @@ async fn run_benchmarks_md(file: &mut File, args: &BenchmarkArgs) -> anyhow::Res
         write_benchmark_results_md(
             file,
             &query_type,
-            &results.samples,
+            &run_columns(&results, args.runs),
             results.num_results,
             &md_query,
         )?;
     }
     Ok(())
+}
+
+/// The `Run N` columns of a query's row in the CSV and Markdown tables. A query that reached its
+/// timeout has fewer samples than `runs`, so its row gets empty columns to line up with the header.
+fn run_columns(results: &QueryRunResults, runs: usize) -> Vec<String> {
+    let mut columns: Vec<String> = results
+        .samples
+        .iter()
+        .map(|sample| format!("{sample:.0}"))
+        .collect();
+    if results.timed_out
+        && let Some(last) = columns.last_mut()
+    {
+        *last = "timed out".to_owned();
+    }
+    columns.resize(runs.max(columns.len()), String::new());
+    columns
 }
 
 fn write_benchmark_table_header(file: &mut File, runs: usize) -> anyhow::Result<()> {
@@ -1216,14 +1904,14 @@ fn write_benchmark_table_header(file: &mut File, runs: usize) -> anyhow::Result<
 fn write_benchmark_results_md(
     file: &mut File,
     query_type: &str,
-    results: &[f64],
+    run_columns: &[String],
     num_results: usize,
     md_query: &str,
 ) -> anyhow::Result<()> {
     let mut result_line = format!("| {query_type} ");
 
-    for &result in results {
-        result_line.push_str(&format!("| {result:.0} "));
+    for column in run_columns {
+        result_line.push_str(&format!("| {column} "));
     }
 
     result_line.push_str(&format!("| {num_results} | `{md_query}` |"));
@@ -1280,10 +1968,74 @@ fn extract_index_name(statement: &str) -> &str {
         .expect("Failed to parse index name")
 }
 
-fn is_file_mvcc_sensitive(content: &str) -> bool {
+/// Whether a query file has a `-- @{annotation}` line, such as `-- @mvcc_sensitive`.
+fn has_annotation(content: &str, annotation: &str) -> bool {
     content
         .lines()
-        .any(|line| line.trim().starts_with("-- @mvcc_sensitive"))
+        .filter_map(|line| line.trim().strip_prefix("-- @"))
+        .any(|marker| marker.starts_with(annotation))
+}
+
+/// The query set that a query file joins with a `-- @query_set <name>` line.
+fn file_query_set(content: &str) -> String {
+    content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("-- @query_set "))
+        .map_or(DEFAULT_QUERY_SET, str::trim)
+        .to_owned()
+}
+
+fn load_benchmark_query(sql_path: &Path, query_type: String) -> anyhow::Result<BenchmarkQuery> {
+    let content = std::fs::read_to_string(sql_path)
+        .unwrap_or_else(|e| panic!("Failed to read file `{sql_path:?}`: {e}"));
+    let query = parse_sql_statement(&content)
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .to_owned();
+    if query.is_empty() {
+        bail!("Query file `{}` is empty", sql_path.display());
+    }
+    Ok(BenchmarkQuery {
+        query_type,
+        query,
+        is_mvcc_sensitive: has_annotation(&content, "mvcc_sensitive"),
+        is_cache_sensitive: has_annotation(&content, "cache_sensitive"),
+        query_set: file_query_set(&content),
+    })
+}
+
+/// A filter that matches no query of the dataset is an error. A filter that matches only the
+/// queries of other indexes selects nothing.
+fn select_queries(args: &BenchmarkArgs) -> anyhow::Result<Vec<BenchmarkQuery>> {
+    let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
+    let query_sets = config.index(&args.index).query_sets;
+    // An index may have its own queries under `queries/{index}/`.
+    let queries_dir = {
+        let index_specific = format!("datasets/{}/queries/{}", args.dataset, args.index);
+        if Path::new(&index_specific).is_dir() {
+            index_specific
+        } else {
+            format!("datasets/{}/queries", args.dataset)
+        }
+    };
+    let mut queries = load_benchmark_queries(Path::new(&queries_dir))?;
+    if let Some(filter) = &args.query_filter
+        && !queries.iter().any(|q| filter.is_match(&q.query_type))
+    {
+        bail!("No query in `{queries_dir}` matches `{filter}`");
+    }
+    queries.retain(|q| query_sets.contains(&q.query_set));
+    if queries.is_empty() {
+        bail!(
+            "No query in `{queries_dir}` is in the query sets {query_sets:?} of index `{}`",
+            args.index
+        );
+    }
+    if let Some(filter) = &args.query_filter {
+        queries.retain(|q| filter.is_match(&q.query_type));
+    }
+    Ok(queries)
 }
 
 /// Load all benchmark queries from `queries_dir`.
@@ -1338,22 +2090,7 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                     format!("{query_name} - {stem}")
                 };
 
-                let content = std::fs::read_to_string(&sql_path)
-                    .unwrap_or_else(|e| panic!("Failed to read file `{sql_path:?}`: {e}"));
-                let is_mvcc_sensitive = is_file_mvcc_sensitive(&content);
-                let query = parse_sql_statement(&content)
-                    .trim()
-                    .trim_end_matches(';')
-                    .trim()
-                    .to_owned();
-                if query.is_empty() {
-                    bail!("Query file `{}` is empty", sql_path.display());
-                }
-                queries.push(BenchmarkQuery {
-                    query_type,
-                    query,
-                    is_mvcc_sensitive,
-                });
+                queries.push(load_benchmark_query(&sql_path, query_type)?);
             }
         } else if path.extension().and_then(|s| s.to_str()) == Some("sql") {
             // If a directory with the same stem exists, the directory supersedes this file.
@@ -1365,37 +2102,11 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
                 .unwrap_or_else(|| panic!("Failed to get file stem for `{}`", path.display()))
                 .to_string_lossy()
                 .into_owned();
-            let content = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("Failed to read file `{path:?}`: {e}"));
-            let is_mvcc_sensitive = is_file_mvcc_sensitive(&content);
-            let query = parse_sql_statement(&content)
-                .trim()
-                .trim_end_matches(';')
-                .trim()
-                .to_owned();
-            if query.is_empty() {
-                bail!("Query file `{}` is empty", path.display());
-            }
-            queries.push(BenchmarkQuery {
-                query_type,
-                query,
-                is_mvcc_sensitive,
-            });
+            queries.push(load_benchmark_query(&path, query_type)?);
         }
     }
 
     Ok(queries)
-}
-
-async fn prewarm_indexes(conn: &mut PgConnection, dataset: &str) -> anyhow::Result<()> {
-    let prewarm_sql = format!("datasets/{dataset}/prewarm.sql");
-    for statement in queries(Path::new(&prewarm_sql)) {
-        sqlx::query(AssertSqlSafe(statement.as_str()))
-            .execute(&mut *conn)
-            .await
-            .with_context(|| "Failed to prewarm indexes")?;
-    }
-    Ok(())
 }
 
 async fn get_query_id(query: &str, conn: &mut PgConnection) -> anyhow::Result<i64> {
@@ -1448,14 +2159,14 @@ fn on_query_error(
     Ok(None)
 }
 
-/// Execute a benchmark query, taking sample_count warmed samples on a single reused connection.
+/// Execute a benchmark query, taking sample_count samples on a single reused connection.
 ///
 /// This creates a fresh connection for each benchmark query and then reuses it across repeated
 /// runs of that query.
 ///
-/// The query runs repeatedly, warming it, until a 3-run window shows a sub-0.1% ratio of
-/// variance over mean, or it has run 10 times. At that point, sample_count samples will
-/// be taken.
+/// With [`CacheClearing::EveryRun`], every run is a cold sample. Otherwise the query runs
+/// repeatedly, warming it, until a 3-run window shows a sub-0.1% ratio of variance over mean, or
+/// it has run 10 times. At that point, sample_count samples will be taken.
 ///
 /// Uses the simple query protocol (via `raw_sql`) to match `psql` behavior, which is
 /// necessary for compatibility with custom scan providers. Compound statements
@@ -1471,10 +2182,20 @@ async fn execute_query_multiple_times(
     query: &str,
     sample_count: usize,
     fail_on_error: bool,
+    clearing: CacheClearing,
+    statement_timeout_ms: Option<u64>,
 ) -> anyhow::Result<Option<QueryRunResults>> {
     let mut conn = PgConnection::connect(url)
         .await
         .with_context(|| "Failed to connect to database")?;
+    if let Some(timeout_ms) = statement_timeout_ms {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "SET statement_timeout TO {timeout_ms};"
+        )))
+        .execute(&mut conn)
+        .await
+        .with_context(|| "Failed to set statement_timeout")?;
+    }
     let mut window = Window::new(3);
     let mut results = QueryRunResults::default();
 
@@ -1505,72 +2226,131 @@ async fn execute_query_multiple_times(
         "SELECT max_exec_time, max_plan_time, rows FROM pg_stat_statements WHERE queryid = {query_id};"
     );
 
-    // Log the plan the timings will measure, so a benchmark run's logs show which execution
-    // path (serial, PG-parallel Gather, MPP DistributedExec) each query took. ANALYZE makes
-    // the render reflect the EXECUTED plan: launch-time fallbacks (the MPP size gate, a short
-    // worker launch) replan after the plain-EXPLAIN render would have shown a distributed
-    // shape. The compound statement runs once first so the plan reflects the query's own GUC
-    // prefix.
-    {
-        use sqlx::Row;
-        sqlx::raw_sql(AssertSqlSafe(query))
-            .execute(&mut conn)
-            .await
-            .ok();
-        // VERBOSE because the JoinScan renderer only includes per-node `elapsed_compute`
-        // timing for verbose EXPLAINs.
-        let explain = format!(
-            "EXPLAIN (ANALYZE, VERBOSE, COSTS ON, TIMING OFF, SUMMARY OFF) {measured_query}"
-        );
-        match sqlx::raw_sql(AssertSqlSafe(explain.as_str()))
-            .fetch_all(&mut conn)
-            .await
-        {
-            Ok(rows) => {
-                println!("plan for `{query_type}`:");
-                for row in rows {
-                    match row.try_get::<String, _>(0) {
-                        Ok(line) => println!("    {line}"),
-                        Err(e) => println!("    <row decode failed: {e}>"),
-                    }
-                }
-            }
-            Err(e) => println!("plan for `{query_type}`: EXPLAIN failed: {e}"),
-        }
-    }
-
     // run until run-to-run variance is sub-0.1% (query is warmed) or
     // until 10 runs have passed, then take the next sample_count results
     let mut runs_completed = 0;
     let mut samples_taken = 0;
     while samples_taken < sample_count {
+        let clear = match clearing {
+            CacheClearing::Off => false,
+            CacheClearing::FirstRun => runs_completed == 0,
+            CacheClearing::EveryRun => true,
+        };
+        if clear && let Err(err) = clear_caches(&mut conn).await {
+            panic!("Failed to clear caches before query: {err}");
+        }
+
         let result = run_once(&mut conn, query, stats_reset_query, &stats_query).await;
 
         match result {
             Ok((time, rows)) => {
                 window.push(time);
-                if runs_completed == 0 {
-                    results.num_results = rows as usize;
-                    results.cold = time;
-                } else if (window.is_full()
+                let warmed = (window.is_full()
                     && window
                         .variance_over_mean()
                         .filter(|v| *v <= 0.001)
                         .is_some())
-                    || runs_completed >= 10
-                {
-                    // only record once the query is sufficiently warm, or if we've already ran 10
+                    || runs_completed >= 10;
+                if runs_completed == 0 {
+                    results.num_results = rows as usize;
+                    results.cold = time;
+                }
+                // only record once the query is sufficiently warm, or if we've already ran 10
+                if clearing == CacheClearing::EveryRun || (runs_completed > 0 && warmed) {
                     results.samples.push(time);
                     samples_taken += 1;
                 }
             }
-            Err(err) => return on_query_error(query_type, err, fail_on_error),
+            Err(err) => match statement_timeout_ms {
+                Some(timeout_ms)
+                    if err
+                        .downcast_ref::<sqlx::Error>()
+                        .is_some_and(is_statement_timeout) =>
+                {
+                    log_executed_plan(&mut conn, query_type, measured_query, false).await;
+                    return Ok(Some(record_timeout(
+                        query_type,
+                        timeout_ms,
+                        runs_completed == 0,
+                        results,
+                    )));
+                }
+                _ => return on_query_error(query_type, err, fail_on_error),
+            },
         }
 
         runs_completed += 1;
     }
 
+    // The warm runs of the same query already logged its plan.
+    if clearing != CacheClearing::EveryRun {
+        log_executed_plan(&mut conn, query_type, measured_query, true).await;
+    }
+
     Ok(Some(results))
+}
+
+/// Log the plan the timings measured, so a benchmark run's logs show which execution path
+/// (serial, PG-parallel Gather, MPP DistributedExec) each query took. ANALYZE makes the render
+/// reflect the EXECUTED plan: launch-time fallbacks (the MPP size gate, a short worker launch)
+/// replan after the plain-EXPLAIN render would have shown a distributed shape.
+///
+/// It runs after the timed runs, so it does not warm the caches for the first one. A query that
+/// reached its statement timeout gets the plan without ANALYZE, which would run it to the
+/// timeout once more.
+async fn log_executed_plan(
+    conn: &mut PgConnection,
+    query_type: &str,
+    measured_query: &str,
+    analyze: bool,
+) {
+    use sqlx::Row;
+    // VERBOSE because the JoinScan renderer only includes per-node `elapsed_compute`
+    // timing for verbose EXPLAINs.
+    let options = if analyze {
+        "ANALYZE, VERBOSE, COSTS ON, TIMING OFF, SUMMARY OFF"
+    } else {
+        "VERBOSE, COSTS ON, SUMMARY OFF"
+    };
+    let explain = format!("EXPLAIN ({options}) {measured_query}");
+    match sqlx::raw_sql(AssertSqlSafe(explain.as_str()))
+        .fetch_all(conn)
+        .await
+    {
+        Ok(rows) => {
+            println!("plan for `{query_type}`:");
+            for row in rows {
+                match row.try_get::<String, _>(0) {
+                    Ok(line) => println!("    {line}"),
+                    Err(e) => println!("    <row decode failed: {e}>"),
+                }
+            }
+        }
+        Err(e) => println!("plan for `{query_type}`: EXPLAIN failed: {e}"),
+    }
+}
+
+fn record_timeout(
+    query_type: &str,
+    timeout_ms: u64,
+    cold: bool,
+    mut results: QueryRunResults,
+) -> QueryRunResults {
+    eprintln!("::warning::`{query_type}` reached the statement_timeout of {timeout_ms} ms");
+    let timeout_ms = timeout_ms as f64;
+    if cold {
+        results.cold = timeout_ms;
+    }
+    results.samples.push(timeout_ms);
+    results.timed_out = true;
+    results
+}
+
+/// SQLSTATE `query_canceled`, which `statement_timeout` raises.
+const QUERY_CANCELED: &str = "57014";
+
+fn is_statement_timeout(err: &sqlx::Error) -> bool {
+    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some(QUERY_CANCELED))
 }
 
 fn drop_os_page_cache() -> Result<(), String> {
@@ -1641,6 +2421,24 @@ async fn evict_postgres_buffer_cache(conn: &mut PgConnection) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn parquet_progress_uses_rows_instead_of_shard_count() {
+        let progress = parquet_load_progress((1, 2), (10, 100), Duration::from_secs(10), 2.0);
+        assert!(progress.contains("10.0% | 1/2 shards | 10/100 rows committed"));
+        assert!(progress.contains("2 rows/s recent, 1 avg"));
+        assert!(progress.contains("ETA 1m 30s"));
+    }
+
+    #[test]
+    fn parquet_progress_handles_start_and_empty_shards() {
+        let start = parquet_load_progress((0, 2), (0, 100), Duration::ZERO, 0.0);
+        assert!(start.contains("0.0%"));
+        assert!(start.contains("ETA pending first committed shard"));
+        assert!(!start.contains("NaN"));
+        let empty = parquet_load_progress((2, 2), (0, 0), Duration::from_secs(1), 0.0);
+        assert!(empty.contains("100.0%"));
+        assert!(empty.contains("ETA 0m 00s"));
+    }
 
     /// Datasets that repeat one query have gh-pages history under the bare query name, and their
     /// samples are not a latency distribution. Renaming or re-valuing them would orphan that.
@@ -1653,6 +2451,7 @@ mod tests {
                 cold: 11.108,
                 samples: vec![10.0, 12.0, 14.0],
                 num_results: 1,
+                timed_out: false,
             },
         });
 
@@ -1661,6 +2460,31 @@ mod tests {
         assert_eq!(out[0].unit, "mean ms");
         assert_eq!(out[0].value, 12.0);
         assert!(out[0].extra.contains("p50=12.000"), "{}", out[0].extra);
+        assert!(!out[0].extra.contains("timed_out"), "{}", out[0].extra);
+    }
+
+    /// A query that goes from fast to the timeout must still move its series, so a ratio alert
+    /// catches it.
+    #[test]
+    fn timed_out_query_publishes_the_timeout() {
+        let out = JSONBenchmarkResult::from_query_result(QueryResult {
+            query_type: "slow".to_owned(),
+            query: "SELECT 1".to_owned(),
+            results: QueryRunResults {
+                cold: 5000.0,
+                samples: vec![5000.0, 60000.0],
+                num_results: 0,
+                timed_out: true,
+            },
+        });
+
+        assert_eq!(out[0].value, 60000.0);
+        assert_eq!(out[0].range, "timed out");
+        assert!(
+            out[0].extra.contains("; timed_out=true; "),
+            "{}",
+            out[0].extra
+        );
     }
 
     #[test]
@@ -1751,12 +2575,46 @@ SELECT * FROM table;
     }
 
     #[test]
-    fn detects_mvcc_sensitive_annotation() {
-        assert!(is_file_mvcc_sensitive("-- @mvcc_sensitive\nSELECT 1;"));
-        assert!(is_file_mvcc_sensitive(
-            "-- Some comment\n  -- @mvcc_sensitive\nSELECT 1;"
+    fn detects_query_annotations() {
+        assert!(has_annotation(
+            "-- @mvcc_sensitive\nSELECT 1;",
+            "mvcc_sensitive"
         ));
-        assert!(!is_file_mvcc_sensitive("-- Just a normal query\nSELECT 1;"));
+        assert!(has_annotation(
+            "-- Some comment\n  -- @mvcc_sensitive\n-- @cache_sensitive\nSELECT 1;",
+            "cache_sensitive"
+        ));
+        assert!(!has_annotation(
+            "-- @mvcc_sensitive\nSELECT 1;",
+            "cache_sensitive"
+        ));
+        assert!(!has_annotation(
+            "-- Just a normal query\nSELECT 1;",
+            "mvcc_sensitive"
+        ));
+    }
+
+    #[test]
+    fn query_set_comes_from_the_annotation_or_the_default() {
+        assert_eq!(
+            file_query_set("-- A vector query.\n  -- @query_set vector \nSELECT 1;"),
+            "vector"
+        );
+        assert_eq!(file_query_set("-- @mvcc_sensitive\nSELECT 1;"), "default");
+    }
+
+    /// A `SELECT *` load fails on a table with a `GENERATED` column, so the statement lists its
+    /// columns.
+    #[test]
+    fn parquet_insert_names_the_given_columns() {
+        assert_eq!(
+            parquet_insert_statement(
+                "\"comments\"",
+                &["id".to_owned(), "user \"name\"".to_owned()]
+            ),
+            "INSERT INTO pg.public.\"comments\" (\"id\", \"user \"\"name\"\"\") \
+             SELECT \"id\", \"user \"\"name\"\"\" FROM read_parquet(?)"
+        );
     }
 
     #[test]
@@ -1810,5 +2668,63 @@ SELECT * FROM table;
         assert_eq!(format_percent(0.5), "0.5");
         assert_eq!(format_percent(0.0), "0");
         assert_eq!(format_percent(100.0), "100");
+    }
+
+    #[test]
+    fn parses_build_only_and_refresh_extension_cli() {
+        let cli = Cli::try_parse_from([
+            "benchmarks",
+            "benchmark",
+            "--url",
+            "postgresql://localhost/postgres",
+            "--index",
+            "bm25",
+            "--build-only",
+            "--build-metrics-out",
+            "/tmp/build.json",
+        ])
+        .unwrap();
+        match cli.command {
+            Commands::Benchmark(args) => {
+                assert!(args.build_only);
+                assert!(!args.skip_index);
+                assert_eq!(
+                    args.build_metrics_out,
+                    Some(PathBuf::from("/tmp/build.json"))
+                );
+            }
+            _ => panic!("Expected Commands::Benchmark"),
+        }
+
+        // --build-only conflicts with --skip-index
+        assert!(
+            Cli::try_parse_from([
+                "benchmarks",
+                "benchmark",
+                "--url",
+                "postgresql://localhost/postgres",
+                "--index",
+                "bm25",
+                "--build-only",
+                "--skip-index",
+            ])
+            .is_err()
+        );
+
+        let refresh = Cli::try_parse_from([
+            "benchmarks",
+            "refresh-extension",
+            "--url",
+            "postgresql://localhost/postgres",
+            "--mode",
+            "index",
+        ])
+        .unwrap();
+        match refresh.command {
+            Commands::RefreshExtension(args) => {
+                assert_eq!(args.mode, RefreshMode::Index);
+            }
+            _ => panic!("Expected Commands::RefreshExtension"),
+        }
     }
 }

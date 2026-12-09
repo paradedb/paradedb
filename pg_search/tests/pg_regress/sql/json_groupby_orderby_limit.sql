@@ -28,7 +28,7 @@ INSERT INTO json_test_single (metadata, data) VALUES
     ('{"category": "clothing", "brand": "Nike", "price": 99}', '{"size": "S", "stock": 30}'),
     ('{"category": "clothing", "brand": "Puma", "price": 99}', '{"size": "S", "stock": 30}');
 
--- Create BM25 index
+-- Create ParadeDB index
 CREATE INDEX idx_json_single ON json_test_single
 USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')), (data::pdb.unicode_words('columnar=true')));
 
@@ -36,14 +36,14 @@ USING paradedb (id, (metadata::pdb.unicode_words('columnar=true')), (data::pdb.u
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT metadata->>'category' AS category, COUNT(*) AS count
 FROM json_test_single
-WHERE id @@@ paradedb.exists('metadata.category')
+WHERE (metadata -> 'category') @@@ pdb.exists()
 GROUP BY metadata->>'category'
 ORDER BY 1
 LIMIT 5;
 
 SELECT metadata->>'category' AS category, COUNT(*) AS count
 FROM json_test_single
-WHERE id @@@ paradedb.exists('metadata.category')
+WHERE (metadata -> 'category') @@@ pdb.exists()
 GROUP BY metadata->>'category'
 ORDER BY 1
 LIMIT 5;
@@ -52,14 +52,14 @@ LIMIT 5;
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT metadata->>'category' AS category, COUNT(*) AS count
 FROM json_test_single
-WHERE id @@@ paradedb.exists('metadata.category')
+WHERE (metadata -> 'category') @@@ pdb.exists()
 GROUP BY metadata->>'category'
 ORDER BY 2
 LIMIT 5;
 
 SELECT metadata->>'category' AS category, COUNT(*) AS count
 FROM json_test_single
-WHERE id @@@ paradedb.exists('metadata.category')
+WHERE (metadata -> 'category') @@@ pdb.exists()
 GROUP BY metadata->>'category'
 ORDER BY 2
 LIMIT 5;

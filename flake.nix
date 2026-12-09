@@ -62,6 +62,7 @@
             16
             17
             18
+            19
           ];
 
           # A helper function for building Postgres-version-specific
@@ -80,7 +81,7 @@
           }) supportedPgVersions
         ))
         // {
-          default = mkForPg 18;
+          default = mkForPg 19;
         }
       );
 
@@ -103,10 +104,10 @@
               self.formatter.${system}
 
               # Adds PostgreSQL related tools to the environment (pg_ctl, psql, etc)
-              postgresql
+              postgresql_19
 
               # Makefile tools
-              postgresql.pg_config
+              postgresql_19.pg_config
               perl
               cargo-pgrx
             ];
@@ -147,19 +148,36 @@
 
       # A Nixpkgs overlay that adds a Fenix-based Rust toolchain
       overlays.default = final: prev: {
+        pgrxRustPlatform = final.makeRustPlatform {
+          cargo = final.rustToolchain;
+          rustc = final.rustToolchain;
+        };
+        cargo-pgrx = final.callPackage ./nix/cargo-pgrx.nix {
+          rustPlatform = final.pgrxRustPlatform;
+        };
+        buildPgrxExtension = prev.buildPgrxExtension.override {
+          rustPlatform = final.pgrxRustPlatform;
+        };
         rustToolchain =
-          with inputs.fenix.packages.${prev.stdenv.hostPlatform.system};
-          combine (
-            # Use stable Rust plus pinned versions of the rest of the toolchain
-            with stable;
-            [
-              clippy
-              rustc
-              cargo
-              rustfmt
-              rust-src
-              rust-analyzer
-            ]
+          let
+            toolchain = (lib.importTOML ./rust-toolchain.toml).toolchain;
+            fenix = inputs.fenix.packages.${prev.stdenv.hostPlatform.system};
+            rust = fenix.fromToolchainName {
+              name = toolchain.channel;
+              # Fenix needs the Rust distribution manifest hash for pure evaluation.
+              # Update it when the channel in rust-toolchain.toml changes.
+              sha256 = "sha256-W3A3rtdDaQW5yOvFr5JVTfngRUCKKUqPCPIW/3aH0nM=";
+            };
+          in
+          fenix.combine (
+            map (component: rust.${component}) (
+              [
+                "rustc"
+                "cargo"
+                "rust-src"
+              ]
+              ++ toolchain.components
+            )
           );
       };
     };

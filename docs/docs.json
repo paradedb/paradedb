@@ -2,6 +2,15 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "aspen",
   "name": "ParadeDB",
+  "description": "One Postgres for your application data, full-text search, vector retrieval, and aggregations.",
+  "markdown": {
+    "instructions": [
+      "- Create a ParadeDB index with `CREATE INDEX products_search ON products USING paradedb (id, description, price);`. Omit the deprecated `key_field` option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.",
+      "- For full-text search, prefer `|||` to match any token, `&&&` to match all tokens, `===` to match an exact indexed token, and `###` to match a phrase.",
+      "- Use `pdb.vector(N)` for new embeddings. ParadeDB also indexes existing pgvector `vector(N)` columns.",
+      "- Use `EXPLAIN` to verify that the query uses a ParadeDB scan."
+    ]
+  },
   "colors": {
     "primary": "#4f46e5",
     "light": "#4f46e5",
@@ -15,7 +24,7 @@
   "navigation": {
     "versions": [
       {
-        "version": "v0.26.4",
+        "version": "v0.28.0",
         "tabs": [
           {
             "tab": "Start",
@@ -49,32 +58,31 @@
               {
                 "group": "Indexing",
                 "pages": [
+                  "reference/indexing/schema-modeling",
+                  "reference/indexing/create-index",
                   {
-                    "group": "Creating an Index",
+                    "group": "Field Types",
                     "pages": [
-                      "reference/indexing/create-index",
-                      "reference/indexing/indexing-partial",
-                      "reference/indexing/columnar",
-                      "reference/indexing/partition-by"
+                      "reference/indexing/field-types/vector",
+                      "reference/indexing/field-types/text",
+                      "reference/indexing/field-types/scalar",
+                      "reference/indexing/field-types/expressions",
+                      "reference/indexing/field-types/json",
+                      "reference/indexing/field-types/arrays"
                     ]
                   },
-                  {
-                    "group": "Specialized Indexing",
-                    "pages": [
-                      "reference/indexing/indexing-expressions",
-                      "reference/indexing/indexing-json",
-                      "reference/indexing/indexing-arrays",
-                      "reference/indexing/indexing-composite",
-                      "reference/indexing/indexing-vectors"
-                    ]
-                  },
-                  {
-                    "group": "Query Optimizations",
-                    "pages": [
-                      "reference/indexing/faster-bm25-queries",
-                      "reference/indexing/bitmap-postings"
-                    ]
-                  }
+                  "reference/indexing/32-plus-columns",
+                  "reference/indexing/indexing-partial",
+                  "reference/indexing/partition-by"
+                ]
+              },
+              {
+                "group": "Vector",
+                "pages": [
+                  "reference/vector/quickstart",
+                  "reference/vector/querying",
+                  "reference/vector/tuning",
+                  "reference/vector/troubleshooting"
                 ]
               },
               {
@@ -86,7 +94,7 @@
                     "pages": [
                       "reference/tokenizers/overview",
                       {
-                        "group": "Tokenizers",
+                        "group": "Available Tokenizers",
                         "pages": [
                           "reference/tokenizers/available-tokenizers/unicode",
                           "reference/tokenizers/available-tokenizers/literal",
@@ -123,7 +131,6 @@
                   {
                     "group": "Query Types",
                     "pages": [
-                      "reference/full-text/query-builder",
                       "reference/full-text/match",
                       "reference/full-text/term",
                       {
@@ -140,39 +147,41 @@
                       "reference/full-text/range-term",
                       "reference/full-text/more-like-this",
                       "reference/full-text/query-parser",
-                      "reference/full-text/all"
-                    ]
-                  },
-                  {
-                    "group": "Filtering and Sorting",
-                    "pages": [
-                      {
-                        "group": "Filtering",
-                        "pages": [
-                          "reference/filtering/overview",
-                          "reference/filtering/indexed",
-                          "reference/filtering/external-indexes"
-                        ]
-                      },
-                      "reference/full-text/top-k"
+                      "reference/full-text/all",
+                      "reference/full-text/query-builder"
                     ]
                   },
                   {
                     "group": "Relevance Tuning",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning",
-                      "reference/full-text/highlight"
+                      "reference/full-text/relevance-tuning"
+                    ]
+                  },
+                  "reference/full-text/highlight",
+                  {
+                    "group": "Synonyms",
+                    "pages": [
+                      "reference/full-text/synonyms/getting-started",
+                      "reference/full-text/synonyms/query-types",
+                      "reference/full-text/synonyms/configuration-and-debugging"
                     ]
                   }
                 ]
               },
               {
-                "group": "Vector / Semantic Search",
+                "group": "Filtering and Sorting",
                 "pages": [
-                  "reference/vector/overview",
-                  "reference/vector/querying",
-                  "reference/vector/tuning"
+                  "reference/filtering-and-sorting/overview",
+                  {
+                    "group": "Filtering",
+                    "pages": [
+                      "reference/filtering-and-sorting/filtering/overview",
+                      "reference/filtering-and-sorting/filtering/indexed",
+                      "reference/filtering-and-sorting/filtering/external-indexes"
+                    ]
+                  },
+                  "reference/filtering-and-sorting/top-k"
                 ]
               },
               {
@@ -302,6 +311,7 @@
                 "pages": [
                   "operate/performance-tuning/overview",
                   "operate/performance-tuning/create-index",
+                  "operate/performance-tuning/vector-indexes",
                   "operate/performance-tuning/reads",
                   "operate/performance-tuning/writes"
                 ]
@@ -331,19 +341,38 @@
                 "pages": [
                   "project/changelog",
                   {
-                    "group": "v0.26",
+                    "group": "v0.28",
                     "pages": [
-                      "project/changelog/0.26.4",
-                      "project/changelog/0.26.3",
-                      "project/changelog/0.26.2",
-                      "project/changelog/0.26.1",
-                      "project/changelog/0.26.0"
+                      "project/changelog/0.28.0"
                     ],
                     "expanded": false
                   },
                   {
                     "group": "Older",
                     "pages": [
+                      {
+                        "group": "v0.27",
+                        "pages": [
+                          "project/changelog/0.27.1",
+                          "project/changelog/0.27.0"
+                        ],
+                        "expanded": false
+                      },
+                      {
+                        "group": "v0.26",
+                        "pages": [
+                          "project/changelog/0.26.8",
+                          "project/changelog/0.26.7",
+                          "project/changelog/0.26.6",
+                          "project/changelog/0.26.5",
+                          "project/changelog/0.26.4",
+                          "project/changelog/0.26.3",
+                          "project/changelog/0.26.2",
+                          "project/changelog/0.26.1",
+                          "project/changelog/0.26.0"
+                        ],
+                        "expanded": false
+                      },
                       {
                         "group": "v0.25",
                         "pages": [
@@ -631,15 +660,6 @@
       "twitter": "https://x.com/paradedb",
       "linkedin": "https://www.linkedin.com/company/paradedb",
       "slack": "https://paradedb.com/slack"
-    }
-  },
-  "integrations": {
-    "gtm": {
-      "tagId": "GTM-KMGRG564"
-    },
-    "posthog": {
-      "apiKey": "phc_KiWfPSoxQLmFxY5yOODDBzzP3EcyPbn9oSVtsCBbasj",
-      "apiHost": "https://app.posthog.com"
     }
   },
   "seo": {

@@ -1,6 +1,7 @@
 const docsIndexes: { table: string; build: (table: any) => any }[] = [];
 import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { indexing as paradeIndexing } from "@paradedb/drizzle-paradedb";
 import {
   boolean as pgBoolean,
   customType as pgCustomType,
@@ -11,7 +12,6 @@ import {
   text as pgText,
   timestamp as pgTimestamp,
   varchar as pgVarchar,
-  vector as pgVector,
 } from "drizzle-orm/pg-core";
 
 const connectionString =
@@ -38,7 +38,7 @@ const mockItems = definePgTable(
     createdAt: pgTimestamp("created_at"),
     metadata: pgJsonb("metadata"),
     weightRange: int4range("weight_range"),
-    embedding: pgVector("embedding", { dimensions: 8 }),
+    embedding: paradeIndexing.vector("embedding", { dimensions: 8 }),
   },
   (table) =>
     docsIndexes
@@ -63,6 +63,21 @@ const arrayDemo = definePgTable(
       .filter((index) => index.table === "array_demo")
       .map((index) => index.build(table)),
 );
+
+const synonymRule = pgCustomType({
+  dataType() {
+    return "pdb.synonym_rule";
+  },
+});
+
+const shopSynonyms = definePgTable("shop_synonyms", {
+  rule: synonymRule("rule").notNull(),
+});
+
+const synonyms = definePgTable("synonyms", {
+  setName: pgText("set_name").notNull(),
+  rule: synonymRule("rule").notNull(),
+});
 
 const mockItemsGeo = definePgTable("mock_items_geo", {
   id: pgInteger("id"),

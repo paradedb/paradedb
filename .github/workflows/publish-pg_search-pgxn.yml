@@ -23,12 +23,33 @@ jobs:
 
     steps:
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # An earlier release attempt may have already published this version to PGXN.
+      - name: Check Whether PGXN Already Has This Version
+        id: pgxn
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)
+          test -n "$version"
+          url="https://api.pgxn.org/dist/pg_search/$version/pg_search-$version.zip"
+          status=$(curl --silent --show-error --location --head --output /dev/null --write-out '%{http_code}' "$url")
+          case "$status" in
+            200)
+              echo "PGXN already has pg_search $version."
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::PGXN version check returned HTTP $status"; exit 1 ;;
+          esac
 
       - name: Bundle the Release
+        if: steps.pgxn.outputs.published == 'false'
         run: make dist
 
       - name: Release on PGXN
+        if: steps.pgxn.outputs.published == 'false'
         env:
           PGXN_USERNAME: ${{ secrets.PGXN_USERNAME }}
           PGXN_PASSWORD: ${{ secrets.PGXN_PASSWORD }}
@@ -36,7 +57,7 @@ jobs:
 
       - name: Notify Slack on Failure
         if: failure()
-        uses: paradedb/actions/slack-alert@v14
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
           mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"

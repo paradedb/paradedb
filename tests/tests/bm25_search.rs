@@ -325,14 +325,14 @@ fn uuid(mut conn: PgConnection) {
     INSERT INTO uuid_table (random_uuid, some_text) VALUES ('40bc9216-66d0-4ae8-87ee-ddb02e3e1b33', 'some text');
     INSERT INTO uuid_table (random_uuid, some_text) VALUES ('02f9789d-4963-47d5-a189-d9c114f5cba4', 'some text');
 
-    CREATE INDEX uuid_table_bm25_index ON uuid_table
+    CREATE INDEX uuid_table_paradedb_idx ON uuid_table
     USING paradedb (id, some_text);
 
-    DROP INDEX uuid_table_bm25_index CASCADE;"#
+    DROP INDEX uuid_table_paradedb_idx CASCADE;"#
         .execute(&mut conn);
 
     r#"
-    CREATE INDEX uuid_table_bm25_index ON uuid_table
+    CREATE INDEX uuid_table_paradedb_idx ON uuid_table
     USING paradedb (id, some_text, random_uuid)
     "#
     .execute(&mut conn);
@@ -347,15 +347,11 @@ fn uuid(mut conn: PgConnection) {
 fn multi_tree(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
     let columns: SimpleProductsTableVec = r#"
-    SELECT * FROM paradedb.bm25_search WHERE bm25_search @@@
-	paradedb.boolean(
-	    should => ARRAY[
-		    paradedb.parse('description:shoes'),
-		    paradedb.phrase_prefix(field => 'description', phrases => ARRAY['book']),
-		    paradedb.term(field => 'description', value => 'speaker'),
-		    paradedb.fuzzy_term(field => 'description', value => 'wolo', transposition_cost_one => false, distance => 1, prefix => true)
-	    ]
-    ) ORDER BY id
+    SELECT * FROM paradedb.bm25_search WHERE description ||| 'shoes'
+       OR description @@@ pdb.phrase_prefix(ARRAY['book'])
+       OR description === 'speaker'
+       OR description === 'wolo'::pdb.fuzzy(1, t, f)
+    ORDER BY id
     "#
     .fetch_collect(&mut conn);
     assert_eq!(columns.id, vec![3, 4, 5, 7, 10, 32, 33, 34, 37, 39, 41]);
@@ -473,7 +469,7 @@ fn hybrid_with_single_result(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + semantic_search.rank), 0.0) +
         COALESCE(1.0 / (60 + bm25_search.rank), 0.0) AS score,
         mock_items.description,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     FULL OUTER JOIN bm25_search ON semantic_search.id = bm25_search.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_search.id)
@@ -781,7 +777,7 @@ fn bm25_partial_index_hybrid(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + bm25_search.rank), 0.0) AS score,
         mock_items.description,
         mock_items.category,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     JOIN bm25_search ON semantic_search.id = bm25_search.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_search.id)
@@ -828,7 +824,7 @@ fn bm25_partial_index_hybrid(mut conn: PgConnection) {
         COALESCE(1.0 / (60 + bm25_search.rank), 0.0) AS score,
         mock_items.description,
         mock_items.category,
-        mock_items.embedding
+        mock_items.embedding::vector
     FROM semantic_search
     JOIN bm25_search ON semantic_search.id = bm25_search.id
     JOIN mock_items ON mock_items.id = COALESCE(semantic_search.id, bm25_search.id)
@@ -923,8 +919,9 @@ fn bm25_partial_index_alter_and_drop(mut conn: PgConnection) {
 
 #[rstest]
 fn high_limit_rows(mut conn: PgConnection) {
+    // Keep more than one scan batch of results and one match beyond the limit.
     "CREATE TABLE large_series (id SERIAL PRIMARY KEY, description TEXT);".execute(&mut conn);
-    "INSERT INTO large_series (description) SELECT 'Product ' || i FROM generate_series(1, 200000) i;"
+    "INSERT INTO large_series (description) SELECT 'Product ' || i FROM generate_series(1, 8194) i;"
         .execute(&mut conn);
 
     r#"
@@ -934,8 +931,9 @@ fn high_limit_rows(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(i32,)> =
-        "SELECT id FROM large_series WHERE description ||| 'Product' ORDER BY id".fetch(&mut conn);
-    assert_eq!(rows.len(), 200000);
+        "SELECT id FROM large_series WHERE description ||| 'Product' ORDER BY id LIMIT 8193"
+            .fetch(&mut conn);
+    assert!(rows.into_iter().eq((1..=8193).map(|id| (id,))));
 }
 
 #[rstest]
@@ -944,7 +942,7 @@ fn json_term(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
         SELECT id FROM paradedb.bm25_search
-        WHERE paradedb.bm25_search.id @@@ paradedb.term('metadata.color', 'white')
+        WHERE (paradedb.bm25_search.metadata -> 'color') === 'white'
         ORDER BY id
     "
     .fetch(&mut conn);
@@ -959,7 +957,7 @@ fn json_term(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.term('metadata.attributes.score', 4)
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'score') @@@ pdb.term(4)
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -967,7 +965,7 @@ fn json_term(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.term('metadata.attributes.keywords', 'electronics')
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'keywords') === 'electronics'
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -976,12 +974,8 @@ fn json_term(mut conn: PgConnection) {
     // Term set
     let rows: Vec<(i32,)> = "
         SELECT id FROM paradedb.bm25_search
-        WHERE paradedb.bm25_search.id @@@ paradedb.term_set(
-            ARRAY[
-                paradedb.term('metadata.color', 'white'),
-                paradedb.term('metadata.attributes.score', 4)
-            ]
-        ) ORDER BY id
+        WHERE (metadata -> 'color') === 'white'
+           OR (metadata -> 'attributes' -> 'score') @@@ pdb.term(4) ORDER BY id
     "
     .fetch(&mut conn);
     assert_eq!(rows, vec![(1,), (4,), (15,), (25,)]);
@@ -993,7 +987,7 @@ fn json_fuzzy_term(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
         SELECT id FROM paradedb.bm25_search
-        WHERE paradedb.bm25_search.id @@@ paradedb.fuzzy_term('metadata.color', 'whiet')
+        WHERE (paradedb.bm25_search.metadata -> 'color') @@@ pdb.fuzzy_term('whiet')
         ORDER BY id
     "
     .fetch(&mut conn);
@@ -1012,7 +1006,7 @@ fn json_phrase(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.phrase('metadata.attributes.review', ARRAY['good', 'quality'])
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'review') ### ARRAY['good', 'quality']
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1020,7 +1014,7 @@ fn json_phrase(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.phrase('metadata.attributes.review', ARRAY['good', 'product'], slop => 1)
+    WHERE (metadata -> 'attributes' -> 'review') ### ARRAY['good', 'product']::pdb.slop(1)
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1039,7 +1033,7 @@ fn json_phrase_prefix(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.phrase_prefix('metadata.attributes.review', ARRAY['really', 'go'])
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'review') @@@ pdb.phrase_prefix(ARRAY['really', 'go'])
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1058,7 +1052,7 @@ fn json_match(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.match('metadata.attributes.review', 'realy godo', distance => 2)
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'review') @@@ pdb.match('realy godo', distance => 2)
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1086,7 +1080,7 @@ fn json_range(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.range('metadata.attributes.score', int4range(3, NULL, '[)'))
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'score') @@@ pdb.range(int4range(3, NULL, '[)'))
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1094,7 +1088,7 @@ fn json_range(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.range('metadata.attributes.score', int4range(4, NULL, '[)'))
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'score') @@@ pdb.range(int4range(4, NULL, '[)'))
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1102,7 +1096,7 @@ fn json_range(mut conn: PgConnection) {
 
     let rows: Vec<(i32,)> = "
     SELECT id FROM paradedb.bm25_search
-    WHERE paradedb.bm25_search.id @@@ paradedb.range('metadata.attributes.tstz', tstzrange('2023-05-01T09:12:00Z', NULL, '[)'))
+    WHERE (paradedb.bm25_search.metadata -> 'attributes' -> 'tstz') @@@ pdb.range(tstzrange('2023-05-01T09:12:00Z', NULL, '[)'))
     ORDER BY id
     "
     .fetch(&mut conn);
@@ -1140,35 +1134,35 @@ fn json_array_term(mut conn: PgConnection) {
     INSERT INTO colors (colors_json, colors_jsonb) VALUES
         ('["red", "green", "blue"]'::JSON, '["red", "green", "blue"]'::JSONB),
         ('["red", "orange"]'::JSON, '["red", "orange"]'::JSONB);
-    CREATE INDEX colors_bm25_index ON colors
+    CREATE INDEX colors_paradedb_idx ON colors
     USING paradedb (id, colors_json, colors_jsonb);
     "#
     .execute(&mut conn);
 
     let rows: Vec<(i32,)> = "
         SELECT id FROM colors
-        WHERE colors.id @@@ paradedb.term('colors_json', 'red')
+        WHERE colors.colors_json === 'red'
         ORDER BY id"
         .fetch(&mut conn);
     assert_eq!(rows, vec![(1,), (2,)]);
 
     let rows: Vec<(i32,)> = "
         SELECT id FROM colors
-        WHERE colors.id @@@ paradedb.term('colors_jsonb', 'red')
+        WHERE colors.colors_jsonb === 'red'
         ORDER BY id"
         .fetch(&mut conn);
     assert_eq!(rows, vec![(1,), (2,)]);
 
     let rows: Vec<(i32,)> = "
         SELECT id FROM colors
-        WHERE colors.id @@@ paradedb.term('colors_json', 'green')
+        WHERE colors.colors_json === 'green'
         ORDER BY id"
         .fetch(&mut conn);
     assert_eq!(rows, vec![(1,)]);
 
     let rows: Vec<(i32,)> = "
         SELECT id FROM colors
-        WHERE colors.id @@@ paradedb.term('colors_jsonb', 'green')
+        WHERE colors.colors_jsonb === 'green'
         ORDER BY id"
         .fetch(&mut conn);
     assert_eq!(rows, vec![(1,)]);
@@ -1203,15 +1197,14 @@ fn multiple_tokenizers_with_alias(mut conn: PgConnection) {
     ('LED Desk Lamp', 'Adjustable lighting with multiple color temperatures');"
         .execute(&mut conn);
 
-    // Create the BM25 index
+    // Create the ParadeDB index
     r#"CREATE INDEX products_index ON products
     USING paradedb (id, (name::pdb.simple), (description::pdb.simple), (name::pdb.simple('stemmer=english', 'alias=name_stem')), (description::pdb.simple('stemmer=english', 'alias=description_stem')));"#
     .execute(&mut conn);
 
     // Test querying with default tokenizer
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('name:Keyboard')"
-            .fetch(&mut conn);
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('name:Keyboard')".fetch(&mut conn);
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().any(|(_, name)| name == "Mechanical Keyboard"));
     assert!(rows.iter().any(|(_, name)| name == "Wireless Keyboard"));
@@ -1219,13 +1212,12 @@ fn multiple_tokenizers_with_alias(mut conn: PgConnection) {
 
     // Ensure that the default tokenizer doesn't return for stemmed queries
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('name:Keyboards')"
-            .fetch(&mut conn);
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('name:Keyboards')".fetch(&mut conn);
     assert_eq!(rows.len(), 0);
 
     // Test querying with stemmed alias
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('name_stem:Keyboards')"
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('name_stem:Keyboards')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().any(|(_, name)| name == "Mechanical Keyboard"));
@@ -1234,7 +1226,7 @@ fn multiple_tokenizers_with_alias(mut conn: PgConnection) {
 
     // Test querying description with default tokenizer
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('description:battery')"
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('description:battery')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|(_, name)| name == "Wireless Mouse"));
@@ -1242,13 +1234,13 @@ fn multiple_tokenizers_with_alias(mut conn: PgConnection) {
 
     // Ensure that the default tokenizer doesn't return for stemmed queries
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('description:displaying')"
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('description:displaying')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 0);
 
     // Test querying description with stemmed alias
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('description_stem:displaying')"
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('description_stem:displaying')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|(_, name)| name == "4K Monitor"));
@@ -1256,7 +1248,7 @@ fn multiple_tokenizers_with_alias(mut conn: PgConnection) {
 
     // Test querying with both default and stemmed fields
     let rows: Vec<(i32, String)> =
-        "SELECT id, name FROM products WHERE id @@@ paradedb.parse('name:Mouse OR description_stem:mouses')"
+        "SELECT id, name FROM products WHERE id @@@ pdb.parse('name:Mouse OR description_stem:mouses')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|(_, name)| name == "Wireless Mouse"));
@@ -1298,7 +1290,7 @@ fn alias_cannot_duplicate_indexed_field(mut conn: PgConnection) {
     .execute(&mut conn);
 
     let rows: Vec<(String,)> =
-        "SELECT id FROM products WHERE id @@@ paradedb.parse('id_aliased:id1')".fetch(&mut conn);
+        "SELECT id FROM products WHERE id @@@ pdb.parse('id_aliased:id1')".fetch(&mut conn);
 
     assert_eq!(rows, vec![("id1".to_string(),)]);
 }
@@ -1327,33 +1319,33 @@ fn multiple_tokenizers_same_field_in_query(mut conn: PgConnection) {
     ('External SSD', 'Super fast read/write speeds. Compact and portable design.');"
     .execute(&mut conn);
 
-    // Create the BM25 index with multiple tokenizers
+    // Create the ParadeDB index with multiple tokenizers
     r#"CREATE INDEX product_reviews_index ON product_reviews
     USING paradedb (id, (product_name::pdb.simple), (review_text::pdb.simple), (product_name::pdb.ngram(3, 3, 'prefix_only=false', 'alias=product_name_ngram')), (review_text::pdb.simple('stemmer=english', 'alias=review_text_stem')));"#
     .execute(&mut conn);
 
     //  Exact match using default tokenizer
-    let rows: Vec<(i32, String)> = r#"SELECT id, product_name FROM product_reviews WHERE id @@@ paradedb.parse('product_name:"Wireless Earbuds"')"#
+    let rows: Vec<(i32, String)> = r#"SELECT id, product_name FROM product_reviews WHERE id @@@ pdb.parse('product_name:"Wireless Earbuds"')"#
         .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "Wireless Earbuds");
 
     // Partial match using ngram tokenizer
     let rows: Vec<(i32, String)> =
-        "SELECT id, product_name FROM product_reviews WHERE id @@@ paradedb.parse('product_name_ngram:phon')"
+        "SELECT id, product_name FROM product_reviews WHERE id @@@ pdb.parse('product_name_ngram:phon')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "SmartPhone X");
 
     // Stemmed search using English stemmer tokenizer
     let rows: Vec<(i32, String)> =
-        "SELECT id, product_name FROM product_reviews WHERE id @@@ paradedb.parse('review_text_stem:gaming')"
+        "SELECT id, product_name FROM product_reviews WHERE id @@@ pdb.parse('review_text_stem:gaming')"
             .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
     assert!(rows.iter().any(|(_, name)| name == "Gaming Mouse"));
 
     // Using default tokenizer and stem on same field
-    let rows: Vec<(i32, String)> = "SELECT id, product_name FROM product_reviews WHERE id @@@ paradedb.parse('review_text:monitoring OR review_text_stem:mon')"
+    let rows: Vec<(i32, String)> = "SELECT id, product_name FROM product_reviews WHERE id @@@ pdb.parse('review_text:monitoring OR review_text_stem:mon')"
         .fetch(&mut conn);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].1, "Fitness Tracker");
@@ -1378,7 +1370,7 @@ fn more_like_this_with_alias(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    // Create the BM25 index with aliased fields
+    // Create the ParadeDB index with aliased fields
     r#"
     CREATE INDEX test_more_like_this_alias_index ON test_more_like_this_alias
     USING paradedb (id, flavour, description, (flavour::pdb.simple('alias=taste')), (description::pdb.simple('alias=details')));

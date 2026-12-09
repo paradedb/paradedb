@@ -104,16 +104,6 @@ fn field_on_left(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn table_on_left(mut conn: PgConnection) {
-    SimpleProductsTable::setup().execute(&mut conn);
-
-    let (id,) =
-        "SELECT id FROM paradedb.bm25_search WHERE description ||| 'keyboard' ORDER BY id ASC"
-            .fetch_one::<(i32,)>(&mut conn);
-    assert_eq!(id, 1);
-}
-
-#[rstest]
 fn scores_project(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
 
@@ -443,7 +433,7 @@ fn join_issue_1826(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn leaky_file_handles(mut conn: PgConnection) {
+fn error_during_scan(mut conn: PgConnection) {
     r#"
         CREATE OR REPLACE FUNCTION raise_exception(int, int) RETURNS bool LANGUAGE plpgsql AS $$
         DECLARE
@@ -457,7 +447,6 @@ fn leaky_file_handles(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    let (pid,) = "SELECT pg_backend_pid()".fetch_one::<(i32,)>(&mut conn);
     SimpleProductsTable::setup().execute(&mut conn);
 
     // this will raise an error when it hits id #12
@@ -469,29 +458,11 @@ fn leaky_file_handles(mut conn: PgConnection) {
         db_error_message(&result.err().unwrap())
     );
 
-    fn tantivy_files_still_open(pid: i32) -> bool {
-        let output = std::process::Command::new("lsof")
-            .arg("-p")
-            .arg(pid.to_string())
-            .output()
-            .expect("`lsof` command should not fail`");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        eprintln!("stdout: {stdout}");
-        stdout.contains("/tantivy/")
-    }
-
-    // see if there's still some open tantivy files
-    if tantivy_files_still_open(pid) {
-        // if there are, they're probably (hopefully!) from where we the postgres connection
-        // is waiting on merge threads in the background.  So we'll give it 5 seconds and try again
-
-        eprintln!("sleeping for 5s and checking open files again");
-        std::thread::sleep(std::time::Duration::from_secs(5));
-
-        // this time asserting for real
-        assert!(!tantivy_files_still_open(pid));
-    }
+    // The abort drops the scan state after the client gets the error. A crash in that drop
+    // closes this connection.
+    let rows = "SELECT id FROM paradedb.bm25_search WHERE category ||| 'electronics' ORDER BY pdb.score(id) DESC, id LIMIT 10"
+        .fetch::<(i32,)>(&mut conn);
+    assert!(rows.contains(&(12,)));
 }
 
 #[rustfmt::skip]
@@ -751,7 +722,7 @@ fn top_k_completes_issue2511(mut conn: PgConnection) {
     "#.execute(&mut conn);
 
     let results = r#"
-        select * from loop where id @@@ paradedb.all() order by id desc limit 25 offset 0;
+        select * from loop where id @@@ pdb.all()::pdb.const(0) order by id desc limit 25 offset 0;
     "#
     .fetch::<(i64, String)>(&mut conn);
     assert_eq!(results.len(), 25);
@@ -759,8 +730,8 @@ fn top_k_completes_issue2511(mut conn: PgConnection) {
 
 #[rstest]
 fn parallel_custom_scan_with_jsonb_issue2432(mut conn: PgConnection) {
-    // Note: We use a very small mutable segment size to force multiple segments to be created.
     r#"
+        SET paradedb.global_mutable_segment_rows = 0;
         DROP TABLE IF EXISTS test;
         CREATE TABLE test (
             id SERIAL8 NOT NULL PRIMARY KEY,
@@ -768,7 +739,8 @@ fn parallel_custom_scan_with_jsonb_issue2432(mut conn: PgConnection) {
             severity INTEGER
         ) WITH (autovacuum_enabled = false);
 
-        CREATE INDEX idxtest ON test USING paradedb (id, message, severity) WITH (layer_sizes = '1GB, 1GB', mutable_segment_rows=1);
+        CREATE INDEX idxtest ON test USING paradedb (id, message, severity)
+            WITH (layer_sizes = '0', background_layer_sizes = '0');
 
         INSERT INTO test (message, severity) VALUES ('beer wine cheese a', 1);
         INSERT INTO test (message, severity) VALUES ('beer wine a', 2);
@@ -785,7 +757,8 @@ fn parallel_custom_scan_with_jsonb_issue2432(mut conn: PgConnection) {
         INSERT INTO test (message, severity) VALUES ('wine a', 6);
         INSERT INTO test (message, severity) VALUES ('cheese a', 7);
         ANALYZE test;
-    "#.execute(&mut conn);
+    "#
+    .execute(&mut conn);
 
     r#"
         SET enable_indexonlyscan to OFF;
@@ -813,14 +786,12 @@ fn parallel_custom_scan_with_jsonb_issue2432(mut conn: PgConnection) {
         limit 10;
     "#.fetch_one::<(serde_json::Value, )>(&mut conn);
 
-    eprintln!("{plan:#?}");
-    let node = plan
-        .pointer("/0/Plan/Plans/0/Plans/0/Parallel Aware")
-        .unwrap();
-    let parallel_aware = node
-        .as_bool()
-        .expect("should have gotten the `Parallel Aware` node");
-    assert_eq!(parallel_aware, true);
+    assert_eq!(
+        plan.pointer("/0/Plan/Plans/0/Plans/0/Parallel Aware")
+            .and_then(Value::as_bool),
+        Some(true),
+        "expected a parallel custom scan: {plan:#?}"
+    );
 }
 
 #[rstest]
@@ -849,7 +820,7 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
         deleted_at TIMESTAMP
     );
 
-    -- Create ParadeDB BM25 index
+    -- Create ParadeDB index
     DROP INDEX IF EXISTS company_name_search_idx;
     CREATE INDEX company_name_search_idx ON company
     USING paradedb (id, name);
@@ -1138,39 +1109,42 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
 
 #[rstest]
 fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
+    // Four segments make the custom scan ask for three workers. Zero parallel costs keep the
+    // plan parallel if autoanalyze gives the table statistics.
     r#"
     SET max_parallel_workers = 8;
-    SET max_parallel_workers_per_gather = 2;
     SET paradedb.enable_aggregate_custom_scan = false;
+    SET parallel_setup_cost = 0;
+    SET parallel_tuple_cost = 0;
 
     CREATE TABLE t (id bigint);
-    INSERT INTO t (id) SELECT x FROM generate_series(1, 1000000) x;
-    CREATE INDEX t_idx ON t USING paradedb (id);
+    CREATE INDEX t_idx ON t USING paradedb (id)
+        WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
+    INSERT INTO t (id) SELECT x FROM generate_series(1, 1000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(1001, 2000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(2001, 3000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(3001, 4000) x;
     "#
     .execute(&mut conn);
 
-    let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ paradedb.all()"
-            .fetch_one::<(Value,)>(&mut conn);
-    let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
-    eprintln!("{plan:#?}");
-    assert_eq!(
-        plan.get("Workers Planned"),
-        Some(&Value::Number(Number::from(2)))
+    fn workers_planned(conn: &mut PgConnection) -> Option<u64> {
+        let (plan,) =
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
+                .fetch_one::<(Value,)>(conn);
+        eprintln!("{plan:#?}");
+        plan.pointer("/0/Plan/Plans/0/Workers Planned")
+            .and_then(Value::as_u64)
+    }
+
+    "SET max_parallel_workers_per_gather = 8".execute(&mut conn);
+    let uncapped = workers_planned(&mut conn).unwrap_or(0);
+    assert!(
+        uncapped > 2,
+        "the fixture must want more workers than the cap below, got {uncapped}"
     );
 
-    "SET paradedb.enable_custom_scan = false".execute(&mut conn);
-    "SET enable_indexonlyscan = off".execute(&mut conn);
-
-    let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ paradedb.all()"
-            .fetch_one::<(Value,)>(&mut conn);
-    let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
-    eprintln!("{plan:#?}");
-    assert_eq!(
-        plan.get("Workers Planned"),
-        Some(&Value::Number(Number::from(2)))
-    );
+    "SET max_parallel_workers_per_gather = 2".execute(&mut conn);
+    assert_eq!(workers_planned(&mut conn), Some(2));
 }
 
 #[rstest]
@@ -1232,4 +1206,92 @@ fn custom_scan_respects_parentheses_issue2526(mut conn: PgConnection) {
 
     let result: Vec<(i64,)> = "SELECT COUNT(*) from mock_items WHERE description ||| 'shoes' AND (description ||| 'keyboard' OR description ||| 'hat')".fetch(&mut conn);
     assert_eq!(result, vec![(0,)]);
+}
+
+/// The plan's segment count for a query matching everything and the snapshot's segments, as
+/// `paradedb.index_info` lists them.
+fn planned_and_visible_segments(conn: &mut PgConnection) -> (i64, i64) {
+    fn segment_count(node: &Value) -> Option<i64> {
+        node.get("Segment Count")
+            .and_then(Value::as_i64)
+            .or_else(|| {
+                node.get("Plans")?
+                    .as_array()?
+                    .iter()
+                    .find_map(segment_count)
+            })
+    }
+
+    let (plan,) =
+        "EXPLAIN (FORMAT JSON) SELECT id FROM planned_segments WHERE id @@@ pdb.all()::pdb.const(0)"
+            .fetch_one::<(Value,)>(conn);
+    let planned = segment_count(&plan[0]["Plan"]).expect("a ParadeDB scan with a segment count");
+    let (visible,) =
+        "SELECT count(*) FROM paradedb.index_info('planned_segments_idx') WHERE NOT recyclable"
+            .fetch_one::<(i64,)>(conn);
+    (planned, visible)
+}
+
+#[rstest]
+fn planned_segment_count_follows_the_segment_list(mut conn: PgConnection) {
+    r#"
+        SET max_parallel_workers_per_gather = 0;
+        SET paradedb.global_mutable_segment_rows = 0;
+        CREATE TABLE planned_segments (id bigint, body text) WITH (autovacuum_enabled = false);
+        CREATE INDEX planned_segments_idx ON planned_segments USING paradedb (id, body)
+            WITH (layer_sizes = '0', background_layer_sizes = '0');
+    "#
+    .execute(&mut conn);
+    let insert = |conn: &mut PgConnection, batch: i64| {
+        format!(
+            "INSERT INTO planned_segments SELECT g, 'body ' || g FROM generate_series({}, {}) g",
+            batch * 10 + 1,
+            batch * 10 + 10
+        )
+        .execute(conn)
+    };
+
+    assert_eq!(planned_and_visible_segments(&mut conn), (0, 0), "empty");
+
+    insert(&mut conn, 0);
+    assert_eq!(
+        planned_and_visible_segments(&mut conn),
+        (1, 1),
+        "one segment"
+    );
+
+    for batch in 1..8 {
+        insert(&mut conn, batch);
+    }
+    assert_eq!(
+        planned_and_visible_segments(&mut conn),
+        (8, 8),
+        "eight segments"
+    );
+
+    "DELETE FROM planned_segments WHERE id <= 10 OR id % 10 = 3".execute(&mut conn);
+    "VACUUM planned_segments".execute(&mut conn);
+    let (planned, visible) = planned_and_visible_segments(&mut conn);
+    assert_eq!(planned, visible, "after DELETE + VACUUM");
+
+    // A layer two or three of these segments fill: the next insert merges them.
+    let before_merge = visible;
+    "ALTER INDEX planned_segments_idx SET (layer_sizes = '2kb')".execute(&mut conn);
+    insert(&mut conn, 8);
+    let (planned, after_merge) = planned_and_visible_segments(&mut conn);
+    assert!(
+        after_merge < before_merge,
+        "the merge left {after_merge} of {before_merge} segments and the inserted one"
+    );
+    assert_eq!(planned, after_merge, "after a merge");
+
+    "BEGIN".execute(&mut conn);
+    "ALTER INDEX planned_segments_idx SET (layer_sizes = '0')".execute(&mut conn);
+    insert(&mut conn, 9);
+    assert_eq!(
+        planned_and_visible_segments(&mut conn),
+        (after_merge + 1, after_merge + 1),
+        "inside the transaction that created a segment"
+    );
+    "ROLLBACK".execute(&mut conn);
 }

@@ -62,6 +62,7 @@ SELECT id, description, category, rating, pdb.score(id) as score
 FROM partial_test
 WHERE description ||| 'Apple' AND category = 'Electronics' AND rating >= 4
 ORDER BY score DESC;
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                 
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -78,6 +79,7 @@ SELECT id, description, category, rating, pdb.score(id) as score
 FROM partial_test
 WHERE description ||| 'Apple' AND category = 'Electronics' AND rating >= 4
 ORDER BY score DESC;
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | description  |  category   | rating |   score    
 ----+--------------+-------------+--------+------------
   1 | Apple iPhone | Electronics |      5 | 0.47000363
@@ -92,10 +94,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, description, category, rating
 FROM partial_test
 WHERE category = 'Electronics' AND rating >= 4
-AND id @@@ paradedb.all()
+AND id @@@ pdb.all()
 ORDER BY rating DESC;
-                                                                                        QUERY PLAN                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: rating DESC
    ->  Custom Scan (ParadeDB Base Scan) on partial_test
@@ -104,14 +107,15 @@ ORDER BY rating DESC;
          Exec Method: NormalScanExecState
          Scores: false
          Full Index Scan: true
-         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":"all"}}]}},"always_filters":[{"heap_filter":"(rating >= 4)"}]}}]}}
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(rating >= 4)"}]}}]}}
 (9 rows)
 
 SELECT id, description, category, rating
 FROM partial_test
 WHERE category = 'Electronics' AND rating >= 4
-AND id @@@ paradedb.all()
+AND id @@@ pdb.all()
 ORDER BY rating DESC;
+WARNING:  Query on table "partial_test" has predicate not covered by the index: (rating >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |  description   |  category   | rating 
 ----+----------------+-------------+--------
   1 | Apple iPhone   | Electronics |      5

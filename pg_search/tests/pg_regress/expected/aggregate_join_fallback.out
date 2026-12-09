@@ -420,8 +420,8 @@ ORDER BY 1;
          Aggregates: SUM(price)
          DataFusion Physical Plan: 
            : AggregateExec: mode=Single, gby=[category@0 as category], aggr=[sum(p_0.price) as agg_0]
-           :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, product_id@0)], filter=price@0 > pdb_eval_expr_funcexpr_087a5553(product_id@1), projection=[category@0, price@1]
-           :     FilterExec: price@1 > pdb_eval_expr_funcexpr_087a5553(id@2)
+           :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, product_id@0)], filter=price@0 > CAST(product_id@1 AS Float64), projection=[category@0, price@1]
+           :     FilterExec: price@1 > CAST(id@2 AS Float64)
            :       CooperativeExec
            :         PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :     CooperativeExec
@@ -470,8 +470,8 @@ ORDER BY 1;
            : FilterExec: agg_1@2 > 4
            :   AggregateExec: mode=Single, gby=[category@0 as category], aggr=[count(1) as agg_0, sum(r_2.rating) FILTER (WHERE t_1.tag_name = Utf8View("tech")) as agg_1]
            :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@1)], projection=[category@0, tag_name@2, rating@3]
-           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@1)], filter=price@0 > pdb_eval_expr_funcexpr_2bc2e063(product_id@1), projection=[category@0, id@1, tag_name@3]
-           :         FilterExec: price@2 > pdb_eval_expr_funcexpr_2bc2e063(id@1)
+           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@1)], filter=price@0 > CAST(product_id@1 AS Float64), projection=[category@0, id@1, tag_name@3]
+           :         FilterExec: price@2 > CAST(id@1 AS Float64)
            :           CooperativeExec
            :             PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
@@ -533,8 +533,8 @@ LIMIT 3;
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=3), expr=[agg_0@1 DESC], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[category@0 as category], aggr=[count(1) as agg_0]
-           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0), (product_id@2, product_id@0)], projection=[category@0]
-           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)]
+           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)], projection=[category@0]
+           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@0)], projection=[category@0, id@1]
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
@@ -558,6 +558,37 @@ LIMIT 3;
      1
 (3 rows)
 
+-- =====================================================================
+-- string_agg with a non-constant separator varies per row, so it falls back
+-- instead of joining with the default ",". A constant separator still pushes down.
+-- =====================================================================
+CREATE TABLE fb_sa (id INT PRIMARY KEY, name TEXT, sep TEXT);
+CREATE TABLE fb_sb (id INT PRIMARY KEY, a_id INT);
+INSERT INTO fb_sa VALUES (1, 'x', '-'), (2, 'y', ';'), (3, 'z', '|');
+INSERT INTO fb_sb VALUES (1, 1), (2, 2), (3, 3);
+CREATE INDEX fb_sa_idx ON fb_sa USING paradedb (id, (name::pdb.literal));
+CREATE INDEX fb_sb_idx ON fb_sb USING paradedb (id, a_id);
+SET paradedb.enable_join_custom_scan = off;
+SELECT string_agg(fb_sa.name, fb_sa.sep ORDER BY fb_sa.id)
+FROM fb_sa JOIN fb_sb ON fb_sb.a_id = fb_sa.id
+WHERE fb_sa.id @@@ pdb.all();
+WARNING:  Aggregate Scan (DataFusion) not used: string_agg with a non-constant separator is not supported for aggregate-on-join (table: join)
+ string_agg 
+------------
+ x;y|z
+(1 row)
+
+SELECT string_agg(fb_sa.name, ';' ORDER BY fb_sa.id)
+FROM fb_sa JOIN fb_sb ON fb_sb.a_id = fb_sa.id
+WHERE fb_sa.id @@@ pdb.all();
+ string_agg 
+------------
+ x;y;z
+(1 row)
+
+RESET paradedb.enable_join_custom_scan;
+DROP TABLE fb_sb;
+DROP TABLE fb_sa;
 -- =====================================================================
 -- Clean up
 -- =====================================================================

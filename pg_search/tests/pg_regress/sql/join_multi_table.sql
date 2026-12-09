@@ -51,7 +51,7 @@ INSERT INTO products (id, name, description, supplier_id, price) VALUES
 (207, 'Mouse Pad', 'Large gaming mouse pad with wireless charging', 152, 39.69),
 (208, 'Cable Organizer', 'Desktop cable organizer for clean setup', 153, 14.99);
 
--- Create BM25 indexes on both tables
+-- Create ParadeDB indexes on both tables
 -- Note: JoinScan requires all join key columns and ORDER BY columns to be fast fields
 CREATE INDEX products_bm25_idx ON products USING paradedb (id, name, description, supplier_id, price);
 CREATE INDEX suppliers_bm25_idx ON suppliers USING paradedb (id, name, contact_info, country);
@@ -87,7 +87,7 @@ UPDATE products SET category_id = 303 WHERE id = 207;
 
 -- 3-table join with LIMIT
 -- Note: The join between products and categories is on category_id.
--- category_id was added via ALTER TABLE but was NOT added to the BM25 index on products.
+-- category_id was added via ALTER TABLE but was NOT added to the ParadeDB index on products.
 -- Therefore, the JoinScan cannot push down the join between products and categories
 -- because the join key is not columnar. The JoinScan should fall back to a
 -- standard join for that level.
@@ -113,7 +113,7 @@ LIMIT 5;
 -- =============================================================================
 -- NOTE: Products were just UPDATED above (category_id added), so their ctids
 -- have moved from (0,1)-(0,8) to new locations (0,9)-(0,16).
--- The BM25 index still has the OLD ctids.
+-- The ParadeDB index still has the OLD ctids.
 -- This test checks if JoinScan handles stale ctids correctly.
 
 -- Debug: Show current product ctids after UPDATE
@@ -200,7 +200,7 @@ INSERT INTO products (id, name, description, supplier_id, category_id, price) VA
 (206, 'Headphones', 'Wireless noise-canceling headphones', 151, 10, 199.99),
 (207, 'Mouse Pad', 'Large gaming mouse pad', 152, 11, 29.99);
 
--- Create BM25 indexes
+-- Create ParadeDB indexes
 CREATE INDEX products_bm25_idx ON products USING paradedb (id, name, description, supplier_id, category_id, price);
 
 CREATE INDEX suppliers_bm25_idx ON suppliers USING paradedb (id, name, contact_info, country);
@@ -254,38 +254,38 @@ LIMIT 10;
 -- Order by score from the nested relation (Products).
 -- Products is in the child join (p join c).
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT p.name, paradedb.score(p.id)
+SELECT p.name, pdb.score(p.id)
 FROM products p
 JOIN suppliers s ON p.supplier_id = s.id
 JOIN categories c ON p.category_id = c.id
 WHERE p.description ||| 'wireless'
-ORDER BY paradedb.score(p.id) DESC
+ORDER BY pdb.score(p.id) DESC
 LIMIT 5;
 
-SELECT p.name, paradedb.score(p.id)
+SELECT p.name, pdb.score(p.id)
 FROM products p
 JOIN suppliers s ON p.supplier_id = s.id
 JOIN categories c ON p.category_id = c.id
 WHERE p.description ||| 'wireless'
-ORDER BY paradedb.score(p.id) DESC
+ORDER BY pdb.score(p.id) DESC
 LIMIT 5;
 
 -- Order by score from the top outer relation (Suppliers).
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT s.name, paradedb.score(s.id)
+SELECT s.name, pdb.score(s.id)
 FROM products p
 JOIN suppliers s ON p.supplier_id = s.id
 JOIN categories c ON p.category_id = c.id
 WHERE s.contact_info ||| 'wireless'
-ORDER BY paradedb.score(s.id) DESC
+ORDER BY pdb.score(s.id) DESC
 LIMIT 5;
 
-SELECT s.name, paradedb.score(s.id)
+SELECT s.name, pdb.score(s.id)
 FROM products p
 JOIN suppliers s ON p.supplier_id = s.id
 JOIN categories c ON p.category_id = c.id
 WHERE s.contact_info ||| 'wireless'
-ORDER BY paradedb.score(s.id) DESC
+ORDER BY pdb.score(s.id) DESC
 LIMIT 5;
 
 -- =============================================================================

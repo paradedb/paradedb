@@ -4,9 +4,8 @@
 # Publish ParadeDB as Docker images to Docker Hub after the pg_search .deb packages have
 # been published to GitHub Releases. The selected branch or tag provides the Dockerfiles
 # and workflow code. The images use the release packages instead of building pg_search from source.
-# Stable releases default to all supported PostgreSQL versions, while versions containing
-# a dash only build PostgreSQL 18. This workflow also publishes the mountable extension image
-# for PostgreSQL 18, except for beta (-rc.) releases.
+# Stable and beta releases default to runnable images for all supported PostgreSQL versions.
+# Stable releases also publish mountable extension images for PostgreSQL 18+.
 #
 # Once the runnable Docker images are published, notify ORM wrapper repositories via
 # repository_dispatch so they can run compatibility checks against the new version.
@@ -26,9 +25,9 @@ on:
         required: true
         default: ""
       pg_version:
-        description: "The PostgreSQL major version(s) to build ParadeDB for, as a JSON array (e.g. [18] or [15, 16, 17, 18]). Versions containing a dash always use [18]. Extension images always use PostgreSQL 18."
+        description: "The PostgreSQL major version(s) to build ParadeDB for, as a JSON array (e.g. [19] or [15, 16, 17, 18, 19]). Defaults to all supported majors. Extension images use selected majors 18 and newer."
         required: false
-        default: "[15, 16, 17, 18]"
+        default: "[15, 16, 17, 18, 19]"
       images:
         description: "Which images to publish. Choose runnable database images, mountable extension images, or both. Beta (-rc.) releases skip extension images."
         required: false
@@ -50,33 +49,12 @@ permissions:
   pull-requests: write
 
 jobs:
-  set-matrix:
-    name: Define the PostgreSQL Version Matrix
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.set-matrix.outputs.matrix }}
-    steps:
-      - name: Define the PostgreSQL Version Matrix
-        id: set-matrix
-        env:
-          RELEASE_REF: ${{ github.event.inputs.version || github.ref_name }}
-          PG_VERSIONS: ${{ github.event.inputs.pg_version || '[15, 16, 17, 18]' }}
-        run: |
-          REF_NAME="${RELEASE_REF}"
-          echo "Evaluating ref: $REF_NAME"
-          if [[ "$REF_NAME" == *"-"* ]]; then
-            echo "Pre-release version (contains a dash, e.g. a beta -rc. tag); publishing PostgreSQL 18 only."
-            echo "matrix=[18]" >> $GITHUB_OUTPUT
-          else
-            echo "Regular promotion tag detected; using provided PostgreSQL version(s)."
-            echo "matrix=${PG_VERSIONS}" >> $GITHUB_OUTPUT
-          fi
-
   generate-dockerfiles:
     name: Generate Dockerfiles
     runs-on: ubuntu-latest
-    needs: set-matrix
     outputs:
+      pg_versions: ${{ steps.dockerfiles.outputs.pg_versions }}
+      extension_image_pg_versions: ${{ steps.dockerfiles.outputs.extension_image_pg_versions }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       release_branch: ${{ steps.version.outputs.release_branch }}
@@ -87,13 +65,13 @@ jobs:
     steps:
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@v3.2.0 # Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
 
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.ref }}
           token: ${{ steps.app-token.outputs.token }}
@@ -151,23 +129,27 @@ jobs:
             echo "is_latest=false" >> $GITHUB_OUTPUT
           fi
 
-      # Only generate the PG majors we're publishing this run. For beta (`-rc.`) releases the matrix
-      # is [18], and only the PG 18 .deb are published.
+      # Generate Dockerfiles for the PostgreSQL majors selected for this run.
       - name: Generate Dockerfiles
+        id: dockerfiles
         env:
-          JOB_SET_MATRIX_MATRIX: ${{ needs.set-matrix.outputs.matrix }}
+          PG_VERSIONS: ${{ inputs.pg_version }}
           STEP_VERSION_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          PG_MAJORS=$(echo "${JOB_SET_MATRIX_MATRIX}" | jq -r 'map(tostring) | join(" ")')
+          PG_MAJORS=$(jq -r 'map(tostring) | join(" ")' <<< "$PG_VERSIONS")
           docker/generate-dockerfiles.sh "${STEP_VERSION_VERSION}" "$PG_MAJORS"
+          echo "pg_versions=$PG_VERSIONS" >> "$GITHUB_OUTPUT"
+          echo "extension_image_pg_versions=$(jq -c 'map(select(. >= 18))' <<< "$PG_VERSIONS")" >> "$GITHUB_OUTPUT"
 
       # RC Dockerfiles are needed by downstream jobs, but must not create a repository branch.
       - name: Upload RC Dockerfiles
         if: contains(steps.version.outputs.version, '-rc.')
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rc-dockerfiles
-          path: docker/Dockerfile.*-18
+          path: |
+            docker/Dockerfile.paradedb-*
+            docker/Dockerfile.official-*
           if-no-files-found: error
           retention-days: 1
 
@@ -217,11 +199,11 @@ jobs:
   test-generated-dockerfiles:
     name: Test Generated Dockerfiles
     needs:
-      - set-matrix
       - generate-dockerfiles
     uses: ./.github/workflows/test-pg_search-docker.yml
     with:
       ref: ${{ needs.generate-dockerfiles.outputs.branch }}
+      pg_versions: ${{ needs.generate-dockerfiles.outputs.pg_versions }}
       dockerfiles_artifact: ${{ needs.generate-dockerfiles.outputs.artifact }}
       spot: false # Disable Spot for tests in the publish workflow
     secrets: inherit
@@ -231,40 +213,39 @@ jobs:
     name: Publish ParadeDB Docker Image for PostgreSQL ${{ matrix.pg_version }}
     runs-on: ubuntu-latest
     needs:
-      - set-matrix
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ (github.event.inputs.images || 'all') != 'extension' }}
+    if: ${{ inputs.images != 'extension' }}
     strategy:
       matrix:
-        pg_version: ${{ fromJson(needs.set-matrix.outputs.matrix) }}
+        pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.pg_versions) }}
     env:
-      default_pg_version: 18
+      default_pg_version: 19
 
     steps:
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.generate-dockerfiles.outputs.branch }}
 
       - name: Download RC Dockerfiles
         if: needs.generate-dockerfiles.outputs.artifact != ''
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: ${{ needs.generate-dockerfiles.outputs.artifact }}
           path: docker
 
       - name: Set Up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set Up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       # The pg_version-tag Docker tag syntax is necessary for our CloudNativePG Helm chart. We only deploy
       # the `latest`, `latest-pg`, and `pg` tags on production releases, not for beta releases.
       - name: Setup Docker Image tags
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: paradedb/${{ github.event.repository.name }}
           tags: |
@@ -278,14 +259,14 @@ jobs:
             type=raw,value=latest,enable=${{ matrix.pg_version == env.default_pg_version && needs.generate-dockerfiles.outputs.is_latest == 'true' && !contains(needs.generate-dockerfiles.outputs.tag, '-rc.') }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Build and Push Docker Image to Docker Hub
         id: build-push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: docker
           platforms: linux/amd64,linux/arm64
@@ -296,7 +277,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
 
       - name: Scan Image for Vulnerabilities (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0 # Upstream does not publish a moving @v0 tag
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0; Upstream does not publish a moving @v0 tag
         with:
           image-ref: index.docker.io/paradedb/${{ github.event.repository.name }}@${{ steps.build-push.outputs.digest }}
           format: table
@@ -305,7 +286,7 @@ jobs:
           exit-code: "0"
 
       - name: Gate Release on Critical Vulnerabilities (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: index.docker.io/paradedb/${{ github.event.repository.name }}@${{ steps.build-push.outputs.digest }}
           severity: CRITICAL
@@ -314,7 +295,7 @@ jobs:
           exit-code: "1"
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.2 # Upstream does not publish a moving @v4 tag
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3; Upstream does not publish a moving @v4 tag
 
       # Keyless Sigstore signature over the image digest. Works without GitHub Enterprise
       - name: Sign Image with Cosign (keyless)
@@ -354,27 +335,27 @@ jobs:
             }' > provenance.json
           cosign attest --yes --type slsaprovenance --predicate provenance.json "$IMAGE_REF"
 
-  # Beta (`-rc.`) releases publish only the runnable PG 18 image, not the mountable extension image.
+  # The mountable extension image is only published for stable releases.
   publish-extension-image:
     name: Publish ParadeDB Extension Image for PostgreSQL ${{ matrix.pg_version }}
     runs-on: ubuntu-latest
     needs:
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
+    if: ${{ needs.generate-dockerfiles.outputs.extension_image_pg_versions != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && inputs.images != 'runnable' }}
     strategy:
       matrix:
         # Mounted extension images require PostgreSQL 18+ because
         # extension_control_path was introduced in PG 18. Older PG majors cannot
         # see a mounted /share/extension directory.
-        pg_version: [18]
+        pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.extension_image_pg_versions) }}
     env:
       image_name: paradedb/${{ github.event.repository.name }}-extension
       image_os: trixie
 
     steps:
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.generate-dockerfiles.outputs.branch }}
 
@@ -401,14 +382,14 @@ jobs:
           echo "arm64=$(fetch_checksum arm64)" >> "$GITHUB_OUTPUT"
 
       - name: Set Up QEMU
-        uses: docker/setup-qemu-action@v4
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
 
       - name: Set Up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
 
       - name: Setup Docker Image tags
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
         with:
           images: ${{ env.image_name }}
           # Extension payloads are version-pinned to a Postgres major, mirroring the
@@ -418,14 +399,14 @@ jobs:
             type=raw,value=${{ needs.generate-dockerfiles.outputs.version }}-${{ matrix.pg_version }}-${{ env.image_os }}
 
       - name: Login to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_ACCESS_TOKEN }}
 
       - name: Build and Push Docker Image to Docker Hub
         id: build-push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: docker
           platforms: linux/amd64,linux/arm64
@@ -442,7 +423,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
 
       - name: Scan Image for Vulnerabilities (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: index.docker.io/${{ env.image_name }}@${{ steps.build-push.outputs.digest }}
           format: table
@@ -451,7 +432,7 @@ jobs:
           exit-code: "0"
 
       - name: Gate Release on Critical Vulnerabilities (Trivy)
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: index.docker.io/${{ env.image_name }}@${{ steps.build-push.outputs.digest }}
           severity: CRITICAL
@@ -459,7 +440,7 @@ jobs:
           exit-code: "1"
 
       - name: Install Cosign
-        uses: sigstore/cosign-installer@v4.1.2
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
 
       # Keyless Sigstore signature over the image digest. Works without GitHub Enterprise
       - name: Sign Image with Cosign (keyless)
@@ -509,13 +490,13 @@ jobs:
     steps:
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
 
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.generate-dockerfiles.outputs.branch }}
           fetch-depth: 2
@@ -609,7 +590,7 @@ jobs:
 
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@v3.2.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
@@ -655,17 +636,16 @@ jobs:
     name: Notify Slack on Failure
     runs-on: ubuntu-latest
     needs:
-      - set-matrix
       - generate-dockerfiles
       - test-generated-dockerfiles
       - publish-paradedb-docker-image
       - publish-extension-image
       - open-dockerfile-prs
       - notify-orm-repos
-    if: ${{ always() && (needs.set-matrix.result == 'failure' || needs.generate-dockerfiles.result == 'failure' || needs.test-generated-dockerfiles.result == 'failure' || needs.publish-paradedb-docker-image.result == 'failure' || needs.publish-extension-image.result == 'failure' || needs.open-dockerfile-prs.result == 'failure' || needs.notify-orm-repos.result == 'failure') }}
+    if: ${{ always() && (needs.generate-dockerfiles.result == 'failure' || needs.test-generated-dockerfiles.result == 'failure' || needs.publish-paradedb-docker-image.result == 'failure' || needs.publish-extension-image.result == 'failure' || needs.open-dockerfile-prs.result == 'failure' || needs.notify-orm-repos.result == 'failure') }}
     steps:
       - name: Notify Slack on Failure
-        uses: paradedb/actions/slack-alert@v14
+        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
           mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"

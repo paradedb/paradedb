@@ -14,6 +14,7 @@
 //
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
+#![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::api::operator::search_with_query_input_exec_procoids;
 use crate::api::version::Version;
@@ -27,10 +28,10 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::{resolve_field_value, row_to_search_document};
 use crate::postgres::var::{find_var_relation, system_column_var};
 use crate::query::SearchQueryInput;
-use crate::schema::{CategorizedFieldData, FieldSource, SearchField};
+use crate::schema::{CategorizedFieldData, FieldSource, SearchField, SearchIndexSchemaQueryExt};
 use pgrx::{IntoDatum, PgBox, PgList, PgTupleDesc, direct_function_call, pg_sys};
 use std::ptr::NonNull;
-use std::sync::OnceLock;
+use std::sync::Arc;
 use tantivy::directory::{ManagedDirectory, RamDirectory};
 use tantivy::index::SegmentReader;
 use tantivy::indexer::{AddOperation, SegmentWriter};
@@ -70,11 +71,11 @@ impl MaybeInlineRow {
         };
 
         let whole_row = pg_sys::makeWholeRowVar(rte, (*base_var).varno, 0, false);
-        #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+        #[cfg(not(feature = "pg15"))]
         {
             (*whole_row).varnullingrels = pg_sys::bms_copy((*base_var).varnullingrels);
         }
-        #[cfg(feature = "pg18")]
+        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
         {
             (*whole_row).varreturningtype = (*base_var).varreturningtype;
         }
@@ -134,23 +135,23 @@ impl MaybeInlineRow {
                         .cast(),
                 );
             }
-            let mut row = PgBox::<pg_sys::RowExpr>::alloc_node(pg_sys::NodeTag::T_RowExpr);
+            let mut row = PgBox::from_pg(pgrx::makeNode!(pg_sys::RowExpr).get());
             row.args = fields.into_pg();
             row.row_typeid = pg_sys::RECORDOID;
             row.row_format = pg_sys::CoercionForm::COERCE_EXPLICIT_CALL;
             row.colnames = names.into_pg();
             row.location = (*whole_row).location;
 
-            let mut is_null = PgBox::<pg_sys::NullTest>::alloc_node(pg_sys::NodeTag::T_NullTest);
+            let mut is_null = PgBox::from_pg(pgrx::makeNode!(pg_sys::NullTest).get());
             is_null.arg = whole_row.cast();
             is_null.nulltesttype = pg_sys::NullTestType::IS_NULL;
             is_null.argisrow = false;
-            let mut when = PgBox::<pg_sys::CaseWhen>::alloc_node(pg_sys::NodeTag::T_CaseWhen);
+            let mut when = PgBox::from_pg(pgrx::makeNode!(pg_sys::CaseWhen).get());
             when.expr = is_null.into_pg().cast();
             when.result = pg_sys::makeNullConst(pg_sys::RECORDOID, -1, pg_sys::Oid::INVALID).cast();
             let mut cases = PgList::<pg_sys::Node>::new();
             cases.push(when.into_pg().cast());
-            let mut case = PgBox::<pg_sys::CaseExpr>::alloc_node(pg_sys::NodeTag::T_CaseExpr);
+            let mut case = PgBox::from_pg(pgrx::makeNode!(pg_sys::CaseExpr).get());
             case.casetype = pg_sys::RECORDOID;
             case.args = cases.into_pg();
             case.defresult = row.into_pg().cast();
@@ -163,7 +164,7 @@ impl MaybeInlineRow {
         let array_type = pg_sys::get_array_type(row_type);
         let mut rows = PgList::<pg_sys::Node>::new();
         rows.push(row);
-        let mut inline_row = PgBox::<pg_sys::ArrayExpr>::alloc_node(pg_sys::NodeTag::T_ArrayExpr);
+        let mut inline_row = PgBox::from_pg(pgrx::makeNode!(pg_sys::ArrayExpr).get());
         inline_row.array_typeid = array_type;
         inline_row.element_typeid = row_type;
         inline_row.elements = rows.into_pg();
@@ -220,14 +221,14 @@ impl MaybeInlineRow {
         let predicate = pg_sys::RelationGetIndexPredicate(indexrel.as_ptr());
         if !predicate.is_null() {
             pg_sys::ChangeVarNodes(predicate.cast(), 1, (*base_var).varno, 0);
-            #[cfg(any(feature = "pg16", feature = "pg17", feature = "pg18"))]
+            #[cfg(not(feature = "pg15"))]
             let predicate = pg_sys::add_nulling_relids(
                 predicate.cast(),
                 std::ptr::null_mut(),
                 (*base_var).varnullingrels,
             )
             .cast::<pg_sys::List>();
-            #[cfg(feature = "pg18")]
+            #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
             for var in predicate.collect_nodes::<pg_sys::Var>() {
                 (*var).varreturningtype = (*base_var).varreturningtype;
             }
@@ -237,20 +238,19 @@ impl MaybeInlineRow {
         let mut when_list = PgList::<pg_sys::Node>::new();
         for requirement in requirements {
             // Both FALSE and NULL mean the index cannot answer for this row.
-            let mut failed =
-                PgBox::<pg_sys::BooleanTest>::alloc_node(pg_sys::NodeTag::T_BooleanTest);
+            let mut failed = PgBox::from_pg(pgrx::makeNode!(pg_sys::BooleanTest).get());
             failed.arg = requirement;
             failed.booltesttype = pg_sys::BoolTestType::IS_NOT_TRUE;
             failed.location = (*whole_row).location;
 
-            let mut when = PgBox::<pg_sys::CaseWhen>::alloc_node(pg_sys::NodeTag::T_CaseWhen);
+            let mut when = PgBox::from_pg(pgrx::makeNode!(pg_sys::CaseWhen).get());
             when.expr = failed.into_pg().cast();
             when.result = pg_sys::copyObjectImpl(inline_row.cast()).cast();
             when.location = (*whole_row).location;
             when_list.push(when.into_pg().cast());
         }
 
-        let mut case = PgBox::<pg_sys::CaseExpr>::alloc_node(pg_sys::NodeTag::T_CaseExpr);
+        let mut case = PgBox::from_pg(pgrx::makeNode!(pg_sys::CaseExpr).get());
         case.casetype = pg_sys::RECORDARRAYOID;
         case.casecollid = pg_sys::Oid::INVALID;
         case.args = when_list.into_pg();
@@ -301,6 +301,7 @@ pub(super) struct RowMatcher {
     empty_index: Index,
     ctid_field: Field,
     slot: *mut pg_sys::TupleTableSlot,
+    slot_owner: crate::postgres::resowner::ResourceOwnerStamp,
     expression_state: ExpressionState,
     required_expressions: HashSet<usize>,
     categorized_fields: Vec<(SearchField, CategorizedFieldData)>,
@@ -312,7 +313,10 @@ pub(super) struct RowMatcher {
 
 impl RowMatcher {
     /// CurrentMemoryContext must outlive the returned matcher.
-    pub(super) unsafe fn new(index_relation: PgSearchRelation, query: SearchQueryInput) -> Self {
+    pub(super) unsafe fn new(
+        index_relation: PgSearchRelation,
+        query: Arc<SearchQueryInput>,
+    ) -> Self {
         let heap_relation = index_relation
             .heap_relation()
             .expect("a ParadeDB index must have a heap relation");
@@ -337,7 +341,7 @@ impl RowMatcher {
             .iter()
             .filter_map(|(_, categorized)| match categorized.source {
                 FieldSource::Heap { .. } => None,
-                FieldSource::Expression { att_idx } => Some(att_idx),
+                FieldSource::Expression { att_idx, .. } => Some(att_idx),
                 FieldSource::CompositeField { expression_idx, .. } => Some(expression_idx),
             })
             .collect();
@@ -374,20 +378,21 @@ impl RowMatcher {
         let tuple_desc = pg_sys::CreateTupleDescCopy(heap_relation.rd_att);
         for attribute in 0..(*tuple_desc).natts as usize {
             if !required_attributes.contains(&attribute) {
-                #[cfg(not(feature = "pg18"))]
+                #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
                 {
                     (*tuple_desc)
                         .attrs
                         .as_mut_slice((*tuple_desc).natts as usize)[attribute]
                         .attisdropped = true;
                 }
-                #[cfg(feature = "pg18")]
+                #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
                 {
                     (*pg_sys::TupleDescAttr(tuple_desc, attribute as _)).attisdropped = true;
                     pg_sys::populate_compact_attribute(tuple_desc, attribute as _);
                 }
             }
         }
+        let slot_owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         let slot = pg_sys::MakeSingleTupleTableSlot(tuple_desc, &pg_sys::TTSOpsVirtual);
 
         Self {
@@ -406,21 +411,22 @@ impl RowMatcher {
             ctid_field: schema.ctid_field(),
             _index_relation_guard: index_relation,
             slot,
+            slot_owner,
         }
     }
 
     pub(super) unsafe fn matches(&mut self, row: pg_sys::Datum) -> Option<bool> {
-        let header = pg_sys::pg_detoast_datum(row.cast_mut_ptr()).cast();
+        let tuple = pgrx::composite_row_type_make_tuple(row);
+        let header = tuple.t_data;
         let row_desc = PgTupleDesc::from_pg(pg_sys::lookup_rowtype_tupdesc(
-            pgrx::heap_tuple_header_get_type_id(header),
-            pgrx::heap_tuple_header_get_typmod(header),
+            pgrx::HeapTupleHeaderGetTypeId!(header).into(),
+            pgrx::HeapTupleHeaderGetTypMod!(header).get(),
         ));
         let conversion =
             pg_sys::convert_tuples_by_name(row_desc.as_ptr(), (*self.slot).tts_tupleDescriptor);
         if conversion.is_null() {
             pg_sys::ExecStoreHeapTupleDatum(header.into(), self.slot);
         } else {
-            let tuple = pgrx::composite_row_type_make_tuple(header.into());
             let converted = pg_sys::execute_attr_map_tuple(tuple.as_ptr(), conversion);
             pg_sys::ExecForceStoreHeapTuple(converted, self.slot, true);
             pg_sys::free_conversion_map(conversion);
@@ -512,31 +518,28 @@ impl RowMatcher {
 }
 
 crate::impl_safe_drop!(RowMatcher, |self| {
-    unsafe {
-        if crate::postgres::utils::IsTransactionState() {
-            pg_sys::ExecDropSingleTupleTableSlot(self.slot);
-        }
-    }
+    let slot = self.slot;
+    self.slot_owner.run_if_live(|| unsafe {
+        pg_sys::ExecDropSingleTupleTableSlot(slot);
+    });
 });
 
 fn ctid_is_valid_procoid() -> pg_sys::Oid {
-    static CACHE: OnceLock<pg_sys::Oid> = OnceLock::new();
-    *CACHE.get_or_init(|| unsafe {
+    unsafe {
         direct_function_call::<pg_sys::Oid>(
             pg_sys::regprocedurein,
             &[c"paradedb.ctid_is_valid(tid)".into_datum()],
         )
         .expect("the `paradedb.ctid_is_valid(tid)` function should exist")
-    })
+    }
 }
 
 fn xmin_is_visible_procoid() -> pg_sys::Oid {
-    static CACHE: OnceLock<pg_sys::Oid> = OnceLock::new();
-    *CACHE.get_or_init(|| unsafe {
+    unsafe {
         direct_function_call::<pg_sys::Oid>(
             pg_sys::regprocedurein,
             &[c"paradedb.xmin_is_visible(xid, oid, tid)".into_datum()],
         )
         .expect("the `paradedb.xmin_is_visible(xid, oid, tid)` function should exist")
-    })
+    }
 }

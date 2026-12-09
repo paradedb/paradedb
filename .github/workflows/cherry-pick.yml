@@ -4,7 +4,13 @@ on:
   pull_request_target: # pull_request_target enables cherry-picks from forked repos
     branches:
       - main
-    types: [closed]
+    types: [closed, labeled]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Merged PR number to cherry-pick (e.g. 7366)."
+        required: true
+        type: number
 
 permissions:
   contents: write
@@ -14,27 +20,28 @@ jobs:
   backport:
     name: Backport (Cherry Pick)
     if: >
-      github.event.pull_request.merged == true &&
-      contains(join(github.event.pull_request.labels.*.name, ','), 'cherry-pick/')
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.pull_request.merged == true && github.event.action == 'closed' && contains(join(github.event.pull_request.labels.*.name, ','), 'cherry-pick/')) ||
+      (github.event.pull_request.merged == true && github.event.action == 'labeled' && startsWith(github.event.label.name, 'cherry-pick/'))
     runs-on: ubuntu-latest
     steps:
       - name: Generate GitHub App Token
         id: app-token
-        uses: actions/create-github-app-token@v3.2.0 # Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
           client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
 
       - name: Checkout Git Repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: ${{ github.repository }}
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: ${{ github.event.pull_request.base.ref || github.ref_name }}
           fetch-depth: 1 # The backport action fetches source commits and target branches itself
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Configure Bot Commit Signing
-        uses: paradedb/actions/setup-git-signing@v14
+        uses: paradedb/actions/setup-git-signing@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           signing-key: ${{ secrets.PARADEDB_GITHUB_BOT_COMMIT_SIGNING_KEY }}
@@ -42,7 +49,7 @@ jobs:
           signing-email: ${{ secrets.PARADEDB_GITHUB_BOT_COMMIT_SIGNING_EMAIL }}
 
       - name: Backport based on cherry-pick/<branch> labels
-        uses: korthout/backport-action@v4
+        uses: korthout/backport-action@ad272ff24e4a8593bf18a951a154ae6af93b26b8 # v4
         with:
           github_token: ${{ steps.app-token.outputs.token }}
           git_committer_name: ${{ secrets.PARADEDB_GITHUB_BOT_COMMIT_SIGNING_USER }}
@@ -51,7 +58,9 @@ jobs:
           add_author_as_reviewer: true
           add_labels: automated-cherry-pick
           pull_title: "${pull_title}"
-          label_pattern: "^cherry-pick/([^ ]+)$"
+          source_pr_number: ${{ inputs.pr_number }}
+          # On `labeled`, restrict matching to the newly added label while still capturing only `<branch>`.
+          label_pattern: ${{ github.event.action == 'labeled' && format('^(?={0}$)cherry-pick/([^ ]+)$', github.event.label.name) || '^cherry-pick/([^ ]+)$' }}
           experimental: |
             {
               "conflict_resolution": "draft_commit_conflicts"

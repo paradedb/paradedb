@@ -54,6 +54,11 @@ pub enum IndexExpression {
     UnicodeWordsColumnar,
     Upper,
     LiteralNormalized,
+    /// An arithmetic OpExpr over the column, e.g. `(age * 10)`
+    Multiply {
+        factor: i64,
+    },
+    VectorCosine,
 }
 
 impl IndexExpression {
@@ -66,7 +71,20 @@ impl IndexExpression {
             }
             Self::Upper => format!("(upper({column_name})::pdb.literal)"),
             Self::LiteralNormalized => format!("({column_name}::pdb.literal_normalized)"),
+            Self::Multiply { factor } => {
+                format!("(({column_name} * {factor})::pdb.alias('{column_name}_x{factor}'))")
+            }
+            Self::VectorCosine => format!("{column_name} vector_cosine_ops"),
         }
+    }
+
+    /// True when the indexed value is the column itself (just a tokenizer cast), so
+    /// `GROUP BY col` / `ORDER BY col` can use the fast field.
+    pub const fn indexes_bare_column(&self) -> bool {
+        matches!(
+            self,
+            Self::Literal | Self::UnicodeWordsColumnar | Self::LiteralNormalized
+        )
     }
 }
 
@@ -123,7 +141,7 @@ impl Column {
         self
     }
 
-    /// Whether this column is included in the BM25 index.
+    /// Whether this column is included in the ParadeDB index.
     ///
     /// Columns are marked unindexed almost exclusively to exercise heap-filter
     /// pushdown in `WHERE` clauses. Because ParadeDB's aggregate backends read
@@ -218,7 +236,7 @@ impl std::fmt::Display for SetupScript {
 /// `IF NOT EXISTS`). `BEGIN`/`COMMIT` are kept out of the returned script, which is replayed
 /// statement by statement.
 ///
-/// The seed also decides whether the BM25 indexes are `partition_by` (see `pick_partition_by`).
+/// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`).
 pub fn generated_queries_setup(
     pool: &MutexObjectPool<PgConnection>,
     tables: &[(&str, usize)],
@@ -400,11 +418,13 @@ CREATE TABLE {tname} (
 -- hand the replay other rows.
 ALTER TABLE {tname} SET (autovacuum_enabled = off);
 {index_before_data}
+SET paradedb.global_mutable_segment_rows = 0;
 
 INSERT into {tname} ({insert_columns}) VALUES ({sample_values});
 
 {bulk_insert_sql}
 
+RESET paradedb.global_mutable_segment_rows;
 {index_after_data}
 
 {b_tree_indexes}
@@ -413,7 +433,9 @@ ANALYZE {tname};
 "#,
             b_tree_indexes = columns_def
                 .iter()
-                .filter(|c| c.is_indexed)
+                .filter(|c| {
+                    c.is_indexed && c.index_expression != Some(IndexExpression::VectorCosine)
+                })
                 .map(|c| format!(
                     "CREATE INDEX idx{tname}_{name} ON {tname} ({name});",
                     name = c.name
@@ -497,6 +519,27 @@ where
         })
 }
 
+/// Controls `paradedb.hash_join_inlist_max_distinct_values`, switching DataFusion's
+/// `HashJoinExec` dynamic filter between `InListExpr` and `HashTableLookupExpr`.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InListPushdownThreshold {
+    /// `0`: every non-empty build side exceeds the cap and emits `HashTableLookupExpr`.
+    Disabled,
+    /// `7`: selective build sides emit `InListExpr`; larger ones emit `HashTableLookupExpr`.
+    SmallCap,
+    /// `DEFAULT` (`5000`): small property-test tables emit `InListExpr`.
+    Default,
+}
+
+/// Controls `paradedb.term_set_bitset_max_density_{unique,multi}` so small property-test
+/// segments exercise both `PreFilter` / `LinearScan` and index-driven `TermSetQuery` /
+/// `BitsetFromPostings` pushdown on unsorted integer join keys.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TermSetDensityPolicy {
+    Default,
+    Permissive,
+}
+
 #[derive(Copy, Clone, Debug)]
 pub struct PgGucs {
     pub aggregate_custom_scan: bool,
@@ -516,6 +559,11 @@ pub struct PgGucs {
     /// Enable range co-partitioning for joins whose indexes declare compatible `partition_by`
     /// fields.
     pub range_partitioned_join: bool,
+    /// Enable `RankJoinExec` and lower `paradedb.rank_join_min_rows` to `0` so small property-test
+    /// tables exercise `RankJoinExec`.
+    pub rank_join: bool,
+    pub inlist_pushdown: InListPushdownThreshold,
+    pub term_set_density: TermSetDensityPolicy,
 }
 
 /// When `PARADEDB_FORCE_PARALLEL=1` (or `=true`), the proptest `Arbitrary` impl pins
@@ -672,8 +720,19 @@ impl Arbitrary for PgGucs {
     type Strategy = BoxedStrategy<Self>;
 
     fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
-        any::<[bool; 11]>()
-            .prop_map(|b| {
+        (
+            any::<[bool; 12]>(),
+            prop_oneof![
+                Just(InListPushdownThreshold::Disabled),
+                Just(InListPushdownThreshold::SmallCap),
+                Just(InListPushdownThreshold::Default),
+            ],
+            prop_oneof![
+                Just(TermSetDensityPolicy::Default),
+                Just(TermSetDensityPolicy::Permissive),
+            ],
+        )
+            .prop_map(|(b, inlist_pushdown, term_set_density)| {
                 let mut g = Self {
                     aggregate_custom_scan: b[0],
                     custom_scan: b[1],
@@ -686,6 +745,9 @@ impl Arbitrary for PgGucs {
                     parallel_leader_participation: b[8],
                     columnar_exec: b[9],
                     range_partitioned_join: b[10],
+                    rank_join: b[11],
+                    inlist_pushdown,
+                    term_set_density,
                 };
                 if force_parallel() {
                     g.parallel_workers = true;
@@ -711,6 +773,9 @@ impl PgGucs {
             parallel_leader_participation: true,
             columnar_exec: false,
             range_partitioned_join: false,
+            rank_join: false,
+            inlist_pushdown: InListPushdownThreshold::Default,
+            term_set_density: TermSetDensityPolicy::Default,
         }
     }
 
@@ -739,12 +804,15 @@ impl PgGucs {
             parallel_leader_participation,
             columnar_exec,
             range_partitioned_join,
+            rank_join,
+            inlist_pushdown,
+            term_set_density,
         } = self;
 
         let max_parallel_workers = if *parallel_workers { 8 } else { 0 };
         let max_parallel_workers_per_gather = if *parallel_workers { 4 } else { 0 };
 
-        let mut gucs = String::with_capacity(512);
+        let mut gucs = String::with_capacity(640);
         writeln!(
             gucs,
             "{verb} paradedb.enable_aggregate_custom_scan TO {aggregate_custom_scan};"
@@ -794,12 +862,52 @@ impl PgGucs {
             "{verb} paradedb.enable_range_partitioned_join TO {range_partitioned_join};"
         )
         .unwrap();
-        // Pin `min_rows_per_worker` low when we want parallel workers to be used.
+        writeln!(gucs, "{verb} paradedb.enable_rank_join TO {rank_join};").unwrap();
+        if *rank_join {
+            writeln!(gucs, "{verb} paradedb.rank_join_min_rows TO 0;").unwrap();
+        } else {
+            writeln!(gucs, "{verb} paradedb.rank_join_min_rows TO DEFAULT;").unwrap();
+        }
+        let inlist_max_distinct = match inlist_pushdown {
+            InListPushdownThreshold::Disabled => "0",
+            InListPushdownThreshold::SmallCap => "7",
+            InListPushdownThreshold::Default => "DEFAULT",
+        };
+        writeln!(
+            gucs,
+            "{verb} paradedb.hash_join_inlist_max_distinct_values TO {inlist_max_distinct};"
+        )
+        .unwrap();
+        let bitset_density = match term_set_density {
+            TermSetDensityPolicy::Default => "DEFAULT",
+            TermSetDensityPolicy::Permissive => "1.0",
+        };
+        writeln!(
+            gucs,
+            "{verb} paradedb.term_set_bitset_max_density_unique TO {bitset_density};"
+        )
+        .unwrap();
+        writeln!(
+            gucs,
+            "{verb} paradedb.term_set_bitset_max_density_multi TO {bitset_density};"
+        )
+        .unwrap();
+        // Pin `min_rows_per_worker` and `mpp_min_rows` low when we want parallel workers
+        // (and MPP distributed execution) to be used on the small property-test tables.
         if *parallel_workers {
             writeln!(gucs, "{verb} paradedb.min_rows_per_worker TO 10;").unwrap();
+            writeln!(gucs, "{verb} paradedb.mpp_min_rows TO 0;").unwrap();
         } else {
             writeln!(gucs, "{verb} paradedb.min_rows_per_worker TO DEFAULT;").unwrap();
+            writeln!(gucs, "{verb} paradedb.mpp_min_rows TO DEFAULT;").unwrap();
         }
+        // Lift `work_mem` so generated query shapes (including keyless joins with `pdb.agg()`
+        // `cardinality` sketches and MPP shuffles) are not memory-constrained; spilling is
+        // covered by dedicated parameterized tests instead.
+        // TODO(https://github.com/apache/datafusion/issues/24768): Re-evaluate testing spilling
+        // across generated query shapes once upstream DataFusion operators such as `HashJoinExec`
+        // support spilling to disk.
+        writeln!(gucs, "{verb} work_mem TO '1GB';").unwrap();
         writeln!(
             gucs,
             "{verb} statement_timeout TO {};",
@@ -883,7 +991,7 @@ pub fn compare_outcome<R, F>(
     run_query: F,
 ) -> CaseOutcome
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
     F: Fn(&str, QuerySide, &mut PgConnection) -> Result<R, sqlx::Error>,
 {
     let sides = Sides::postgres_vs(gucs);
@@ -908,7 +1016,7 @@ pub fn compare_outcome_on<R, F>(
     run_query: F,
 ) -> CaseOutcome
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
     F: Fn(&str, QuerySide, &mut PgConnection) -> Result<R, sqlx::Error>,
 {
     // A panic (vs a returned sqlx::Error) still becomes a Failure, so it trips the oracle and
@@ -956,7 +1064,7 @@ pub fn compare_outcome_retrying<R, F>(
     run_query: F,
 ) -> CaseOutcome
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
     F: Fn(&str, QuerySide, &mut PgConnection) -> Result<R, sqlx::Error>,
 {
     let sides = Sides::postgres_vs(gucs);
@@ -980,7 +1088,7 @@ pub fn compare_outcome_retrying_on<R, F>(
     run_query: F,
 ) -> CaseOutcome
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
     F: Fn(&str, QuerySide, &mut PgConnection) -> Result<R, sqlx::Error>,
 {
     use crate::fixtures::fault_grace::{Attempt, RetryError};
@@ -1061,6 +1169,9 @@ pub fn compare_plan_retrying_on(
         ))
     };
 
+    // Use TEXT format rather than `FORMAT JSON` into `serde_json::Value`: `explain_physical_plan`
+    // emits each physical-plan line under the key `"  "`, so `serde_json::Map` overwrites all
+    // lines except the last one (hiding `DistributedExec` on the first line).
     let outcome = retry_transient(pool, "qgen plan check", |conn| {
         sql_attempt(
             sides
@@ -1073,8 +1184,8 @@ pub fn compare_plan_retrying_on(
         )
     });
 
-    let plan = match outcome {
-        Ok(Ok(plan)) => plan,
+    let plan_rows = match outcome {
+        Ok(Ok(rows)) => rows,
         Ok(Err(e)) => return fail(format!("{e}: EXPLAIN failed for '{candidate_query}'")),
         Err(RetryError::TimedOutUnderPause(e)) => {
             return fail(format!(
@@ -1084,7 +1195,7 @@ pub fn compare_plan_retrying_on(
         Err(RetryError::GraceExpired(reason)) => return fail(reason),
     };
 
-    let plan_str = plan
+    let plan_str = plan_rows
         .into_iter()
         .map(|(line,)| line)
         .collect::<Vec<_>>()
@@ -1095,7 +1206,7 @@ pub fn compare_plan_retrying_on(
     {
         let expected_desc = expected_any.join(" or ");
         return fail(format!(
-            "Query should use {expected_desc} but got plan: {plan_str}\nQuery: {candidate_query}"
+            "Query should use {expected_desc} but got plan:\n{plan_str}\nQuery: {candidate_query}"
         ));
     }
 
@@ -1104,9 +1215,18 @@ pub fn compare_plan_retrying_on(
         .find(|forbidden| plan_str.contains(**forbidden))
     {
         return fail(format!(
-            "Query should not use {forbidden} but got plan: {plan_str}\nQuery: {candidate_query}"
+            "Query should not use {forbidden} but got plan:\n{plan_str}\nQuery: {candidate_query}"
         ));
     }
+
+    crate::fixtures::ensure_dst_init();
+    dst::observe!(|| {
+        dst::assert_sometimes!(
+            plan_str.contains("DistributedExec"),
+            "qgen: custom scan produces a distributed MPP plan",
+            &serde_json::json!({})
+        );
+    });
 
     CaseOutcome::Match
 }
@@ -1120,7 +1240,7 @@ fn compare_outcome_inner<R, F>(
     run_query: F,
 ) -> CaseOutcome
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
     F: Fn(&str, QuerySide, &mut PgConnection) -> Result<R, sqlx::Error>,
 {
     let mut queries = || -> Result<(R, R), sqlx::Error> {
@@ -1183,7 +1303,7 @@ fn assert_results_match<R>(
     conn: &mut PgConnection,
 ) -> Result<(), TestCaseError>
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
 {
     prop_assert_eq!(
         baseline_result,
@@ -1203,7 +1323,7 @@ where
     Ok(())
 }
 
-/// Panic-based comparison kept for the non-Antithesis generator tests (`json_pushdown`,
+/// Panic-based comparison kept for the generator tests that run outside DST (`json_pushdown`,
 /// `scalar_array_pushdown`), whose `run_query` closures panic on DB errors. Thin wrapper over
 /// [`compare_outcome`].
 pub fn compare<R, F>(
@@ -1215,7 +1335,7 @@ pub fn compare<R, F>(
     run_query: F,
 ) -> Result<(), TestCaseError>
 where
-    R: Eq + Debug,
+    R: PartialEq + Debug,
     F: Fn(&str, &mut PgConnection) -> R,
 {
     match compare_outcome(

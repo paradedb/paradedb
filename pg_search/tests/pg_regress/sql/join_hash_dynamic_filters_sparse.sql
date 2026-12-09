@@ -45,6 +45,9 @@ SET enable_mergejoin = OFF;
 CREATE EXTENSION IF NOT EXISTS pg_search;
 
 SET paradedb.enable_join_custom_scan = ON;
+-- Cover the standard BatchScanner path first; lazy_sort probe joins (which
+-- rotate all build sides onto t1) are covered after Q3.
+SET paradedb.enable_rank_join = OFF;
 
 -- ===========================================================================
 -- Fixture
@@ -86,9 +89,9 @@ FROM generate_series(1, 30000) AS i;
 --   Q3 (∩ t2_c): ∩ [800, 1899] = [800, 1100]
 -- LIMIT 10 (with ORDER BY t1.id) yields a deterministic top-50 from
 -- each.
--- t2_X tables also have BM25 indexes so the ParadeDB JoinScan custom
+-- t2_X tables also have ParadeDB indexes so the ParadeDB JoinScan custom
 -- scan can engage on both sides of the join. (The Join Scan refuses to
--- engage if either side isn't BM25-indexed; without it the planner falls
+-- engage if either side isn't ParadeDB-indexed; without it the planner falls
 -- back to vanilla Hash Join which doesn't run the dynamic-filter
 -- pushdown machinery.)
 CREATE TABLE t2_a (id INTEGER PRIMARY KEY, fk BIGINT, body TEXT) WITH (autovacuum_enabled = false);
@@ -106,7 +109,7 @@ INSERT INTO t2_c
 SELECT i, (i * 4099 % 100000)::bigint, 'doc ' || i::text
 FROM generate_series(800, 1899) AS i;
 
--- BM25 index on t1: id is the integer key, body is the text-searched
+-- ParadeDB index on t1: id is the integer key, body is the text-searched
 -- column, fk_a/fk_b/fk_c are fast numeric fields, segment is sorted ASC
 -- by fk_a. Only fk_a is gallop-eligible; fk_b and fk_c land on the
 -- linear-scan TermSetDocSet path (with smart-seek for forward-cursor
@@ -299,6 +302,50 @@ DROP TABLE result_q3_linear;
 DROP TABLE result_q3_gallop;
 
 -- ===========================================================================
+-- Q4: lazy_sort probe joins (enable_rank_join = ON)
+-- ===========================================================================
+-- With enable_rank_join = ON, try_rewrite_lazy_sort_probe_join rotates t1 to
+-- the probe side of all HashJoinExecs and configures lazy_sort on t1
+-- (InListLinearFallback::PushToIndex), pushing 1 (Q1) or all 3 (Q3) InList
+-- dynamic filters into t1 simultaneously.
+
+SET paradedb.enable_rank_join = ON;
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT t1.id
+FROM t1
+JOIN t2_a ON t1.fk_a = t2_a.fk
+WHERE t1.body ||| 'doc'
+ORDER BY t1.id
+LIMIT 10;
+
+SELECT t1.id
+FROM t1
+JOIN t2_a ON t1.fk_a = t2_a.fk
+WHERE t1.body ||| 'doc'
+ORDER BY t1.id
+LIMIT 10;
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT t1.id
+FROM t1
+JOIN t2_a ON t1.fk_a = t2_a.fk
+JOIN t2_b ON t1.fk_b = t2_b.fk
+JOIN t2_c ON t1.fk_c = t2_c.fk
+WHERE t1.body ||| 'doc'
+ORDER BY t1.id
+LIMIT 10;
+
+SELECT t1.id
+FROM t1
+JOIN t2_a ON t1.fk_a = t2_a.fk
+JOIN t2_b ON t1.fk_b = t2_b.fk
+JOIN t2_c ON t1.fk_c = t2_c.fk
+WHERE t1.body ||| 'doc'
+ORDER BY t1.id
+LIMIT 10;
+
+-- ===========================================================================
 -- Cleanup
 -- ===========================================================================
 
@@ -308,6 +355,7 @@ DROP TABLE IF EXISTS t2_b CASCADE;
 DROP TABLE IF EXISTS t2_c CASCADE;
 
 RESET paradedb.term_set_gallop_enabled;
+RESET paradedb.enable_rank_join;
 RESET paradedb.enable_join_custom_scan;
 RESET enable_nestloop;
 RESET enable_mergejoin;

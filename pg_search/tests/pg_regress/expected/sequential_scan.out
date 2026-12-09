@@ -707,7 +707,6 @@ SELECT paradedb.search_with_query_input_ctid(
        paradedb.search_with_query_input_ctid_strict(
            NULL::int, paradedb.empty(), '(0,1)'::tid
        ) IS NULL AS strict_anchor;
-WARNING:  paradedb.empty() uses the deprecated ParadeDB V1 API
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  null_query | null_ctid | nullable_anchor | strict_anchor 
@@ -730,7 +729,6 @@ SELECT paradedb.search_with_query_input_ctid_or_row(
        paradedb.search_with_query_input_ctid_or_row(
            1, paradedb.empty(), '(0,1)'::tid, ARRAY[NULL::record]
        ) IS NULL AS null_row;
-WARNING:  paradedb.empty() uses the deprecated ParadeDB V1 API
  null_inline_query | null_index_query | null_ctid | null_rows | null_row 
 -------------------+------------------+-----------+-----------+----------
  t                 | t                | t         | t         | t

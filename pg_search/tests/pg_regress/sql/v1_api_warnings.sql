@@ -24,6 +24,20 @@ SELECT '{"all":null}'::jsonb::paradedb.searchqueryinput;
 SELECT paradedb.searchqueryinput_in('"all"');
 SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
 
+-- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
+DO $$
+DECLARE
+    plan json;
+    ids integer[];
+BEGIN
+    SET LOCAL paradedb.enable_custom_scan = off;
+    EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id FROM v1_api_items WHERE body ||| body' INTO plan;
+    EXECUTE format('SELECT ARRAY(SELECT id FROM v1_api_items WHERE %s ORDER BY id)',
+                   plan #>> '{0,Plan,Filter}') INTO ids;
+    ASSERT ids = ARRAY[1, 2], 'the replayed filter must match both rows';
+END;
+$$;
+
 -- Legacy indexes remain usable in error mode.
 SET paradedb.planner_warnings = 'off';
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
@@ -39,6 +53,10 @@ EXPLAIN (COSTS OFF) EXECUTE v1_api_literal;
 EXECUTE v1_api_literal;
 DEALLOCATE v1_api_literal;
 EXPLAIN (ANALYZE, COSTS OFF) SELECT paradedb.all();
+-- One error lists every deprecated feature of the statement.
+SELECT id, paradedb.score(id), paradedb.snippet(body)
+FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
+ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ALTER INDEX v1_api_idx SET (text_fields = '{}');
 ALTER INDEX v1_api_idx SET (mutable_segment_rows = 0);
 REINDEX INDEX v1_api_idx;

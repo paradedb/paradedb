@@ -17,14 +17,14 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use crate::api::operator::is_search_with_query_input_exec_procoid;
 use crate::gucs::{PlannerWarnings, planner_warnings};
 use crate::nodecast;
 use crate::postgres::catalog::lookup_namespace;
 use crate::postgres::planner_warnings::{ExplainMode, explain_mode};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, pg_guard, pg_sys};
-use std::collections::{BTreeMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, c_void};
 
 #[derive(Default)]
@@ -39,6 +39,17 @@ struct MigrationHint {
     link: FeatureRequestLink,
 }
 
+impl MigrationHint {
+    fn with_link(&self) -> String {
+        match self.link {
+            FeatureRequestLink::Omit => self.text.to_owned(),
+            FeatureRequestLink::Include => {
+                format!("{} {}", self.text, feature_request("this feature"))
+            }
+        }
+    }
+}
+
 impl From<&'static str> for MigrationHint {
     fn from(text: &'static str) -> Self {
         Self {
@@ -48,7 +59,11 @@ impl From<&'static str> for MigrationHint {
     }
 }
 
-const FEATURE_REQUEST: &str = "To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml";
+fn feature_request(features: &str) -> String {
+    format!(
+        "To request support for {features}, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml"
+    )
+}
 
 const LEGACY_QUERY_TYPE: &str = "paradedb.searchqueryinput";
 const LEGACY_QUERY_HINT: MigrationHint = MigrationHint {
@@ -58,12 +73,12 @@ const LEGACY_QUERY_HINT: MigrationHint = MigrationHint {
 
 fn migration_hint(name: &str) -> Option<MigrationHint> {
     Some(match name {
-        "all" => "Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.".into(),
+        "all" => "Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).".into(),
         "empty" => "Use table_alias @@@ pdb.empty().".into(),
         "parse" => "Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).".into(),
         "parse_with_field" => "Use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).".into(),
         "boolean" => MigrationHint {
-            text: "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, count true predicates with CASE expressions. Optional clauses that affect only scoring have no direct replacement.",
+            text: "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, write the accepted combinations with AND and OR. Optional clauses that affect only scoring have no direct replacement.",
             link: FeatureRequestLink::Include,
         },
         "boost" => MigrationHint {
@@ -97,7 +112,7 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
             text: "Use field @@@ pdb.term_set(values) for a single field. For terms spanning multiple fields, combine per-field predicates with SQL OR. This can change scores.",
             link: FeatureRequestLink::Include,
         },
-        "term_with_operator" => "Use SQL operators for column-value comparisons. To match an indexed text token, use field @@@ pdb.term(value).".into(),
+        "term_with_operator" => "Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field @@@ pdb.term(value).".into(),
         "terms_with_operator" => "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in an array, use field @@@ pdb.term_set(values).".into(),
         "to_search_query_input" => "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query.".into(),
         "with_index" => MigrationHint {
@@ -108,10 +123,6 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
         "snippet" => "Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).".into(),
         "snippets" => "Use pdb.snippets(...) with the same arguments.".into(),
         "snippet_positions" => "Use pdb.snippet_positions(...) with the same arguments.".into(),
-        "aggregate" => MigrationHint {
-            text: "Use SELECT pdb.agg(aggregation::jsonb) FROM table_name WHERE search_predicate. pdb.agg() does not accept an index name or per-call resource limits.",
-            link: FeatureRequestLink::Include,
-        },
         "field" => MigrationHint {
             text: "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct replacement.",
             link: FeatureRequestLink::Include,
@@ -133,62 +144,132 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
     })
 }
 
-fn report_v1_deprecation(mode: PlannerWarnings, feature: &str, hint: impl Into<MigrationHint>) {
-    let level = match mode {
-        PlannerWarnings::Off => return,
-        PlannerWarnings::Error if explain_mode() != ExplainMode::PlanOnly => PgLogLevel::ERROR,
-        _ => PgLogLevel::WARNING,
-    };
-    let message = match feature {
+thread_local! {
+    static LOGGED_FEATURES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+fn deprecation_message(feature: &str) -> String {
+    match feature {
         "key_field" => "key_field is deprecated and no longer has any effect.".to_owned(),
         _ => format!("{feature} uses the deprecated ParadeDB V1 API"),
-    };
-    let hint = hint.into();
-    let report = ErrorReport::new(
+    }
+}
+
+fn deprecation_report(message: String, hint: String) -> ErrorReport {
+    ErrorReport::new(
         PgSqlErrorCode::ERRCODE_WARNING_DEPRECATED_FEATURE,
         message,
         pgrx::function_name!(),
-    );
-    match hint.link {
-        FeatureRequestLink::Omit => report.set_hint(hint.text),
-        FeatureRequestLink::Include => report.set_hint(format!("{} {FEATURE_REQUEST}", hint.text)),
-    }
-    .report(level);
+    )
+    .set_hint(hint)
 }
+
+fn report_v1_deprecations<F: AsRef<str>>(
+    mode: PlannerWarnings,
+    found: impl IntoIterator<Item = (F, MigrationHint)>,
+) {
+    let found = found.into_iter().collect::<Vec<_>>();
+    if mode == PlannerWarnings::Off || found.is_empty() {
+        return;
+    }
+
+    if mode == PlannerWarnings::Error && explain_mode() != ExplainMode::PlanOnly {
+        // One error for the whole statement, so the user does not need a run per feature.
+        let (message, hint) = match found.as_slice() {
+            [(feature, hint)] => (deprecation_message(feature.as_ref()), hint.with_link()),
+            _ => {
+                let features = found
+                    .iter()
+                    .map(|(feature, _)| feature.as_ref())
+                    .collect::<Vec<_>>();
+                let mut hints = found
+                    .iter()
+                    .map(|(feature, hint)| format!("{}: {}", feature.as_ref(), hint.text))
+                    .collect::<Vec<_>>();
+                let requestable = found
+                    .iter()
+                    .filter(|(_, hint)| matches!(hint.link, FeatureRequestLink::Include))
+                    .map(|(feature, _)| feature.as_ref())
+                    .collect::<Vec<_>>();
+                if !requestable.is_empty() {
+                    hints.push(feature_request(&requestable.join(" or ")));
+                }
+                (
+                    format!("{} use the deprecated ParadeDB V1 API", features.join(", ")),
+                    hints.join("\n"),
+                )
+            }
+        };
+        deprecation_report(message, hint).report(PgLogLevel::ERROR);
+    } else {
+        for (feature, hint) in found {
+            let feature = feature.as_ref();
+            let first_in_backend =
+                LOGGED_FEATURES.with_borrow_mut(|logged| logged.insert(feature.to_owned()));
+            // The client gets the hint for every statement. The server log gets it once per
+            // backend, because a busy application would write one entry per statement.
+            let level = if first_in_backend {
+                PgLogLevel::WARNING
+            } else {
+                PgLogLevel::WARNING_CLIENT_ONLY
+            };
+            deprecation_report(deprecation_message(feature), hint.with_link()).report(level);
+        }
+    }
+}
+
+/// The planner writes a call to one of these when a search predicate runs as a scan filter.
+const SCAN_FILTER_FUNCTIONS: [&str; 4] = [
+    "search_with_query_input_ctid",
+    "search_with_query_input_ctid_strict",
+    "search_with_query_input_ctid_or_row",
+    "search_with_query_input_ctid_or_row_strict",
+];
 
 struct QueryCalls {
     extension: pg_sys::Oid,
     namespace: pg_sys::Oid,
     query_types: Option<[pg_sys::Oid; 2]>,
-    seen_functions: HashSet<pg_sys::Oid>,
+    seen_functions: HashMap<pg_sys::Oid, bool>,
     found: BTreeMap<String, MigrationHint>,
 }
 
 impl QueryCalls {
-    unsafe fn function(&mut self, oid: pg_sys::Oid) {
-        if oid.to_u32() < pg_sys::FirstNormalObjectId
-            || !self.seen_functions.insert(oid)
-            || pg_sys::get_func_namespace(oid) != self.namespace
-        {
-            return;
+    /// Records a deprecated function. Returns true for a scan filter function.
+    unsafe fn function(&mut self, oid: pg_sys::Oid) -> bool {
+        if oid.to_u32() < pg_sys::FirstNormalObjectId {
+            return false;
         }
+        if let Some(scan_filter) = self.seen_functions.get(&oid) {
+            return *scan_filter;
+        }
+        let scan_filter = self.check_function(oid);
+        self.seen_functions.insert(oid, scan_filter);
+        scan_filter
+    }
 
+    unsafe fn check_function(&mut self, oid: pg_sys::Oid) -> bool {
+        if pg_sys::get_func_namespace(oid) != self.namespace {
+            return false;
+        }
         let name = pg_sys::get_func_name(oid);
         if name.is_null() {
-            return;
+            return false;
         }
-        let name_str = CStr::from_ptr(name).to_str().ok();
-        if let Some((name, hint)) =
-            name_str.and_then(|name| migration_hint(name).map(|hint| (name, hint)))
-            && pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid) == self.extension
-        {
-            let feature = match name {
+        let name_str = CStr::from_ptr(name).to_str().unwrap_or_default();
+        let scan_filter = SCAN_FILTER_FUNCTIONS.contains(&name_str);
+        let hint = migration_hint(name_str);
+        let ours = (scan_filter || hint.is_some())
+            && pg_sys::getExtensionOfObject(pg_sys::ProcedureRelationId, oid) == self.extension;
+        if ours && let Some(hint) = hint {
+            let feature = match name_str {
                 "jsonb_to_searchqueryinput" | "searchqueryinput_in" => LEGACY_QUERY_TYPE.to_owned(),
-                _ => format!("paradedb.{name}()"),
+                _ => format!("paradedb.{name_str}()"),
             };
             self.found.insert(feature, hint);
         }
         pg_sys::pfree(name.cast());
+        ours && scan_filter
     }
 
     unsafe fn is_legacy_query_type(&mut self, oid: pg_sys::Oid) -> bool {
@@ -246,16 +327,12 @@ unsafe fn walk_query(query: *mut pg_sys::Query, calls: &mut QueryCalls) {
             }
             pg_sys::NodeTag::T_FuncExpr => {
                 let function = &*node.cast::<pg_sys::FuncExpr>();
-                calls.function(function.funcid);
-                let args = PgList::<pg_sys::Node>::from_pg(function.args);
-                if let Some(query_arg) = args.get_ptr(1)
-                    && let Some(query) = nodecast!(Const, query_arg)
-                    && calls.is_legacy_query_type((*query).consttype)
-                    && is_search_with_query_input_exec_procoid(function.funcid)
-                {
-                    // Skip the planner's query literal when replaying a scan filter.
+                if calls.function(function.funcid) {
+                    // The planner made the query argument. A statement that has this call is a
+                    // replay of a scan filter, for example on a Citus worker.
                     pending.extend(
-                        args.iter_ptr()
+                        PgList::<pg_sys::Node>::from_pg(function.args)
+                            .iter_ptr()
                             .enumerate()
                             .filter_map(|(i, arg)| (i != 1).then_some(arg)),
                     );
@@ -284,6 +361,8 @@ unsafe fn walk_query(query: *mut pg_sys::Query, calls: &mut QueryCalls) {
 }
 
 /// Check V1 usage before the planner adds internal calls.
+///
+/// The planner inlines some SQL functions after this check, so their bodies are not checked.
 pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oid) {
     let mode = planner_warnings();
     if mode == PlannerWarnings::Off {
@@ -299,13 +378,11 @@ pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oi
         extension,
         namespace,
         query_types: None,
-        seen_functions: HashSet::new(),
+        seen_functions: HashMap::new(),
         found: BTreeMap::new(),
     };
     walk_query(query, &mut calls);
-    for (name, hint) in calls.found {
-        report_v1_deprecation(mode, &name, hint);
-    }
+    report_v1_deprecations(mode, calls.found);
 }
 
 unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, MigrationHint)> {
@@ -403,12 +480,12 @@ unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
         if !is_paradedb_am(pg_sys::get_index_am_oid(am.as_ptr(), true)) {
             return;
         }
+        let mut found = Vec::new();
         if am == c"bm25" {
-            report_v1_deprecation(mode, "USING bm25", "Use USING paradedb.");
+            found.push(("USING bm25", "Use USING paradedb.".into()));
         }
-        for (name, hint) in legacy_options(index.options) {
-            report_v1_deprecation(mode, name, hint);
-        }
+        found.extend(legacy_options(index.options));
+        report_v1_deprecations(mode, found);
     } else if let Some(alter) = nodecast!(AlterTableStmt, node)
         && (*alter).objtype == pg_sys::ObjectType::OBJECT_INDEX
     {
@@ -418,9 +495,7 @@ unsafe fn warn_index_utility(node: *mut pg_sys::Node) {
             .flat_map(|cmd| legacy_options((*cmd).def.cast()))
             .collect::<Vec<_>>();
         if !options.is_empty() && is_paradedb_am(alter_index_am((*alter).relation)) {
-            for (name, hint) in options {
-                report_v1_deprecation(mode, name, hint);
-            }
+            report_v1_deprecations(mode, options);
         }
     }
 }

@@ -36,7 +36,7 @@ id
 (1 row)
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::text);
 WARNING:  paradedb.term_with_operator() uses the deprecated ParadeDB V1 API
-HINT:  Use SQL operators for column-value comparisons. To match an indexed text token, use field @@@ pdb.term(value).
+HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field @@@ pdb.term(value).
 id
 1
 (1 row)
@@ -61,12 +61,27 @@ searchqueryinput_in
 (1 row)
 SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
 WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API
-HINT:  Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
 WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API
 HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 disjunction_max
 {"disjunction_max":{"disjuncts":["all"],"tie_breaker":null}}
 (1 row)
+-- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
+DO $$
+DECLARE
+    plan json;
+    ids integer[];
+BEGIN
+    SET LOCAL paradedb.enable_custom_scan = off;
+    EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id FROM v1_api_items WHERE body ||| body' INTO plan;
+    EXECUTE format('SELECT ARRAY(SELECT id FROM v1_api_items WHERE %s ORDER BY id)',
+                   plan #>> '{0,Plan,Filter}') INTO ids;
+    ASSERT ids = ARRAY[1, 2], 'the replayed filter must match both rows';
+END;
+$$;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
 -- Legacy indexes remain usable in error mode.
 SET paradedb.planner_warnings = 'off';
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
@@ -87,17 +102,29 @@ HINT:  Use field @@@ pdb.term(value), or use field === value for text tokens.
 PREPARE v1_api_literal AS SELECT paradedb.all();
 EXPLAIN (COSTS OFF) EXECUTE v1_api_literal;
 WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API
-HINT:  Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
 QUERY PLAN
 Result
 (1 row)
 EXECUTE v1_api_literal;
 ERROR:  paradedb.all() uses the deprecated ParadeDB V1 API
-HINT:  Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
 DEALLOCATE v1_api_literal;
 EXPLAIN (ANALYZE, COSTS OFF) SELECT paradedb.all();
 ERROR:  paradedb.all() uses the deprecated ParadeDB V1 API
-HINT:  Use table_alias @@@ pdb.all()::pdb.const(0) to preserve the V1 score of zero.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
+-- One error lists every deprecated feature of the statement.
+SELECT id, paradedb.score(id), paradedb.snippet(body)
+FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
+ERROR:  paradedb.score(), paradedb.snippet(), paradedb.term() use the deprecated ParadeDB V1 API
+HINT:  paradedb.score(): Use pdb.score(...) with the same arguments.
+paradedb.snippet(): Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).
+paradedb.term(): Use field @@@ pdb.term(value), or use field === value for text tokens.
+ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
+ERROR:  key_field, text_fields use the deprecated ParadeDB V1 API
+HINT:  key_field: Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.
+text_fields: Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.
+To request support for text_fields, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ALTER INDEX v1_api_idx SET (text_fields = '{}');
 ERROR:  text_fields uses the deprecated ParadeDB V1 API
 HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml

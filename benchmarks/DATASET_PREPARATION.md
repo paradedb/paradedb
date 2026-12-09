@@ -173,7 +173,7 @@ PGDATA="/home/runner/.pgrx/data-18"
 BACKREST_ARGS=(
   --stanza bench
   --repo-bucket paradedb-benchmark
-  --repo-path-prefix /snapshots
+  --repo-path-prefix /snapshots/pg18
   --repo-region us-east-1
   --repo-endpoint s3.us-east-1.amazonaws.com
   --repo-s3-key-type shared
@@ -246,7 +246,7 @@ s3://<dataset-bucket>/datasets/{dataset-name}/v1/
     └── 1m/
         └── ...
 
-s3://<snapshot-bucket>/snapshots/{dataset-name}/v1/
+s3://<snapshot-bucket>/snapshots/pg18/{dataset-name}/v1/
 ├── 100k/pg_backrest/
 ├── 1m/pg_backrest/
 └── 20m/pg_backrest/

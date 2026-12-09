@@ -61,11 +61,25 @@ runs:
         base_image: ${{ inputs.base_image }}
         image_tag: ${{ inputs.image_tag }}
 
+    - name: Detect PostgreSQL Major
+      id: postgres
+      shell: bash
+      env:
+        PARADEDB_IMAGE: ${{ inputs.image_tag }}
+      run: |
+        set -euo pipefail
+        major=$(docker run --rm --entrypoint printenv "$PARADEDB_IMAGE" PG_MAJOR)
+        if [[ ! "$major" =~ ^[0-9]+$ ]]; then
+          echo "::error::Invalid PG_MAJOR '$major' in image $PARADEDB_IMAGE" >&2
+          exit 1
+        fi
+        echo "major=$major" >> "$GITHUB_OUTPUT"
+
     - name: Set Up Benchmark Toolchain
       if: inputs.snapshot_format == 'pgbackrest'
       uses: ./.github/actions/setup-pg-search-toolchain
       with:
-        pg_version: "18"
+        pg_version: ${{ steps.postgres.outputs.major }}
         install_cargo_pgrx: "false"
         cache_prefix_key: "v2-benchmarks-rust-cache"
         cache_save: "true"
@@ -94,6 +108,7 @@ runs:
       env:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
         PGBACKREST_SET: ${{ inputs.backup }}
       run: |
         set -euo pipefail
@@ -101,7 +116,7 @@ runs:
         cargo run --release -- restore-heap \
           --dataset "$DATASET" --size "$SIZE" \
           --pgdata "$RUNNER_TEMP/benchmark-pgdata" --stanza bench \
-          --repo-bucket paradedb-benchmark --repo-path-prefix /snapshots \
+          --repo-bucket paradedb-benchmark --repo-path-prefix "/snapshots/pg${PG_MAJOR}" \
           --repo-region us-east-1 --repo-endpoint s3.us-east-1.amazonaws.com \
           --repo-s3-key-type shared
 
@@ -111,9 +126,10 @@ runs:
       env:
         DATASET: ${{ inputs.dataset }}
         SIZE: ${{ inputs.size }}
+        PG_MAJOR: ${{ steps.postgres.outputs.major }}
       run: |
         set -euo pipefail
-        aws s3 cp "s3://paradedb-benchmark/snapshots/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
+        aws s3 cp "s3://paradedb-benchmark/snapshots/pg${PG_MAJOR}/${DATASET}/v1/${SIZE}/zst/heap.tar.zst" \
           "$RUNNER_TEMP/heap.tar.zst" --no-sign-request
         mkdir -p "$RUNNER_TEMP/benchmark-pgdata"
         sudo tar -I zstd -xf "$RUNNER_TEMP/heap.tar.zst" -C "$RUNNER_TEMP/benchmark-pgdata"

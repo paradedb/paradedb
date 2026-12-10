@@ -2,4 +2,4 @@
 header: features
 ---
 
-- Tokenizer casts take a custom stopword list, such as `pdb.simple('stopwords=the,in')`. It replaces the `stopwords` option of `paradedb.tokenizer` and `text_fields`.
+- Tokenizer casts take a custom stopword list, such as `pdb.simple('stopwords=the,in')`. It replaces the `stopwords` option of `paradedb.tokenizer` and `text_fields`. Earlier versions accepted `stopwords` in a cast but ignored it, so an index built with it keeps those words until it is reindexed.

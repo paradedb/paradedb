@@ -18,6 +18,7 @@
 pub use storage::schema::*;
 
 use crate::query::{QueryError, SearchQueryInput, pdb_query::pdb};
+use tokenizers::SearchTokenizer;
 
 pub trait SearchIndexSchemaQueryExt {
     fn null_guard(&self, query: &SearchQueryInput) -> Option<SearchQueryInput>;
@@ -70,17 +71,43 @@ pub trait SearchFieldQueryExt: Sized {
 impl SearchFieldQueryExt for SearchField {
     fn with_positions(self) -> Result<Self, QueryError> {
         if self.supports_positions() {
-            Ok(self)
-        } else {
-            let tokenizer = self
-                .field_config()
-                .tokenizer()
-                .map(|t| t.name().to_string());
-
-            Err(QueryError::TokenizerDoesNotSupportQueryType {
-                field: self.field_name().clone(),
-                tokenizer,
-            })
+            return Ok(self);
         }
+        let field = self.field_name().clone();
+        let hint = match self.field_config().tokenizer() {
+            Some(SearchTokenizer::Ngram {
+                min_gram,
+                max_gram,
+                prefix_only,
+                ..
+            }) if min_gram == max_gram => {
+                let prefix_only = if *prefix_only {
+                    "'prefix_only=true',"
+                } else {
+                    ""
+                };
+                format!(
+                    "Recreate the index with field '{field}' as \
+                     pdb.ngram({min_gram},{max_gram},{prefix_only}'positions=true'), and keep the \
+                     other options of its tokenizer."
+                )
+            }
+            Some(SearchTokenizer::Ngram {
+                min_gram, max_gram, ..
+            }) => format!(
+                "pdb.ngram({min_gram},{max_gram}) cannot record positions because its grams have \
+                 different sizes. A fixed-size ngram such as \
+                 pdb.ngram({max_gram},{max_gram},'positions=true') can, but it changes which \
+                 values match."
+            ),
+            _ if !self.is_text() && !self.is_json() => {
+                "Phrase and proximity queries apply only to text and JSON fields.".to_string()
+            }
+            _ => format!(
+                "Recreate the index with a tokenizer that records positions for field \
+                 '{field}', such as pdb.unicode_words."
+            ),
+        };
+        Err(QueryError::PositionsRequired { field, hint })
     }
 }

@@ -2242,37 +2242,42 @@ pub enum QueryError {
     FieldMapJsonValue(#[source] serde_json::Error),
     #[error("field map json must be an object")]
     FieldMapJsonObject,
-    #[error(
-        "field '{field}' was tokenized with '{tokenizer:?}' which does not support this query type"
-    )]
-    TokenizerDoesNotSupportQueryType {
-        field: FieldName,
-        tokenizer: Option<String>,
-    },
-    #[error(
-        "query requires fields indexed with positions; field '{field}' does not support positions"
-    )]
-    PositionsRequired { field: FieldName },
+    #[error("this query requires token positions, but field '{field}' is indexed without them")]
+    PositionsRequired { field: FieldName, hint: String },
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
     #[error("wrong type given for field")]
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]
     RegexError(#[source] tantivy::TantivyError, String),
-    #[error(
-        r#"could not parse query string '{0}'.
-           make sure to use column:term pairs, and to capitalize AND/OR."#
-    )]
+    #[error("could not parse query string '{0}': the syntax is not valid")]
     GrammarParseError(String),
-    #[error(
-        r#"could not parse query string '{1}'.
-           make sure to use column:term pairs, and to capitalize AND/OR."#
-    )]
-    ParseError(#[source] tantivy::query::QueryParserError, String),
+    #[error("could not parse query string '{query}': {cause}")]
+    ParseError {
+        #[source]
+        source: Box<tantivy::query::QueryParserError>,
+        query: String,
+        cause: String,
+        hint: Option<String>,
+    },
     #[error("{0}")]
     TantivyError(#[source] tantivy::TantivyError),
     #[error("{0}")]
     InternalError(#[source] anyhow::Error),
+}
+
+impl QueryError {
+    /// What the user can change to fix the query, for the `HINT` of the error.
+    pub fn hint(&self) -> Option<&str> {
+        match self {
+            QueryError::PositionsRequired { hint, .. } => Some(hint),
+            QueryError::GrammarParseError(_) => {
+                Some("Use field:term pairs, and write AND and OR in uppercase.")
+            }
+            QueryError::ParseError { hint, .. } => hint.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl From<tantivy::TantivyError> for QueryError {

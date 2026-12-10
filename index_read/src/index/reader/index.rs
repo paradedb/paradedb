@@ -49,10 +49,10 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::KeySet;
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
 use crate::postgres::types::TantivyValue;
-use crate::query::SearchQueryInput;
 use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
 use crate::query::estimate_tree::QueryWithEstimates;
 use crate::query::segment_pruning::SegmentPruner;
+use crate::query::{QueryError, SearchQueryInput};
 use crate::scan::info::RowEstimate;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 
@@ -91,7 +91,7 @@ const DEFAULT_VECTOR_MATCH_FRACTION: f64 = 0.01;
 #[cold]
 #[track_caller]
 fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
-    // Tantivy exposes this failure as a string, not a distinct error variant.
+    // Tantivy exposes these failures as strings, not distinct error variants.
     // Keep its quoted field name and leave unrelated collection errors intact.
     if let tantivy::TantivyError::InvalidArgument(message) = &error
         && let Some(field) = message
@@ -110,7 +110,41 @@ fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
         )
         .report(pgrx::PgLogLevel::ERROR);
     }
+    if matches!(&error, tantivy::TantivyError::InvalidArgument(message)
+        if message == "interval must be a positive value")
+    {
+        pgrx::pg_sys::panic::ErrorReport::new(
+            pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            "histogram interval must be greater than zero",
+            pgrx::function_name!(),
+        )
+        .set_hint(
+            "Set \"interval\" of each \"histogram\" aggregation and \"fixed_interval\" of each \
+             \"date_histogram\" aggregation to a positive value, such as 10 or \"1d\".",
+        )
+        .report(pgrx::PgLogLevel::ERROR);
+    }
     panic!("should be able to collect in segment: {error:?}");
+}
+
+/// Reports a query that could not be built. A user error keeps its message and gets the hint
+/// that says how to fix the query.
+#[cold]
+#[track_caller]
+fn report_query_error(error: anyhow::Error) -> ! {
+    if let Some(hint) = error
+        .downcast_ref::<QueryError>()
+        .and_then(QueryError::hint)
+    {
+        pgrx::pg_sys::panic::ErrorReport::new(
+            pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+            error.to_string(),
+            pgrx::function_name!(),
+        )
+        .set_hint(hint)
+        .report(pgrx::PgLogLevel::ERROR);
+    }
+    panic!("{error}");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1421,7 +1455,7 @@ impl SearchIndexReader {
                 expr_context,
                 planstate,
             )
-            .unwrap_or_else(|e| panic!("{e}"));
+            .unwrap_or_else(|e| report_query_error(e));
 
         let candidate_segments = (0..searcher.segment_readers().len())
             .map(|_| OnceLock::new())
@@ -1666,7 +1700,7 @@ impl SearchIndexReader {
                 expr_context,
                 None, // no planstate
             )
-            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|e| report_query_error(e))
     }
 
     pub fn index_created_by_version(&self) -> Option<Version> {

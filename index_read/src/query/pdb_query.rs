@@ -16,8 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(rustdoc::private_intra_doc_links)]
 
-use crate::api::FieldName;
 use crate::api::version::{Version, VersionInfo};
+use crate::api::{FieldName, HashSet};
 use crate::gucs;
 use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
@@ -58,8 +58,8 @@ use std::ffi::CStr;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
-    Query as TantivyQuery, Query, QueryParser, RangeQuery, RegexPhraseQuery, RegexQuery,
-    SynonymQuery, TermQuery, TermSetQuery,
+    Query as TantivyQuery, Query, QueryParser, QueryParserError, RangeQuery, RegexPhraseQuery,
+    RegexQuery, SynonymQuery, TermQuery, TermSetQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
 use tantivy::schema::{Field, FieldType, Type};
@@ -3162,11 +3162,203 @@ pub(super) fn parse_tantivy_query(
     } else {
         let mut ast = query_grammar::parse_query(query_string)
             .map_err(|_| QueryError::GrammarParseError(query_string.to_string()))?;
+        let written = WrittenFields::of(&ast);
         rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
         let parsed_query = parser
             .build_query_from_user_input_ast(ast)
-            .map_err(|err| QueryError::ParseError(err, query_string.to_string()))?;
+            .map_err(|err| parse_error(err, query_string, schema, &written))?;
         Ok(parsed_query)
+    }
+}
+
+/// Keeps the hint for a wide index short.
+const MAX_LISTED_FIELDS: usize = 20;
+
+const WRITE_THE_FIELD: &str = "Write the field before each term, as in field:term.";
+
+/// The fields that a query string names. A term without a field searches every default field,
+/// so an error can name a field that the query does not.
+struct WrittenFields {
+    fields: HashSet<String>,
+    has_term_without_field: bool,
+}
+
+impl WrittenFields {
+    fn of(ast: &UserInputAst) -> Self {
+        let mut written = Self {
+            fields: HashSet::default(),
+            has_term_without_field: false,
+        };
+        written.add(ast);
+        written
+    }
+
+    fn add(&mut self, ast: &UserInputAst) {
+        let field = match ast {
+            UserInputAst::Clause(children) => {
+                children.iter().for_each(|(_, child)| self.add(child));
+                return;
+            }
+            UserInputAst::Boost(inner, _) => return self.add(inner),
+            UserInputAst::Leaf(leaf) => match leaf.as_ref() {
+                UserInputLeaf::Literal(literal) => literal.field_name.clone(),
+                UserInputLeaf::Range { field, .. }
+                | UserInputLeaf::Set { field, .. }
+                | UserInputLeaf::Regex { field, .. } => field.clone(),
+                UserInputLeaf::Exists { field } => Some(field.clone()),
+                UserInputLeaf::All => return,
+            },
+        };
+        match field {
+            Some(field) => {
+                self.fields.insert(field);
+            }
+            None => self.has_term_without_field = true,
+        }
+    }
+
+    /// Whether an error about `field` comes from a term without a field.
+    fn is_default(&self, field: &str) -> bool {
+        self.has_term_without_field && !self.fields.contains(field)
+    }
+
+    /// Whether every term of the query is without a field.
+    fn has_none(&self) -> bool {
+        self.has_term_without_field && self.fields.is_empty()
+    }
+}
+
+/// Tantivy error text is a sentence, but here it follows a colon.
+fn as_clause(text: impl ToString) -> String {
+    let text = text.to_string();
+    let text = text.trim_end_matches('.');
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// A [`QueryError::ParseError`] that names what is wrong with `query_string`.
+fn parse_error(
+    error: QueryParserError,
+    query_string: &str,
+    schema: &SearchIndexSchema,
+    written: &WrittenFields,
+) -> QueryError {
+    let value_hint = || {
+        written.has_none().then(|| {
+            format!("A term without a field searches every field of the index. {WRITE_THE_FIELD}")
+        })
+    };
+    let (cause, hint) = match &error {
+        QueryParserError::FieldDoesNotExist(field) => {
+            let mut fields = schema
+                .categorized_fields()
+                .iter()
+                .filter(|(field, _)| !field.is_ctid())
+                .map(|(field, _)| field.field_name().to_string())
+                .collect::<Vec<_>>();
+            fields.sort();
+            let listed = if fields.len() > MAX_LISTED_FIELDS {
+                format!(
+                    "{}, and {} more",
+                    fields[..MAX_LISTED_FIELDS].join(", "),
+                    fields.len() - MAX_LISTED_FIELDS
+                )
+            } else {
+                fields.join(", ")
+            };
+            (
+                format!("'{field}' is not an indexed field"),
+                Some(format!("The indexed fields are {listed}.")),
+            )
+        }
+        QueryParserError::FieldDoesNotHavePositionsIndexed(field) => (
+            format!(
+                "this query requires token positions, but field '{field}' is indexed without them"
+            ),
+            schema
+                .search_field(field)
+                .and_then(|field| field.with_positions().err())
+                .and_then(|err| err.hint().map(str::to_string)),
+        ),
+        QueryParserError::PhrasePrefixRequiresAtLeastTwoTerms { phrase, .. } => (
+            format!("the phrase prefix '{phrase}' does not produce at least two terms"),
+            Some(format!(
+                "Put at least two words in the quotes. For a one-word prefix, search the field \
+                 with pdb.phrase_prefix(ARRAY['{}']).",
+                phrase.replace('\'', "''")
+            )),
+        ),
+        QueryParserError::ExpectedInt(err) => (
+            format!("a value is not a valid integer: {err}"),
+            value_hint(),
+        ),
+        QueryParserError::ExpectedFloat(err) => (
+            format!("a value is not a valid number: {err}"),
+            value_hint(),
+        ),
+        QueryParserError::ExpectedBool(err) => (
+            format!("a value is not a valid boolean: {err}"),
+            value_hint(),
+        ),
+        QueryParserError::ExpectedBase64(err) => (
+            format!("a value is not valid base64: {}", as_clause(err)),
+            value_hint(),
+        ),
+        QueryParserError::FieldNotIndexed(field) if written.is_default(field) => (
+            format!(
+                "a term without a field searches field '{field}', which is not indexed for search"
+            ),
+            Some(WRITE_THE_FIELD.to_string()),
+        ),
+        QueryParserError::FieldNotIndexed(field) => {
+            (format!("field '{field}' is not indexed for search"), None)
+        }
+        QueryParserError::AllButQueryForbidden => (
+            "the query has no term left to match, because each term is excluded or is a stopword \
+             that the tokenizer removes"
+                .to_string(),
+            None,
+        ),
+        QueryParserError::NoDefaultFieldDeclared => (
+            "a term has no field, and the index has no default field".to_string(),
+            Some(WRITE_THE_FIELD.to_string()),
+        ),
+        QueryParserError::SyntaxError(message) => (
+            format!("the syntax is not valid: {}", as_clause(message)),
+            None,
+        ),
+        QueryParserError::UnsupportedQuery(message) => (
+            format!("this query is not supported: {}", as_clause(message)),
+            None,
+        ),
+        QueryParserError::UnknownTokenizer { tokenizer, field } => (
+            format!("field '{field}' uses tokenizer '{tokenizer}', which is not registered"),
+            None,
+        ),
+        QueryParserError::RangeMustNotHavePhrase => {
+            ("a range bound cannot be a phrase".to_string(), None)
+        }
+        QueryParserError::DateFormatError(err) => (
+            format!("a date value is not in RFC 3339 format: {}", as_clause(err)),
+            None,
+        ),
+        QueryParserError::FacetFormatError(err) => (
+            format!("a facet value is not valid: {}", as_clause(err)),
+            None,
+        ),
+        QueryParserError::IpFormatError(err) => (
+            format!("an IP address is not valid: {}", as_clause(err)),
+            None,
+        ),
+    };
+    QueryError::ParseError {
+        source: Box::new(error),
+        query: query_string.to_string(),
+        cause,
+        hint,
     }
 }
 

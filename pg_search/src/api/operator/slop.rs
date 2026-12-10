@@ -136,6 +136,10 @@ mod typedef {
 
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn slop_out(input: SlopType) -> CString {
+        // Print what `slop_in` read, so a dumped view reads back the same query.
+        if let Some(string) = input.0.plain_string() {
+            return CString::new(string).expect("slop input must not contain NUL");
+        }
         query_out(input.0)
     }
 
@@ -157,7 +161,7 @@ mod typedef {
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn slop_typmod_out(typmod: i32) -> CString {
         let slop_data: SlopData = typmod.into();
-        CString::from_str(&slop_data.to_string()).unwrap()
+        CString::from_str(&format!("({slop_data})")).unwrap()
     }
 
     extension_sql!(

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Views, policies, column defaults and SQL function bodies that cast a string to `pdb.boost`, `pdb.const`, `pdb.fuzzy` or `pdb.slop` now restore from `pg_dump` with the same query. Before, `pg_dump` printed such a cast as `'{"score_adjusted":...}'::pdb.boost2`, and the restore failed with `type "pdb.boost2" does not exist`. The fix applies to dumps taken with this version, so update `pg_search` before you run `pg_dump` or `pg_upgrade`. A dump taken with an earlier version still can't restore these views.

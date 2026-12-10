@@ -28,16 +28,17 @@ use crate::postgres::types::{TantivyValue, is_pgoid_datetime_type};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::schema::{SearchFieldType, is_columnar_json_path};
 
-use arrow_array::builder::{BinaryViewBuilder, StringViewBuilder};
 use arrow_array::builder::{
-    BooleanBuilder, Float64Builder, Int64Builder, TimestampMicrosecondBuilder, UInt64Builder,
+    BooleanBuilder, Float64Builder, GenericByteViewBuilder, Int64Builder,
+    TimestampMicrosecondBuilder, UInt64Builder,
 };
+use arrow_array::types::{BinaryViewType, ByteViewType, StringViewType};
 use arrow_array::{Array, ArrayRef, UInt64Array};
 use arrow_buffer::Buffer;
 use arrow_schema::ArrowError;
 use serde::{Deserialize, Serialize};
 use tantivy::SegmentOrdinal;
-use tantivy::columnar::{BytesColumn, StrColumn};
+use tantivy::columnar::{BytesColumn, Dictionary, StrColumn};
 use tantivy::fastfield::{Column, FastFieldReaders};
 use tantivy::termdict::TermOrdinal;
 use tantivy::{DocAddress, DocId, IndexSortByField, Searcher, SegmentReader};
@@ -967,95 +968,93 @@ pub fn resolve_ctid(
 
 pub const NULL_TERM_ORDINAL: TermOrdinal = u64::MAX;
 
-/// `NULL_TERM_ORDINAL` represents NULL, and will be emitted last in the sorted order.
-pub fn ords_to_string_array(
-    str_ff: StrColumn,
+/// Maximum bytes accumulated in a single Arrow byte-view data block before starting a new block.
+const MAX_VIEW_BLOCK_BYTES: usize = i32::MAX as usize;
+
+#[derive(Clone)]
+struct TermViewRef {
+    block_idx: usize,
+    bytes: std::ops::Range<u32>,
+}
+
+/// Decodes an unordered collection of term ordinals from `dict` into an Arrow byte-view array
+/// (`StringViewArray` or `BinaryViewArray`) preserving the input row order.
+///
+/// Sorts ordinals ascending and tracks each SSTable block's `end_ord` via
+/// [`Dictionary::block_addr_and_end_ord`], avoiding per-ordinal `SSTableIndex` binary searches
+/// while consecutive distinct ordinals remain in the same block.
+///
+/// # Safety
+/// For `StringViewType`, the caller must guarantee that all terms stored in `dict` are valid UTF-8
+/// (as guaranteed by [`StrColumn`]).
+unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
+    dict: &Dictionary,
     term_ords: &UInt64Array,
 ) -> Result<ArrayRef, ArrowError> {
     // Enumerate the term ordinals to preserve their positions, and then sort them by ordinal.
-    let mut term_ords = term_ords
+    let mut sorted_ords = term_ords
         .iter()
         .enumerate()
         .map(|(i, maybe_ord)| (i, maybe_ord.unwrap_or(NULL_TERM_ORDINAL)))
         .collect::<Vec<_>>();
-    term_ords.sort_unstable_by_key(|(_, term_ord)| *term_ord);
+    sorted_ords.sort_unstable_by_key(|(_, term_ord)| *term_ord);
 
-    // Iterate over the sorted term ordinals: as we visit each term ordinal, we will append the
-    // term to a StringViewBuilder's data buffer, and record a view to be appended later in sorted
-    // order.
-    let mut builder = StringViewBuilder::with_capacity(term_ords.len());
-    let mut views: Vec<Option<(u32, u32)>> = Vec::with_capacity(term_ords.len());
-    views.resize(term_ords.len(), None);
+    let mut builder = GenericByteViewBuilder::<T>::with_capacity(sorted_ords.len());
+    let mut views: Vec<Option<TermViewRef>> = vec![None; sorted_ords.len()];
 
-    let mut buffer = Vec::new();
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
     let mut bytes = Vec::new();
-    let mut current_block_addr = str_ff
-        .dictionary()
-        .sstable_index
-        .get_block_with_ord(0)
-        .map_err(|e| {
-            ArrowError::ExternalError(
-                format!("Failed to read dictionary block address: {e}").into(),
-            )
-        })?;
-    let mut current_sstable_delta_reader = str_ff
-        .dictionary()
-        .sstable_delta_reader_block(current_block_addr.clone())
-        .map_err(|e| {
-            ArrowError::ExternalError(format!("Failed to open term dictionary: {e}").into())
-        })?;
-    let mut current_ordinal = 0;
-    let mut previous_term: Option<(TermOrdinal, (u32, u32))> = None;
-    for (row_idx, ord) in term_ords {
+    let mut current_sstable_delta_reader = None;
+    let mut current_ordinal: TermOrdinal = 0;
+    let mut current_block_end_ord: TermOrdinal = 0;
+    let mut previous_term: Option<(TermOrdinal, TermViewRef)> = None;
+
+    for (row_idx, ord) in sorted_ords {
         if ord == NULL_TERM_ORDINAL {
             // NULL_TERM_ORDINAL sorts highest, so all remaining ords will have `None` views, and
             // be appended to the builder as null.
             break;
         }
 
-        // only advance forward if the new ord is different than the one we just processed
-        //
-        // this allows the input TermOrdinal iterator to contain and reuse duplicates, so long as
-        // it's still sorted
-        match &previous_term {
-            Some((previous_ord, previous_view)) if *previous_ord == ord => {
-                // This is the same term ordinal: reuse the previous view.
-                views[row_idx] = Some(*previous_view);
-                continue;
-            }
-            // Fall through.
-            _ => {}
+        // Reuse the previous view when the same term ordinal appears multiple times.
+        if let Some((previous_ord, previous_view)) = &previous_term
+            && *previous_ord == ord
+        {
+            views[row_idx] = Some(previous_view.clone());
+            continue;
         }
 
-        // This is a new term ordinal: decode it and append it to the builder.
-        assert!(ord >= current_ordinal);
-        // check if block changed for new term_ord
-        let new_block_addr = str_ff
-            .dictionary()
-            .sstable_index
-            .get_block_with_ord(ord)
-            .map_err(|e| {
+        // Only query the SSTable index when opening the first block or crossing into a new block.
+        if current_sstable_delta_reader.is_none() || ord >= current_block_end_ord {
+            let Some((block_addr, end_ord)) = dict.block_addr_and_end_ord(ord).map_err(|e| {
                 ArrowError::ExternalError(
                     format!("Failed to read dictionary block address: {e}").into(),
                 )
-            })?;
-        if new_block_addr != current_block_addr {
-            current_block_addr = new_block_addr;
-            current_ordinal = current_block_addr.first_ordinal;
-            current_sstable_delta_reader = str_ff
-                .dictionary()
-                .sstable_delta_reader_block(current_block_addr.clone())
-                .map_err(|e| {
+            })?
+            else {
+                return Err(ArrowError::ExternalError(
+                    format!("Term ordinal {ord} did not exist in the dictionary.").into(),
+                ));
+            };
+            current_ordinal = block_addr.first_ordinal;
+            current_block_end_ord = end_ord;
+            current_sstable_delta_reader =
+                Some(dict.sstable_delta_reader_block(block_addr).map_err(|e| {
                     ArrowError::ExternalError(
                         format!("Failed to fetch next dictionary block: {e}").into(),
                     )
-                })?;
+                })?);
             bytes.clear();
         }
 
-        // Move to ord inside that block
+        debug_assert!(ord >= current_ordinal);
+        let reader = current_sstable_delta_reader
+            .as_mut()
+            .expect("delta reader should be initialized");
+
+        // Move to `ord` inside the current block.
         for _ in current_ordinal..=ord {
-            match current_sstable_delta_reader.advance() {
+            match reader.advance() {
                 Ok(true) => {}
                 Ok(false) => {
                     return Err(ArrowError::ExternalError(
@@ -1068,32 +1067,48 @@ pub fn ords_to_string_array(
                     ));
                 }
             }
-            bytes.truncate(current_sstable_delta_reader.common_prefix_len());
-            bytes.extend_from_slice(current_sstable_delta_reader.suffix());
+            bytes.truncate(reader.common_prefix_len());
+            bytes.extend_from_slice(reader.suffix());
         }
         current_ordinal = ord + 1;
 
-        // Set the view for this row_idx.
-        let offset: u32 = buffer
-            .len()
-            .try_into()
-            .expect("Too many terms requested in `ords_to_string_array`");
-        let len: u32 = bytes
-            .len()
-            .try_into()
-            .expect("Single term is too long in `ords_to_string_array`");
+        if bytes.len() > MAX_VIEW_BLOCK_BYTES {
+            return Err(ArrowError::ExternalError(
+                "Single term exceeds maximum Arrow byte-view block size".into(),
+            ));
+        }
+        if blocks
+            .last()
+            .is_none_or(|buf| buf.len().saturating_add(bytes.len()) > MAX_VIEW_BLOCK_BYTES)
+        {
+            blocks.push(Vec::new());
+        }
+        let block_idx = blocks.len() - 1;
+        let buffer = blocks.last_mut().expect("block buffer should exist");
+        let start = u32::try_from(buffer.len()).expect("block offset fits in u32");
         buffer.extend_from_slice(&bytes);
-        previous_term = Some((ord, (offset, len)));
-        views[row_idx] = Some((offset, len));
+        let end = u32::try_from(buffer.len()).expect("block end fits in u32");
+
+        let view = TermViewRef {
+            block_idx,
+            bytes: start..end,
+        };
+        previous_term = Some((ord, view.clone()));
+        views[row_idx] = Some(view);
     }
 
-    // Append all the rows' views to the builder.
-    let block_no = builder.append_block(Buffer::from(buffer));
+    let block_nos: Vec<u32> = blocks
+        .into_iter()
+        .map(|buf| builder.append_block(Buffer::from(buf)))
+        .collect();
     for view in views {
-        // Each view is an offset and len in our single block, or None for a null.
         match view {
-            Some((offset, len)) => unsafe {
-                builder.append_view_unchecked(block_no, offset, len);
+            Some(TermViewRef { block_idx, bytes }) => unsafe {
+                builder.append_view_unchecked(
+                    block_nos[block_idx],
+                    bytes.start,
+                    bytes.end - bytes.start,
+                );
             },
             None => builder.append_null(),
         }
@@ -1102,144 +1117,28 @@ pub fn ords_to_string_array(
     Ok(Arc::new(builder.finish()) as ArrayRef)
 }
 
+/// Given an unordered collection of TermOrdinals for the given StrColumn, return a
+/// `StringViewArray` with one row per input term ordinal (in the input order).
+///
+/// `NULL_TERM_ORDINAL` represents NULL, and will be emitted last in the sorted order.
+pub fn ords_to_string_array(
+    str_ff: StrColumn,
+    term_ords: &UInt64Array,
+) -> Result<ArrayRef, ArrowError> {
+    // SAFETY: `StrColumn` guarantees all dictionary terms are valid UTF-8.
+    unsafe { decode_ords_to_byte_view_array::<StringViewType>(str_ff.dictionary(), term_ords) }
+}
+
 /// Given an unordered collection of TermOrdinals for the given BytesColumn, return a
 /// `BinaryViewArray` with one row per input term ordinal (in the input order).
-///
-/// This is identical to `ords_to_string_array` but uses `BinaryViewBuilder` for binary data.
 ///
 /// `NULL_TERM_ORDINAL` represents NULL, and will be emitted last in the sorted order.
 pub fn ords_to_bytes_array(
     bytes_ff: BytesColumn,
     term_ords: &UInt64Array,
 ) -> Result<ArrayRef, ArrowError> {
-    // Enumerate the term ordinals to preserve their positions, and then sort them by ordinal.
-    let mut term_ords = term_ords
-        .iter()
-        .enumerate()
-        .map(|(i, maybe_ord)| (i, maybe_ord.unwrap_or(NULL_TERM_ORDINAL)))
-        .collect::<Vec<_>>();
-    term_ords.sort_unstable_by_key(|(_, term_ord)| *term_ord);
-
-    // Iterate over the sorted term ordinals: as we visit each term ordinal, we will append the
-    // term to a BinaryViewBuilder's data buffer, and record a view to be appended later in sorted
-    // order.
-    let mut builder = BinaryViewBuilder::with_capacity(term_ords.len());
-    let mut views: Vec<Option<(u32, u32)>> = Vec::with_capacity(term_ords.len());
-    views.resize(term_ords.len(), None);
-
-    let mut buffer = Vec::new();
-    let mut bytes = Vec::new();
-    let mut current_block_addr = bytes_ff
-        .dictionary()
-        .sstable_index
-        .get_block_with_ord(0)
-        .map_err(|e| {
-            ArrowError::ExternalError(
-                format!("Failed to read dictionary block address: {e}").into(),
-            )
-        })?;
-    let mut current_sstable_delta_reader = bytes_ff
-        .dictionary()
-        .sstable_delta_reader_block(current_block_addr.clone())
-        .map_err(|e| {
-            ArrowError::ExternalError(format!("Failed to open term dictionary: {e}").into())
-        })?;
-    let mut current_ordinal = 0;
-    let mut previous_term: Option<(TermOrdinal, (u32, u32))> = None;
-    for (row_idx, ord) in term_ords {
-        if ord == NULL_TERM_ORDINAL {
-            // NULL_TERM_ORDINAL sorts highest, so all remaining ords will have `None` views, and
-            // be appended to the builder as null.
-            break;
-        }
-
-        // only advance forward if the new ord is different than the one we just processed
-        //
-        // this allows the input TermOrdinal iterator to contain and reuse duplicates, so long as
-        // it's still sorted
-        match &previous_term {
-            Some((previous_ord, previous_view)) if *previous_ord == ord => {
-                // This is the same term ordinal: reuse the previous view.
-                views[row_idx] = Some(*previous_view);
-                continue;
-            }
-            // Fall through.
-            _ => {}
-        }
-
-        // This is a new term ordinal: decode it and append it to the builder.
-        assert!(ord >= current_ordinal);
-        // check if block changed for new term_ord
-        let new_block_addr = bytes_ff
-            .dictionary()
-            .sstable_index
-            .get_block_with_ord(ord)
-            .map_err(|e| {
-                ArrowError::ExternalError(
-                    format!("Failed to read dictionary block address: {e}").into(),
-                )
-            })?;
-        if new_block_addr != current_block_addr {
-            current_block_addr = new_block_addr;
-            current_ordinal = current_block_addr.first_ordinal;
-            current_sstable_delta_reader = bytes_ff
-                .dictionary()
-                .sstable_delta_reader_block(current_block_addr.clone())
-                .map_err(|e| {
-                    ArrowError::ExternalError(
-                        format!("Failed to fetch next dictionary block: {e}").into(),
-                    )
-                })?;
-            bytes.clear();
-        }
-
-        // Move to ord inside that block
-        for _ in current_ordinal..=ord {
-            match current_sstable_delta_reader.advance() {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(ArrowError::ExternalError(
-                        format!("Term ordinal {ord} did not exist in the dictionary.").into(),
-                    ));
-                }
-                Err(e) => {
-                    return Err(ArrowError::ExternalError(
-                        format!("Failed to decode dictionary block: {e}").into(),
-                    ));
-                }
-            }
-            bytes.truncate(current_sstable_delta_reader.common_prefix_len());
-            bytes.extend_from_slice(current_sstable_delta_reader.suffix());
-        }
-        current_ordinal = ord + 1;
-
-        // Set the view for this row_idx.
-        let offset: u32 = buffer
-            .len()
-            .try_into()
-            .expect("Too many terms requested in `ords_to_bytes_array`");
-        let len: u32 = bytes
-            .len()
-            .try_into()
-            .expect("Single term is too long in `ords_to_bytes_array`");
-        buffer.extend_from_slice(&bytes);
-        previous_term = Some((ord, (offset, len)));
-        views[row_idx] = Some((offset, len));
-    }
-
-    // Append all the rows' views to the builder.
-    let block_no = builder.append_block(Buffer::from(buffer));
-    for view in views {
-        // Each view is an offset and len in our single block, or None for a null.
-        match view {
-            Some((offset, len)) => unsafe {
-                builder.append_view_unchecked(block_no, offset, len);
-            },
-            None => builder.append_null(),
-        }
-    }
-
-    Ok(Arc::new(builder.finish()) as ArrayRef)
+    // SAFETY: `BinaryViewType` accepts arbitrary byte slices.
+    unsafe { decode_ords_to_byte_view_array::<BinaryViewType>(bytes_ff.dictionary(), term_ords) }
 }
 
 #[cfg(any(test, feature = "pg_test"))]

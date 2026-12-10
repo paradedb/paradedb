@@ -3,6 +3,7 @@
 -- that use these functions stay valid.
 ALTER FUNCTION paradedb._pgvector_compatibility(boolean, text[]) SET SCHEMA pdb;
 ALTER FUNCTION paradedb._pgvector_extension_event() SET SCHEMA pdb;
+-- SchemaBot requires this statement because its text changed. It changes nothing after the move.
 DO $compat$ BEGIN PERFORM pdb._pgvector_compatibility(true); END $compat$;
 
 ALTER FUNCTION paradedb.atatat_support(internal) SET SCHEMA pdb;

@@ -95,13 +95,13 @@ fn assert_pushdown_parity<T>(conn: &mut PgConnection, query: &str) -> Vec<T>
 where
     T: for<'r> sqlx::FromRow<'r, PgRow> + Send + Unpin + PartialEq + Debug,
 {
-    "SET paradedb.enable_aggregate_custom_scan TO on".execute(conn);
+    "SET paradedb.enable_aggregate_custom_scan TO on; DISCARD PLANS;".execute(conn);
     assert_uses_datafusion_aggregate_scan(conn, query);
     let pushed_down = query.fetch::<T>(conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(conn);
     let native = query.fetch::<T>(conn);
-    "SET paradedb.enable_aggregate_custom_scan TO on".execute(conn);
+    "SET paradedb.enable_aggregate_custom_scan TO on; DISCARD PLANS;".execute(conn);
 
     assert_eq!(
         pushed_down, native,

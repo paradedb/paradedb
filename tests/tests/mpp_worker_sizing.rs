@@ -233,7 +233,7 @@ fn worker_sizing_matrix(
     assert!(!serial_agg.is_empty());
 
     format!(
-        "SET max_parallel_workers_per_gather TO {}; SET parallel_leader_participation TO {};",
+        "SET max_parallel_workers_per_gather TO {}; SET parallel_leader_participation TO {}; DISCARD PLANS;",
         per_gather.0,
         leader.as_guc()
     )

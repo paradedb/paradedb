@@ -160,10 +160,10 @@ where
         + Send
         + Unpin,
 {
-    "SET paradedb.joinscan_force_topk_as_agg = off".execute(conn);
+    "SET paradedb.joinscan_force_topk_as_agg = off; DISCARD PLANS;".execute(conn);
     let sort_exec_plan = explain(conn, query);
     let sort_exec: Vec<T> = query.fetch(conn);
-    "SET paradedb.joinscan_force_topk_as_agg = on".execute(conn);
+    "SET paradedb.joinscan_force_topk_as_agg = on; DISCARD PLANS;".execute(conn);
     let topk_agg_plan = explain(conn, query);
     let topk_agg: Vec<T> = query.fetch(conn);
 
@@ -589,7 +589,7 @@ fn window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnection) {
     assert!(!plan.contains("WindowAggExec"), "{plan}");
     let join_scan: Vec<Row> = query.fetch(&mut conn);
 
-    "SET paradedb.enable_join_custom_scan = off".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     let postgres: Vec<Row> = query.fetch(&mut conn);
 
     assert_eq!(postgres.len(), 10);
@@ -651,7 +651,7 @@ fn distinct_window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnec
         "{join_scan:?}"
     );
 
-    "SET paradedb.enable_join_custom_scan = off".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     let postgres: Vec<Row> = query.fetch(&mut conn);
 
     assert_eq!(postgres.len(), 10);

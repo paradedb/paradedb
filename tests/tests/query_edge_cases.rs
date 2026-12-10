@@ -308,6 +308,7 @@ fn negated_exists_returns_missing_rows_issue_5264(mut conn: PgConnection) {
     SET paradedb.enable_filter_pushdown TO off;
     SET max_parallel_workers TO 0;
     SET parallel_leader_participation TO off;
+    DISCARD PLANS;
     "#
     .execute(&mut conn);
 

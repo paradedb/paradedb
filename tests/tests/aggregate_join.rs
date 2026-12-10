@@ -162,7 +162,7 @@ fn test_join_aggregate_parity_with_postgres(mut conn: PgConnection) {
     .fetch_one::<(i64, f64, f64, f64)>(&mut conn);
 
     // Get result with Postgres default plan (custom scan OFF)
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
 
     let pg_result = r#"
         SELECT COUNT(*), SUM(p.price), MIN(p.price), MAX(p.price)
@@ -369,7 +369,7 @@ fn test_join_aggregate_having_count(mut conn: PgConnection) {
     .fetch(&mut conn);
 
     // With Postgres native (OFF)
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let pg_rows: Vec<(String, i64)> = r#"
         SELECT p.category, COUNT(*)
         FROM products p
@@ -411,7 +411,7 @@ fn test_join_aggregate_having_sum(mut conn: PgConnection) {
     .fetch(&mut conn);
 
     // With Postgres native
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let pg_rows: Vec<(String, i64, f64)> = r#"
         SELECT p.category, COUNT(*), SUM(p.price)
         FROM products p
@@ -475,7 +475,7 @@ fn test_join_aggregate_3table_count(mut conn: PgConnection) {
     "#
     .fetch_one::<(i64,)>(&mut conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let (pg_count,) = r#"
         SELECT COUNT(*)
         FROM products p
@@ -509,7 +509,7 @@ fn test_join_aggregate_3table_group_by(mut conn: PgConnection) {
     "#
     .fetch(&mut conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let pg_rows: Vec<(String, i64, i64, i32)> = r#"
         SELECT p.category, COUNT(*), SUM(r.score), MAX(r.score)
         FROM products p
@@ -549,7 +549,7 @@ fn test_join_aggregate_3table_having(mut conn: PgConnection) {
     "#
     .fetch(&mut conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let pg_rows: Vec<(String, i64)> = r#"
         SELECT p.category, COUNT(*)
         FROM products p
@@ -604,7 +604,7 @@ fn test_join_aggregate_4table(mut conn: PgConnection) {
     "#
     .fetch(&mut conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let pg_rows: Vec<(String, i64, i64)> = r#"
         SELECT p.category, COUNT(*), SUM(r.score)
         FROM products p
@@ -640,7 +640,7 @@ fn test_join_aggregate_sum_distinct(mut conn: PgConnection) {
     "#
     .fetch_one::<(i64,)>(&mut conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let (pg_sum,) = r#"
         SELECT SUM(DISTINCT t.product_id)
         FROM products p
@@ -668,7 +668,7 @@ fn test_join_aggregate_cross_join_falls_back(mut conn: PgConnection) {
     "#
     .fetch_one::<(i64,)>(&mut conn);
 
-    "SET paradedb.enable_aggregate_custom_scan TO off".execute(&mut conn);
+    "SET paradedb.enable_aggregate_custom_scan TO off; DISCARD PLANS;".execute(&mut conn);
     let (pg_count,) = r#"
         SELECT COUNT(*)
         FROM products p

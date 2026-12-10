@@ -975,6 +975,7 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
     r#"
     SET max_parallel_workers = 32;
     SET max_parallel_workers_per_gather = 8;
+    DISCARD PLANS;
     "#
     .execute(&mut conn);
 

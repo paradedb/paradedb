@@ -279,7 +279,7 @@ fn joinscan_self_join_matches_fallback(mut conn: PgConnection) -> Result<(), sql
     "SET paradedb.enable_join_custom_scan = on;".execute(&mut conn);
     let joinscan_rows = query.fetch_result::<Row>(&mut conn)?;
 
-    "SET paradedb.enable_join_custom_scan = off;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     let fallback_rows = query.fetch_result::<Row>(&mut conn)?;
 
     assert_eq!(joinscan_rows, fallback_rows);
@@ -373,7 +373,7 @@ fn joinscan_self_join_duplicate_name_sort_matches_fallback(
     "SET paradedb.enable_join_custom_scan = on;".execute(&mut conn);
     let joinscan_rows = query.fetch_result::<Row>(&mut conn)?;
 
-    "SET paradedb.enable_join_custom_scan = off;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     let fallback_rows = query.fetch_result::<Row>(&mut conn)?;
 
     assert_eq!(joinscan_rows, fallback_rows);

@@ -39,6 +39,14 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 
+BEGIN;
+SET LOCAL paradedb.limit_fetch_multiplier = 1;
+DELETE FROM vsp WHERE id IN (1, 2);
+\pset format unaligned
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]', id LIMIT 2;
+\pset format aligned
+ROLLBACK;
+
 -- mismatch: <=> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;

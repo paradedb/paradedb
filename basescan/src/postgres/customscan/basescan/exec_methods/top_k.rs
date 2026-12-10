@@ -39,6 +39,7 @@ use crate::postgres::customscan::basescan::scan_state::BaseScanState;
 use crate::postgres::customscan::builders::custom_path::ExecMethodType;
 use crate::postgres::customscan::limit_offset::LimitOffset;
 use crate::postgres::customscan::mpp::interrupt::{PgTokioRuntime, block_on_next};
+use crate::postgres::customscan::mpp::run_on_main_thread;
 use crate::postgres::heap::VisibilityChecker;
 use crate::scan::deferred_encode::unpack_doc_address;
 use crate::scan::execution_plan::{
@@ -47,6 +48,7 @@ use crate::scan::execution_plan::{
 };
 
 use pgrx::{check_for_interrupts, pg_sys};
+use tantivy::DocAddress;
 use tantivy::aggregation::AggregationLimitsGuard;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
@@ -255,9 +257,7 @@ impl TopKScanExecState {
         let telemetry: LazySortTelemetry = Arc::new(Mutex::new(
             crate::postgres::customscan::mpp::MainThread::new(LazySortTelemetryState {
                 first_pull_aux_collector,
-                queries_executed: 0,
-                vector_stats: Default::default(),
-                first_pull_aggregation: None,
+                ..Default::default()
             }),
         ));
         self.telemetry = Some(Arc::clone(&telemetry));
@@ -480,6 +480,25 @@ impl ExecMethod for TopKScanExecState {
 
     fn increment_visible(&mut self) {
         self.found += 1;
+    }
+
+    fn record_invisible(&mut self, doc_address: DocAddress) {
+        if let Some(telemetry) = &self.telemetry
+            && self
+                .orderby_info
+                .as_deref()
+                .and_then(|orders| orders.first())
+                .is_some_and(OrderByInfo::is_vector_distance)
+        {
+            run_on_main_thread(|token| {
+                telemetry
+                    .lock()
+                    .unwrap()
+                    .get_mut(token)
+                    .invisible_vector_docs
+                    .insert(doc_address);
+            });
+        }
     }
 
     fn internal_next(&mut self, _state: &mut BaseScanState) -> ExecState {

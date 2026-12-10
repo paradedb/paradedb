@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
+use crate::api::{
+    CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
+};
 use crate::gucs;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
@@ -67,6 +69,7 @@ use tantivy::collector::sort_key::{
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
+use tantivy::fastfield::{AliveBitSet, write_alive_bitset};
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
     ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
@@ -78,9 +81,11 @@ use tantivy::vector::{
     VectorFilterStrategy, VectorSearchBudget, VectorSegment, VectorSimilarityFruit,
 };
 use tantivy::{
-    DateTime, DocAddress, DocId, DocSet, IndexReader, ReloadPolicy, Score, Searcher,
-    SegmentOrdinal, SegmentReader, TantivyDocument, Term, query::Query, schema::OwnedValue,
+    DateTime, DocAddress, DocId, DocSet, IndexReader, ReloadPolicy, Result as TantivyResult, Score,
+    Searcher, SegmentOrdinal, SegmentReader, TantivyDocument, TantivyError, Term, query::Query,
+    schema::OwnedValue,
 };
+use tantivy_common::{BitSet, OwnedBytes};
 
 /// The maximum number of sort-features/`OrderByInfo`s supported for
 /// `SearchIndexReader::search_top_k_in_segments`.
@@ -769,6 +774,7 @@ pub struct SearchIndexReader {
     vector_segments_valid: OnceCell<tantivy::Result<()>>,
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_filter_strategy: Option<VectorFilterStrategy>,
+    vector_retry_readers: HashMap<SegmentId, SegmentReader>,
     /// Whether a Top K vector search returns per-segment scan statistics in
     /// [`TopKSearch::vector_stats`]. A scan whose statistics nothing reads turns it off.
     pub vector_segment_info: bool,
@@ -821,6 +827,7 @@ impl Clone for SearchIndexReader {
             vector_segments_valid: self.vector_segments_valid.clone(),
             vector_routing_plan: self.vector_routing_plan.clone(),
             vector_filter_strategy: self.vector_filter_strategy,
+            vector_retry_readers: self.vector_retry_readers.clone(),
             vector_segment_info: self.vector_segment_info,
             pruning_estimate: self.pruning_estimate.clone(),
             candidate_segments: Arc::clone(&self.candidate_segments),
@@ -1012,6 +1019,35 @@ impl SearchIndexReader {
     pub fn vector_filter_strategy(&self) -> VectorFilterStrategy {
         self.vector_filter_strategy
             .expect("vector filter strategy must be selected before routing or collection")
+    }
+
+    /// Apply the invisible hits from earlier pulls to the current segment snapshot.
+    pub fn exclude_vector_docs(&mut self, docs: &HashSet<DocAddress>) -> TantivyResult<()> {
+        let mut alive_masks = HashMap::default();
+        for doc in docs {
+            let reader = self.searcher.segment_reader(doc.segment_ord);
+            alive_masks
+                .entry(reader.segment_id())
+                .or_insert_with(|| BitSet::with_max_value_and_full(reader.max_doc()))
+                .remove(doc.doc_id);
+        }
+        let mut readers = HashMap::default();
+        for segment in self.underlying_index.searchable_segments()? {
+            if let Some(mask) = alive_masks.remove(&segment.id()) {
+                let mut bytes = Vec::new();
+                write_alive_bitset(&mask, &mut bytes)?;
+                let alive = AliveBitSet::open(OwnedBytes::new(bytes));
+                let reader = SegmentReader::open_with_custom_alive_set(&segment, Some(alive))?;
+                readers.insert(segment.id(), reader);
+            }
+        }
+        if !alive_masks.is_empty() {
+            return Err(TantivyError::InternalError(
+                "the vector retry could not find the segment for an invisible document".into(),
+            ));
+        }
+        self.vector_retry_readers = readers;
+        Ok(())
     }
 
     pub fn plan_vector_filter(&self, name: &FieldName) -> Result<VectorFilterStrategy> {
@@ -1447,6 +1483,7 @@ impl SearchIndexReader {
             vector_segments_valid: OnceCell::new(),
             vector_routing_plan: None,
             vector_filter_strategy: None,
+            vector_retry_readers: Default::default(),
             vector_segment_info: true,
             pruning_estimate: OnceLock::new(),
             candidate_segments,
@@ -2740,11 +2777,18 @@ impl SearchIndexReader {
                 // Record only collected candidates, in the same lazy order as their fruits.
                 // Rejected segment IDs have no corresponding ProbeStats entry.
                 let collected_ids = std::cell::RefCell::new(Vec::new());
-                let readers =
-                    self.segment_readers_with_query_kind(segments)
-                        .inspect(|(_, reader, _)| {
-                            collected_ids.borrow_mut().push(reader.segment_id());
-                        });
+                let readers = self
+                    .segment_readers_with_query_kind(segments)
+                    .map(|(ordinal, reader, kind)| {
+                        let reader = self
+                            .vector_retry_readers
+                            .get(&reader.segment_id())
+                            .unwrap_or(reader);
+                        (ordinal, reader, kind)
+                    })
+                    .inspect(|(_, reader, _)| {
+                        collected_ids.borrow_mut().push(reader.segment_id());
+                    });
                 let batches: Box<dyn Iterator<Item = Vec<_>>> = match routing {
                     VectorRouting::Shared(..) => Box::new(readers.map(|reader| vec![reader])),
                     VectorRouting::Local => Box::new(std::iter::once(readers.collect())),

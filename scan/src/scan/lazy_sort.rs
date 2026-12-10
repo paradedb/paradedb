@@ -39,10 +39,11 @@ use datafusion::physical_plan::metrics::{
     BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, RecordOutput,
 };
 use futures::Stream;
+use tantivy::DocAddress;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::index::SegmentId;
 
-use crate::api::OrderByInfo;
+use crate::api::{HashSet, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
@@ -52,6 +53,7 @@ use crate::index::reader::vector::VectorFilterPlan;
 use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
+use crate::postgres::customscan::mpp::MainThreadToken;
 use crate::postgres::customscan::mpp::interrupt::{
     check_for_cancel, check_for_interrupts_or_cancel,
 };
@@ -151,6 +153,7 @@ pub struct LazySortTelemetryState {
     pub queries_executed: usize,
     pub vector_stats: VectorScanStats,
     pub first_pull_aggregation: Option<(IntermediateAggregationResults, Option<usize>)>,
+    pub invisible_vector_docs: HashSet<DocAddress>,
 }
 
 pub type LazySortTelemetry =
@@ -726,6 +729,7 @@ struct LazySortStreamState {
     segment_target: LazySegmentTarget,
     vector_routing: VectorRouting,
     window_cursor: TopKWindowCursor,
+    applied_vector_exclusions: usize,
     filter_metrics: FilterStepMetrics,
     dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
     schema: SchemaRef,
@@ -892,6 +896,7 @@ impl LazySortStreamState {
             segment_target,
             vector_routing,
             window_cursor,
+            applied_vector_exclusions: 0,
             filter_metrics,
             dynamic_filters,
             schema,
@@ -1023,8 +1028,29 @@ impl LazySortStreamState {
 
     /// Executes one expanding `SA` Top-K window pull, deduplicating against `emitted_docs`
     /// and materializing surviving rows.
-    fn execute_sa_window(&mut self, pull: &WindowPull) -> Result<Option<RecordBatch>> {
+    fn execute_sa_window(
+        &mut self,
+        mut pull: WindowPull,
+        token: MainThreadToken,
+    ) -> Result<Option<RecordBatch>> {
         let timer = self.baseline_metrics.elapsed_compute().timer();
+        if !pull.is_first_pull
+            && let Some(telemetry) = &self.lazy_sort.telemetry
+        {
+            let excluded = {
+                let telemetry = telemetry.lock().unwrap();
+                let docs = &telemetry.get(token).invisible_vector_docs;
+                (docs.len() != self.applied_vector_exclusions).then(|| docs.clone())
+            };
+            if let Some(docs) = excluded {
+                self.sa_reader
+                    .exclude_vector_docs(&docs)
+                    .map_err(|error| DataFusionError::External(Box::new(error)))?;
+                self.applied_vector_exclusions = docs.len();
+            }
+            // Excluded hits no longer occupy positions in the already consumed prefix.
+            pull.window.offset.0 -= self.applied_vector_exclusions;
+        }
         let (pre_filters, _) = update_scanner_filters(
             &self.scanner,
             &self.dynamic_filters,
@@ -1039,7 +1065,7 @@ impl LazySortStreamState {
         let mut top_k_search = self.segment_target.search_window(
             &self.sa_reader,
             &self.lazy_sort,
-            pull,
+            &pull,
             &self.vector_routing,
         );
         check_for_cancel()?;
@@ -1186,7 +1212,7 @@ pub(super) fn build_lazy_sort_stream(
 
                     // 3. Execute the `SA` Top-K search, deduplicate against previously emitted `SA`/`RA`
                     //    documents, and materialize surviving rows.
-                    let sa_batch = state.execute_sa_window(&pull)?;
+                    let sa_batch = state.execute_sa_window(pull, token)?;
                     check_for_cancel()?;
                     if let Some(batch) = sa_batch {
                         Ok(LazySortStep::Yield(state.record_output(batch)))

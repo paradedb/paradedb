@@ -97,6 +97,8 @@ pub trait ExecMethod {
         // default of noop
     }
 
+    fn record_invisible(&mut self, _doc_address: DocAddress) {}
+
     /// This is called:
     /// * by the `init` method (by default)
     /// * in a parallel-workers leader (_not_ in any parallel workers) during re-scans

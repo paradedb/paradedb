@@ -147,14 +147,14 @@ SELECT pdb.agg('{"avg": {"field": "response_time"}}'::jsonb)
        FILTER (WHERE status_code >= 500)
 FROM logs
 WHERE description ||| 'error';
-                                                                                                         QUERY PLAN                                                                                                          
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                     QUERY PLAN                                                                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
    Output: pdb.agg_fn('pdb.agg'::text)
    Index: logs_idx
-   Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"const_score":{"query":{"range":{"field":"status_code","lower_bound":{"included":500},"upper_bound":null}},"score":0.0}}]}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
-     Aggregate Definition: {"0":{"aggs":{"0":{"avg":{"field":"response_time","missing":null}}},"filter":{"query":{"range":{"field":"status_code","lower_bound":{"included":500},"upper_bound":null}},"type":"FilterQuery"}}}
+     Aggregate Definition: {"0":{"avg":{"field":"response_time","missing":null}}}
 (6 rows)
 
 SELECT pdb.agg('{"avg": {"field": "response_time"}}'::jsonb)

@@ -82,6 +82,9 @@ static ENABLE_BITMAP_INTERSECTION: GucSetting<bool> = GucSetting::<bool>::new(tr
 /// Allows the user to toggle the use of our "ParadeDB Aggregate Scan".
 static ENABLE_AGGREGATE_CUSTOM_SCAN: GucSetting<bool> = GucSetting::<bool>::new(true);
 
+/// Push a FILTER that every aggregate of a query shares into the search query.
+static ENABLE_AGGREGATE_FILTER_PUSHDOWN: GucSetting<bool> = GucSetting::<bool>::new(true);
+
 static COUNT_PARALLEL_THRESHOLD_MULTIPLIER: GucSetting<f64> = GucSetting::<f64>::new(96.0);
 
 /// Allows visibility proofs from segment bounds and heap-block document ranges.
@@ -542,6 +545,15 @@ pub fn init() {
         c"Enable ParadeDB's custom aggregate scan",
         c"Enable ParadeDB's custom aggregate scan, which replaces row-based aggregates with column-based aggregates where beneficial",
         &ENABLE_AGGREGATE_CUSTOM_SCAN,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
+        c"paradedb.enable_aggregate_filter_pushdown",
+        c"Push a FILTER shared by every aggregate into the search query",
+        c"When every aggregate of a query without GROUP BY has the same FILTER, search for the rows that pass it, as if the condition were in WHERE. Disable to run the FILTER as a filter aggregation over every row the query matches",
+        &ENABLE_AGGREGATE_FILTER_PUSHDOWN,
         GucContext::Userset,
         GucFlags::default(),
     );
@@ -1323,6 +1335,10 @@ pub fn enable_custom_scan() -> bool {
 
 pub fn enable_aggregate_custom_scan() -> bool {
     ENABLE_AGGREGATE_CUSTOM_SCAN.get()
+}
+
+pub fn enable_aggregate_filter_pushdown() -> bool {
+    ENABLE_AGGREGATE_FILTER_PUSHDOWN.get()
 }
 
 pub fn enable_visibility_map_shortcuts() -> bool {

@@ -433,6 +433,20 @@ impl AggregateType {
         }
     }
 
+    /// Drops the filter, for a caller that applies it to the rows this
+    /// aggregate is fed.
+    pub fn remove_filter(&mut self) {
+        match self {
+            AggregateType::CountAny { filter, .. }
+            | AggregateType::Count { filter, .. }
+            | AggregateType::Sum { filter, .. }
+            | AggregateType::Avg { filter, .. }
+            | AggregateType::Min { filter, .. }
+            | AggregateType::Max { filter, .. }
+            | AggregateType::Custom { filter, .. } => *filter = None,
+        }
+    }
+
     pub fn filter_expr_mut(&mut self) -> Option<&mut SearchQueryInput> {
         match self {
             AggregateType::CountAny { filter, .. } => filter.as_mut().map(Arc::make_mut),

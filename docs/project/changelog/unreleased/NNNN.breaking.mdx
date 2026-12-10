@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- The internal functions behind the search operators, casts, types and planner support, the `bm25_handler` index access method handler, the `anyelement_bm25_ops` and `anyelement_paradedb_ops` operator classes, and the `rangerelation`, `testtable` and `tantivyvalue` types are now in the `pdb` schema. `ALTER EXTENSION pg_search UPDATE` moves them, and existing indexes and queries keep working. SQL that names one of these objects with `paradedb.` must use `pdb.`, for example `'Contains'::pdb.rangerelation`.

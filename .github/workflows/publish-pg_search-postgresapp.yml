@@ -324,7 +324,7 @@ jobs:
           asset_name: ${{ steps.pkg.outputs.pkg_name }}.cosign.bundle
           overwrite: true
 
-  update-postgresapp:
+  update-upstream-postgreapp:
     name: Open Postgres.app Release PR
     needs: build-and-upload-postgresapp
     runs-on: ubuntu-latest
@@ -454,7 +454,7 @@ jobs:
 
   notify-failure:
     name: Notify Slack on Failure
-    needs: [build-and-upload-postgresapp, update-postgresapp]
+    needs: [build-and-upload-postgresapp, update-upstream-postgreapp]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

@@ -7,6 +7,8 @@ CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
+-- Show the HINT of each warning, which holds the remedy.
+\set VERBOSITY default
 -- Create test table with appropriate data
 CALL pdb.create_paradedb_test_table(
   schema_name => 'public',
@@ -40,6 +42,8 @@ WHERE description ||| 'shoes'
 ORDER BY description  -- Not marked as fast
 LIMIT 5;
 WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "description" is not columnar in index "products_base_idx". This may cause poor performance on large datasets (table: test_products)
+HINT:  Recreate index "products_base_idx" and replace description with (description::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
  id |     description     
 ----+---------------------
   5 | Generic shoes
@@ -74,6 +78,8 @@ WHERE category ||| 'electronics'
 ORDER BY rating DESC, created_at DESC, id DESC, category DESC, description DESC, last_updated_date DESC  -- 6 columns, max is 5
 LIMIT 10;
 WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY has 6 columns but Top K supports maximum 5. This may cause poor performance on large datasets (table: test_products)
+HINT:  Reduce ORDER BY columns to 5 or fewer.
+To disable this warning: SET paradedb.planner_warnings = 'off'
  id 
 ----
 (0 rows)
@@ -99,6 +105,8 @@ WHERE category === 'Electronics'
 ORDER BY category DESC  -- Doesn't match - index has lower()
 LIMIT 5;
 WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets (table: test_products)
+HINT:  Include the ORDER BY columns in the ParadeDB index with columnar storage. Numeric columns are columnar by default.
+To disable this warning: SET paradedb.planner_warnings = 'off'
  id | category 
 ----+----------
 (0 rows)
@@ -122,6 +130,8 @@ WHERE category === 'Electronics'
 ORDER BY category DESC  -- Should warn
 LIMIT 10;
 WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets (table: test_products)
+HINT:  Include the ORDER BY columns in the ParadeDB index with columnar storage. Numeric columns are columnar by default.
+To disable this warning: SET paradedb.planner_warnings = 'off'
                                                 QUERY PLAN                                                 
 -----------------------------------------------------------------------------------------------------------
  Limit
@@ -146,6 +156,8 @@ WHERE category === 'Electronics'
 ORDER BY category DESC
 LIMIT 10;
 WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets (table: test_products)
+HINT:  Include the ORDER BY columns in the ParadeDB index with columnar storage. Numeric columns are columnar by default.
+To disable this warning: SET paradedb.planner_warnings = 'off'
                                                 QUERY PLAN                                                 
 -----------------------------------------------------------------------------------------------------------
  Limit
@@ -165,6 +177,8 @@ WHERE category === 'Electronics'
 ORDER BY category DESC
 LIMIT 10;
 ERROR:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets (table: test_products)
+HINT:  Include the ORDER BY columns in the ParadeDB index with columnar storage. Numeric columns are columnar by default.
+To disable this warning: SET paradedb.planner_warnings = 'off'
 -- Test 9: Disable validation mid-session
 \echo 'Test 9: Disable validation (no warning)'
 Test 9: Disable validation (no warning)

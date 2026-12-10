@@ -1,6 +1,8 @@
 -- A field without columnar storage gets a diagnostic that names the index and a HINT
 -- that adds columnar storage and keeps the tokenizer and its options.
 \set VERBOSITY default
+-- pg_search looks up the citext type once per backend. Create citext before the first index.
+CREATE EXTENSION IF NOT EXISTS citext;
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 CREATE TABLE columnar_diag (
@@ -22,7 +24,8 @@ EXPLAIN (COSTS OFF)
 SELECT title, COUNT(*) FROM columnar_diag
 WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
 WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "columnar_diag_idx" (table: columnar_diag)
-HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off'
+HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                     QUERY PLAN                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -41,7 +44,8 @@ HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.uni
 EXPLAIN (COSTS OFF)
 SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
 WARNING:  Aggregate Scan not used: aggregate input field "title" is not columnar in index "columnar_diag_idx" (table: columnar_diag)
-HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off'
+HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                  QUERY PLAN                                                                                                 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -53,11 +57,12 @@ HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.uni
          Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (7 rows)
 
--- Top K ordered by a column without columnar storage.
+-- Top K ordered by a column without columnar storage, first or after a columnar one.
 EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
 WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_idx". This may cause poor performance on large datasets (table: columnar_diag)
-HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off'
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                 QUERY PLAN                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -71,16 +76,67 @@ HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer
                Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (9 rows)
 
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY id, body LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_idx". This may cause poor performance on large datasets (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: id, body COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- A columnar column sorted by lower(): the HINT does not ask for columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY lower(category) LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets (table: columnar_diag)
+HINT:  Include the ORDER BY columns in the ParadeDB index with columnar storage. Numeric columns are columnar by default.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (lower(category))
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
 -- pdb.exists() on a path of a JSON column without columnar storage.
 SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
 ERROR:  field "metadata.color" is not columnar in index "columnar_diag_idx", which pdb.exists() requires
 HINT:  Recreate index "columnar_diag_idx" and replace metadata with (metadata::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
 -- The index from the hints: every query above uses the index, and search results stay the same.
 DROP INDEX columnar_diag_idx;
 CREATE INDEX columnar_diag_idx ON columnar_diag
 USING paradedb (id, (title::pdb.unicode_words('columnar=true')),
                 (category::pdb.unicode_words('columnar=true')),
-                ((body)::pdb.simple('stemmer=english', 'columnar=true')),
+                (body::pdb.simple('stemmer=english', 'columnar=true')),
                 (metadata::pdb.unicode_words('columnar=true')));
 EXPLAIN (COSTS OFF)
 SELECT title, COUNT(*) FROM columnar_diag
@@ -141,6 +197,13 @@ SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
   2
 (1 row)
 
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
 SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
  id 
 ----
@@ -149,13 +212,143 @@ SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
   3
 (3 rows)
 
-SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY id;
+SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
  id 
 ----
   1
-  3
-(2 rows)
+(1 row)
 
 DROP TABLE columnar_diag;
+-- With pdb in search_path, the HINT still writes the pdb tokenizer, and it names the column
+-- under an alias or an expression.
+CREATE TABLE columnar_diag_expr (id int PRIMARY KEY, lt text, ng text, ci citext, meta jsonb);
+INSERT INTO columnar_diag_expr VALUES (1, 'Foo Bar', 'abcdef', 'AbC', '{"color": "Blue"}');
+CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
+USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower')),
+                (ng::pdb.ngram(3, 5, 'alias=ng3')), ci,
+                (meta::pdb.simple('stemmer=english')));
+SET search_path = public, pdb;
+SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+ERROR:  field "lt_lower" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (lower(lt)::pdb.simple('alias=lt_lower')) with (lower(lt)::pdb.simple('alias=lt_lower', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
+ERROR:  field "ng3" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (ng::pdb.ngram('3', '5', 'alias=ng3')) with (ng::pdb.ngram('3', '5', 'alias=ng3', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
+ERROR:  field "meta.color" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (meta::pdb.simple('stemmer=english')) with (meta::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+RESET search_path;
+-- A citext column has no tokenizer to add 'columnar=true' to, so there is no HINT.
+SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
+ERROR:  field "ci" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires
+DROP TABLE columnar_diag_expr;
+-- An index with JSON field options: the HINT sets "fast" in the option, which keeps the
+-- tokenizer.
+CREATE TABLE columnar_diag_v1 (id int PRIMARY KEY, body text);
+INSERT INTO columnar_diag_v1 VALUES (1, 'running fast');
+SET client_min_messages = error;
+CREATE INDEX columnar_diag_v1_idx ON columnar_diag_v1 USING bm25 (id, body)
+WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default", "stemmer": "English"}, "fast": false}}');
+RESET client_min_messages;
+SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
+ERROR:  field "body" is not columnar in index "columnar_diag_v1_idx", which pdb.exists() requires
+HINT:  Recreate index "columnar_diag_v1_idx" with "fast": true for "body" in its text_fields option.
+SELECT id FROM columnar_diag_v1 WHERE body ||| 'run';
+ id 
+----
+  1
+(1 row)
+
+DROP INDEX columnar_diag_v1_idx;
+SET client_min_messages = error;
+CREATE INDEX columnar_diag_v1_idx ON columnar_diag_v1 USING bm25 (id, body)
+WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default", "stemmer": "English"}, "fast": true}}');
+RESET client_min_messages;
+SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_v1 WHERE body ||| 'run';
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE columnar_diag_v1;
+-- A field of a composite type: the HINT changes the type of the field.
+CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
+CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);
+INSERT INTO columnar_diag_comp VALUES (1, 'running databases');
+CREATE INDEX columnar_diag_comp_idx ON columnar_diag_comp
+USING paradedb (id, (ROW(summary)::columnar_diag_fields));
+SELECT id FROM columnar_diag_comp WHERE summary @@@ pdb.exists();
+ERROR:  field "summary" is not columnar in index "columnar_diag_comp_idx", which pdb.exists() requires
+HINT:  Drop index "columnar_diag_comp_idx", change field "summary" of type columnar_diag_fields to type pdb.simple('stemmer=english', 'columnar=true'), and create the index again. This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_comp WHERE summary ||| 'run';
+ id 
+----
+  1
+(1 row)
+
+DROP INDEX columnar_diag_comp_idx;
+ALTER TYPE columnar_diag_fields
+    ALTER ATTRIBUTE summary TYPE pdb.simple('stemmer=english', 'columnar=true');
+CREATE INDEX columnar_diag_comp_idx ON columnar_diag_comp
+USING paradedb (id, (ROW(summary)::columnar_diag_fields));
+SELECT id FROM columnar_diag_comp WHERE summary @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_comp WHERE summary ||| 'run';
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE columnar_diag_comp;
+DROP TYPE columnar_diag_fields;
+-- A partitioned table: one warning names the partitioned index, not its partitions.
+CREATE TABLE columnar_diag_part (id int, category text, body text COLLATE "C")
+PARTITION BY RANGE (id);
+CREATE TABLE columnar_diag_part_1 PARTITION OF columnar_diag_part FOR VALUES FROM (0) TO (100);
+CREATE TABLE columnar_diag_part_2 PARTITION OF columnar_diag_part FOR VALUES FROM (100) TO (200);
+INSERT INTO columnar_diag_part VALUES (1, 'a', 'hello world'), (150, 'a', 'hello there');
+CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
+USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_part_idx". This may cause poor performance on large datasets (tables: columnar_diag_part_1, columnar_diag_part_2)
+HINT:  Recreate index "columnar_diag_part_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: columnar_diag_part.body COLLATE "C"
+         ->  Append
+               ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_part_1
+                     Table: columnar_diag_part_1
+                     Index: columnar_diag_part_1_id_category_body_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_part_2
+                     Table: columnar_diag_part_2
+                     Index: columnar_diag_part_2_id_category_body_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(16 rows)
+
+SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists();
+ERROR:  field "body" is not columnar in index "columnar_diag_part_idx", which pdb.exists() requires
+HINT:  Recreate index "columnar_diag_part_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+DROP TABLE columnar_diag_part;
+DROP EXTENSION citext;
 RESET paradedb.enable_aggregate_custom_scan;
 RESET max_parallel_workers_per_gather;

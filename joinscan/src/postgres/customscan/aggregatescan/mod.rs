@@ -121,7 +121,6 @@ use crate::postgres::customscan::{
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
-use crate::postgres::planner_warnings::DISABLE_WARNING_HINT;
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{
@@ -1713,7 +1712,7 @@ impl AggregateScan {
                         format!("Cannot execute pdb.agg: {e}"),
                         pgrx::function_name!(),
                     );
-                    if let Some(hint) = hint {
+                    if let Some(hint) = hint.and_then(|hint| hint()) {
                         report = report.set_hint(hint);
                     }
                     report.report(PgLogLevel::ERROR);
@@ -1721,10 +1720,10 @@ impl AggregateScan {
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
                     let table = _table.name().to_string();
-                    match hint {
+                    match hint.and_then(|hint| hint()) {
                         Some(hint) => Self::add_planner_warning_with_hint(
                             format!("Aggregate Scan not used: {e}"),
-                            format!("{hint} {DISABLE_WARNING_HINT}"),
+                            hint,
                             table,
                         ),
                         None => Self::add_planner_warning(

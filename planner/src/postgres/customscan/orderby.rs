@@ -91,10 +91,14 @@ pub enum SortExpressionType {
 pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
-    /// Only a prefix of the ORDER BY columns can be pushed down
-    PrefixOnly { matched: usize },
+    /// Only a prefix of the ORDER BY columns can be pushed down. `not_columnar` names the
+    /// first ORDER BY field after the prefix that the index has without columnar storage.
+    PrefixOnly {
+        matched: usize,
+        not_columnar: Option<String>,
+    },
     /// Columns are not columnar or not sortable. `not_columnar` names the first ORDER BY
-    /// field that the index has, but without columnar storage.
+    /// field that the index has without columnar storage.
     NotSortable { not_columnar: Option<String> },
     /// ORDER BY uses a vector distance operator whose implied metric
     /// disagrees with the index attribute's opclass (e.g. `<=>` on a
@@ -115,8 +119,10 @@ pub enum PathKeyInfo {
     None,
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
-    /// There were PathKeys, but we can only execute a non-empty prefix of them.
-    UsablePrefix(Vec<OrderByStyle>),
+    /// There were PathKeys, but we can only execute a non-empty prefix of them. The second
+    /// field names the first ORDER BY field after the prefix that the index has without
+    /// columnar storage.
+    UsablePrefix(Vec<OrderByStyle>, Option<String>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
 }
@@ -124,14 +130,14 @@ pub enum PathKeyInfo {
 impl PathKeyInfo {
     pub fn is_usable(&self) -> bool {
         match self {
-            PathKeyInfo::UsablePrefix(_) | PathKeyInfo::UsableAll(_) => true,
+            PathKeyInfo::UsablePrefix(..) | PathKeyInfo::UsableAll(_) => true,
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => false,
         }
     }
 
     pub fn pathkeys(&self) -> Option<&Vec<OrderByStyle>> {
         match self {
-            PathKeyInfo::UsablePrefix(pathkeys) | PathKeyInfo::UsableAll(pathkeys) => {
+            PathKeyInfo::UsablePrefix(pathkeys, _) | PathKeyInfo::UsableAll(pathkeys) => {
                 Some(pathkeys)
             }
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => None,
@@ -464,7 +470,7 @@ where
             if pathkey_styles.is_empty() {
                 return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, None);
             }
         }
 
@@ -604,7 +610,7 @@ where
                 }
                 return PathKeyInfo::Unusable(UnusableReason::NotSortable { not_columnar });
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, not_columnar);
             }
         }
     }

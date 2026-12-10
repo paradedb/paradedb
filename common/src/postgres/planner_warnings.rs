@@ -24,9 +24,8 @@ use pgrx::pg_sys;
 
 use crate::api::HashMap;
 
-/// The last sentence of the `HINT` of a planner warning.
-pub const DISABLE_WARNING_HINT: &str =
-    "To disable this warning: SET paradedb.planner_warnings = 'off'";
+/// The last line of the `HINT` of a planner warning.
+const DISABLE_WARNING_HINT: &str = "To disable this warning: SET paradedb.planner_warnings = 'off'";
 
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
@@ -35,7 +34,8 @@ pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 pub struct WarningData {
     pub contexts: BTreeSet<String>,
     pub details: BTreeSet<String>,
-    pub hints: BTreeSet<String>,
+    /// In the order they were added.
+    pub hints: Vec<String>,
     pub has_contexts: bool,
 }
 
@@ -139,7 +139,8 @@ pub fn add_detailed_planner_warning<
     );
 }
 
-/// Add a warning with a `HINT` that says how to fix its cause.
+/// Add a warning with a `HINT` that says how to fix its cause. The `HINT` also says how to
+/// disable the warning, so `message` does not.
 ///
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
@@ -197,7 +198,11 @@ fn record_planner_warning(
         }
         entry.contexts.extend(filtered_ctxs);
         entry.details.extend(details_vec);
-        entry.hints.extend(hint);
+        if let Some(hint) = hint
+            && !entry.hints.contains(&hint)
+        {
+            entry.hints.push(hint);
+        }
     });
 }
 
@@ -475,13 +480,15 @@ pub fn emit_planner_warnings() {
             return;
         }
 
-        messages.sort();
+        messages.sort_by(|(a, _), (b, _)| a.cmp(b));
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
-            let hints = messages
-                .iter()
-                .flat_map(|(_, hints)| hints.iter().cloned())
-                .collect::<BTreeSet<_>>();
+            let mut hints = Vec::new();
+            for hint in messages.iter().flat_map(|(_, hints)| hints) {
+                if !hints.contains(hint) {
+                    hints.push(hint.clone());
+                }
+            }
             let message = if messages.len() == 1 {
                 messages.remove(0).0
             } else {
@@ -511,15 +518,17 @@ pub fn emit_planner_warnings() {
     });
 }
 
+/// Reports `message` with `hints` and, after them, how to disable the warning. A message
+/// without hints says how to disable the warning in its own text.
 fn report_planner_warning(
     code: pgrx::PgSqlErrorCode,
     message: String,
-    hints: &BTreeSet<String>,
+    hints: &[String],
     level: pgrx::PgLogLevel,
 ) {
     let mut report = pgrx::pg_sys::panic::ErrorReport::new(code, message, pgrx::function_name!());
     if !hints.is_empty() {
-        report = report.set_hint(hints.iter().cloned().collect::<Vec<_>>().join("\n"));
+        report = report.set_hint(format!("{}\n{DISABLE_WARNING_HINT}", hints.join("\n")));
     }
     report.report(level);
 }

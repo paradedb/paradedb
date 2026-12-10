@@ -367,7 +367,7 @@ SELECT category, COUNT(*) FROM citext_agg
 WHERE category ||| 'alpha beta gamma'
 GROUP BY category
 ORDER BY category;
-WARNING:  Aggregate Scan not used: grouping column "category" is not columnar in index "citext_agg_id_category_value_idx" (table: citext_agg)
+WARNING:  Aggregate Scan not used: grouping column "category" is not columnar in index "citext_agg_id_category_value_idx". To disable this warning: SET paradedb.planner_warnings = 'off' (table: citext_agg)
  category | count 
 ----------+-------
  Alpha    |     2
@@ -379,7 +379,7 @@ SELECT category, SUM(value) FROM citext_agg
 WHERE category ||| 'alpha beta'
 GROUP BY category
 ORDER BY category;
-WARNING:  Aggregate Scan not used: grouping column "category" is not columnar in index "citext_agg_id_category_value_idx" (table: citext_agg)
+WARNING:  Aggregate Scan not used: grouping column "category" is not columnar in index "citext_agg_id_category_value_idx". To disable this warning: SET paradedb.planner_warnings = 'off' (table: citext_agg)
  category | sum 
 ----------+-----
  Alpha    |  40

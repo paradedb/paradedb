@@ -95,8 +95,8 @@ use crate::postgres::customscan::{
 };
 use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
+use crate::postgres::index::root_index_name;
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
-use crate::postgres::planner_warnings::DISABLE_WARNING_HINT;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
@@ -2614,8 +2614,7 @@ fn warn_vector_metric_mismatch(
         ),
         format!(
             "Either change the ORDER BY operator to {} (matching the index opclass), \
-             or rebuild the index with the {} opclass on the vector column. \
-             {DISABLE_WARNING_HINT}",
+             or rebuild the index with the {} opclass on the vector column.",
             field_metric.operator(),
             op_metric.opclass_name(),
         ),
@@ -2677,34 +2676,38 @@ fn validate_topk_expectation(
             ),
             format!("Reduce ORDER BY columns to {} or fewer.", max),
         ),
-        PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched }) => (
+        PathKeyInfo::Unusable(
+            UnusableReason::NotSortable {
+                not_columnar: Some(field),
+            }
+            | UnusableReason::PrefixOnly {
+                not_columnar: Some(field),
+                ..
+            },
+        )
+        | PathKeyInfo::UsablePrefix(_, Some(field))
+            if privdata.indexrelid().is_some() =>
+        {
+            let index = PgSearchRelation::open(privdata.indexrelid().unwrap());
+            (
+                format!(
+                    "ORDER BY column \"{field}\" is not columnar in index \"{}\"",
+                    root_index_name(&index)
+                ),
+                columnar_hint(&index, field).unwrap_or_else(|| ORDER_BY_REMEDY.to_string()),
+            )
+        }
+        PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched, .. }) => (
             format!(
                 "only partial prefix of ORDER BY can be pushed down ({} columns matched)",
                 matched
             ),
             PARTIAL_PREFIX_REMEDY.to_string(),
         ),
-        PathKeyInfo::Unusable(UnusableReason::NotSortable { not_columnar }) => {
-            match (not_columnar, privdata.indexrelid()) {
-                (Some(field), Some(indexrelid)) => {
-                    let index = PgSearchRelation::open(indexrelid);
-                    (
-                        format!(
-                            "ORDER BY column \"{field}\" is not columnar in index \"{}\"",
-                            index.name()
-                        ),
-                        columnar_hint(&index, field),
-                    )
-                }
-                _ => (
-                    "ORDER BY columns cannot be pushed down to the index".to_string(),
-                    "Include the ORDER BY columns in the ParadeDB index. Numeric columns are \
-                     columnar by default. For a text column, add 'columnar=true' to the options \
-                     of its tokenizer, which keeps its search results."
-                        .to_string(),
-                ),
-            }
-        }
+        PathKeyInfo::Unusable(UnusableReason::NotSortable { .. }) => (
+            "ORDER BY columns cannot be pushed down to the index".to_string(),
+            ORDER_BY_REMEDY.to_string(),
+        ),
         PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
             field_metric,
             op_metric,
@@ -2729,7 +2732,7 @@ fn validate_topk_expectation(
             "Only standalone pdb.score() or sums of pdb.score() across tables are supported in ORDER BY."
                 .to_string(),
         ),
-        PathKeyInfo::UsablePrefix(matched) => (
+        PathKeyInfo::UsablePrefix(matched, _) => (
             format!(
                 "only partial prefix of ORDER BY can be pushed down ({} of {} columns)",
                 matched.len(),
@@ -2758,15 +2761,17 @@ fn validate_topk_expectation(
              This may cause poor performance on large datasets",
             limit, method_name, reason
         ),
-        format!("{remedy} {DISABLE_WARNING_HINT}"),
+        remedy,
         table_name,
     );
 }
 
+const ORDER_BY_REMEDY: &str = "Include the ORDER BY columns in the ParadeDB index with columnar \
+     storage. Numeric columns are columnar by default.";
+
 const PARTIAL_PREFIX_REMEDY: &str = "Include every ORDER BY column in the ParadeDB index with \
-     columnar storage. For a text column, add 'columnar=true' to the options of its tokenizer, \
-     which keeps its search results. Also check that the normalizer and collation of each column \
-     match the index.";
+     columnar storage, and check that the normalizer and collation of each column match the \
+     index.";
 
 ///
 /// Choose and return an ExecMethodType based on the properties of the builder at planning time.
@@ -3251,11 +3256,12 @@ unsafe fn pullup_topk_pathkeys(
                 max: MAX_TOPK_FEATURES,
             })
         }
-        PathKeyInfo::UsablePrefix(ref prefix) => {
+        PathKeyInfo::UsablePrefix(prefix, not_columnar) => {
             // Top K cannot execute for a prefix of pathkeys, because it eliminates results before
             // the suffix of the pathkey comes into play.
             PathKeyInfo::Unusable(UnusableReason::PrefixOnly {
                 matched: prefix.len(),
+                not_columnar,
             })
         }
         pki @ (PathKeyInfo::None | PathKeyInfo::Unusable(_)) => pki,

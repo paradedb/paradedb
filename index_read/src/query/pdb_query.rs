@@ -25,7 +25,7 @@ use crate::index::synonym_index::{
 use crate::postgres::catalog::OidExt;
 use crate::postgres::columnar_hint::columnar_hint;
 use crate::postgres::datetime::PostgresDateTime;
-use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
+use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes, root_index_name};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::is_datetime_type;
@@ -3145,16 +3145,18 @@ fn exists(field: FieldName, searcher: &Searcher, index_oid: pgrx::pg_sys::Oid) -
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
     if !field_type.is_fast() {
         let index = PgSearchRelation::open(index_oid);
-        ErrorReport::new(
+        let mut report = ErrorReport::new(
             PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
             format!(
                 "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
-                index.name()
+                root_index_name(&index)
             ),
             pgrx::function_name!(),
-        )
-        .set_hint(columnar_hint(&index, &field))
-        .report(PgLogLevel::ERROR);
+        );
+        if let Some(hint) = columnar_hint(&index, &field) {
+            report = report.set_hint(hint);
+        }
+        report.report(PgLogLevel::ERROR);
     }
     ExistsQuery::new(field.into_inner(), field_type.is_json())
 }

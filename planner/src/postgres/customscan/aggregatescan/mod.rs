@@ -37,6 +37,7 @@ use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::index::root_index_name;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
 ///
@@ -76,19 +77,22 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
     }
 }
 
+/// Builds the `HINT` of a reason. Only a reason that gets reported calls it.
+pub type LazyHint = Box<dyn FnOnce() -> Option<String>>;
+
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
     /// An `Incompatible` reason with a `HINT` that says how to make the query eligible.
     IncompatibleWithHint {
         message: String,
-        hint: String,
+        hint: LazyHint,
     },
 }
 
 impl CustomScanBuildError {
     /// The reason and the hint of an `Incompatible` query, `None` for `NotInteresting`.
-    pub fn into_reason(self) -> Option<(String, Option<String>)> {
+    pub fn into_reason(self) -> Option<(String, Option<LazyHint>)> {
         match self {
             Self::NotInteresting => None,
             Self::Incompatible(message) => Some((message, None)),
@@ -99,10 +103,17 @@ impl CustomScanBuildError {
     /// `what` names `field` of the index of `source`, which needs columnar storage.
     pub fn not_columnar(what: String, source: &SourceContext, field: &str) -> Self {
         match source.indexrel() {
-            Some(index) => Self::IncompatibleWithHint {
-                message: format!("{what} is not columnar in index \"{}\"", index.name()),
-                hint: columnar_hint(index, field),
-            },
+            Some(index) => {
+                let index = index.clone();
+                let field = field.to_string();
+                Self::IncompatibleWithHint {
+                    message: format!(
+                        "{what} is not columnar in index \"{}\"",
+                        root_index_name(&index)
+                    ),
+                    hint: Box::new(move || columnar_hint(&index, &field)),
+                }
+            }
             None => Self::Incompatible(format!("{what} is not columnar")),
         }
     }

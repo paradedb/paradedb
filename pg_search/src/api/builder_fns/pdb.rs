@@ -21,6 +21,7 @@ pub use pdb::*;
 #[pgrx::pg_schema]
 mod pdb {
     use std::collections::Bound;
+    use std::fmt::{Display, Formatter};
 
     use crate::postgres::datetime::PostgresDateTime;
     use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -30,7 +31,8 @@ mod pdb {
 
     use macros::builder_fn;
     use pgrx::datum::RangeBound;
-    use pgrx::{AnyElement, AnyNumeric, Range, default, pg_extern};
+    use pgrx::{AnyElement, AnyNumeric, PostgresEnum, Range, default, pg_extern};
+    use serde::Serialize;
 
     #[pg_extern(immutable, parallel_safe, name = "all")]
     pub fn pdb_all() -> pdb::Query {
@@ -523,15 +525,15 @@ mod pdb {
         pgrx::datum::TimestampWithTimeZone
     );
 
-    #[derive(pgrx::PostgresEnum, serde::Serialize)]
+    #[derive(PostgresEnum, Serialize)]
     pub enum RangeRelation {
         Intersects,
         Contains,
         Within,
     }
 
-    impl std::fmt::Display for RangeRelation {
-        fn fmt(&self, f: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> {
+    impl Display for RangeRelation {
+        fn fmt(&self, f: &mut Formatter) -> Result<(), std::fmt::Error> {
             match self {
                 RangeRelation::Intersects => write!(f, "Intersects"),
                 RangeRelation::Contains => write!(f, "Contains"),

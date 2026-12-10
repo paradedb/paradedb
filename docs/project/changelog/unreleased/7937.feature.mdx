@@ -1,0 +1,6 @@
+---
+header: features
+title: Capped counts
+---
+
+`pdb.agg()` accepts `"track_total_hits": N` beside `filter` or `value_count`, like Elasticsearch: `pdb.agg('{"filter": "*", "track_total_hits": 1000}')`. The count reports at most `N` with a `relation` of `"gte"` or `"eq"`, and the scan stops once `N + 1` rows are counted, so a "1000+ results" label no longer reads every matching row. It works with an aggregate `FILTER`, as a window function, and over joins.

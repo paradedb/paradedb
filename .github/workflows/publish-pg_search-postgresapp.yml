@@ -56,28 +56,26 @@ jobs:
           echo "GitHub Tag Version: $VERSION"
           echo "tag_version=$VERSION" >> $GITHUB_OUTPUT
 
-      - name: Check GitHub Release
+      - name: Checkout Git Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Compare Stable Release Tags
         id: latest
         env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: v${{ steps.version.outputs.tag_version }}
+          VERSION: ${{ steps.version.outputs.tag_version }}
         run: |
-          # The tag push can trigger this workflow before the release is created.
-          for attempt in {1..12}; do
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
-              break
-            fi
-            if [[ "$attempt" == 12 ]]; then
-              exit 1
-            fi
-            sleep 10
-          done
-
-          latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-          if [[ "$TAG" == "$latest" ]]; then
-            echo "is_latest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Skipping Postgres.app packages for $TAG. GitHub marks $latest as latest."
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skipping Postgres.app packages for non-stable version $VERSION."
+            exit 0
+          fi
+          git show-ref --verify "refs/tags/v$VERSION"
+          is_latest=$(./scripts/release.sh is-latest "$VERSION")
+          echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
+          if [[ "$is_latest" != true ]]; then
+            echo "Skipping Postgres.app packages for v$VERSION because a newer stable tag exists."
           fi
 
   build-and-upload-postgresapp:

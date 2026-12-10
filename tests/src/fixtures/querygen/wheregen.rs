@@ -233,6 +233,23 @@ impl Expr {
         }
     }
 
+    /// The indexed `Atom`s, as `table.column`, that every row matching `self` must match.
+    pub fn required_indexed_atoms(&self) -> Vec<&str> {
+        match self {
+            Expr::Atom {
+                name,
+                is_indexed: true,
+                ..
+            } => vec![name.as_str()],
+            Expr::And(l, r) => {
+                let mut atoms = l.required_indexed_atoms();
+                atoms.extend(r.required_indexed_atoms());
+                atoms
+            }
+            _ => vec![],
+        }
+    }
+
     /// True when `self.to_sql(" = ")` lowers to a `0.0`-score pushdown restriction accepted by
     /// `SearchQueryInput::is_pushdown_filter` (`=`, `IS NOT NULL`, or an `AND` of those on
     /// indexed literal/fast-field columns).

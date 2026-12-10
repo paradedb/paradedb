@@ -1023,7 +1023,7 @@ impl SearchIndexReader {
     fn top_docs(&self, limit: usize, offset: usize) -> TopDocs {
         TopDocs::with_limit(limit)
             .and_offset(offset)
-            .with_rejected_docs(self.topk_rejected_docs.iter().copied())
+            .ignore(self.topk_rejected_docs.iter().copied())
     }
 
     pub fn plan_vector_filter(&self, name: &FieldName) -> Result<VectorFilterStrategy> {

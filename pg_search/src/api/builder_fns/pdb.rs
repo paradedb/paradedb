@@ -31,12 +31,34 @@ mod pdb {
 
     use macros::builder_fn;
     use pgrx::datum::RangeBound;
-    use pgrx::{AnyElement, AnyNumeric, PostgresEnum, Range, default, extension_sql, pg_extern};
+    use pgrx::{AnyElement, AnyNumeric, Array, PostgresEnum, Range, default, extension_sql, pg_extern};
     use serde::Serialize;
 
     #[pg_extern(immutable, parallel_safe, name = "all")]
     pub fn pdb_all() -> pdb::Query {
         pdb::Query::All
+    }
+
+    #[pg_extern(immutable, parallel_safe, name = "boolean")]
+    pub fn pdb_boolean(
+        must: default!(Array<pdb::Query>, "ARRAY[]::pdb.query[]"),
+        should: default!(Array<pdb::Query>, "ARRAY[]::pdb.query[]"),
+        must_not: default!(Array<pdb::Query>, "ARRAY[]::pdb.query[]"),
+        minimum_should_match: default!(Option<i32>, "NULL"),
+    ) -> pdb::Query {
+        if minimum_should_match.is_some_and(|n| n < 0) {
+            pgrx::ereport!(
+                ERROR,
+                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                "minimum_should_match must be non-negative"
+            );
+        }
+        pdb::Query::Boolean {
+            must: must.iter_deny_null().collect(),
+            should: should.iter_deny_null().collect(),
+            must_not: must_not.iter_deny_null().collect(),
+            minimum_should_match,
+        }
     }
 
     #[pg_extern(immutable, parallel_safe, name = "empty")]

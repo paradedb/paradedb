@@ -1,0 +1,88 @@
+---
+title: Boolean
+description: Combine queries with required, optional and excluded clauses
+canonical: https://www.paradedb.com/docs/reference/full-text/boolean
+---
+
+SQL `AND`, `OR` and `NOT` combine search predicates. A boolean query combines queries inside one predicate, and it can do two
+things that SQL can't:
+
+- A `should` clause next to a `must` clause is optional. It doesn't remove any rows, but a row that matches it gets a higher score.
+- `minimum_should_match` requires a number of the `should` clauses to match.
+
+To search one field, put the field on the left-hand side of `@@@`. Each clause then searches that field, and a text value is
+parsed like the right-hand side of `field @@@ 'text'`.
+
+```sql
+SELECT id, description, pdb.score(id)
+FROM mock_items
+WHERE description @@@ pdb.boolean(
+  must => ARRAY['shoes']::pdb.query[],
+  should => ARRAY['running']::pdb.query[]
+)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ini Expected Response
+ id |     description     |   score
+----+---------------------+-----------
+  3 | Sleek running shoes |  5.817111
+  5 | Generic shoes       | 2.8772602
+  4 | White jogging shoes | 2.4849067
+(3 rows)
+```
+
+To search several fields, put the table name or alias on the left-hand side and name the field in each query string:
+
+```sql
+SELECT id, description, category, pdb.score(id)
+FROM mock_items
+WHERE mock_items @@@ pdb.boolean(
+  should => ARRAY['description:running', 'description:shoes', 'category:footwear']::pdb.query[],
+  minimum_should_match => 2
+)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ini Expected Response
+ id |     description     | category |   score
+----+---------------------+----------+-----------
+  3 | Sleek running shoes | Footwear | 7.7533884
+  5 | Generic shoes       | Footwear | 4.8135376
+  4 | White jogging shoes | Footwear | 4.4211845
+(3 rows)
+```
+
+<div className="mt-8" />
+
+<ParamField body="must" default="ARRAY[]">
+  Queries that a row must match.
+</ParamField>
+<ParamField body="should" default="ARRAY[]">
+  Queries that add to the score. If there are no `must` clauses, a row must
+  match at least one of them.
+</ParamField>
+<ParamField body="must_not" default="ARRAY[]">
+  Queries that a row must not match.
+</ParamField>
+<ParamField body="minimum_should_match" default="NULL">
+  The number of `should` clauses that a row must match.
+</ParamField>
+
+Each argument is an array of `pdb.query` values. Add `::pdb.query[]` to an array of text values.
+
+## Boosting
+
+A boolean query is a `pdb.query`, so it can be cast to [`pdb.boost` or `pdb.const`](/reference/full-text/relevance-tuning):
+
+```sql
+SELECT id, description, category, pdb.score(id)
+FROM mock_items
+WHERE mock_items @@@ pdb.boolean(
+  should => ARRAY['description:shoes', 'category:footwear']::pdb.query[]
+)::pdb.boost(2)
+ORDER BY score DESC
+LIMIT 5;
+```

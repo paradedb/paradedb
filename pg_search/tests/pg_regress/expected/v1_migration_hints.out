@@ -85,6 +85,27 @@ ORDER BY id;
   1
 (1 row)
 
+SELECT id FROM v1_hints
+WHERE v1_hints @@@ pdb.boolean(
+    should => ARRAY['body:running', 'body:shoes', 'category:footwear']::pdb.query[],
+    minimum_should_match => 2
+)
+ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+-- paradedb.boolean(): a should clause that only adds to the score
+SELECT id, pdb.score(id) FROM v1_hints
+WHERE body @@@ pdb.boolean(must => ARRAY['running']::pdb.query[], should => ARRAY['shoes']::pdb.query[])
+ORDER BY id;
+ id |   score    
+----+------------
+  1 |  1.4508328
+  3 | 0.47000363
+(2 rows)
+
 -- paradedb.boost(), paradedb.const_score()
 SELECT id, pdb.score(id) FROM v1_hints WHERE body ||| 'shoes'::pdb.boost(2) ORDER BY id;
  id |   score   
@@ -97,6 +118,24 @@ SELECT id, pdb.score(id) FROM v1_hints WHERE body ||| 'shoes'::pdb.const(3) ORDE
 ----+-------
   1 |     3
 (1 row)
+
+SELECT id, pdb.score(id) FROM v1_hints
+WHERE v1_hints @@@ pdb.boolean(should => ARRAY['body:shoes', 'category:apparel']::pdb.query[])::pdb.boost(2)
+ORDER BY id;
+ id |   score   
+----+-----------
+  1 | 1.9616584
+  3 | 1.9616584
+(2 rows)
+
+SELECT id, pdb.score(id) FROM v1_hints
+WHERE v1_hints @@@ pdb.boolean(should => ARRAY['body:shoes', 'category:apparel']::pdb.query[])::pdb.const(3)
+ORDER BY id;
+ id | score 
+----+-------
+  1 |     3
+  3 |     3
+(2 rows)
 
 -- paradedb.disjunction_max()
 SELECT id FROM v1_hints WHERE body ||| 'shoes' OR category ||| 'apparel' ORDER BY id;

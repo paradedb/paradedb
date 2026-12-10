@@ -397,6 +397,22 @@ impl SearchQueryInput {
             pdb::Query::ScoreAdjusted { query, score } => {
                 Self::score_adjusted(Self::from_unfielded(*query), score)
             }
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                minimum_should_match,
+            } => {
+                let lower = |queries: Vec<pdb::Query>| {
+                    queries.into_iter().map(Self::from_unfielded).collect()
+                };
+                Self::Boolean {
+                    must: lower(must),
+                    should: lower(should),
+                    must_not: lower(must_not),
+                    minimum_should_match: minimum_should_match.map(i64::from),
+                }
+            }
             _ => {
                 ErrorReport::new(
                     PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,

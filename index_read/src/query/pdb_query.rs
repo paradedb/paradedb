@@ -76,6 +76,25 @@ pub fn to_search_query_input(field: FieldName, query: pdb::Query) -> SearchQuery
         pdb::Query::ScoreAdjusted { query, score } => {
             SearchQueryInput::score_adjusted(to_search_query_input(field, *query), score)
         }
+        pdb::Query::Boolean {
+            must,
+            should,
+            must_not,
+            minimum_should_match,
+        } => {
+            let lower = |queries: Vec<pdb::Query>| {
+                queries
+                    .into_iter()
+                    .map(|query| to_search_query_input(field.clone(), query))
+                    .collect()
+            };
+            SearchQueryInput::Boolean {
+                must: lower(must),
+                should: lower(should),
+                must_not: lower(must_not),
+                minimum_should_match: minimum_should_match.map(i64::from),
+            }
+        }
         query => SearchQueryInput::FieldedQuery { field, query },
     }
 }
@@ -216,6 +235,12 @@ pub mod pdb {
     pub enum Query {
         All,
         Empty,
+        Boolean {
+            must: Vec<Query>,
+            should: Vec<Query>,
+            must_not: Vec<Query>,
+            minimum_should_match: Option<i32>,
+        },
         MoreLikeThis {
             key_value: PdbOwnedValue,
             fields: Option<Vec<String>>,
@@ -630,6 +655,39 @@ impl pdb::Query {
                     ScoreAdjustStyle::Const(score) => Box::new(ConstScoreQuery::new(query, score)),
                 }
             }
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                minimum_should_match,
+            } => {
+                let mut clauses = Vec::new();
+                for (occur, queries) in [
+                    (Occur::Must, must),
+                    (Occur::Should, should),
+                    (Occur::MustNot, must_not),
+                ] {
+                    for query in queries {
+                        clauses.push((
+                            occur,
+                            query.into_tantivy_query(
+                                field.clone(),
+                                schema,
+                                index_created_by_version,
+                                parser,
+                                searcher,
+                                index_oid,
+                            )?,
+                        ));
+                    }
+                }
+                match minimum_should_match {
+                    Some(n) => Box::new(BooleanQuery::with_minimum_required_clauses(
+                        clauses, n as usize,
+                    )),
+                    None => Box::new(BooleanQuery::new(clauses)),
+                }
+            }
             pdb::Query::FastFieldRangeWeight {
                 lower_bound,
                 upper_bound,
@@ -829,6 +887,16 @@ impl pdb::Query {
         match self {
             pdb::Query::MoreLikeThis { .. } | pdb::Query::MoreLikeThisDocument { .. } => true,
             pdb::Query::ScoreAdjusted { query, .. } => query.need_scores(),
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                ..
+            } => must
+                .iter()
+                .chain(should)
+                .chain(must_not)
+                .any(Self::need_scores),
             _ => false,
         }
     }
@@ -869,6 +937,7 @@ impl pdb::Query {
             },
             pdb::Query::MoreLikeThis { .. }
             | pdb::Query::MoreLikeThisDocument { .. }
+            | pdb::Query::Boolean { .. }
             | pdb::Query::UnclassifiedString { .. }
             | pdb::Query::UnclassifiedArray { .. }
             | pdb::Query::FuzzyTerm { .. }
@@ -932,6 +1001,16 @@ impl pdb::Query {
             | pdb::Query::UnclassifiedArray { .. } => true,
 
             pdb::Query::ScoreAdjusted { query, .. } => query.needs_tokenizer(),
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                ..
+            } => must
+                .iter()
+                .chain(should)
+                .chain(must_not)
+                .any(Self::needs_tokenizer),
         }
     }
 
@@ -965,6 +1044,16 @@ impl pdb::Query {
             pdb::Query::Proximity { clause } => clause.matches_regex(),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.is_expensive_to_estimate(),
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                ..
+            } => must
+                .iter()
+                .chain(should)
+                .chain(must_not)
+                .any(Self::is_expensive_to_estimate),
 
             _ => false,
         }

@@ -77,18 +77,9 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
         "empty" => "Use table_alias @@@ pdb.empty().".into(),
         "parse" => "Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).".into(),
         "parse_with_field" => "Use field @@@ query_string. To set lenient or conjunction_mode, use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).".into(),
-        "boolean" => MigrationHint {
-            text: "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, write the accepted combinations with AND and OR. Optional clauses that affect only scoring have no direct replacement.",
-            link: FeatureRequestLink::Include,
-        },
-        "boost" => MigrationHint {
-            text: "Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted.",
-            link: FeatureRequestLink::Include,
-        },
-        "const_score" => MigrationHint {
-            text: "Cast an individual search operand to pdb.const, such as field ||| value::pdb.const(score). A compound query cannot take a constant score.",
-            link: FeatureRequestLink::Include,
-        },
+        "boolean" => "Combine search predicates with SQL AND, OR, and NOT. For should clauses that only add to the score, or for minimum_should_match, use field @@@ pdb.boolean(must, should, must_not, minimum_should_match). For clauses on different fields, use table_alias @@@ pdb.boolean(...) with query strings such as 'field:value'.".into(),
+        "boost" => "Cast a search operand to pdb.boost, such as field ||| value::pdb.boost(factor). To boost a compound query, cast pdb.boolean(...) to pdb.boost.".into(),
+        "const_score" => "Cast a search operand to pdb.const, such as field ||| value::pdb.const(score). For a compound query, cast pdb.boolean(...) to pdb.const.".into(),
         "disjunction_max" => MigrationHint {
             text: "DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores.",
             link: FeatureRequestLink::Include,

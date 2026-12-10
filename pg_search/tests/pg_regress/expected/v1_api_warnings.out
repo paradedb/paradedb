@@ -100,7 +100,7 @@ WHERE id @@@ paradedb.disjunction_max(
     ]
 );
 WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API
-HINT:  Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Cast a search operand to pdb.boost, such as field ||| value::pdb.boost(factor). To boost a compound query, cast pdb.boolean(...) to pdb.boost.
 WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API
 HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 WARNING:  paradedb.match() uses the deprecated ParadeDB V1 API

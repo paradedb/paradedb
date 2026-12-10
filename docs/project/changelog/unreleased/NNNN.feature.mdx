@@ -1,0 +1,5 @@
+---
+header: features
+---
+
+- `pdb.boolean(must, should, must_not, minimum_should_match)` combines queries in one predicate, with optional `should` clauses that only add to the score. It replaces `paradedb.boolean`, and a cast of it to `pdb.boost` or `pdb.const` replaces `paradedb.boost` and `paradedb.const_score` of a compound query.

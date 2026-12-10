@@ -75,6 +75,25 @@ impl SearchOperator {
                 query: Box::new(self.classify_query(*query)),
                 score,
             },
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                minimum_should_match,
+            } => {
+                let classify = |queries: Vec<pdb::Query>| {
+                    queries
+                        .into_iter()
+                        .map(|query| self.classify_query(query))
+                        .collect()
+                };
+                pdb::Query::Boolean {
+                    must: classify(must),
+                    should: classify(should),
+                    must_not: classify(must_not),
+                    minimum_should_match,
+                }
+            }
             pdb::Query::UnclassifiedString {
                 string,
                 fuzzy_data,

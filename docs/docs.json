@@ -146,6 +146,7 @@
                       "reference/full-text/regex",
                       "reference/full-text/range-term",
                       "reference/full-text/more-like-this",
+                      "reference/full-text/boolean",
                       "reference/full-text/query-parser",
                       "reference/full-text/all",
                       "reference/full-text/query-builder"

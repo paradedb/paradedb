@@ -38,8 +38,7 @@ SELECT count(*) FROM products
 WHERE EXISTS (SELECT 1 FROM orders
               WHERE orders.name = products.name AND NOT (orders.name === 'bob'))
       AND products.rating = 4 OR products.color === 'blue';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  count 
 -------
      2
@@ -95,16 +94,14 @@ WHERE EXISTS (SELECT 1 FROM orders
               WHERE orders.name = products.name AND NOT (orders.name === $1))
       AND products.rating = 4 OR products.color === 'blue';
 EXECUTE lookup('bob');
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  count 
 -------
      2
 (1 row)
 
 EXECUTE lookup('alice');
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  count 
 -------
      1
@@ -121,8 +118,7 @@ WHERE id @@@ paradedb.with_index(
 );
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
 WARNING:  paradedb.with_index() uses the deprecated ParadeDB V1 API. Apply the predicate to the indexed table or column as shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  count 
 -------
      1
@@ -200,8 +196,7 @@ WHERE EXISTS (SELECT 1 FROM orders c
 INSERT INTO products (id, name) VALUES (3, NULL);
 SELECT id, name @@@ pdb.exists() AS present, (SELECT 1) AS subquery
 FROM products ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  id | present | subquery 
 ----+---------+----------
   1 | t       |        1

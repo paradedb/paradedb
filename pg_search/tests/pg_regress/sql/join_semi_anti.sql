@@ -304,6 +304,95 @@ AND a.category ### 'target_category'
 ORDER BY a.id ASC
 LIMIT 10;
 
+-- =====================================================================
+-- 8. NOT IN subquery whose join key references a pruned side
+-- =====================================================================
+-- Inside the subquery, `b.y = c.y` references tb, the nullable side of
+-- `ta LEFT JOIN tb ... WHERE b.x IS NULL`, which can be planned as an anti
+-- join that prunes tb from the output. The key must still reach join-key
+-- validation so it is rewritten or the pushdown declines. Dropping it
+-- turned the join into a condition-less NestedLoopJoinExec: AggregateScan
+-- returned 2 instead of 0, and JoinScan failed with "no relation entry for
+-- relid 4". Results must match Postgres.
+DROP TABLE IF EXISTS ta, tb, tc, touter, tall CASCADE;
+CREATE TABLE ta (id int PRIMARY KEY, x int);
+CREATE TABLE tb (id int PRIMARY KEY, x int, y int);
+CREATE TABLE tc (id int PRIMARY KEY, y int);
+CREATE TABLE touter (id int PRIMARY KEY, cid int, txt text);
+CREATE TABLE tall (id int PRIMARY KEY, name text);
+INSERT INTO ta SELECT g, g FROM generate_series(1, 6) g;
+INSERT INTO tb VALUES (1, 1, 10), (2, 2, 20);
+INSERT INTO tc VALUES (1, 10), (2, 20), (3, 30);
+INSERT INTO touter SELECT g, g, 'fine' FROM generate_series(1, 5) g;
+INSERT INTO tall SELECT g, 'n' || g FROM generate_series(1, 5) g;
+CREATE INDEX ON ta USING paradedb (id, x);
+CREATE INDEX ON tb USING paradedb (id, x, y);
+CREATE INDEX ON tc USING paradedb (id, y);
+CREATE INDEX ON touter USING paradedb (id, cid, txt);
+CREATE INDEX ON tall USING paradedb (id, name);
+
+-- Ground truth from Postgres. Expected: 0, then no rows.
+SET paradedb.enable_join_custom_scan TO off;
+SET paradedb.enable_aggregate_custom_scan TO off;
+SELECT count(*) FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine';
+
+SELECT o.id, t.name FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine'
+ORDER BY o.id LIMIT 10;
+RESET paradedb.enable_aggregate_custom_scan;
+SET paradedb.enable_join_custom_scan TO on;
+
+-- 8a. AggregateScan over the outer join. Expected: 0.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT count(*) FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine';
+
+SELECT count(*) FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine';
+
+-- 8b. JoinScan with LIMIT. Expected: no rows.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT o.id, t.name FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine'
+ORDER BY o.id LIMIT 10;
+
+SELECT o.id, t.name FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine'
+ORDER BY o.id LIMIT 10;
+
+DROP TABLE ta, tb, tc, touter, tall CASCADE;
+
 -- Cleanup
 DROP TABLE table_a CASCADE;
 DROP TABLE table_b CASCADE;

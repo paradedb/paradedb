@@ -397,6 +397,13 @@ impl SearchQueryInput {
             pdb::Query::ScoreAdjusted { query, score } => {
                 Self::score_adjusted(Self::from_unfielded(*query), score)
             }
+            pdb::Query::DisjunctionMax {
+                disjuncts,
+                tie_breaker,
+            } => Self::DisjunctionMax {
+                disjuncts: disjuncts.into_iter().map(Self::from_unfielded).collect(),
+                tie_breaker,
+            },
             _ => {
                 ErrorReport::new(
                     PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,

@@ -75,6 +75,16 @@ impl SearchOperator {
                 query: Box::new(self.classify_query(*query)),
                 score,
             },
+            pdb::Query::DisjunctionMax {
+                disjuncts,
+                tie_breaker,
+            } => pdb::Query::DisjunctionMax {
+                disjuncts: disjuncts
+                    .into_iter()
+                    .map(|disjunct| self.classify_query(disjunct))
+                    .collect(),
+                tie_breaker,
+            },
             pdb::Query::UnclassifiedString {
                 string,
                 fuzzy_data,

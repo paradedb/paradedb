@@ -86,11 +86,11 @@ SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
 WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API
 HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
 WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API
-HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Use field @@@ pdb.disjunction_max(disjuncts, tie_breaker). For disjuncts on different fields, use table_alias @@@ pdb.disjunction_max(...) with query strings such as 'field:value'.
 disjunction_max
 {"disjunction_max":{"disjuncts":["all"],"tie_breaker":null}}
 (1 row)
--- DisMax and its tie_breaker have no pdb form.
+-- The V1 DisMax and pdb.disjunction_max give the same score.
 SELECT id, pdb.score(id) FROM v1_api_items
 WHERE id @@@ paradedb.disjunction_max(
     tie_breaker => 0.75,
@@ -102,9 +102,17 @@ WHERE id @@@ paradedb.disjunction_max(
 WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API
 HINT:  Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API
-HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Use field @@@ pdb.disjunction_max(disjuncts, tie_breaker). For disjuncts on different fields, use table_alias @@@ pdb.disjunction_max(...) with query strings such as 'field:value'.
 WARNING:  paradedb.match() uses the deprecated ParadeDB V1 API
 HINT:  Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.
+id|score
+1|1.9061548
+(1 row)
+SELECT id, pdb.score(id) FROM v1_api_items
+WHERE body @@@ pdb.disjunction_max(
+    tie_breaker => 0.75,
+    disjuncts => ARRAY[pdb.match('shoes')::pdb.boost(2), pdb.match('running')]
+);
 id|score
 1|1.9061548
 (1 row)

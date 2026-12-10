@@ -3354,6 +3354,7 @@ fn base_query_has_search_predicates(
         | SearchQueryInput::FieldedQuery { query: pdb::Query::UnclassifiedString { .. }, .. }
         | SearchQueryInput::FieldedQuery { query: pdb::Query::UnclassifiedArray { .. }, .. }
         | SearchQueryInput::FieldedQuery { query: pdb::Query::ScoreAdjusted { .. }, .. }
+        | SearchQueryInput::FieldedQuery { query: pdb::Query::DisjunctionMax { .. }, .. }
         | SearchQueryInput::FieldedQuery { query: pdb::Query::TermSet { .. }, .. }
         | SearchQueryInput::FieldedQuery { query: pdb::Query::Term { .. }, .. }
         | SearchQueryInput::FieldedQuery { query: pdb::Query::Phrase { .. }, .. }

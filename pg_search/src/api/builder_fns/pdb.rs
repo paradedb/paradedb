@@ -31,12 +31,23 @@ mod pdb {
 
     use macros::builder_fn;
     use pgrx::datum::RangeBound;
-    use pgrx::{AnyElement, AnyNumeric, PostgresEnum, Range, default, extension_sql, pg_extern};
+    use pgrx::{AnyElement, AnyNumeric, Array, PostgresEnum, Range, default, extension_sql, pg_extern};
     use serde::Serialize;
 
     #[pg_extern(immutable, parallel_safe, name = "all")]
     pub fn pdb_all() -> pdb::Query {
         pdb::Query::All
+    }
+
+    #[pg_extern(immutable, parallel_safe, name = "disjunction_max")]
+    pub fn pdb_disjunction_max(
+        disjuncts: Array<pdb::Query>,
+        tie_breaker: default!(Option<f32>, "NULL"),
+    ) -> pdb::Query {
+        pdb::Query::DisjunctionMax {
+            disjuncts: disjuncts.iter_deny_null().collect(),
+            tie_breaker,
+        }
     }
 
     #[pg_extern(immutable, parallel_safe, name = "empty")]

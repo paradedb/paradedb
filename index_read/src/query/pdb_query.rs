@@ -76,6 +76,16 @@ pub fn to_search_query_input(field: FieldName, query: pdb::Query) -> SearchQuery
         pdb::Query::ScoreAdjusted { query, score } => {
             SearchQueryInput::score_adjusted(to_search_query_input(field, *query), score)
         }
+        pdb::Query::DisjunctionMax {
+            disjuncts,
+            tie_breaker,
+        } => SearchQueryInput::DisjunctionMax {
+            disjuncts: disjuncts
+                .into_iter()
+                .map(|disjunct| to_search_query_input(field.clone(), disjunct))
+                .collect(),
+            tie_breaker,
+        },
         query => SearchQueryInput::FieldedQuery { field, query },
     }
 }
@@ -272,6 +282,10 @@ pub mod pdb {
         ScoreAdjusted {
             query: Box<Query>,
             score: Option<ScoreAdjustStyle>,
+        },
+        DisjunctionMax {
+            disjuncts: Vec<Query>,
+            tie_breaker: Option<f32>,
         },
         Exists,
         FastFieldRangeWeight {
@@ -630,6 +644,31 @@ impl pdb::Query {
                     ScoreAdjustStyle::Const(score) => Box::new(ConstScoreQuery::new(query, score)),
                 }
             }
+            pdb::Query::DisjunctionMax {
+                disjuncts,
+                tie_breaker,
+            } => {
+                let disjuncts = disjuncts
+                    .into_iter()
+                    .map(|disjunct| {
+                        disjunct.into_tantivy_query(
+                            field.clone(),
+                            schema,
+                            index_created_by_version,
+                            parser,
+                            searcher,
+                            index_oid,
+                        )
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                match tie_breaker {
+                    Some(tie_breaker) => Box::new(DisjunctionMaxQuery::with_tie_breaker(
+                        disjuncts,
+                        tie_breaker,
+                    )),
+                    None => Box::new(DisjunctionMaxQuery::new(disjuncts)),
+                }
+            }
             pdb::Query::FastFieldRangeWeight {
                 lower_bound,
                 upper_bound,
@@ -829,6 +868,7 @@ impl pdb::Query {
         match self {
             pdb::Query::MoreLikeThis { .. } | pdb::Query::MoreLikeThisDocument { .. } => true,
             pdb::Query::ScoreAdjusted { query, .. } => query.need_scores(),
+            pdb::Query::DisjunctionMax { disjuncts, .. } => disjuncts.iter().any(Self::need_scores),
             _ => false,
         }
     }
@@ -869,6 +909,7 @@ impl pdb::Query {
             },
             pdb::Query::MoreLikeThis { .. }
             | pdb::Query::MoreLikeThisDocument { .. }
+            | pdb::Query::DisjunctionMax { .. }
             | pdb::Query::UnclassifiedString { .. }
             | pdb::Query::UnclassifiedArray { .. }
             | pdb::Query::FuzzyTerm { .. }
@@ -932,6 +973,9 @@ impl pdb::Query {
             | pdb::Query::UnclassifiedArray { .. } => true,
 
             pdb::Query::ScoreAdjusted { query, .. } => query.needs_tokenizer(),
+            pdb::Query::DisjunctionMax { disjuncts, .. } => {
+                disjuncts.iter().any(Self::needs_tokenizer)
+            }
         }
     }
 
@@ -965,6 +1009,9 @@ impl pdb::Query {
             pdb::Query::Proximity { clause } => clause.matches_regex(),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.is_expensive_to_estimate(),
+            pdb::Query::DisjunctionMax { disjuncts, .. } => {
+                disjuncts.iter().any(Self::is_expensive_to_estimate)
+            }
 
             _ => false,
         }

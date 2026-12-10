@@ -35,7 +35,7 @@ SELECT '{"all":null}'::paradedb.searchqueryinput;
 SELECT '{"all":null}'::jsonb::paradedb.searchqueryinput;
 SELECT paradedb.searchqueryinput_in('"all"');
 SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
--- DisMax and its tie_breaker have no pdb form.
+-- The V1 DisMax and pdb.disjunction_max give the same score.
 SELECT id, pdb.score(id) FROM v1_api_items
 WHERE id @@@ paradedb.disjunction_max(
     tie_breaker => 0.75,
@@ -43,6 +43,11 @@ WHERE id @@@ paradedb.disjunction_max(
         paradedb.boost(2.0, paradedb.match('body', 'shoes')),
         paradedb.match('body', 'running')
     ]
+);
+SELECT id, pdb.score(id) FROM v1_api_items
+WHERE body @@@ pdb.disjunction_max(
+    tie_breaker => 0.75,
+    disjuncts => ARRAY[pdb.match('shoes')::pdb.boost(2), pdb.match('running')]
 );
 
 -- Check the V1 name of a diagnostic function.

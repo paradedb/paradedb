@@ -49,7 +49,10 @@ SELECT id, pdb.score(id) FROM v1_hints WHERE body ||| 'shoes'::pdb.boost(2) ORDE
 SELECT id, pdb.score(id) FROM v1_hints WHERE body ||| 'shoes'::pdb.const(3) ORDER BY id;
 
 -- paradedb.disjunction_max()
-SELECT id FROM v1_hints WHERE body ||| 'shoes' OR category ||| 'apparel' ORDER BY id;
+SELECT id, pdb.score(id) FROM v1_hints
+WHERE body @@@ pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5) ORDER BY id;
+SELECT id, pdb.score(id) FROM v1_hints
+WHERE v1_hints @@@ pdb.disjunction_max(ARRAY['body:shoes', 'category:apparel']::pdb.query[], 0.5) ORDER BY id;
 
 -- paradedb.exists()
 SELECT id FROM v1_hints WHERE body ||| 'running' AND rating IS NOT NULL ORDER BY id;
@@ -87,6 +90,10 @@ SELECT id FROM v1_hints WHERE body === 'shoes' ORDER BY id;
 SELECT id FROM v1_hints WHERE body ||| 'running' AND rating = 5 ORDER BY id;
 SELECT id FROM v1_hints WHERE body === ARRAY['shoes', 'boots'] ORDER BY id;
 SELECT id FROM v1_hints WHERE body ||| 'running walking' AND rating IN (3, 4) ORDER BY id;
+-- paradedb.term_set() across fields scores every match 1.
+SELECT id, pdb.score(id) FROM v1_hints
+WHERE v1_hints @@@ pdb.disjunction_max(ARRAY['rating: IN [5]', 'category: IN [apparel]']::pdb.query[])::pdb.const(1)
+ORDER BY id;
 SELECT id FROM v1_hints WHERE body === 'socks' OR category === 'footwear' ORDER BY id;
 
 -- paradedb.term_with_operator(), paradedb.terms_with_operator()

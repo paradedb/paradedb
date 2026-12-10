@@ -1,0 +1,82 @@
+---
+title: Disjunction Max
+description: Score a row by its best matching query
+canonical: https://www.paradedb.com/docs/reference/full-text/disjunction-max
+---
+
+A disjunction max query matches a row if any of its queries match. The row gets the highest score of its matching queries.
+`OR` adds the scores instead, so a row that matches many queries a little can outrank a row that matches one query well.
+
+To search several fields, put the table name or alias on the left-hand side of `@@@` and name the field in each query string:
+
+```sql
+SELECT id, description, category, pdb.score(id)
+FROM mock_items
+WHERE mock_items @@@ pdb.disjunction_max(
+  ARRAY['description:shoes', 'category:footwear']::pdb.query[],
+  tie_breaker => 0.3
+)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ini Expected Response
+ id |     description      | category |   score
+----+----------------------+----------+-----------
+  5 | Generic shoes        | Footwear | 3.4581435
+  3 | Sleek running shoes  | Footwear | 3.0657902
+  4 | White jogging shoes  | Footwear | 3.0657902
+ 13 | Sturdy hiking boots  | Footwear | 1.9362776
+ 23 | Comfortable slippers | Footwear | 1.9362776
+(5 rows)
+```
+
+With `description ||| 'shoes' OR category ||| 'footwear'`, the first row scores `4.81`, the sum of both matches.
+
+To search one field, put the field on the left-hand side. Each query then searches that field, and a text value is parsed
+like the right-hand side of `field @@@ 'text'`.
+
+```sql
+SELECT id, description, pdb.score(id)
+FROM mock_items
+WHERE description @@@ pdb.disjunction_max(
+  ARRAY[pdb.match('running shoes'), pdb.phrase('running shoes')::pdb.boost(2)]
+)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ini Expected Response
+ id |     description     |   score
+----+---------------------+-----------
+  3 | Sleek running shoes | 11.634222
+  5 | Generic shoes       | 2.8772602
+  4 | White jogging shoes | 2.4849067
+(3 rows)
+```
+
+<div className="mt-8" />
+
+<ParamField body="disjuncts" required>
+  An array of `pdb.query` values. Add `::pdb.query[]` to an array of text
+  values.
+</ParamField>
+<ParamField body="tie_breaker" default={0}>
+  The fraction of the other matching queries' scores that is added to the
+  highest score. `0` keeps only the highest score, and `1` adds all scores like
+  `OR`.
+</ParamField>
+
+## Boosting
+
+A disjunction max query is a `pdb.query`, so it can be cast to [`pdb.boost` or `pdb.const`](/reference/full-text/relevance-tuning):
+
+```sql
+SELECT id, description, category, pdb.score(id)
+FROM mock_items
+WHERE mock_items @@@ pdb.disjunction_max(
+  ARRAY['description:shoes', 'category:footwear']::pdb.query[]
+)::pdb.boost(2)
+ORDER BY score DESC
+LIMIT 5;
+```

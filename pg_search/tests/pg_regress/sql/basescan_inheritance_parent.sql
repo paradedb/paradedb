@@ -14,23 +14,23 @@ ANALYZE inh_child;
 
 -- The query from the issue: one Base Scan per table, 4 rows.
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
 
 -- The same rows without the custom scan.
 SET paradedb.enable_custom_scan = off;
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
 RESET paradedb.enable_custom_scan;
 
 -- The highest ids are in the child.
-SELECT id, kind FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id DESC LIMIT 2;
+SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id DESC LIMIT 2;
 
 -- A DELETE on the parent removes the matching rows of the child too.
 BEGIN;
 EXPLAIN (COSTS OFF)
-DELETE FROM inh_parent WHERE id @@@ paradedb.all();
+DELETE FROM inh_parent WHERE id @@@ pdb.all();
 WITH deleted AS (
-    DELETE FROM inh_parent WHERE id @@@ paradedb.all() RETURNING id, kind
+    DELETE FROM inh_parent WHERE id @@@ pdb.all() RETURNING id, kind
 )
 SELECT id, kind FROM deleted ORDER BY id;
 ROLLBACK;
@@ -48,8 +48,8 @@ ROLLBACK;
 
 -- `FROM ONLY` names just the parent, so Base Scan still scans its index.
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
-SELECT id, kind FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id;
+SELECT id, kind FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id;
 
 -- PostgreSQL computes the select list of an inheritance parent above the `Append`.
 -- `pdb.score` and `pdb.snippet` are wrapped in a PlaceHolderVar, so the Base Scan of
@@ -88,38 +88,38 @@ FROM ONLY inh_parent WHERE kind ||| 'a c' ORDER BY id;
 
 -- A window function on the parent counts the rows of every table.
 SELECT id, kind, count(*) OVER () AS total
-FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 
 -- With `FROM ONLY`, the window function counts the parent's rows.
 SELECT id, kind, count(*) OVER () AS total
-FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 
 -- `pdb.agg()` as a window function on the parent fails, with or without ORDER BY.
 -- PostgreSQL computes it above the `Append`, where no Base Scan can.
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM inh_parent WHERE id @@@ paradedb.all() LIMIT 2;
+FROM inh_parent WHERE id @@@ pdb.all() LIMIT 2;
 
 -- The same through a view or a subquery over the parent.
 CREATE VIEW inh_parent_v AS SELECT id, kind FROM inh_parent;
 SELECT id, kind, count(*) OVER () AS total
-FROM inh_parent_v WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent_v WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM inh_parent_v WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM inh_parent_v WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM (SELECT id, kind FROM inh_parent) s WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM (SELECT id, kind FROM inh_parent) s WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 DROP VIEW inh_parent_v;
 
 -- With `FROM ONLY`, `pdb.agg()` counts the parent's rows.
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS agg
-FROM ONLY inh_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+FROM ONLY inh_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 
 -- `pdb.agg()` as an aggregate on the parent fails: Aggregate Scan declines the parent.
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb) FROM inh_parent
-WHERE id @@@ paradedb.all();
+WHERE id @@@ pdb.all();
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb) FROM ONLY inh_parent
-WHERE id @@@ paradedb.all();
+WHERE id @@@ pdb.all();
 
 -- A table whose only child was dropped keeps `relhassubclass` until ANALYZE, so
 -- PostgreSQL still plans it as an inheritance parent. The rows are correct, but
@@ -132,8 +132,8 @@ INSERT INTO inh_former_parent (kind) VALUES ('a'), ('b'), ('c');
 CREATE INDEX inh_former_parent_idx ON inh_former_parent USING paradedb (id, kind);
 
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
-SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+SELECT id, kind FROM inh_former_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+SELECT id, kind FROM inh_former_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 
 -- `pdb.score` and `pdb.snippet` work on it. `pdb.agg()` fails until ANALYZE.
 SELECT id, pdb.score(id) > 0 AS scored, pdb.snippet(kind)
@@ -146,7 +146,7 @@ FROM inh_former_parent WHERE kind ||| 'a' LIMIT 2;
 -- ANALYZE clears `relhassubclass`, and the scan gets the LIMIT again.
 ANALYZE inh_former_parent;
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM inh_former_parent WHERE id @@@ paradedb.all() ORDER BY id LIMIT 2;
+SELECT id, kind FROM inh_former_parent WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
 DROP TABLE inh_former_parent;
 
 -- A parallel scan of the parent also returns the child's rows. Each INSERT writes its
@@ -190,8 +190,8 @@ CREATE INDEX part_parent_idx ON part_parent USING paradedb (id, kind);
 ANALYZE part_parent;
 
 EXPLAIN (COSTS OFF)
-SELECT id, kind FROM part_parent WHERE id @@@ paradedb.all() ORDER BY id;
-SELECT id, kind FROM part_parent WHERE id @@@ paradedb.all() ORDER BY id;
+SELECT id, kind FROM part_parent WHERE id @@@ pdb.all() ORDER BY id;
+SELECT id, kind FROM part_parent WHERE id @@@ pdb.all() ORDER BY id;
 
 DROP TABLE part_parent;
 DROP TABLE inh_child, inh_parent;

@@ -88,7 +88,7 @@ DROP INDEX native_vectors_idx;
 CREATE INDEX native_vectors_idx ON native_vectors USING paradedb (id, vec);
 SELECT id FROM native_vectors WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 3;
 DROP INDEX native_vectors_idx;
-CREATE INDEX native_vectors_idx ON native_vectors USING bm25 (id, vec pdb.vector_ip_ops);
+CREATE INDEX native_vectors_idx ON native_vectors USING paradedb (id, vec pdb.vector_ip_ops);
 SELECT id FROM native_vectors WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 3;
 DROP TABLE native_vectors;
 

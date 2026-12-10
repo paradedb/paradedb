@@ -23,12 +23,14 @@ ANALYZE maxsim_comments;
 \set plain 'SELECT post_id, MIN(embedding <=> \'[1,0,0]\'::vector) AS distance FROM maxsim_comments WHERE post_id IS NOT NULL AND embedding IS NOT NULL GROUP BY post_id ORDER BY distance, post_id LIMIT 2'
 \set joined 'SELECT c.post_id, MIN(c.embedding <=> \'[1,0,0]\'::vector) AS distance FROM maxsim_comments c JOIN maxsim_posts p ON c.post_id = p.id JOIN maxsim_users u ON p.owner_user_id = u.id WHERE c.embedding IS NOT NULL AND p.body ||| \'code developer\' AND u.about_me ||| \'code developer\' GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 2'
 
-SELECT bool_or(line LIKE '%ParadeDB MaxSim Scan%') AS pushed_down,
+SELECT bool_or(line LIKE '%ParadeDB Aggregate Scan%')
+       AND bool_or(line LIKE '%Backend: MaxSim%') AS pushed_down,
        bool_or(line LIKE '%Group Limit: 2%') AS group_limit
 FROM explain_redact_oid(:'plain') AS line;
 :plain;
 
-SELECT bool_or(line LIKE '%ParadeDB MaxSim Scan%') AS pushed_down,
+SELECT bool_or(line LIKE '%ParadeDB Aggregate Scan%')
+       AND bool_or(line LIKE '%Backend: MaxSim%') AS pushed_down,
        bool_or(line LIKE '%Eligible groups from join%') AS join_filter,
        bool_or(line LIKE '%Tantivy Query:%"field":"body"%') AS post_filter,
        bool_or(line LIKE '%Tantivy Query:%"field":"about_me"%') AS user_filter

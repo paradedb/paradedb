@@ -232,6 +232,7 @@ pub struct WrappedAggregateProjection {
 #[derive(Default)]
 pub struct AggregateScanState {
     pub state: ExecutionState,
+    pub(super) maxsim: Option<super::maxsim::State>,
     /// DataFusion backend state. When `Some`, the DataFusion path is active
     /// and the Tantivy-specific fields are unused. Declared before `source_manifests`,
     /// `bitmap_cell`, `bitmap_exec`, and `indexrel` so streams/runtime drop first.

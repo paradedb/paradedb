@@ -321,11 +321,11 @@ pub struct DataFusionTopK {
 
 /// Private data serialized between planning and execution for AggregateScan.
 ///
-/// The `Tantivy` variant is the existing single-table path. The `DataFusion`
-/// variant is the new join aggregate path (and single-table fallback when
-/// Tantivy bucket limits are exceeded).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum PrivateData {
+    /// Grouped vector Top K, with an optional child supplying eligible group keys.
+    MaxSim(super::maxsim::Plan),
+
     /// Existing single-table Tantivy aggregation path.
     Tantivy {
         indexrelid: pg_sys::Oid,
@@ -333,7 +333,7 @@ pub enum PrivateData {
         aggregate_clause: Box<AggregateCSClause>,
     },
 
-    /// New DataFusion-backed aggregation path (for JOINs).
+    /// DataFusion-backed aggregates for joins and single-table queries that exceed Tantivy limits.
     DataFusion {
         /// The join tree (Scan/Join/Filter nodes).
         plan: RelNode,

@@ -199,7 +199,6 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     #[allow(deprecated)]
     customscan::register_rel_pathlist(customscan::basescan::BaseScan);
     customscan::register_upper_path(customscan::aggregatescan::AggregateScan);
-    customscan::register_upper_path(customscan::maxsim::MaxSimScan);
     customscan::register_upper_path(customscan::joinscan::JoinScan);
 
     // Register hook for SubPlan-based join opportunities (e.g. `col IN (SELECT ...) OR IS NULL`)

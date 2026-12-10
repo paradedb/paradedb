@@ -17,46 +17,39 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use std::ffi::CStr;
 use std::sync::Arc;
 
-use common::api::{AsCStr, QueryVector};
-use common::postgres::customscan::limit_offset::LimitOffset;
-use common::postgres::types::TantivyValue;
-use common::vector::metric::VectorMetric;
-use common::{gucs, nodecast};
-use index_read::index::directory::mvcc::MvccSatisfies;
-use index_read::index::reader::index::SearchIndexReader;
-use index_read::postgres::heap::VisibilityChecker;
-use index_read::postgres::node::NodeExt;
-use index_read::postgres::rel::PgSearchRelation;
-use index_read::postgres::var::VarContext;
-use index_read::query::{SearchQueryInput, value_to_term};
-use index_read::schema::SearchFieldType;
-use pgrx::pg_sys::AsPgCStr;
+use crate::api::{HashSet, QueryVector};
+use crate::index::mvcc::MvccSatisfies;
+use crate::index::reader::index::SearchIndexReader;
+use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
+use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
+use crate::postgres::customscan::builders::custom_state::CustomScanStateWrapper;
+use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
+use crate::postgres::customscan::limit_offset::LimitOffset;
+use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
+use crate::postgres::customscan::pullup::{ResTarget, SourceContext};
+use crate::postgres::customscan::range_table::{get_plain_relation_relid, get_rte};
+use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan, Explainer};
+use crate::postgres::heap::VisibilityChecker;
+use crate::postgres::node::NodeExt;
+use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::search_operator_relations::rte_alias;
+use crate::postgres::types::TantivyValue;
+use crate::postgres::var::VarContext;
+use crate::query::{SearchQueryInput, value_to_term};
+use crate::schema::SearchFieldType;
+use crate::vector::metric::VectorMetric;
+use crate::{gucs, nodecast};
 use pgrx::{IntoDatum, PgList, PgOid, pg_sys};
-use planner::postgres::customscan::builders::custom_path::CustomPathBuilder;
-use planner::postgres::customscan::builders::custom_scan::CustomScanBuilder;
-use planner::postgres::customscan::builders::custom_state::{
-    CustomScanStateBuilder, CustomScanStateWrapper,
-};
-use planner::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
-use planner::postgres::customscan::exec::{
-    begin_custom_scan, end_custom_scan, exec_custom_scan, explain_custom_scan, rescan_custom_scan,
-};
-use planner::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
-use planner::postgres::customscan::pullup::{ResTarget, SourceContext};
-use planner::postgres::customscan::range_table::{get_plain_relation_relid, get_rte};
-use planner::postgres::customscan::{
-    CreateUpperPathsHookArgs, CustomScan, CustomScanState, Explainer,
-};
-use planner::postgres::search_operator_relations::rte_alias;
 use tantivy::query::TermSetQuery;
 use tantivy::schema::OwnedValue;
 use tantivy::vector::{MaxSimFruit, MaxSimHit, ProbeStats};
 
+use super::{AggregateScan, PrivateData};
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct Plan {
+pub struct Plan {
     index: pg_sys::Oid,
     group: String,
     group_type: pg_sys::Oid,
@@ -67,127 +60,82 @@ pub(crate) struct Plan {
     warning_context: String,
 }
 
-impl From<Plan> for *mut pg_sys::List {
-    fn from(plan: Plan) -> Self {
-        let mut list = PgList::new();
-        unsafe {
-            list.push(pg_sys::makeString(
-                serde_json::to_string(&plan).unwrap().as_pg_cstr(),
-            ));
+pub(super) fn create_path(
+    builder: CustomPathBuilder<AggregateScan>,
+    plan: Plan,
+    child: Option<*mut pg_sys::Path>,
+) -> pg_sys::CustomPath {
+    let mut paths = PgList::new();
+    let child_cost = child.map_or(0.0, |path| unsafe {
+        paths.push(path);
+        (*path).total_cost
+    });
+    let rows = builder.args().output_rel().rows.min(plan.fetch as f64);
+    builder
+        .set_rows(rows)
+        .set_startup_cost(child_cost)
+        .set_total_cost(child_cost + rows * unsafe { pg_sys::cpu_tuple_cost })
+        .set_custom_paths(paths)
+        .build(PrivateData::MaxSim(plan))
+}
+
+pub(super) fn plan_path(mut builder: CustomScanBuilder<AggregateScan>) -> pg_sys::CustomScan {
+    builder.set_scanrelid(0);
+    let first = builder.args().tlist.get_ptr(0).unwrap();
+    let PrivateData::MaxSim(plan) = builder.custom_private_mut() else {
+        unreachable!()
+    };
+    AggregateScan::mark_contexts_successful(plan.warning_context.as_str());
+    plan.key_first = unsafe { nodecast!(Var, (*first).expr).is_some() };
+    let mut scan = builder.build();
+    scan.custom_scan_tlist =
+        unsafe { pg_sys::copyObjectImpl(scan.scan.plan.targetlist.cast()).cast() };
+    scan
+}
+
+pub(super) fn init_child(
+    state: &mut CustomScanStateWrapper<AggregateScan>,
+    estate: *mut pg_sys::EState,
+    eflags: i32,
+) {
+    unsafe {
+        let scan = state.csstate.ss.ps.plan.cast::<pg_sys::CustomScan>();
+        if let Some(plan) = PgList::<pg_sys::Plan>::from_pg((*scan).custom_plans).get_ptr(0) {
+            let child = pg_sys::ExecInitNode(plan, estate, eflags);
+            let mut children = PgList::new();
+            children.push(child);
+            state.csstate.custom_ps = children.into_pg();
+            state.custom_state_mut().maxsim.as_mut().unwrap().child = Some(child);
         }
-        list.into_pg()
     }
 }
 
-impl From<*mut pg_sys::List> for Plan {
-    fn from(list: *mut pg_sys::List) -> Self {
-        unsafe {
-            let list = PgList::<pg_sys::Node>::from_pg(list);
-            serde_json::from_slice(list.get_ptr(0).unwrap().as_c_str().unwrap().to_bytes()).unwrap()
-        }
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct State {
-    plan: Option<Plan>,
+pub(super) struct State {
+    plan: Plan,
     child: Option<*mut pg_sys::PlanState>,
     rows: Option<std::vec::IntoIter<MaxSimHit>>,
     clusters_probed: Option<usize>,
 }
 
-impl CustomScanState for State {
-    fn init_exec_method(&mut self, _: *mut pg_sys::CustomScanState) {}
-}
-
-#[derive(Default)]
-pub(crate) struct MaxSimScan;
-
-impl CustomScan for MaxSimScan {
-    const NAME: &'static CStr = c"ParadeDB MaxSim Scan";
-    type Args = CreateUpperPathsHookArgs;
-    type State = State;
-    type PrivateData = Plan;
-
-    fn exec_methods() -> pg_sys::CustomExecMethods {
-        pg_sys::CustomExecMethods {
-            CustomName: Self::NAME.as_ptr(),
-            BeginCustomScan: Some(begin_custom_scan::<Self>),
-            ExecCustomScan: Some(exec_custom_scan::<Self>),
-            EndCustomScan: Some(end_custom_scan::<Self>),
-            ReScanCustomScan: Some(rescan_custom_scan::<Self>),
-            ExplainCustomScan: Some(explain_custom_scan::<Self>),
-            ..Default::default()
+impl State {
+    pub(super) fn new(plan: Plan) -> Self {
+        Self {
+            plan,
+            child: None,
+            rows: None,
+            clusters_probed: None,
         }
     }
 
-    fn create_custom_path(builder: CustomPathBuilder<Self>) -> Vec<pg_sys::CustomPath> {
-        let Some((plan, child)) = (unsafe { plan_grouped_top_k(builder.args()) }) else {
-            return Vec::new();
-        };
-        let mut paths = PgList::new();
-        let child_cost = child.map_or(0.0, |path| unsafe {
-            paths.push(path);
-            (*path).total_cost
-        });
-        let rows = builder.args().output_rel().rows.min(plan.fetch as f64);
-        vec![
-            builder
-                .set_rows(rows)
-                .set_startup_cost(child_cost)
-                .set_total_cost(child_cost + rows * unsafe { pg_sys::cpu_tuple_cost })
-                .set_custom_paths(paths)
-                .build(plan),
-        ]
-    }
-
-    fn plan_custom_path(mut builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan {
-        builder.set_scanrelid(0);
-        Self::mark_contexts_successful(builder.custom_private().warning_context.as_str());
-        let first = builder.args().tlist.get_ptr(0).unwrap();
-        builder.custom_private_mut().key_first = unsafe { nodecast!(Var, (*first).expr).is_some() };
-        let mut scan = builder.build();
-        scan.custom_scan_tlist =
-            unsafe { pg_sys::copyObjectImpl(scan.scan.plan.targetlist.cast()).cast() };
-        scan
-    }
-
-    fn visit_plan_queries(_: &Plan, _: &mut impl FnMut(pg_sys::Oid, &SearchQueryInput)) {}
-
-    fn create_custom_scan_state(
-        mut builder: CustomScanStateBuilder<Self, Plan>,
-    ) -> *mut CustomScanStateWrapper<Self> {
-        let plan = builder.custom_private().clone();
-        builder.custom_state().plan = Some(plan);
-        builder.build()
-    }
-
-    fn begin_custom_scan(
-        state: &mut CustomScanStateWrapper<Self>,
-        estate: *mut pg_sys::EState,
-        eflags: i32,
-    ) {
-        unsafe {
-            let scan = state.csstate.ss.ps.plan.cast::<pg_sys::CustomScan>();
-            if let Some(plan) = PgList::<pg_sys::Plan>::from_pg((*scan).custom_plans).get_ptr(0) {
-                let child = pg_sys::ExecInitNode(plan, estate, eflags);
-                let mut children = PgList::new();
-                children.push(child);
-                state.csstate.custom_ps = children.into_pg();
-                state.custom_state_mut().child = Some(child);
-            }
-        }
-    }
-
-    fn exec_custom_scan(state: &mut CustomScanStateWrapper<Self>) -> *mut pg_sys::TupleTableSlot {
-        let slot = state.scanslot();
-        let snapshot = unsafe { (*state.csstate.ss.ps.state).es_snapshot };
-        let state = state.custom_state_mut();
-        let plan = state.plan.as_ref().unwrap();
-        let rows = state.rows.get_or_insert_with(|| {
-            let result = unsafe { search(plan, state.child, snapshot) };
-            state.clusters_probed =
-                Some(result.stats.iter().map(ProbeStats::clusters_probed).sum());
+    pub(super) fn next(
+        &mut self,
+        slot: *mut pg_sys::TupleTableSlot,
+        snapshot: pg_sys::Snapshot,
+    ) -> *mut pg_sys::TupleTableSlot {
+        let plan = &self.plan;
+        let rows = self.rows.get_or_insert_with(|| {
+            let result = unsafe { search(plan, self.child, snapshot) };
+            self.clusters_probed = Some(result.stats.iter().map(ProbeStats::clusters_probed).sum());
             result.results.into_iter()
         });
         unsafe { pg_sys::ExecClearTuple(slot) };
@@ -216,37 +164,30 @@ impl CustomScan for MaxSimScan {
         }
     }
 
-    fn rescan_custom_scan(state: &mut CustomScanStateWrapper<Self>) {
-        let state = state.custom_state_mut();
-        state.rows = None;
-        state.clusters_probed = None;
-        if let Some(child) = state.child {
+    pub(super) fn rescan(&mut self) {
+        self.rows = None;
+        self.clusters_probed = None;
+        if let Some(child) = self.child {
             unsafe { pg_sys::ExecReScan(child) };
         }
     }
 
-    fn end_custom_scan(state: &mut CustomScanStateWrapper<Self>) {
-        if let Some(child) = state.custom_state_mut().child.take() {
+    pub(super) fn end(self) {
+        if let Some(child) = self.child {
             unsafe { pg_sys::ExecEndNode(child) };
         }
     }
 
-    fn shutdown_custom_scan(_: &mut CustomScanStateWrapper<Self>) {}
-
-    fn explain_custom_scan(
-        state: &CustomScanStateWrapper<Self>,
-        _: *mut pg_sys::List,
-        explainer: &mut Explainer,
-    ) {
-        let plan = state.custom_state().plan.as_ref().unwrap();
-        explainer.add_text("Group By", &plan.group);
-        explainer.add_unsigned_integer("Group Limit", plan.fetch as u64, None);
-        if state.custom_state().child.is_some() {
+    pub(super) fn explain(&self, explainer: &mut Explainer) {
+        explainer.add_text("Backend", "MaxSim");
+        explainer.add_text("Group By", &self.plan.group);
+        explainer.add_unsigned_integer("Group Limit", self.plan.fetch as u64, None);
+        if self.child.is_some() {
             explainer.add_text("Vector Filter", "Eligible groups from join");
         }
         if explainer.is_analyze()
             && gucs::vector_stats()
-            && let Some(probed) = state.custom_state().clusters_probed
+            && let Some(probed) = self.clusters_probed
         {
             explainer.add_unsigned_integer("Vector Clusters Probed", probed as u64, None);
         }
@@ -274,7 +215,7 @@ unsafe fn search(
         .unwrap()
         .field();
     if let Some(child) = child {
-        let mut keys = common::api::HashSet::default();
+        let mut keys = HashSet::default();
         loop {
             pgrx::check_for_interrupts();
             let slot = (*child).ExecProcNode.unwrap()(child);
@@ -328,7 +269,7 @@ unsafe fn search(
         .unwrap()
 }
 
-unsafe fn plan_grouped_top_k(
+pub(super) unsafe fn plan_grouped_top_k(
     args: &CreateUpperPathsHookArgs,
 ) -> Option<(Plan, Option<*mut pg_sys::Path>)> {
     if args.stage != pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG

@@ -24,6 +24,7 @@ pub mod datafusion_build;
 pub mod datafusion_exec;
 pub mod datafusion_project;
 pub mod join_targetlist;
+mod maxsim;
 pub mod pdb_agg;
 pub mod privdat;
 pub mod scan_state;
@@ -617,6 +618,9 @@ impl CustomScan for AggregateScan {
     }
 
     fn create_custom_path(builder: CustomPathBuilder<Self>) -> Vec<pg_sys::CustomPath> {
+        if let Some((plan, child)) = unsafe { maxsim::plan_grouped_top_k(builder.args()) } {
+            return vec![maxsim::create_path(builder, plan, child)];
+        }
         let stage = builder.args().stage;
         let has_combine_agg = unsafe {
             let parse = builder.args().root().parse;
@@ -797,6 +801,7 @@ impl CustomScan for AggregateScan {
         visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
     ) {
         match private_data {
+            PrivateData::MaxSim(_) => {}
             PrivateData::Tantivy {
                 indexrelid,
                 aggregate_clause,
@@ -820,8 +825,6 @@ impl CustomScan for AggregateScan {
     }
 
     fn plan_custom_path(mut builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan {
-        unsafe { bitmap_intersection::keep_bitmap_child_plan(&mut builder) };
-
         // Copied out so the arms below can consume `builder`.
         enum PlanShape {
             Tantivy {
@@ -834,6 +837,7 @@ impl CustomScan for AggregateScan {
             },
         }
         let shape = match builder.custom_private() {
+            PrivateData::MaxSim(_) => return maxsim::plan_path(builder),
             PrivateData::Tantivy {
                 heap_rti,
                 aggregate_clause,
@@ -852,6 +856,7 @@ impl CustomScan for AggregateScan {
             },
         };
 
+        unsafe { bitmap_intersection::keep_bitmap_child_plan(&mut builder) };
         match shape {
             PlanShape::Tantivy {
                 heap_rti,
@@ -958,6 +963,10 @@ impl CustomScan for AggregateScan {
         mut builder: CustomScanStateBuilder<Self, Self::PrivateData>,
     ) -> *mut CustomScanStateWrapper<Self> {
         match builder.custom_private().clone() {
+            PrivateData::MaxSim(plan) => {
+                builder.custom_state().maxsim = Some(maxsim::State::new(plan));
+                builder.build()
+            }
             PrivateData::Tantivy {
                 indexrelid,
                 aggregate_clause,
@@ -1030,6 +1039,10 @@ impl CustomScan for AggregateScan {
         _ancestors: *mut pg_sys::List,
         explainer: &mut Explainer,
     ) {
+        if let Some(maxsim) = &state.custom_state().maxsim {
+            maxsim.explain(explainer);
+            return;
+        }
         if let Some(bitmap_exec) = state.custom_state().bitmap_exec.as_ref() {
             explainer.add_text("Bitmap Intersection", bitmap_exec.index_names().join(", "));
             if explainer.is_analyze()
@@ -1235,6 +1248,10 @@ impl CustomScan for AggregateScan {
         estate: *mut pg_sys::EState,
         eflags: i32,
     ) {
+        if state.custom_state().maxsim.is_some() {
+            maxsim::init_child(state, estate, eflags);
+            return;
+        }
         if let Some(df_state) = state.custom_state_mut().datafusion_state.as_mut() {
             // DataFusion logical/physical planning and any MPP manifest pinning / worker launch
             // happen lazily on first `exec_custom_scan`, once `ExecutePlan` has initialized
@@ -1312,6 +1329,10 @@ impl CustomScan for AggregateScan {
     }
 
     fn rescan_custom_scan(state: &mut CustomScanStateWrapper<Self>) {
+        if let Some(maxsim) = &mut state.custom_state_mut().maxsim {
+            maxsim.rescan();
+            return;
+        }
         state.custom_state_mut().bitmap_cell = None;
         if let Some(bitmap_exec) = state.custom_state_mut().bitmap_exec.as_mut() {
             unsafe { bitmap_exec.rescan() };
@@ -1329,6 +1350,12 @@ impl CustomScan for AggregateScan {
     }
 
     fn exec_custom_scan(state: &mut CustomScanStateWrapper<Self>) -> *mut pg_sys::TupleTableSlot {
+        let slot = state.scanslot();
+        let estate = state.csstate.ss.ps.state;
+        if let Some(maxsim) = &mut state.custom_state_mut().maxsim {
+            let snapshot = unsafe { (*estate).es_snapshot };
+            return maxsim.next(slot, snapshot);
+        }
         if state.custom_state().is_datafusion_backend() {
             Self::exec_datafusion_aggregate(state)
         } else {
@@ -1349,6 +1376,10 @@ impl CustomScan for AggregateScan {
     }
 
     fn end_custom_scan(state: &mut CustomScanStateWrapper<Self>) {
+        if let Some(maxsim) = state.custom_state_mut().maxsim.take() {
+            maxsim.end();
+            return;
+        }
         // Explicitly drop DataFusion and Tantivy execution state BEFORE tearing down the
         // bitmap machinery, source manifests, and index relation. Scorers and background
         // tasks can hold bitmap cursors and buffer/relation pins, so everything that can

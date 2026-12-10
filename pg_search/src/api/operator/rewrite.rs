@@ -237,7 +237,8 @@ impl SearchOperator {
         }
         let field = self.require_field(lhs, field);
         // The runtime classification function mirrors this operator's const-fold path and
-        // takes over when the RHS is a `pdb.query` that planning cannot fold.
+        // takes over when the RHS is a `pdb.query` that planning cannot fold. Its signature has no
+        // schema, because `lookup_internal_function` finds the schema.
         let (query_fn, text_fn, array_fn) = match self {
             Self::Conjunction => (
                 "match_conjunction_search_query_input(paradedb.fieldname, pdb.query)",

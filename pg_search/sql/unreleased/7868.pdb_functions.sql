@@ -433,6 +433,8 @@ BEGIN
 END;
 $$;
 
+-- SchemaBot accepts a DROP only when it names the function as the old extension SQL does.
+-- There, pgrx writes its functions with no schema. `_save_typmod` is hand-written with `paradedb`.
 DROP FUNCTION IF EXISTS match_conjunction_search_query_input(fieldname, pdb.query);
 DROP FUNCTION IF EXISTS match_disjunction_search_query_input(fieldname, pdb.query);
 DROP FUNCTION IF EXISTS term_search_query_input(fieldname, pdb.query);

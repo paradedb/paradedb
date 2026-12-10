@@ -298,12 +298,24 @@ jobs:
 
       - name: Verify PostgreSQL accepts queries and extensions are available
         if: steps.release_gate.outputs.skip != 'true'
+        env:
+          IMAGE_FLAVOR: ${{ matrix.image.flavor }}
         run: |
           set -euo pipefail
+          expected_extensions='pg_search'
+          if [ "$IMAGE_FLAVOR" = paradedb ]; then
+            expected_extensions=$'pg_search\nvector'
+          else
+            vector_available="$(docker exec paradedb psql -At -v ON_ERROR_STOP=1 -U myuser -d mydatabase -c "SELECT name FROM pg_available_extensions WHERE name = 'vector';")"
+            if [ -n "$vector_available" ]; then
+              printf 'Unexpected pgvector package in the official image\n'
+              exit 1
+            fi
+          fi
           for database in mydatabase template1 paradedb; do
             extensions="$(docker exec paradedb psql -At -v ON_ERROR_STOP=1 -U myuser -d "$database" -c "SELECT extname FROM pg_extension WHERE extname IN ('pg_search', 'vector') ORDER BY extname;")"
-            [ "$extensions" = $'pg_search\nvector' ] || {
-              printf 'Expected pg_search and vector in %s, got:\n%s\n' "$database" "$extensions"
+            [ "$extensions" = "$expected_extensions" ] || {
+              printf 'Expected extensions in %s:\n%s\nFound:\n%s\n' "$database" "$expected_extensions" "$extensions"
               exit 1
             }
           done

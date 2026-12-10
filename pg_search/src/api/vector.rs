@@ -52,7 +52,7 @@ extension_sql!(
     name = "pdb_vector_shell"
 );
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
     let input = input.to_str().expect("vector input must be UTF-8").trim();
     let elements = input
@@ -77,7 +77,7 @@ fn vector_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
     vector
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_out(input: PgVectorRef<'_>) -> CString {
     CString::new(format!(
         "[{}]",
@@ -91,7 +91,7 @@ fn vector_out(input: PgVectorRef<'_>) -> CString {
     .expect("vector output must not contain NUL")
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_typmod_in(parts: Array<&CStr>) -> i32 {
     if parts.len() != 1 {
         invalid_vector("vector requires exactly one dimension modifier");
@@ -110,7 +110,7 @@ fn vector_typmod_in(parts: Array<&CStr>) -> i32 {
     dimensions as i32
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_typmod_out(typmod: i32) -> CString {
     CString::new(if typmod < 0 {
         String::new()
@@ -120,7 +120,7 @@ fn vector_typmod_out(typmod: i32) -> CString {
     .unwrap()
 }
 
-#[pg_extern(immutable, strict, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, strict, parallel_safe)]
 unsafe fn vector_recv(mut input: Internal, _typoid: pg_sys::Oid, typmod: i32) -> PgVector {
     let input = input
         .get_mut::<pg_sys::StringInfoData>()
@@ -140,7 +140,7 @@ unsafe fn vector_recv(mut input: Internal, _typoid: pg_sys::Oid, typmod: i32) ->
     vector
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_send(input: PgVectorRef<'_>) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(2 * size_of::<i16>() + size_of_val(input.as_slice()));
     bytes.extend_from_slice(&(input.as_slice().len() as i16).to_be_bytes());
@@ -154,12 +154,12 @@ fn vector_send(input: PgVectorRef<'_>) -> Vec<u8> {
 extension_sql!(
     r#"
 CREATE TYPE pdb.vector (
-    INPUT = paradedb.vector_in,
-    OUTPUT = paradedb.vector_out,
-    RECEIVE = paradedb.vector_recv,
-    SEND = paradedb.vector_send,
-    TYPMOD_IN = paradedb.vector_typmod_in,
-    TYPMOD_OUT = paradedb.vector_typmod_out,
+    INPUT = pdb.vector_in,
+    OUTPUT = pdb.vector_out,
+    RECEIVE = pdb.vector_recv,
+    SEND = pdb.vector_send,
+    TYPMOD_IN = pdb.vector_typmod_in,
+    TYPMOD_OUT = pdb.vector_typmod_out,
     INTERNALLENGTH = VARIABLE,
     ALIGNMENT = int4,
     STORAGE = external
@@ -178,13 +178,13 @@ CREATE TYPE pdb.vector (
     ]
 );
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_coerce(input: PgVector, typmod: i32, _explicit: bool) -> PgVector {
     input.validate(typmod);
     input
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn float4_array_to_vector(input: Array<f32>, typmod: i32, _explicit: bool) -> PgVector {
     let vector = PgVector(
         input
@@ -201,7 +201,7 @@ fn float4_array_to_vector(input: Array<f32>, typmod: i32, _explicit: bool) -> Pg
     vector
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn float8_array_to_vector(input: Array<f64>, typmod: i32, _explicit: bool) -> PgVector {
     let vector = PgVector(
         input
@@ -218,7 +218,7 @@ fn float8_array_to_vector(input: Array<f64>, typmod: i32, _explicit: bool) -> Pg
     vector
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_to_float4_array(input: PgVectorRef<'_>) -> Vec<f32> {
     input.as_slice().to_vec()
 }
@@ -238,19 +238,19 @@ fn matching_dimensions(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) {
     }
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_l2_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
     distance::l2(left.as_slice(), right.as_slice())
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_negative_inner_product(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
     distance::negative_inner_product(left.as_slice(), right.as_slice())
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_cosine_distance(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> f64 {
     matching_dimensions(&left, &right);
     distance::cosine(left.as_slice(), right.as_slice())
@@ -265,7 +265,7 @@ fn compare(left: &PgVectorRef<'_>, right: &PgVectorRef<'_>) -> Ordering {
         .unwrap_or_else(|| left.as_slice().len().cmp(&right.as_slice().len()))
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_cmp(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> i32 {
     match compare(&left, &right) {
         Ordering::Less => -1,
@@ -276,7 +276,7 @@ fn vector_cmp(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> i32 {
 
 macro_rules! comparison {
     ($name:ident, $test:expr) => {
-        #[pg_extern(immutable, parallel_safe)]
+        #[pg_extern(schema = "pdb", immutable, parallel_safe)]
         fn $name(left: PgVectorRef<'_>, right: PgVectorRef<'_>) -> bool {
             ($test)(compare(&left, &right))
         }
@@ -292,34 +292,34 @@ comparison!(vector_gt, |order: Ordering| order.is_gt());
 extension_sql!(
     r#"
 CREATE CAST (pdb.vector AS pdb.vector)
-    WITH FUNCTION paradedb.vector_coerce(pdb.vector, integer, boolean) AS IMPLICIT;
+    WITH FUNCTION pdb.vector_coerce(pdb.vector, integer, boolean) AS IMPLICIT;
 CREATE CAST (real[] AS pdb.vector)
-    WITH FUNCTION paradedb.float4_array_to_vector(real[], integer, boolean) AS ASSIGNMENT;
+    WITH FUNCTION pdb.float4_array_to_vector(real[], integer, boolean) AS ASSIGNMENT;
 CREATE CAST (double precision[] AS pdb.vector)
-    WITH FUNCTION paradedb.float8_array_to_vector(double precision[], integer, boolean) AS ASSIGNMENT;
+    WITH FUNCTION pdb.float8_array_to_vector(double precision[], integer, boolean) AS ASSIGNMENT;
 CREATE CAST (pdb.vector AS real[])
-    WITH FUNCTION paradedb.vector_to_float4_array(pdb.vector);
+    WITH FUNCTION pdb.vector_to_float4_array(pdb.vector);
 CREATE OPERATOR pg_catalog.<-> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_l2_distance, COMMUTATOR = OPERATOR(pg_catalog.<->));
+    FUNCTION = pdb.vector_l2_distance, COMMUTATOR = OPERATOR(pg_catalog.<->));
 CREATE OPERATOR pg_catalog.<#> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_negative_inner_product, COMMUTATOR = OPERATOR(pg_catalog.<#>));
+    FUNCTION = pdb.vector_negative_inner_product, COMMUTATOR = OPERATOR(pg_catalog.<#>));
 CREATE OPERATOR pg_catalog.<=> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_cosine_distance, COMMUTATOR = OPERATOR(pg_catalog.<=>));
+    FUNCTION = pdb.vector_cosine_distance, COMMUTATOR = OPERATOR(pg_catalog.<=>));
 CREATE OPERATOR pg_catalog.< (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_lt, COMMUTATOR = OPERATOR(pg_catalog.>), NEGATOR = OPERATOR(pg_catalog.>=));
+    FUNCTION = pdb.vector_lt, COMMUTATOR = OPERATOR(pg_catalog.>), NEGATOR = OPERATOR(pg_catalog.>=));
 CREATE OPERATOR pg_catalog.<= (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_le, COMMUTATOR = OPERATOR(pg_catalog.>=), NEGATOR = OPERATOR(pg_catalog.>));
+    FUNCTION = pdb.vector_le, COMMUTATOR = OPERATOR(pg_catalog.>=), NEGATOR = OPERATOR(pg_catalog.>));
 CREATE OPERATOR pg_catalog.= (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_eq, COMMUTATOR = OPERATOR(pg_catalog.=), NEGATOR = OPERATOR(pg_catalog.<>), MERGES);
+    FUNCTION = pdb.vector_eq, COMMUTATOR = OPERATOR(pg_catalog.=), NEGATOR = OPERATOR(pg_catalog.<>), MERGES);
 CREATE OPERATOR pg_catalog.<> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_ne, COMMUTATOR = OPERATOR(pg_catalog.<>), NEGATOR = OPERATOR(pg_catalog.=));
+    FUNCTION = pdb.vector_ne, COMMUTATOR = OPERATOR(pg_catalog.<>), NEGATOR = OPERATOR(pg_catalog.=));
 CREATE OPERATOR pg_catalog.>= (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_ge, COMMUTATOR = OPERATOR(pg_catalog.<=), NEGATOR = OPERATOR(pg_catalog.<));
+    FUNCTION = pdb.vector_ge, COMMUTATOR = OPERATOR(pg_catalog.<=), NEGATOR = OPERATOR(pg_catalog.<));
 CREATE OPERATOR pg_catalog.> (LEFTARG = pdb.vector, RIGHTARG = pdb.vector,
-    FUNCTION = paradedb.vector_gt, COMMUTATOR = OPERATOR(pg_catalog.<), NEGATOR = OPERATOR(pg_catalog.<=));
+    FUNCTION = pdb.vector_gt, COMMUTATOR = OPERATOR(pg_catalog.<), NEGATOR = OPERATOR(pg_catalog.<=));
 CREATE OPERATOR CLASS pdb.vector_ops DEFAULT FOR TYPE pdb.vector USING btree AS
     OPERATOR 1 pg_catalog.<, OPERATOR 2 pg_catalog.<=, OPERATOR 3 pg_catalog.=, OPERATOR 4 pg_catalog.>=, OPERATOR 5 pg_catalog.>,
-    FUNCTION 1 paradedb.vector_cmp(pdb.vector, pdb.vector);
+    FUNCTION 1 pdb.vector_cmp(pdb.vector, pdb.vector);
 "#,
     name = "pdb_vector_operators",
     requires = [

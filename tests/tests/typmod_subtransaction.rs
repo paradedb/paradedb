@@ -33,7 +33,7 @@ async fn option_count(conn: &mut PgConnection, option: &str) -> Result<i64> {
 }
 
 async fn lookup(conn: &mut PgConnection, id: i32) -> sqlx::Result<String> {
-    sqlx::query_scalar("SELECT paradedb.generic_typmod_out($1)::text")
+    sqlx::query_scalar("SELECT pdb.generic_typmod_out($1)::text")
         .bind(id)
         .fetch_one(conn)
         .await

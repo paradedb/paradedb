@@ -33,7 +33,7 @@ SELECT 'hello, world'::pdb.ngram(66, 78)::text[];
 RESET ROLE;
 DROP ROLE IF EXISTS typmod_cache_lowpriv;
 -- An id that isn't in the cache table is reported as not found.
-SELECT paradedb.generic_typmod_out(2147483647);
+SELECT pdb.generic_typmod_out(2147483647);
 -- An index whose tokenizer options were deleted from the cache table reports the
 -- missing entry when a new session opens it.
 CREATE TABLE typmod_cache_deleted (id int PRIMARY KEY, body text);

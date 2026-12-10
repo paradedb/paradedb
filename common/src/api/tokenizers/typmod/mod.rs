@@ -47,12 +47,12 @@ use tokenizers::SearchNormalizer;
 
 // Anchored in `_SUBCRATE_PGRX_ANCHORS` in `pg_search/src/lib.rs` so the `cdylib` linker retains
 // these C-ABI symbols.
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
     save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_out(typmod: i32) -> CString {
     let parsed = load_typmod(typmod).unwrap_or_else(|e| e.report());
 

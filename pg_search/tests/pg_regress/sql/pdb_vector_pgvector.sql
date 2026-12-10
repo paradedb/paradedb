@@ -10,7 +10,7 @@ SELECT '[1,2,3]'::vector::pdb.vector(2);
 SELECT '[1,2,3]'::pdb.vector::vector(2);
 
 -- Binary wire compatibility
-SELECT paradedb.vector_send('[1.2345678,1e-40,3.4028235e38]'::pdb.vector)
+SELECT pdb.vector_send('[1.2345678,1e-40,3.4028235e38]'::pdb.vector)
        = vector_send('[1.2345678,1e-40,3.4028235e38]'::vector) AS binary_compatible;
 
 -- Implicit and assignment casts use the shared binary representation

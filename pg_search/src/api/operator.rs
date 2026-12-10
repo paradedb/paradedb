@@ -776,13 +776,13 @@ impl PdbQueryRhs {
 
     /// The `*_to_query` cast that lifts this type to `pdb.query`, or `None` when the value
     /// already is one.
-    fn cast_sig(self) -> Option<&'static std::ffi::CStr> {
+    fn cast_sig(self) -> Option<&'static str> {
         match self {
             Self::Query => None,
-            Self::Fuzzy => Some(c"paradedb.fuzzy_to_query(pdb.fuzzy)"),
-            Self::Boost => Some(c"paradedb.boost_to_query(pdb.boost)"),
-            Self::Slop => Some(c"paradedb.slop_to_query(pdb.slop)"),
-            Self::Const => Some(c"paradedb.const_to_query(pdb.const)"),
+            Self::Fuzzy => Some("fuzzy_to_query(pdb.fuzzy)"),
+            Self::Boost => Some("boost_to_query(pdb.boost)"),
+            Self::Slop => Some("slop_to_query(pdb.slop)"),
+            Self::Const => Some("const_to_query(pdb.const)"),
         }
     }
 }
@@ -796,9 +796,8 @@ pub(crate) unsafe fn build_pdb_query_funcexpr(
     outer_sig: &str,
 ) -> *mut pg_sys::FuncExpr {
     let coerced_rhs: *mut pg_sys::Node = if let Some(cast_sig) = rhs_kind.cast_sig() {
-        let cast_funcid =
-            direct_function_call::<pg_sys::Oid>(pg_sys::regprocedurein, &[cast_sig.into_datum()])
-                .unwrap_or_else(|| panic!("`{}` should exist", cast_sig.to_str().unwrap()));
+        let (_, cast_funcid) = lookup_internal_function(cast_sig)
+            .unwrap_or_else(|| panic!("`pdb.{cast_sig}` should exist"));
 
         let mut cast_args = PgList::<pg_sys::Node>::new();
         cast_args.push(rhs);

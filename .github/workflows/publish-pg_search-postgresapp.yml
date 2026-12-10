@@ -464,18 +464,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}
           APP_TOKEN: ${{ steps.postgresapp-app-token.outputs.token }}
-          RELEASE_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.postgresapp-update.outputs.branch }}
           BASE: ${{ steps.postgresapp-update.outputs.base }}
         run: |
           set -euo pipefail
-
-          # A newer release can become latest while the packages are building.
-          latest=$(GH_TOKEN="$RELEASE_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
-          if [[ "v$TAG_VERSION" != "$latest" ]]; then
-            echo "Skipping Postgres.app PR for v$TAG_VERSION. GitHub marks $latest as latest."
-            exit 0
-          fi
 
           # Reuse the branch and open PR when retrying the same release.
           git -c credential.helper= \

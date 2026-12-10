@@ -21,7 +21,7 @@ use crate::api::operator::boost::BoostType;
 use crate::api::operator::fuzzy::FuzzyType;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::{pdb, to_search_query_input};
-use pgrx::{AnyElement, extension_sql, opname, pg_extern, pg_operator};
+use pgrx::{AnyElement, extension_sql, pg_extern};
 
 /// Runtime classification for `|||` expressions that cannot be folded during planning.
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
@@ -32,24 +32,21 @@ pub fn match_disjunction_search_query_input(
     to_search_query_input(field, SearchOperator::Disjunction.classify_rhs(query))
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.|||)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_match_disjunction(_field: AnyElement, terms_to_tokenize: &str) -> bool {
     panic!(
         "query is incompatible with pg_search's `|||(field, TEXT)` operator: `{terms_to_tokenize}`"
     )
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.|||)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_match_disjunction_array(_field: AnyElement, exact_tokens: Vec<String>) -> bool {
     panic!(
         "query is incompatible with pg_search's `|||(field, TEXT[])` operator: `{exact_tokens:?}`"
     )
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.|||)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_match_disjunction_pdb_query(
     _field: AnyElement,
     terms_to_tokenize: pdb::Query,
@@ -58,15 +55,13 @@ fn search_with_match_disjunction_pdb_query(
         "query is incompatible with pg_search's `|||(field, pdb.query)` operator: `{terms_to_tokenize:?}`"
     )
 }
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.|||)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_match_disjunction_boost(_field: AnyElement, terms_to_tokenize: BoostType) -> bool {
     panic!(
         "query is incompatible with pg_search's `|||(field, boost)` operator: `{terms_to_tokenize:?}`"
     )
 }
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.|||)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_match_disjunction_fuzzy(_field: AnyElement, terms_to_tokenize: FuzzyType) -> bool {
     panic!(
         "query is incompatible with pg_search's `|||(field, fuzzy)` operator: `{terms_to_tokenize:?}`"
@@ -77,11 +72,16 @@ operator_support!(fn search_with_match_disjunction_support, Disjunction);
 
 extension_sql!(
     r#"
-        ALTER FUNCTION paradedb.search_with_match_disjunction SUPPORT paradedb.search_with_match_disjunction_support;
-        ALTER FUNCTION paradedb.search_with_match_disjunction_array SUPPORT paradedb.search_with_match_disjunction_support;
-        ALTER FUNCTION paradedb.search_with_match_disjunction_pdb_query SUPPORT paradedb.search_with_match_disjunction_support;
-        ALTER FUNCTION paradedb.search_with_match_disjunction_boost SUPPORT paradedb.search_with_match_disjunction_support;
-        ALTER FUNCTION paradedb.search_with_match_disjunction_fuzzy SUPPORT paradedb.search_with_match_disjunction_support;
+        CREATE OPERATOR pg_catalog.||| (PROCEDURE = pdb.search_with_match_disjunction, LEFTARG = anyelement, RIGHTARG = text);
+        CREATE OPERATOR pg_catalog.||| (PROCEDURE = pdb.search_with_match_disjunction_array, LEFTARG = anyelement, RIGHTARG = text[]);
+        CREATE OPERATOR pg_catalog.||| (PROCEDURE = pdb.search_with_match_disjunction_pdb_query, LEFTARG = anyelement, RIGHTARG = pdb.query);
+        CREATE OPERATOR pg_catalog.||| (PROCEDURE = pdb.search_with_match_disjunction_boost, LEFTARG = anyelement, RIGHTARG = pdb.boost);
+        CREATE OPERATOR pg_catalog.||| (PROCEDURE = pdb.search_with_match_disjunction_fuzzy, LEFTARG = anyelement, RIGHTARG = pdb.fuzzy);
+        ALTER FUNCTION pdb.search_with_match_disjunction SUPPORT pdb.search_with_match_disjunction_support;
+        ALTER FUNCTION pdb.search_with_match_disjunction_array SUPPORT pdb.search_with_match_disjunction_support;
+        ALTER FUNCTION pdb.search_with_match_disjunction_pdb_query SUPPORT pdb.search_with_match_disjunction_support;
+        ALTER FUNCTION pdb.search_with_match_disjunction_boost SUPPORT pdb.search_with_match_disjunction_support;
+        ALTER FUNCTION pdb.search_with_match_disjunction_fuzzy SUPPORT pdb.search_with_match_disjunction_support;
     "#,
     name = "search_with_match_disjunction_support_fn",
     requires = [

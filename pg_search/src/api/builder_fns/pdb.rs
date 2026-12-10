@@ -21,6 +21,7 @@ pub use pdb::*;
 #[pgrx::pg_schema]
 mod pdb {
     use std::collections::Bound;
+    use std::fmt::{Display, Formatter};
 
     use crate::postgres::datetime::PostgresDateTime;
     use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -30,7 +31,8 @@ mod pdb {
 
     use macros::builder_fn;
     use pgrx::datum::RangeBound;
-    use pgrx::{AnyElement, AnyNumeric, Range, default, pg_extern};
+    use pgrx::{AnyElement, AnyNumeric, PostgresEnum, Range, default, extension_sql, pg_extern};
+    use serde::Serialize;
 
     #[pg_extern(immutable, parallel_safe, name = "all")]
     pub fn pdb_all() -> pdb::Query {
@@ -523,29 +525,32 @@ mod pdb {
         pgrx::datum::TimestampWithTimeZone
     );
 
-    pub use paradedb::RangeRelation;
-    mod paradedb {
-        use pgrx::PostgresEnum;
-        use serde::Serialize;
-        use std::fmt::{Display, Formatter};
+    #[derive(PostgresEnum, Serialize)]
+    pub enum RangeRelation {
+        Intersects,
+        Contains,
+        Within,
+    }
 
-        #[derive(PostgresEnum, Serialize)]
-        pub enum RangeRelation {
-            Intersects,
-            Contains,
-            Within,
-        }
-
-        impl Display for RangeRelation {
-            fn fmt(&self, f: &mut Formatter) -> Result<(), std::fmt::Error> {
-                match self {
-                    RangeRelation::Intersects => write!(f, "Intersects"),
-                    RangeRelation::Contains => write!(f, "Contains"),
-                    RangeRelation::Within => write!(f, "Within"),
-                }
+    impl Display for RangeRelation {
+        fn fmt(&self, f: &mut Formatter) -> Result<(), std::fmt::Error> {
+            match self {
+                RangeRelation::Intersects => write!(f, "Intersects"),
+                RangeRelation::Contains => write!(f, "Contains"),
+                RangeRelation::Within => write!(f, "Within"),
             }
         }
     }
+
+    // Older `pg_dump` files and SQL function bodies use `paradedb.rangerelation`.
+    // TODO(#7934): Remove this domain.
+    extension_sql!(
+        r#"
+        CREATE DOMAIN paradedb.rangerelation AS pdb.rangerelation;
+        "#,
+        name = "paradedb_rangerelation_domain",
+        requires = [RangeRelation]
+    );
 
     macro_rules! range_term_range_fn {
         ($func_name:ident, $value_type:ty, $default:expr) => {

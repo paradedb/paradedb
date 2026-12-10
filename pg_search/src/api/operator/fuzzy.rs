@@ -19,7 +19,7 @@
 use crate::api::operator::boost::{BoostType, query_to_boost};
 use crate::api::operator::const_score::{ConstType, query_to_const};
 use crate::query::pdb_query::pdb;
-use pgrx::{extension_sql, pg_cast, pg_extern};
+use pgrx::{extension_sql, pg_extern};
 
 /// [`FuzzyType`] is a user-facing type used in SQL queries to indicate that certain query predicates
 /// can have a "fuzzy" value applied to them.  Typically this is "term" and "match" queries.
@@ -126,7 +126,7 @@ mod typedef {
         name = "FuzzyType_shell"
     );
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn fuzzy_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> FuzzyType {
         let mut query =
             pdb::Query::unclassified_string(input.to_str().expect("input must not be NULL"));
@@ -134,14 +134,14 @@ mod typedef {
         FuzzyType(query)
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn fuzzy_out(input: FuzzyType) -> CString {
         query_out(input.0)
     }
 
     /// Parse the user-specified "typmod" value string and encode it into an i32 following the
     /// `impl From<FuzzyData> for i32` implementation over on [`crate::query::pdb_query::pdb::FuzzyData`]
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn fuzzy_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
         assert!(typmod_parts.len() <= 3);
         let fuzzy_str = typmod_parts
@@ -178,7 +178,7 @@ mod typedef {
         .into()
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn fuzzy_typmod_out(typmod: i32) -> CString {
         let fuzzy_data: FuzzyData = typmod.into();
         CString::from_str(&fuzzy_data.to_string()).unwrap()
@@ -187,12 +187,12 @@ mod typedef {
     extension_sql!(
         r#"
             CREATE TYPE pdb.fuzzy (
-                INPUT = fuzzy_in,
-                OUTPUT = fuzzy_out,
+                INPUT = pdb.fuzzy_in,
+                OUTPUT = pdb.fuzzy_out,
                 INTERNALLENGTH = VARIABLE,
                 LIKE = text,
-                TYPMOD_IN = fuzzy_typmod_in,
-                TYPMOD_OUT = fuzzy_typmod_out
+                TYPMOD_IN = pdb.fuzzy_typmod_in,
+                TYPMOD_OUT = pdb.fuzzy_typmod_out
             );
         "#,
         name = "FuzzyType_final",
@@ -207,13 +207,13 @@ mod typedef {
     );
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn query_to_fuzzy(mut input: pdb::Query, typmod: i32, _is_explicit: bool) -> FuzzyType {
     input.apply_fuzzy_data((typmod != -1).then(|| typmod.into()));
     FuzzyType(input)
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub(crate) fn text_array_to_fuzzy(
     array: Vec<String>,
     typmod: i32,
@@ -228,22 +228,22 @@ pub(crate) fn text_array_to_fuzzy(
     FuzzyType(query)
 }
 
-#[pg_cast(implicit, immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn fuzzy_to_query(input: FuzzyType) -> pdb::Query {
     input.0
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn fuzzy_to_boost(input: FuzzyType, typmod: i32, is_explicit: bool) -> BoostType {
     query_to_boost(input.0, typmod, is_explicit)
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn boost_to_fuzzy(input: BoostType, typmod: i32, is_explicit: bool) -> FuzzyType {
     query_to_fuzzy(input.into(), typmod, is_explicit)
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn fuzzy_to_const(input: FuzzyType, typmod: i32, is_explicit: bool) -> ConstType {
     query_to_const(input.0, typmod, is_explicit)
 }
@@ -262,26 +262,28 @@ fn fuzzy_to_const(input: FuzzyType, typmod: i32, is_explicit: bool) -> ConstType
 /// Will first go through the `fuzzy_in` function with a `-1` typmod, and then Postgres will call
 /// the `typmod_in`/`typmod_out` functions defined for [`FuzzyType`], then pass that output value
 /// to this function so that we can apply it.  Fun!
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn fuzzy_to_fuzzy(input: FuzzyType, typmod: i32, is_explicit: bool) -> FuzzyType {
     query_to_fuzzy(input.0, typmod, is_explicit)
 }
 
 extension_sql!(
     r#"
-        CREATE CAST (text[] AS pdb.fuzzy) WITH FUNCTION text_array_to_fuzzy(text[], integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.query AS pdb.fuzzy) WITH FUNCTION query_to_fuzzy(pdb.query, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.fuzzy AS pdb.boost) WITH FUNCTION fuzzy_to_boost(pdb.fuzzy, integer, boolean) AS IMPLICIT;
+        CREATE CAST (text[] AS pdb.fuzzy) WITH FUNCTION pdb.text_array_to_fuzzy(text[], integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.query AS pdb.fuzzy) WITH FUNCTION pdb.query_to_fuzzy(pdb.query, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.fuzzy AS pdb.boost) WITH FUNCTION pdb.fuzzy_to_boost(pdb.fuzzy, integer, boolean) AS IMPLICIT;
         -- ASSIGNMENT (not IMPLICIT) on purpose: fuzzy -> boost is already IMPLICIT, and a
         -- second IMPLICIT cast in the reverse direction would make the implicit-cast graph
         -- cyclic, risking ambiguous operator/function resolution. Explicit `::pdb.fuzzy`
         -- casts (the array::boost::fuzzy chain in #5079) work fine in assignment context.
-        CREATE CAST (pdb.boost AS pdb.fuzzy) WITH FUNCTION boost_to_fuzzy(pdb.boost, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.fuzzy AS pdb.const) WITH FUNCTION fuzzy_to_const(pdb.fuzzy, integer, boolean) AS IMPLICIT;
-        CREATE CAST (pdb.fuzzy AS pdb.fuzzy) WITH FUNCTION fuzzy_to_fuzzy(pdb.fuzzy, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.boost AS pdb.fuzzy) WITH FUNCTION pdb.boost_to_fuzzy(pdb.boost, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.fuzzy AS pdb.const) WITH FUNCTION pdb.fuzzy_to_const(pdb.fuzzy, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.fuzzy AS pdb.fuzzy) WITH FUNCTION pdb.fuzzy_to_fuzzy(pdb.fuzzy, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.fuzzy AS pdb.query) WITH FUNCTION pdb.fuzzy_to_query AS IMPLICIT;
     "#,
     name = "cast_to_fuzzy",
     requires = [
+        fuzzy_to_query,
         query_to_fuzzy,
         fuzzy_to_boost,
         boost_to_fuzzy,

@@ -20,7 +20,7 @@ use crate::api::operator::f16_typmod::deserialize_i32_to_f32;
 use crate::query::pdb_query::pdb;
 use crate::query::pdb_query::pdb::ScoreAdjustStyle;
 use crate::query::proximity::ProximityClause;
-use pgrx::{extension_sql, pg_cast, pg_extern};
+use pgrx::{extension_sql, pg_extern};
 
 /// [`ConstType`] is a user-facing type used in SQL queries to indicate that should const a query
 /// predicate's score.  The "const" value is a multiplier so users should watch out for zero (`0`).
@@ -143,7 +143,7 @@ mod typedef {
         name = "ConstType_shell"
     );
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn const_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> ConstType {
         let query =
             pdb::Query::unclassified_string(input.to_str().expect("input must not be NULL"));
@@ -155,7 +155,7 @@ mod typedef {
         })
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn const_out(input: ConstType) -> CString {
         query_out(input.0)
     }
@@ -166,7 +166,7 @@ mod typedef {
     ///
     /// We clamp the user-provided value to `[-2048.0..2048.0]` to avoid confusion around precision
     /// loss of larger integers, due to the nature of 16 bit floats.
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn const_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
         assert!(typmod_parts.len() == 1);
         let const_str = typmod_parts
@@ -180,7 +180,7 @@ mod typedef {
         serialize_f32_to_i32(const_)
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn const_typmod_out(typmod: i32) -> CString {
         let const_ = deserialize_i32_to_f32(typmod);
         CString::from_str(&const_.to_string()).unwrap()
@@ -189,12 +189,12 @@ mod typedef {
     extension_sql!(
         r#"
             CREATE TYPE pdb.const (
-                INPUT = const_in,
-                OUTPUT = const_out,
+                INPUT = pdb.const_in,
+                OUTPUT = pdb.const_out,
                 INTERNALLENGTH = VARIABLE,
                 LIKE = text,
-                TYPMOD_IN = const_typmod_in,
-                TYPMOD_OUT = const_typmod_out
+                TYPMOD_IN = pdb.const_typmod_in,
+                TYPMOD_OUT = pdb.const_typmod_out
             );
         "#,
         name = "ConstType_final",
@@ -209,7 +209,7 @@ mod typedef {
     );
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn query_to_const(input: pdb::Query, typmod: i32, _is_explicit: bool) -> ConstType {
     let const_ = deserialize_i32_to_f32(typmod);
     ConstType(pdb::Query::ScoreAdjusted {
@@ -218,7 +218,7 @@ pub fn query_to_const(input: pdb::Query, typmod: i32, _is_explicit: bool) -> Con
     })
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub(crate) fn text_array_to_const(
     array: Vec<String>,
     typmod: i32,
@@ -236,7 +236,7 @@ pub(crate) fn text_array_to_const(
     })
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn prox_to_const(input: ProximityClause, typmod: i32, _is_explicit: bool) -> ConstType {
     let const_ = deserialize_i32_to_f32(typmod);
 
@@ -248,7 +248,7 @@ fn prox_to_const(input: ProximityClause, typmod: i32, _is_explicit: bool) -> Con
     })
 }
 
-#[pg_cast(implicit, immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn const_to_query(input: ConstType) -> pdb::Query {
     input.0
 }
@@ -267,7 +267,7 @@ fn const_to_query(input: ConstType) -> pdb::Query {
 /// Will first go through the `const_in` function with a `-1` typmod, and then Postgres will call
 /// the `typmod_in`/`typmod_out` functions defined for [`ConstType`], then pass that output value
 /// to this function so that we can apply it.  Fun!
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn const_to_const(input: ConstType, typmod: i32, _is_explicit: bool) -> ConstType {
     let new_const = deserialize_i32_to_f32(typmod);
     let mut query = input.0;
@@ -284,13 +284,15 @@ pub fn const_to_const(input: ConstType, typmod: i32, _is_explicit: bool) -> Cons
 
 extension_sql!(
     r#"
-        CREATE CAST (text[] AS pdb.const) WITH FUNCTION text_array_to_const(text[], integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.query AS pdb.const) WITH FUNCTION query_to_const(pdb.query, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.proximityclause AS pdb.const) WITH FUNCTION prox_to_const(pdb.proximityclause, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.const AS pdb.const) WITH FUNCTION const_to_const(pdb.const, integer, boolean) AS IMPLICIT;
+        CREATE CAST (text[] AS pdb.const) WITH FUNCTION pdb.text_array_to_const(text[], integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.query AS pdb.const) WITH FUNCTION pdb.query_to_const(pdb.query, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.proximityclause AS pdb.const) WITH FUNCTION pdb.prox_to_const(pdb.proximityclause, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.const AS pdb.const) WITH FUNCTION pdb.const_to_const(pdb.const, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.const AS pdb.query) WITH FUNCTION pdb.const_to_query AS IMPLICIT;
     "#,
     name = "cast_to_const",
     requires = [
+        const_to_query,
         query_to_const,
         prox_to_const,
         const_to_const,

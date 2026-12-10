@@ -395,7 +395,7 @@ pub fn lookup_procoid(
 
 // The functions that the extension calls by name are in `pdb`. After a library upgrade, a
 // database still has them in `paradedb` until `ALTER EXTENSION pg_search UPDATE` runs there.
-// TODO: Remove `paradedb` when we remove the deprecated `paradedb` aliases.
+// TODO(#7934): Remove `paradedb`.
 const INTERNAL_FUNCTION_SCHEMAS: [&str; 2] = ["pdb", "paradedb"];
 
 /// Returns the schema and the oid of a function that the extension calls by name.

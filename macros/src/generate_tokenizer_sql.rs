@@ -146,7 +146,7 @@ pub fn generate_tokenizer_sql(input: TokenStream) -> TokenStream {
 
     let typmod = if !custom_typmod {
         let alter_type_sql = format!(
-            "ALTER TYPE {schema}.{sql_name} SET (TYPMOD_IN = generic_typmod_in, TYPMOD_OUT = generic_typmod_out);",
+            "ALTER TYPE {schema}.{sql_name} SET (TYPMOD_IN = pdb.generic_typmod_in, TYPMOD_OUT = pdb.generic_typmod_out);",
             sql_name = sql_name.value()
         );
         let alter_type_pgrx_name = format!("{}_alter_type", sql_name.value());

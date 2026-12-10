@@ -304,7 +304,7 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
     println!("Verified pg_search shared library: version={version}, build_mode={build_mode}");
 
     if args.mode == RefreshMode::Index {
-        // TODO(<https://github.com/paradedb/paradedb/issues/4391>): Remove `'bm25'` (V1).
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let indexes: Vec<String> = sqlx::query_scalar(
             "SELECT c.oid::regclass::text \
              FROM pg_class c \

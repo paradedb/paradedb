@@ -157,7 +157,7 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
             link: FeatureRequestLink::Include,
         },
         "tokenizer" => MigrationHint {
-            text: "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a query-time override, cast the search text, such as value::pdb.whitespace. Tokenizer casts do not support custom stopword lists. For a query-time list, pass tokenizer JSON to pdb.match.",
+            text: "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a custom stopword list, use field::pdb.simple('stopwords=a,an,the'). For a query-time override, cast the search text, such as value::pdb.whitespace.",
             link: FeatureRequestLink::Include,
         },
         "tokenize" => MigrationHint {
@@ -433,7 +433,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
                 b"text_fields" => (
                     "text_fields",
                     MigrationHint {
-                        text: "Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.",
+                        text: "Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage, and stopwords=a,an,the for a custom stopword list. Tokenizer casts do not support arbitrary record modes.",
                         link: FeatureRequestLink::Include,
                     },
                 ),

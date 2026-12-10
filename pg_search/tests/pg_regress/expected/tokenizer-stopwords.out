@@ -1,0 +1,131 @@
+-- A custom stopword list on a tokenizer cast removes the same tokens as paradedb.tokenizer(stopwords => ...).
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+SELECT 'something, stopword, else'::pdb.simple('stopwords=stopword')::text[];
+       text       
+------------------
+ {something,else}
+(1 row)
+
+SET paradedb.planner_warnings = 'off';
+SELECT array_agg(token ORDER BY position) FROM paradedb.tokenize(
+    paradedb.tokenizer('default', stopwords => ARRAY['stopword']),
+    'something, stopword, else'
+);
+    array_agg     
+------------------
+ {something,else}
+(1 row)
+
+RESET paradedb.planner_warnings;
+-- Several words, with spaces after the commas.
+SELECT 'The quick brown fox and the lazy dog'::pdb.simple('stopwords=the, and,fox')::text[];
+          text          
+------------------------
+ {quick,brown,lazy,dog}
+(1 row)
+
+-- The words are matched after lowercasing.
+SELECT 'The Quick Fox'::pdb.simple('stopwords=the,Quick')::text[];
+    text     
+-------------
+ {quick,fox}
+(1 row)
+
+SELECT 'The Quick Fox'::pdb.simple('lowercase=false', 'stopwords=the,Quick')::text[];
+   text    
+-----------
+ {The,Fox}
+(1 row)
+
+-- With a stopword language, a stemmer, and other tokenizers.
+SELECT 'stopword and else'::pdb.simple('stopwords_language=english', 'stopwords=stopword')::text[];
+  text  
+--------
+ {else}
+(1 row)
+
+SELECT 'running shoes and boots'::pdb.simple('stemmer=english', 'stopwords=shoes')::text[];
+      text      
+----------------
+ {run,and,boot}
+(1 row)
+
+SELECT 'running-shoes for trail'::pdb.whitespace('stopwords=for')::text[];
+         text          
+-----------------------
+ {running-shoes,trail}
+(1 row)
+
+SELECT 'running shoes for trail'::pdb.unicode_words('stopwords=for,trail')::text[];
+      text       
+-----------------
+ {running,shoes}
+(1 row)
+
+-- An empty list removes nothing.
+SELECT 'the fox'::pdb.simple('stopwords=')::text[];
+   text    
+-----------
+ {the,fox}
+(1 row)
+
+-- An index with a stopword list: the words are not indexed, and a query for them finds nothing.
+CREATE TABLE stopwords_items (id serial PRIMARY KEY, description text);
+INSERT INTO stopwords_items (description) VALUES
+    ('the quick brown fox'),
+    ('a lazy dog'),
+    ('quick shoes for the trail');
+CREATE INDEX stopwords_items_idx ON stopwords_items
+USING paradedb (id, (description::pdb.simple('stopwords=the,a,for')));
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id FROM stopwords_items WHERE description ||| 'the' ORDER BY id;
+                                                                                              QUERY PLAN                                                                                               
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on stopwords_items
+         Table: stopwords_items
+         Index: stopwords_items_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"the","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM stopwords_items WHERE description ||| 'the' ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM stopwords_items WHERE description ||| 'the quick' ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT id FROM stopwords_items WHERE description &&& 'the quick' ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+-- A removed word leaves a gap in the positions, so a phrase across it needs slop.
+SELECT id FROM stopwords_items WHERE description ### 'shoes trail' ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM stopwords_items WHERE description ### 'shoes trail'::pdb.slop(2) ORDER BY id;
+ id 
+----
+  3
+(1 row)
+
+DROP TABLE stopwords_items;

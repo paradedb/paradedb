@@ -1,6 +1,6 @@
 ---
 title: Remove Stopwords
-description: Remove language-specific stopwords from the index
+description: Remove language-specific or custom stopwords from the index
 canonical: https://www.paradedb.com/docs/reference/token-filters/stopwords
 ---
 
@@ -8,7 +8,7 @@ Stopwords are words that are so common or semantically insignificant in most con
 In English, for example, stopwords include "a", "and", "or", etc.
 
 All tokenizers besides the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer can be configured to automatically remove stopwords
-for one or more languages.
+for one or more languages, or the words in a [custom list](#custom-lists).
 
 ```sql
 CREATE INDEX search_idx ON mock_items
@@ -39,6 +39,28 @@ SELECT 'the quick fox and le renard et'::pdb.simple('stopwords_language=English,
  {quick,fox,renard}
 (1 row)
 ```
+
+## Custom Lists
+
+To remove your own words, list them in `stopwords`, separated by commas:
+
+```sql
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (description::pdb.simple('stopwords=the,in')));
+```
+
+```sql
+SELECT 'The cat in the hat'::pdb.simple('stopwords=the,in')::text[];
+```
+
+```ini Expected Response
+   text
+-----------
+ {cat,hat}
+(1 row)
+```
+
+The words are compared with the lowercased tokens, so write them in lowercase. A custom list can be used together with `stopwords_language`.
 
 ## Example
 

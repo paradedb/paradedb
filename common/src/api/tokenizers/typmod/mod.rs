@@ -443,7 +443,18 @@ impl From<&ParsedTypmod> for SearchTokenizerFilters {
             stopwords_language: value
                 .get("stopwords_language")
                 .and_then(|p| p.as_languages().ok()),
-            stopwords: None, // TODO: handle stopwords list in a new way we haven't done up to this point
+            stopwords: value
+                .get("stopwords")
+                .and_then(|p| p.as_str())
+                .map(|words| {
+                    words
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|word| !word.is_empty())
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .filter(|words| !words.is_empty()),
             alpha_num_only: value.get("alpha_num_only").and_then(|p| p.as_bool()),
             ascii_folding: value.get("ascii_folding").and_then(|p| p.as_bool()),
             trim: value.get("trim").and_then(|p| p.as_bool()),

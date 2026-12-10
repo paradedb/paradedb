@@ -16,7 +16,7 @@ HINT:  Use USING paradedb.
 WARNING:  key_field is deprecated and no longer has any effect.
 HINT:  Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.
 WARNING:  text_fields uses the deprecated ParadeDB V1 API
-HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage, and stopwords=a,an,the for a custom stopword list. Tokenizer casts do not support arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 -- key_field and datetime_fields no longer have an effect. An index with them is still built.
 CREATE TABLE v1_api_noop (id integer, body text, created_at timestamptz);
 INSERT INTO v1_api_noop VALUES (NULL, 'running shoes', '2026-01-01');
@@ -223,11 +223,11 @@ HINT:  Use CALL pdb.create_paradedb_test_table(...) with the same arguments.
 ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ERROR:  key_field, text_fields use the deprecated ParadeDB V1 API
 HINT:  key_field: Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.
-text_fields: Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.
+text_fields: Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage, and stopwords=a,an,the for a custom stopword list. Tokenizer casts do not support arbitrary record modes.
 To request support for text_fields, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ALTER INDEX v1_api_idx SET (text_fields = '{}');
 ERROR:  text_fields uses the deprecated ParadeDB V1 API
-HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage, and stopwords=a,an,the for a custom stopword list. Tokenizer casts do not support arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ALTER INDEX v1_api_idx SET (mutable_segment_rows = 0);
 REINDEX INDEX v1_api_idx;
 SELECT id FROM v1_api_items WHERE body ||| 'shoes' AND id = 1;

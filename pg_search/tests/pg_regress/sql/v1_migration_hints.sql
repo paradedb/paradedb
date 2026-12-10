@@ -112,6 +112,7 @@ FROM v1_hints WHERE body ||| 'shoes' ORDER BY id;
 -- paradedb.tokenizer(), paradedb.tokenize()
 SELECT 'Running Shoes'::pdb.simple::text[];
 SELECT 'Running Shoes'::pdb.simple('stemmer=english')::text[];
+SELECT 'The Running Shoes'::pdb.simple('stopwords=the,running')::text[];
 SELECT id FROM v1_hints WHERE body ||| 'RUNNING'::pdb.simple ORDER BY id;
 SELECT id FROM v1_hints
 WHERE body @@@ pdb.match('running shoes', tokenizer => '{"type": "default", "stopwords": ["running"]}'::jsonb)

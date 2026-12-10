@@ -27,28 +27,16 @@ permissions:
   id-token: write
 
 jobs:
-  setup:
-    name: Set Postgres.app PostgreSQL Majors
-    if: ${{ !contains(github.ref, '-rc.') }}
-    runs-on: ubuntu-latest
-    permissions: {}
-    outputs:
-      pg_versions: ${{ steps.versions.outputs.pg_versions }}
-    steps:
-      # Postgres.app supports loadable extensions in Application Support with PG18+.
-      - name: Set PostgreSQL Majors
-        id: versions
-        run: echo 'pg_versions=[18,19]' >> "$GITHUB_OUTPUT"
-
   build-and-upload-postgresapp:
     name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
     runs-on: macos-26
-    needs: setup
+    if: ${{ !contains(github.ref, '-rc.') }}
     outputs:
       tag_version: ${{ steps.version.outputs.tag_version }}
     strategy:
       matrix:
-        pg_version: ${{ fromJSON(needs.setup.outputs.pg_versions) }}
+        # Keep this list in sync with the Postgres.app update loop below.
+        pg_version: [18, 19]
 
     steps:
       # gettext provides envsubst, which sigstore/cosign-installer needs and which
@@ -338,14 +326,13 @@ jobs:
 
   update-postgresapp:
     name: Open Postgres.app Release PR
-    needs: [setup, build-and-upload-postgresapp]
+    needs: build-and-upload-postgresapp
     runs-on: ubuntu-latest
     permissions:
       contents: read
     concurrency:
       group: postgresapp-release-pr
     env:
-      PG_VERSIONS: ${{ needs.setup.outputs.pg_versions }}
       TAG_VERSION: ${{ needs.build-and-upload-postgresapp.outputs.tag_version }}
       UPSTREAM: PostgresApp/PostgresApp
       FORK: paradedb/PostgresApp
@@ -387,8 +374,7 @@ jobs:
 
           # The package jobs must succeed before this job runs. Resolve all
           # installer URLs from the release before publishing an upstream PR.
-          majors=$(jq -er '.[]' <<< "$PG_VERSIONS")
-          while IFS= read -r major; do
+          for major in 18 19; do
             pkg="pg_search-pg${major}-${TAG_VERSION}.pkg"
             url=$(jq -er --arg pkg "$pkg" '.assets[] | select(.name == $pkg and .state == "uploaded") | .url' <<< "$ASSETS")
             path="docs/_data/extensions/${major}/pg_search.json"
@@ -407,7 +393,7 @@ jobs:
           PYTHON
             git add "$path"
             printf -- '- PostgreSQL %s: <%s>\n' "$major" "$url" >> "$BODY"
-          done <<< "$majors"
+          done
 
           if git diff --cached --quiet; then
             echo "Postgres.app already lists the installers."
@@ -468,7 +454,7 @@ jobs:
 
   notify-failure:
     name: Notify Slack on Failure
-    needs: [setup, build-and-upload-postgresapp, update-postgresapp]
+    needs: [build-and-upload-postgresapp, update-postgresapp]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

@@ -11,9 +11,9 @@ ParadeDB allows one index per table, so each layout is a separate `--index` over
 | `--index`              | `stackoverflow_posts` and `comments`             | `users` and `badges` | Queries       |
 | ---------------------- | ------------------------------------------------ | -------------------- | ------------- |
 | `bm25`                 | no `embedding`, partitioned by join key          | partitioned by key   | `default` set |
-| `vector_by_join_key`   | text and `embedding`, partitioned by join key    | no index             | `vector` set  |
-| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding` | no index             | `vector` set  |
-| `vector_unpartitioned` | text and `embedding`, no partition key           | no index             | `vector` set  |
+| `vector_by_join_key`   | text and `embedding`, partitioned by join key    | `users.about_me`     | `vector` set  |
+| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding` | `users.about_me`     | `vector` set  |
+| `vector_unpartitioned` | text and `embedding`, no partition key           | `users.about_me`     | `vector` set  |
 
 A vector layout indexes only the columns that the `vector` set reads. `vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The vector layouts run the same queries, so a difference between them comes from the partition key or the segment count.
 
@@ -25,6 +25,8 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 - `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter, for which `RankJoinRule` picks a different join strategy.
 - `join_hybrid_comments_posts_low_selectivity_uuid` and `join_hybrid_comments_posts_high_selectivity_uuid`: those two queries with UUID keys.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
+- `top_k_vector_chunked`: fetches 400 comment vectors and ranks up to 100 posts by their closest matching comment.
+- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before retrieving the 400 comment candidates.
 
 A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank fusion.
 

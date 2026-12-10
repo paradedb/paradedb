@@ -31,7 +31,7 @@ use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::TantivyValue;
 use crate::schema::{CategorizedFieldData, SearchField, SearchFieldType};
-use crate::vector::PgVector;
+use crate::vector::PgVectorRef;
 use crate::vector::metric::VectorMetric;
 use pgrx::*;
 use rustc_hash::FxHashMap;
@@ -357,12 +357,8 @@ pub unsafe fn row_to_search_document<'a>(
                 );
             }
         } else if matches!(search_field.field_type(), SearchFieldType::Vector(..)) {
-            let vec = unsafe {
-                PgVector::from_datum(actual_datum, false)
-                    .expect("vector field datum should not be NULL")
-                    .0
-            };
-            document.add_vector(search_field.field(), &vec);
+            let vector = unsafe { PgVectorRef::from_datum(actual_datum) };
+            document.add_vector(search_field.field(), vector.as_slice());
         } else {
             let tv = unsafe {
                 scalar_datum_to_tantivy_value(

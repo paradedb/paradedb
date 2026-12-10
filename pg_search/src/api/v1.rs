@@ -153,7 +153,7 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
         "random_words" => "Use pdb.random_words(...) with the same arguments.".into(),
         "create_paradedb_test_table" => "Use CALL pdb.create_paradedb_test_table(...) with the same arguments.".into(),
         "field" => MigrationHint {
-            text: "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct replacement.",
+            text: "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, with the alias, columnar, record and expand_dots options, and omit stored. indexed=false has no direct replacement.",
             link: FeatureRequestLink::Include,
         },
         "tokenizer" => MigrationHint {
@@ -433,16 +433,13 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
                 b"text_fields" => (
                     "text_fields",
                     MigrationHint {
-                        text: "Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.",
+                        text: "Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias, columnar and record for aliases, columnar storage and record modes. Tokenizer casts do not support custom stopword lists.",
                         link: FeatureRequestLink::Include,
                     },
                 ),
                 b"json_fields" => (
                     "json_fields",
-                    MigrationHint {
-                        text: "Index the JSON column directly or use a tokenizer cast. There is no equivalent setting for expand_dots=false.",
-                        link: FeatureRequestLink::Include,
-                    },
+                    "Index the JSON column directly or use a tokenizer cast. For expand_dots=false, add it to the cast, such as metadata::pdb.unicode_words('expand_dots=false').".into(),
                 ),
                 b"numeric_fields" => ("numeric_fields", SCALAR_OPTIONS_HINT),
                 b"boolean_fields" => ("boolean_fields", SCALAR_OPTIONS_HINT),

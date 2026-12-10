@@ -39,9 +39,9 @@ mod scan;
 pub(crate) mod sequentialscan;
 
 #[pg_extern(sql = "
-CREATE FUNCTION bm25_handler(internal) RETURNS index_am_handler PARALLEL SAFE IMMUTABLE STRICT COST 0.0001 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
-CREATE ACCESS METHOD paradedb TYPE INDEX HANDLER bm25_handler;
-CREATE ACCESS METHOD bm25 TYPE INDEX HANDLER bm25_handler;
+CREATE FUNCTION pdb.bm25_handler(internal) RETURNS index_am_handler PARALLEL SAFE IMMUTABLE STRICT COST 0.0001 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
+CREATE ACCESS METHOD paradedb TYPE INDEX HANDLER pdb.bm25_handler;
+CREATE ACCESS METHOD bm25 TYPE INDEX HANDLER pdb.bm25_handler;
 COMMENT ON ACCESS METHOD bm25 IS 'backwards-compatible alias for the paradedb index access method';
 ")]
 fn bm25_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<pg_sys::IndexAmRoutine> {

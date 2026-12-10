@@ -103,3 +103,81 @@ ALTER FUNCTION paradedb.vector_send(pdb.vector) SET SCHEMA pdb;
 ALTER FUNCTION paradedb.vector_to_float4_array(pdb.vector) SET SCHEMA pdb;
 ALTER FUNCTION paradedb.vector_typmod_in(cstring[]) SET SCHEMA pdb;
 ALTER FUNCTION paradedb.vector_typmod_out(integer) SET SCHEMA pdb;
+
+ALTER FUNCTION paradedb.bm25_handler(internal) SET SCHEMA pdb;
+
+CREATE OR REPLACE VIEW paradedb.index_layer_info as
+select relname::text,
+       layer_size,
+       low,
+       high,
+       byte_size,
+       case when segments = ARRAY [NULL] then 0 else count end       as count,
+       case when segments = ARRAY [NULL] then NULL else segments end as segments
+from (select relname,
+             coalesce(pg_size_pretty(case when low = 0 then null else low end), '') || '..' ||
+             coalesce(pg_size_pretty(case when high = 9223372036854775807 then null else high end), '') as layer_size,
+             count(*),
+             coalesce(sum(byte_size), 0)                                                                as byte_size,
+             min(low)                                                                                   as low,
+             max(high)                                                                                  as high,
+             array_agg(segno)                                                                           as segments
+      from (with indexes as (select c.oid::regclass as relname
+                             from pg_class c
+                                      join pg_index i on i.indexrelid = c.oid
+                             where c.relam IN (select oid from pg_am where amhandler = 'pdb.bm25_handler'::regproc)
+                               and i.indisvalid
+                               and i.indisready
+                               and i.indislive),
+                 segments as (select relname, index_info.*
+                              from indexes
+                                       inner join pdb.index_info(indexes.relname, true) on true),
+                 layer_sizes as (select relname, coalesce(lead(unnest) over (), 0) low, unnest as high
+                                 from indexes
+                                          inner join lateral (select unnest(0 || pdb.layer_sizes(indexes.relname) || 9223372036854775807)
+                                                              order by 1 desc) x on true)
+            select layer_sizes.relname, layer_sizes.low, layer_sizes.high, segments.segno, segments.byte_size
+            from layer_sizes
+                     left join segments on layer_sizes.relname = segments.relname and
+                                           (byte_size * 1.33)::bigint between low and high) x
+      where low < high
+      group by relname, low, high
+      order by relname, low desc) x;
+
+CREATE OR REPLACE VIEW pdb.index_layer_info as
+select relname::text,
+       layer_size,
+       low,
+       high,
+       byte_size,
+       case when segments = ARRAY [NULL] then 0 else count end       as count,
+       case when segments = ARRAY [NULL] then NULL else segments end as segments
+from (select relname,
+             coalesce(pg_size_pretty(case when low = 0 then null else low end), '') || '..' ||
+             coalesce(pg_size_pretty(case when high = 9223372036854775807 then null else high end), '') as layer_size,
+             count(*),
+             coalesce(sum(byte_size), 0)                                                                as byte_size,
+             min(low)                                                                                   as low,
+             max(high)                                                                                  as high,
+             array_agg(segno)                                                                           as segments
+      from (with indexes as (select c.oid::regclass as relname
+                             from pg_class c
+                                      join pg_index i on i.indexrelid = c.oid
+                             where c.relam IN (select oid from pg_am where amhandler = 'pdb.bm25_handler'::regproc)
+                               and i.indisvalid
+                               and i.indisready
+                               and i.indislive),
+                 segments as (select relname, index_info.*
+                              from indexes
+                                       inner join pdb.index_info(indexes.relname, true) on true),
+                 layer_sizes as (select relname, coalesce(lead(unnest) over (), 0) low, unnest as high
+                                 from indexes
+                                          inner join lateral (select unnest(0 || pdb.combined_layer_sizes(indexes.relname) || 9223372036854775807)
+                                                              order by 1 desc) x on true)
+            select layer_sizes.relname, layer_sizes.low, layer_sizes.high, segments.segno, segments.byte_size
+            from layer_sizes
+                     left join segments on layer_sizes.relname = segments.relname and
+                                           (byte_size * 1.33)::bigint between low and high) x
+      where low < high
+      group by relname, low, high
+      order by relname, low desc) x;

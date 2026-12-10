@@ -25,7 +25,9 @@ SELECT id, pdb.score(id) FROM record_items WHERE body ||| 'running' ORDER BY id;
 (2 rows)
 
 SELECT id FROM record_items WHERE body ### 'running shoes' ORDER BY id;
-ERROR:  field 'body' was tokenized with 'Some("default")' which does not support this query type
+ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+SELECT id FROM record_items WHERE body @@@ ('running' ##>1##> 'shoes') ORDER BY id;
+ERROR:  query requires fields indexed with positions; field 'body' does not support positions
 DROP INDEX record_idx;
 CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.simple('record=freq')));
 SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
@@ -42,9 +44,17 @@ SELECT id, pdb.score(id) FROM record_items WHERE body ||| 'running' ORDER BY id;
 (2 rows)
 
 SELECT id FROM record_items WHERE body ### 'running shoes' ORDER BY id;
-ERROR:  field 'body' was tokenized with 'Some("default")' which does not support this query type
+ERROR:  query requires fields indexed with positions; field 'body' does not support positions
 DROP INDEX record_idx;
--- literal_normalized defaults to basic.
+-- literal_normalized defaults to basic. The value is case-insensitive.
+CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.literal_normalized));
+SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
+ name | record 
+------+--------
+ body | basic
+(1 row)
+
+DROP INDEX record_idx;
 CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.literal_normalized('record=Position')));
 SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
  name |  record  
@@ -76,6 +86,8 @@ DROP INDEX record_idx;
 RESET paradedb.planner_warnings;
 SELECT 'a'::pdb.simple('record=offsets')::text[];
 ERROR:  Invalid value for option 'record': must be one of: [basic, freq, position], got 'offsets'
+SELECT 'a'::pdb.simple('record=basic', 'record=freq')::text[];
+ERROR:  Option 'record' is given more than once at character 13
 DROP TABLE record_items;
 -- expand_dots
 CREATE TABLE expand_dots_items (id serial PRIMARY KEY, metadata jsonb);

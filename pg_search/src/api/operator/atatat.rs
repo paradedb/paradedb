@@ -44,6 +44,8 @@ pub fn search_with_proximity_clause(_element: AnyElement, query: ProximityClause
 
 operator_support!(pub fn atatat_support, Parse);
 
+// pgrx creates an operator in the schema of its function. The operators stay in `pg_catalog`
+// while their functions are in `pdb`, so each operator module has its own `CREATE OPERATOR`.
 extension_sql!(
     r#"
         CREATE OPERATOR pg_catalog.@@@ (PROCEDURE = pdb.search_with_parse, LEFTARG = anyelement, RIGHTARG = text);

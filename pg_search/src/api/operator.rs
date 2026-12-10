@@ -50,8 +50,6 @@ use crate::query::proximity::ProximityClause;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::*;
 
-// The operator modules write `CREATE OPERATOR` by hand. pgrx creates an operator in the schema
-// of its function, and the operators stay in `pg_catalog` while their functions are in `pdb`.
 macro_rules! operator_support {
     ($vis:vis fn $name:ident, $operator:ident) => {
         #[pgrx::pg_extern(schema = "pdb", immutable, parallel_safe)]

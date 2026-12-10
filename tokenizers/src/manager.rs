@@ -841,6 +841,15 @@ impl SearchTokenizer {
         self.with_defaults() == other.with_defaults()
     }
 
+    /// The same tokenizer without its custom stopword list.
+    pub fn without_stopwords(&self) -> Self {
+        let mut tokenizer = self.clone();
+        if let Some(filters) = tokenizer.filters_mut() {
+            filters.stopwords = None;
+        }
+        tokenizer
+    }
+
     fn with_defaults(&self) -> Self {
         let mut tokenizer = self.clone();
         // The default of `ascii_folding` is true for this tokenizer only.

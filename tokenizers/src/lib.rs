@@ -67,6 +67,23 @@ pub struct StoredFieldTokenizer {
     pub stored_name: String,
 }
 
+impl StoredFieldTokenizer {
+    pub fn new(tokenizer: SearchTokenizer, stored_name: String) -> Self {
+        // Up to 0.28.0, tokenizer casts ignored `stopwords`. An index built then stores the
+        // name without the list and holds every word, so that name keeps the list-free analyzer.
+        let list_free = tokenizer.without_stopwords();
+        let tokenizer = if stored_name != tokenizer.name() && stored_name == list_free.name() {
+            list_free
+        } else {
+            tokenizer
+        };
+        Self {
+            tokenizer,
+            stored_name,
+        }
+    }
+}
+
 /// Register `search_tokenizers` for an existing index whose stored schema is described by
 /// `stored_fields`.
 ///
@@ -324,5 +341,113 @@ mod legacy_trim_upgrade_tests {
             create_index_tokenizer_manager(vec![plain.clone(), trim.clone()], &stored_fields);
         assert_eq!(tokens(&manager, &plain.name()), vec![UNTRIMMED.to_string()]);
         assert_eq!(tokens(&manager, &trim.name()), vec![TRIMMED.to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod legacy_stopwords_upgrade_tests {
+    use super::*;
+    use crate::manager::SearchTokenizerFilters;
+    use rstest::rstest;
+    use tantivy::collector::Count;
+    use tantivy::query::TermQuery;
+    use tantivy::schema::{IndexRecordOption, Schema, TextFieldIndexing, TextOptions};
+    use tantivy::tokenizer::TokenStream;
+    use tantivy::{Index, Term, doc};
+
+    const TEXT: &str = "the cat";
+
+    fn simple(stopwords: Option<&[&str]>) -> SearchTokenizer {
+        SearchTokenizer::Simple(SearchTokenizerFilters {
+            stopwords: stopwords.map(|words| words.iter().map(|w| w.to_string()).collect()),
+            ..SearchTokenizerFilters::default()
+        })
+    }
+
+    fn index_with(stored_names: &[String], manager: TokenizerManager) -> Index {
+        let mut builder = Schema::builder();
+        for (i, name) in stored_names.iter().enumerate() {
+            let indexing = TextFieldIndexing::default()
+                .set_tokenizer(name)
+                .set_index_option(IndexRecordOption::Basic);
+            builder.add_text_field(
+                &format!("f{i}"),
+                TextOptions::default().set_indexing_options(indexing),
+            );
+        }
+        let mut index = Index::create_in_ram(builder.build());
+        index.set_tokenizers(manager);
+        index
+    }
+
+    fn tokens(manager: &TokenizerManager, name: &str) -> Vec<String> {
+        let mut analyzer = manager.get(name).unwrap();
+        let mut stream = analyzer.token_stream(TEXT);
+        let mut out = Vec::new();
+        while stream.advance() {
+            out.push(stream.token().text.clone());
+        }
+        out
+    }
+
+    fn insert(index: &Index) {
+        let schema = index.schema();
+        let mut writer = index.writer(15_000_000).unwrap();
+        let mut document = doc!();
+        for (field, _) in schema.fields() {
+            document.add_text(field, TEXT);
+        }
+        writer.add_document(document).unwrap();
+        writer.commit().unwrap();
+    }
+
+    fn hits(index: &Index, field: usize, term: &str) -> usize {
+        let reader = index.reader().unwrap();
+        reader.reload().unwrap();
+        let field = index.schema().get_field(&format!("f{field}")).unwrap();
+        let query = TermQuery::new(Term::from_field_text(field, term), IndexRecordOption::Basic);
+        reader.searcher().search(&query, &Count).unwrap()
+    }
+
+    fn upgraded_manager(fields: &[SearchTokenizer], stored_names: &[String]) -> TokenizerManager {
+        let stored_fields: Vec<_> = fields
+            .iter()
+            .zip(stored_names)
+            .map(|(tokenizer, name)| StoredFieldTokenizer::new(tokenizer.clone(), name.clone()))
+            .collect();
+        create_index_tokenizer_manager(fields.to_vec(), &stored_fields)
+    }
+
+    /// An index built while casts ignored `stopwords` stores the list-free name for every field
+    /// and indexed every word. Until a REINDEX, queries and inserts must keep doing that, whatever
+    /// the order the fields that share the name are registered in.
+    #[rstest]
+    #[case::one_field(vec![simple(Some(&["the"]))])]
+    #[case::list_then_plain(vec![simple(Some(&["the"])), simple(None)])]
+    #[case::plain_then_list(vec![simple(None), simple(Some(&["the"]))])]
+    fn legacy_index_keeps_every_word_until_reindex(#[case] fields: Vec<SearchTokenizer>) {
+        let stored_name = simple(None).name();
+        let stored_names = vec![stored_name.clone(); fields.len()];
+
+        let mut legacy = index_with(&stored_names, create_tokenizer_manager(vec![simple(None)]));
+        insert(&legacy);
+
+        let upgraded = upgraded_manager(&fields, &stored_names);
+        assert_eq!(tokens(&upgraded, &stored_name), vec!["the", "cat"]);
+        legacy.set_tokenizers(upgraded);
+        insert(&legacy);
+        for field in 0..fields.len() {
+            assert_eq!(hits(&legacy, field, "the"), 2);
+        }
+
+        // REINDEX stores the current names, so the field with the list drops the word.
+        let current_names: Vec<_> = fields.iter().map(|t| t.name()).collect();
+        let reindexed = index_with(&current_names, upgraded_manager(&fields, &current_names));
+        insert(&reindexed);
+        for (field, tokenizer) in fields.iter().enumerate() {
+            let expected = if tokenizer == &simple(None) { 1 } else { 0 };
+            assert_eq!(hits(&reindexed, field, "the"), expected);
+            assert_eq!(hits(&reindexed, field, "cat"), 1);
+        }
     }
 }

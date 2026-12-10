@@ -93,10 +93,10 @@ fn collect_search_tokenizers(
         if let Some(tokenizer) = config.tokenizer().or(legacy_range_tokenizer.as_ref()) {
             tokenizers.push(tokenizer.clone());
             if let Some(stored_name) = stored_tokenizer_name(search_field.field_entry()) {
-                stored_fields.push(StoredFieldTokenizer {
-                    tokenizer: tokenizer.clone(),
-                    stored_name: stored_name.to_string(),
-                });
+                stored_fields.push(StoredFieldTokenizer::new(
+                    tokenizer.clone(),
+                    stored_name.to_string(),
+                ));
             }
 
             match tokenizer {

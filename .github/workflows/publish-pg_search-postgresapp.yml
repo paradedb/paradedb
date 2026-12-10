@@ -367,7 +367,11 @@ jobs:
           git clone "https://x-access-token:${GH_TOKEN}@github.com/${FORK}.git" "$WORK"
           cd "$WORK"
           git fetch "https://github.com/${UPSTREAM}.git" "$BASE"
-          git switch --create "$BRANCH" FETCH_HEAD
+          START=FETCH_HEAD
+          if git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
+            START="origin/${BRANCH}"
+          fi
+          git switch --create "$BRANCH" "$START"
 
           BODY="$WORK/.git/postgresapp-pr.md"
           printf 'Update the pg_search v%s installers listed on https://postgresapp.com/extensions/.\n\n' "$TAG_VERSION" > "$BODY"
@@ -376,7 +380,10 @@ jobs:
           # installer URLs from the release before publishing an upstream PR.
           for major in 18 19; do
             pkg="pg_search-pg${major}-${TAG_VERSION}.pkg"
-            url=$(jq -er --arg pkg "$pkg" '.assets[] | select(.name == $pkg and .state == "uploaded") | .url' <<< "$ASSETS")
+            url=$(jq -er --arg pkg "$pkg" '.assets[] | select(.name == $pkg and .state == "uploaded") | .url' <<< "$ASSETS") || {
+              echo "v${TAG_VERSION} has no uploaded ${pkg}" >&2
+              exit 1
+            }
             path="docs/_data/extensions/${major}/pg_search.json"
             if [ ! -f "$path" ]; then
               mkdir -p "$(dirname "$path")"
@@ -395,7 +402,8 @@ jobs:
             printf -- '- PostgreSQL %s: <%s>\n' "$major" "$url" >> "$BODY"
           done
 
-          if git diff --cached --quiet; then
+          # A retry may need to open the PR after a previous run pushed the branch.
+          if git diff --cached --quiet && git diff --quiet FETCH_HEAD...HEAD; then
             echo "Postgres.app already lists the installers."
             exit 0
           fi
@@ -403,10 +411,10 @@ jobs:
           echo "directory=$WORK" >> "$GITHUB_OUTPUT"
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "publish=true" >> "$GITHUB_OUTPUT"
 
       - name: Commit Postgres.app Update
-        if: steps.postgresapp-update.outputs.changed == 'true'
+        if: steps.postgresapp-update.outputs.publish == 'true'
         uses: ./.github/actions/commit-with-paradedb-github-app
         with:
           github-token: ${{ steps.postgresapp-app-token.outputs.token }}
@@ -415,7 +423,7 @@ jobs:
           message: "Update pg_search to v${{ env.TAG_VERSION }} for Postgres.app"
 
       - name: Open PR to PostgresApp/PostgresApp
-        if: steps.postgresapp-update.outputs.changed == 'true'
+        if: steps.postgresapp-update.outputs.publish == 'true'
         working-directory: ${{ steps.postgresapp-update.outputs.directory }}
         env:
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}
@@ -426,9 +434,8 @@ jobs:
           set -euo pipefail
 
           # Reuse the branch and open PR when retrying the same release.
-          remote_sha=$(git ls-remote origin "refs/heads/${BRANCH}" | cut -f1)
           git -c credential.helper= \
-            push --force-with-lease="refs/heads/${BRANCH}:${remote_sha}" \
+            push \
             "https://x-access-token:${APP_TOKEN}@github.com/${FORK}.git" "HEAD:refs/heads/${BRANCH}"
 
           existing=$(gh pr list --repo "$UPSTREAM" --head "$BRANCH" --state open \
@@ -446,10 +453,11 @@ jobs:
           superseded=$(gh pr list --repo "$UPSTREAM" --author "$bot_login" --state open \
             --json number,headRefName,headRepositoryOwner | jq -r --arg branch "$BRANCH" '
               .[] | select(.headRepositoryOwner.login == "paradedb" and .headRefName != $branch)
-              | select(.headRefName | test("^update-pg_search-[0-9].*(-pg(18|19))?$")) | .number')
+              | select(.headRefName | test("^update-pg_search-[0-9]")) | .number')
           for pr in $superseded; do
             gh pr close "$pr" --repo "$UPSTREAM" \
-              --comment "Superseded by the combined pg_search v${TAG_VERSION} installer update."
+              --comment "Superseded by the combined pg_search v${TAG_VERSION} installer update." \
+              --delete-branch=true
           done
 
   notify-failure:

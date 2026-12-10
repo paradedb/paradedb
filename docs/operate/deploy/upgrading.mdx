@@ -22,7 +22,11 @@ Verify that it matches `pdb.version_info()`:
 SELECT * FROM pdb.version_info();
 ```
 
-On `0.28.0` and older versions, call `paradedb.version_info()` instead.
+<Note>
+  If `extversion` is `0.28.0` or older, call `paradedb.version_info()` instead.
+  `pdb.version_info()` exists only after `ALTER EXTENSION pg_search UPDATE` to a
+  newer version.
+</Note>
 
 The reason that there are two statements is because `pdb.version_info()` is the actual version of the `pg_search` binary that is installed,
 whereas `pg_extension` is what Postgres' catalog thinks the version of the extension is.

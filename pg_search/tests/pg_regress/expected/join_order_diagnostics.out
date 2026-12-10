@@ -1,0 +1,286 @@
+-- A JoinScan ORDER BY column that the index cannot sort by gets a warning that names the
+-- table and the index, and says why.
+\set VERBOSITY default
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan = off;
+SET paradedb.enable_join_custom_scan = on;
+CREATE TABLE jod_products (id int PRIMARY KEY, name text, description text, supplier_id int,
+                           metadata jsonb, details jsonb, sizes int4range);
+CREATE TABLE jod_suppliers (id int PRIMARY KEY, name text, country text, tags text[]);
+CREATE TABLE "Jod Plain" (id int PRIMARY KEY, name text);
+INSERT INTO jod_suppliers VALUES
+    (151, 'TechCorp', 'USA', '{a}'),
+    (152, 'GlobalSupply', 'UK', '{b}'),
+    (153, 'FastParts', 'Germany', '{c}');
+INSERT INTO jod_products VALUES
+    (201, 'Wireless Mouse', 'Ergonomic wireless mouse', 151, '{"color": "Red"}', '{}', '[1,2)'),
+    (202, 'USB Cable', 'Fast cable', 152, '{"color": "Blue"}', '{}', '[2,3)'),
+    (206, 'Headphones', 'Wireless headphones', 151, '{"color": "Black"}', '{}', '[3,4)'),
+    (207, 'Mouse Pad', 'Pad with wireless charging', 152, '{"color": "Gray"}', '{}', '[4,5)');
+INSERT INTO "Jod Plain" VALUES (151, 'x');
+CREATE INDEX jod_products_idx ON jod_products
+USING paradedb (id, name, description, supplier_id, (metadata::pdb.literal), sizes);
+CREATE INDEX jod_suppliers_idx ON jod_suppliers USING paradedb (id, name, tags);
+-- Both tables have a "name" column. Only the supplier column is in the ORDER BY.
+EXPLAIN (COSTS OFF)
+SELECT p.id, s.name FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
+WHERE p.description ||| 'wireless'
+ORDER BY p.id, s.name LIMIT 10;
+WARNING:  JoinScan not used: ORDER BY column s.name is not columnar in index "jod_suppliers_idx" (tables: p, s)
+HINT:  Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: p.id, s.name
+         ->  Nested Loop
+               Join Filter: ((p.supplier_id >= s.id) AND (p.supplier_id <= (s.id + 1)))
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+-- A quoted alias.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers AS "S X" ON p.supplier_id = "S X".id
+WHERE p.description ||| 'wireless'
+ORDER BY "S X".name LIMIT 10;
+WARNING:  JoinScan not used: ORDER BY column "S X".name is not columnar in index "jod_suppliers_idx" (tables: S X, p)
+HINT:  Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: "S X".name
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = "S X".id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers "S X"
+(14 rows)
+
+-- A column that the index does not have.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.country LIMIT 10;
+WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx" (tables: p, s)
+HINT:  Recreate index "jod_suppliers_idx" with column country. A text column also needs 'columnar=true' in its tokenizer options.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.country
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+-- Columns that JoinScan cannot sort by, in the index or not: a JSON value, an array and a
+-- range. They get no hint.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.id @@@ pdb.all()
+ORDER BY p.metadata LIMIT 5;
+WARNING:  JoinScan not used: cannot sort by ORDER BY column p.metadata of type jsonb (tables: p, s)
+                                     QUERY PLAN                                     
+------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: p.metadata
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Full Index Scan: true
+                     Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY p.details LIMIT 5;
+WARNING:  JoinScan not used: cannot sort by ORDER BY column p.details of type jsonb (tables: p, s)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: p.details
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(13 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.tags LIMIT 5;
+WARNING:  JoinScan not used: cannot sort by ORDER BY column s.tags of type text[] (tables: p, s)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.tags
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY p.sizes LIMIT 5;
+WARNING:  JoinScan not used: cannot sort by ORDER BY column p.sizes of type int4range (tables: p, s)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: p.sizes
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(13 rows)
+
+-- A table without a ParadeDB index.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN "Jod Plain" t ON p.supplier_id = t.id
+WHERE p.description ||| 'wireless'
+ORDER BY t.name LIMIT 5;
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: p, t)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: t.name
+         ->  Nested Loop
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Bitmap Heap Scan on "Jod Plain" t
+                     Recheck Cond: (p.supplier_id = id)
+                     ->  Bitmap Index Scan on "Jod Plain_pkey"
+                           Index Cond: (id = p.supplier_id)
+(15 rows)
+
+-- The index from the hint: JoinScan sorts by s.name and returns the same rows.
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, s.name FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
+WHERE p.description ||| 'wireless'
+ORDER BY p.id, s.name LIMIT 10;
+ id  |     name     
+-----+--------------
+ 201 | TechCorp
+ 206 | TechCorp
+ 207 | GlobalSupply
+ 207 | TechCorp
+(4 rows)
+
+SET paradedb.enable_join_custom_scan = on;
+DROP INDEX jod_suppliers_idx;
+CREATE INDEX jod_suppliers_idx ON jod_suppliers
+USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags);
+EXPLAIN (COSTS OFF)
+SELECT p.id, s.name FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
+WHERE p.description ||| 'wireless'
+ORDER BY p.id, s.name LIMIT 10;
+                                                                                                                    QUERY PLAN                                                                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p INNER s
+   Join Filter: ((p.supplier_id >= s.id) AND (p.supplier_id <= (s.id + 1)))
+   Limit: 10
+   Order By: p.id asc, s.name asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, name@3 as col_2, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     :   TantivyDecodeExec: decode=[name]
+     :     SegmentedTopKExec: expr=[id@1 ASC NULLS LAST, name@3 ASC NULLS LAST], k=10
+     :       VisibilityFilterExec: tables=[p, s]
+     :         ProjectionExec: expr=[ctid_0@0 as ctid_0, id@2 as id, ctid_1@3 as ctid_1, name@5 as name]
+     :           NestedLoopJoinExec: join_type=Inner, filter=supplier_id@0 >= id@1 AND supplier_id@0 <= join_proj_push_down_1@2, projection=[ctid_0@0, supplier_id@1, id@2, ctid_1@3, id@4, name@5]
+     :             CooperativeExec
+     :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :             ProjectionExec: expr=[ctid_1@0 as ctid_1, id@1 as id, name@2 as name, CAST(pdb_int_add(CAST(id@1 AS Int32), 1) AS Int64) as join_proj_push_down_1]
+     :               CooperativeExec
+     :                 PgSearchScan: table=s, segments=1, fetch=[name], query="all"
+(17 rows)
+
+SELECT p.id, s.name FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
+WHERE p.description ||| 'wireless'
+ORDER BY p.id, s.name LIMIT 10;
+ id  |     name     
+-----+--------------
+ 201 | TechCorp
+ 206 | TechCorp
+ 207 | GlobalSupply
+ 207 | TechCorp
+(4 rows)
+
+DROP TABLE jod_products, jod_suppliers, "Jod Plain";
+RESET paradedb.enable_join_custom_scan;
+RESET enable_indexscan;
+RESET max_parallel_workers_per_gather;

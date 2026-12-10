@@ -261,6 +261,7 @@ pub enum JoinDeclineReason {
     Message {
         message: String,
         details: Option<Vec<String>>,
+        hint: Option<String>,
     },
 }
 
@@ -269,6 +270,23 @@ impl JoinDeclineReason {
         Self::Message {
             message: message.into(),
             details: None,
+            hint: None,
+        }
+    }
+
+    pub fn with_hint(self, new_hint: impl Into<String>) -> Self {
+        match self {
+            Self::ContainsAggregate => {
+                debug_assert!(false, "Cannot add a hint to ContainsAggregate");
+                self
+            }
+            Self::Message {
+                message, details, ..
+            } => Self::Message {
+                message,
+                details,
+                hint: Some(new_hint.into()),
+            },
         }
     }
 
@@ -278,12 +296,10 @@ impl JoinDeclineReason {
                 debug_assert!(false, "Cannot add details to ContainsAggregate");
                 self
             }
-            Self::Message {
-                message,
-                details: _,
-            } => Self::Message {
+            Self::Message { message, hint, .. } => Self::Message {
                 message,
                 details: Some(new_details),
+                hint,
             },
         }
     }
@@ -307,11 +323,17 @@ impl JoinDeclineReason {
                     aliases,
                 );
             }
-            Self::Message { message, details } => {
-                if let Some(details) = details {
-                    JoinScan::add_detailed_planner_warning(message, aliases, details.clone());
-                } else {
-                    JoinScan::add_planner_warning(message, aliases);
+            Self::Message {
+                message,
+                details,
+                hint,
+            } => {
+                let details = details.clone().unwrap_or_default();
+                match hint {
+                    Some(hint) => JoinScan::add_detailed_planner_warning_with_hint(
+                        message, hint, aliases, details,
+                    ),
+                    None => JoinScan::add_detailed_planner_warning(message, aliases, details),
                 }
             }
         }

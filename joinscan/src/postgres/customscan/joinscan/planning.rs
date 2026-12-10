@@ -41,6 +41,7 @@ use crate::api::version::VersionInfo;
 use crate::api::{NullTestKind, OrderByFeature, OrderByInfo, ScoreOrderExpr, SortDirection};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
+use crate::postgres::columnar_hint::columnar_hint;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -60,6 +61,7 @@ use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
 use std::sync::Arc;
 
+use pgrx::spi::quote_identifier;
 use pgrx::{PgList, pg_sys};
 
 const PVC_RECURSE_ALL: i32 = (pg_sys::PVC_RECURSE_AGGREGATES
@@ -2182,10 +2184,6 @@ pub(super) unsafe fn validate_order_by(
                 let mut is_fast = false;
                 for source in &sources {
                     if source.heap_rti == varno {
-                        let col_name = source
-                            .get_attname(varattno)
-                            .map(|f| f.to_string())
-                            .unwrap_or_else(|| format!("attno {varattno}"));
                         if let Some(resolved) =
                             source.resolve_fast_field(ResTarget::Attno(varattno), Access::Scalar)
                         {
@@ -2204,9 +2202,7 @@ pub(super) unsafe fn validate_order_by(
                             is_fast = true;
                             break;
                         }
-                        candidate_decline = Some(JoinDeclineReason::new(format!(
-                            "JoinScan not used: ORDER BY column '{col_name}' is not columnar indexed (fast = true)",
-                        )));
+                        candidate_decline = Some(order_by_column_decline(source, varattno));
                         break;
                     }
                 }
@@ -2443,6 +2439,90 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
     } else {
         format!("rti {}", source.heap_rti)
     }
+}
+
+/// Why JoinScan cannot sort by column `varattno` of `source`. Only a column that JoinScan can
+/// sort by once it is in the index with columnar storage gets a hint.
+fn order_by_column_decline(
+    source: &SourceContext,
+    varattno: pg_sys::AttrNumber,
+) -> JoinDeclineReason {
+    let alias = RelationAlias::new(source.alias.as_deref()).warning_context(source.heaprel.oid());
+    let attname = source
+        .get_attname(varattno)
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| varattno.to_string());
+    let column = format!(
+        "{}.{}",
+        quote_identifier(&alias),
+        quote_identifier(&attname)
+    );
+    let Some(index) = source.indexrel() else {
+        return JoinDeclineReason::new(format!(
+            "JoinScan not used: ORDER BY column {column} is in table {}, which has no ParadeDB \
+             index",
+            quote_identifier(source.heaprel.name())
+        ));
+    };
+    let typid = unsafe { pg_sys::get_atttype(source.heaprel.oid(), varattno) };
+    let unsortable_type = || {
+        JoinDeclineReason::new(format!(
+            "JoinScan not used: cannot sort by ORDER BY column {column} of type {}",
+            type_name(typid)
+        ))
+    };
+    if !sortable_type(typid) {
+        return unsortable_type();
+    }
+    let index_name = index.name();
+    let Some(hf) = source.resolve_heap_field(ResTarget::Attno(varattno)) else {
+        return JoinDeclineReason::new(format!(
+            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\""
+        ))
+        .with_hint(format!(
+            "Recreate index \"{index_name}\" with column {}. A text column also needs \
+             'columnar=true' in its tokenizer options.",
+            quote_identifier(&attname)
+        ));
+    };
+    if hf.field.is_fast() {
+        return unsortable_type();
+    }
+    let decline = JoinDeclineReason::new(format!(
+        "JoinScan not used: ORDER BY column {column} is not columnar in index \"{index_name}\""
+    ));
+    match columnar_hint(index, hf.field.field_name()) {
+        Some(hint) => decline.with_hint(hint),
+        None => decline,
+    }
+}
+
+/// Whether JoinScan can sort by a column of type `typid` once the column is in the index with
+/// columnar storage.
+fn sortable_type(typid: pg_sys::Oid) -> bool {
+    let base = unsafe { pg_sys::getBaseType(typid) };
+    [
+        pg_sys::TEXTOID,
+        pg_sys::VARCHAROID,
+        pg_sys::UUIDOID,
+        pg_sys::INT2OID,
+        pg_sys::INT4OID,
+        pg_sys::INT8OID,
+        pg_sys::FLOAT4OID,
+        pg_sys::FLOAT8OID,
+        pg_sys::NUMERICOID,
+        pg_sys::BOOLOID,
+        pg_sys::DATEOID,
+        pg_sys::TIMESTAMPOID,
+        pg_sys::TIMESTAMPTZOID,
+    ]
+    .contains(&base)
+}
+
+fn type_name(typid: pg_sys::Oid) -> String {
+    unsafe { std::ffi::CStr::from_ptr(pg_sys::format_type_be(typid)) }
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Get a "table.column" name for a Var reference, for diagnostic messages.

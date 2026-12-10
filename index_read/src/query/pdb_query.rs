@@ -222,6 +222,11 @@ pub mod pdb {
             #[serde(flatten)]
             options: MoreLikeThisOptions,
         },
+        MoreLikeThisDocument {
+            document: Vec<(String, PdbOwnedValue)>,
+            #[serde(flatten)]
+            options: MoreLikeThisOptions,
+        },
 
         /// This is instantiated in places where a string literal is used
         /// as the right-hand-side of one of our operators.  For example, in
@@ -578,6 +583,10 @@ impl pdb::Query {
                 Some(query) => Box::new(query),
                 None => Box::new(EmptyQuery),
             },
+            pdb::Query::MoreLikeThisDocument { document, options } => Box::new(
+                MoreLikeThisQueryBuilder::new(options, index_created_by_version)
+                    .with_named_document(document, schema)?,
+            ),
 
             pdb::Query::UnclassifiedString { .. } => {
                 // this would indicate a problem with the various operator SUPPORT functions failing
@@ -805,7 +814,7 @@ impl pdb::Query {
 
     pub fn need_scores(&self) -> bool {
         match self {
-            pdb::Query::MoreLikeThis { .. } => true,
+            pdb::Query::MoreLikeThis { .. } | pdb::Query::MoreLikeThisDocument { .. } => true,
             pdb::Query::ScoreAdjusted { query, .. } => query.need_scores(),
             _ => false,
         }
@@ -846,6 +855,7 @@ impl pdb::Query {
                 _ => query.is_constant_score(),
             },
             pdb::Query::MoreLikeThis { .. }
+            | pdb::Query::MoreLikeThisDocument { .. }
             | pdb::Query::UnclassifiedString { .. }
             | pdb::Query::UnclassifiedArray { .. }
             | pdb::Query::FuzzyTerm { .. }
@@ -899,6 +909,7 @@ impl pdb::Query {
             | pdb::Query::PhraseArray { .. } => false,
 
             pdb::Query::MoreLikeThis { .. }
+            | pdb::Query::MoreLikeThisDocument { .. }
             | pdb::Query::Parse { .. }
             | pdb::Query::ParseWithField { .. }
             | pdb::Query::Match { .. }
@@ -925,6 +936,7 @@ impl pdb::Query {
             pdb::Query::FuzzyTerm { .. }
             | pdb::Query::Regex { .. }
             | pdb::Query::MoreLikeThis { .. }
+            | pdb::Query::MoreLikeThisDocument { .. }
             | pdb::Query::RegexPhrase { .. } => true,
 
             // A match builds one fuzzy automaton per token, but only for a non-zero distance.
@@ -965,7 +977,9 @@ impl pdb::Query {
         };
 
         match self {
-            pdb::Query::MoreLikeThis { .. } => Some(crate::MORE_LIKE_THIS_SELECTIVITY),
+            pdb::Query::MoreLikeThis { .. } | pdb::Query::MoreLikeThisDocument { .. } => {
+                Some(crate::MORE_LIKE_THIS_SELECTIVITY)
+            }
             pdb::Query::FuzzyTerm { distance, .. } => {
                 Some(fuzzy_selectivity(distance.unwrap_or(1)))
             }

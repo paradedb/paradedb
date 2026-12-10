@@ -187,6 +187,7 @@ ALTER FUNCTION paradedb.tantivyvalue_in(cstring) SET SCHEMA pdb;
 ALTER FUNCTION paradedb.tantivyvalue_out(paradedb.tantivyvalue) SET SCHEMA pdb;
 ALTER TYPE paradedb.tantivyvalue SET SCHEMA pdb;
 ALTER TYPE paradedb.rangerelation SET SCHEMA pdb;
+CREATE DOMAIN paradedb.rangerelation AS pdb.rangerelation;
 ALTER TYPE paradedb.testtable SET SCHEMA pdb;
 
 ALTER OPERATOR CLASS paradedb.anyelement_paradedb_ops USING paradedb SET SCHEMA pdb;

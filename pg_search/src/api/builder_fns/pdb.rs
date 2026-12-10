@@ -31,7 +31,7 @@ mod pdb {
 
     use macros::builder_fn;
     use pgrx::datum::RangeBound;
-    use pgrx::{AnyElement, AnyNumeric, PostgresEnum, Range, default, pg_extern};
+    use pgrx::{AnyElement, AnyNumeric, PostgresEnum, Range, default, extension_sql, pg_extern};
     use serde::Serialize;
 
     #[pg_extern(immutable, parallel_safe, name = "all")]
@@ -541,6 +541,15 @@ mod pdb {
             }
         }
     }
+
+    // Older `pg_dump` files and SQL function bodies name `paradedb.rangerelation`.
+    extension_sql!(
+        r#"
+        CREATE DOMAIN paradedb.rangerelation AS pdb.rangerelation;
+        "#,
+        name = "paradedb_rangerelation_domain",
+        requires = [RangeRelation]
+    );
 
     macro_rules! range_term_range_fn {
         ($func_name:ident, $value_type:ty, $default:expr) => {

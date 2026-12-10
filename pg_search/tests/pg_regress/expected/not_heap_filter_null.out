@@ -67,16 +67,14 @@ WARNING:  Query on table "not_heap_null" has predicate not covered by the index:
 
 SET paradedb.enable_custom_scan = off;
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT flag ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  id 
 ----
   2
 (1 row)
 
 SELECT id FROM not_heap_null WHERE body @@@ 'hello' AND NOT (flag AND body @@@ 'null') ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  id 
 ----
   1

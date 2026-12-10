@@ -87,7 +87,6 @@ WHERE body @@@ 'sheriff'
   AND secret::int > 0
 ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  id | org_id 
 ----+--------
   1 |      1
@@ -125,7 +124,6 @@ WHERE body @@@ 'sheriff'
   AND (body @@@ 'zzznomatch' OR secret::int > 0)
 ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  id | org_id 
 ----+--------
   1 |      1

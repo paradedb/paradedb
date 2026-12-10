@@ -563,7 +563,6 @@ WHERE description @@@ 'laptop OR shoes OR jacket OR robot OR coffee'
 GROUP BY category
 ORDER BY category;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
   category   | total | top_laptops | gaming 
 -------------+-------+-------------+--------
  Clothing    |     1 |           0 |      0

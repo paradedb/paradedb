@@ -19,6 +19,7 @@ ALTER FUNCTION pdb.expand_with_index(text, regclass) SET SCHEMA paradedb;
 ALTER FUNCTION pdb.ctid_is_valid(tid) SET SCHEMA paradedb;
 ALTER FUNCTION pdb.xmin_is_visible(xid, oid, tid) SET SCHEMA paradedb;
 ALTER FUNCTION pdb._save_typmod(text[]) SET SCHEMA paradedb;
+ALTER FUNCTION pdb._pgvector_compatibility(boolean, text[]) SET SCHEMA paradedb;
 
 -- Each search operator with a right-hand side that the planner cannot fold.
 SET LOCAL plan_cache_mode = force_generic_plan;
@@ -43,6 +44,10 @@ SELECT id FROM fallback_items WHERE body ||| 'couch' ORDER BY id;
 -- A tokenizer option that the typmod cache does not have yet.
 SELECT 'Red Couch'::pdb.simple('alias=internal_function_fallback')::text[];
 SELECT count(*) FROM paradedb._typmod_cache WHERE typmod = ARRAY['alias=internal_function_fallback'];
+
+-- DROP SCHEMA fires the pgvector compatibility event trigger.
+CREATE SCHEMA internal_function_fallback;
+DROP SCHEMA internal_function_fallback;
 ROLLBACK;
 
 DROP TABLE fallback_items, fallback_rules;

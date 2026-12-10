@@ -28,7 +28,6 @@ use crate::postgres::range::RangeToTantivyValue;
 use crate::query::numeric::decimal_to_index_bytes;
 use crate::schema::AnyEnum;
 use ordered_float::OrderedFloat;
-use pgrx::PostgresType;
 use pgrx::datum::datetime_support::DateTimeConversionError;
 use pgrx::pg_sys::Datum;
 use pgrx::pg_sys::Oid;
@@ -48,12 +47,20 @@ use thiserror::Error;
 
 use super::jsonb_support::JsonbConversionError;
 
-/// A row-oriented wrapper around Tantivy's OwnedValue.
-///
-/// When working with large batches of TantivyValues, consider using the `types_arrow` module
-/// instead.
-#[derive(Clone, Debug, Eq, PartialEq, PostgresType)]
-pub struct TantivyValue(pub PdbOwnedValue);
+pub use pdb::TantivyValue;
+
+#[pgrx::pg_schema]
+pub mod pdb {
+    use super::PdbOwnedValue;
+    use pgrx::PostgresType;
+
+    /// A row-oriented wrapper around Tantivy's OwnedValue.
+    ///
+    /// When working with large batches of TantivyValues, consider using the `types_arrow` module
+    /// instead.
+    #[derive(Clone, Debug, Eq, PartialEq, PostgresType)]
+    pub struct TantivyValue(pub PdbOwnedValue);
+}
 
 impl Default for TantivyValue {
     fn default() -> Self {

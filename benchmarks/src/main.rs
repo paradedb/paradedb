@@ -304,12 +304,13 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
     println!("Verified pg_search shared library: version={version}, build_mode={build_mode}");
 
     if args.mode == RefreshMode::Index {
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let indexes: Vec<String> = sqlx::query_scalar(
             "SELECT c.oid::regclass::text \
              FROM pg_class c \
              JOIN pg_index i ON i.indexrelid = c.oid \
              JOIN pg_am am ON am.oid = c.relam \
-             WHERE am.amhandler = 'paradedb.bm25_handler'::regproc \
+             WHERE am.amname IN ('paradedb', 'bm25') \
                AND i.indisvalid AND i.indisready AND i.indislive \
              ORDER BY 1",
         )

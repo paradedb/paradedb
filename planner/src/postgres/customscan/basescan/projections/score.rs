@@ -39,7 +39,7 @@ pub mod pdb {
 
     extension_sql!(
         r#"
-    ALTER FUNCTION pdb.score SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION pdb.score SUPPORT pdb.placeholder_support;
     "#,
         name = "score_placeholder",
         requires = [score_from_relation, placeholder_support]
@@ -63,7 +63,7 @@ pub mod pdb {
 
     extension_sql!(
         r#"
-    ALTER FUNCTION pdb.explain_score SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION pdb.explain_score SUPPORT pdb.placeholder_support;
     "#,
         name = "explain_score_placeholder",
         requires = [explain_score_from_relation, placeholder_support]
@@ -81,7 +81,7 @@ pub fn paradedb_score_from_relation(relation_reference: AnyElement) -> Option<f3
 
 extension_sql!(
     r#"
-    ALTER FUNCTION paradedb.score SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION paradedb.score SUPPORT pdb.placeholder_support;
     "#,
     name = "paradedb_score_placeholder",
     requires = [paradedb_score_from_relation, placeholder_support]

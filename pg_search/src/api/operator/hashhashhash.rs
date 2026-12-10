@@ -16,10 +16,6 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 //! The phrase operator `###`.
-//!
-//! The `#[opname]` attributes below spell it `# # #`. Edition 2024 reserves `##` as a token
-//! sequence, so the hashes have to be separated in the macro input; pgrx strips the whitespace out
-//! of the `opname` token stream, so the operator Postgres sees is still `###`.
 
 use crate::api::FieldName;
 use crate::api::operator::ReturnedNodePointer;
@@ -28,7 +24,7 @@ use crate::api::operator::boost::BoostType;
 use crate::api::operator::slop::SlopType;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::{pdb, to_search_query_input};
-use pgrx::{AnyElement, extension_sql, opname, pg_extern, pg_operator};
+use pgrx::{AnyElement, extension_sql, pg_extern};
 
 /// Runtime classification for `###` expressions that cannot be folded during planning.
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
@@ -36,42 +32,39 @@ pub fn phrase_search_query_input(field: FieldName, query: pdb::Query) -> SearchQ
     to_search_query_input(field, SearchOperator::Phrase.classify_rhs(query))
 }
 
-// The `# # #` spelling below is the SQL operator `###`. Edition 2024 reserves `##` as a token
-// sequence, so the hashes have to be separated in the macro input; pgrx strips the whitespace out
-// of the `opname` token stream, so the operator Postgres sees is still `###`.
-
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.# # #)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_phrase(_field: AnyElement, terms_to_tokenize: &str) -> bool {
     panic!(
         "query is incompatible with pg_search's `###(field, TEXT)` operator: `{terms_to_tokenize}`"
     )
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.# # #)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_phrase_array(_field: AnyElement, tokens: Vec<String>) -> bool {
     panic!("query is incompatible with pg_search's `###(field, TEXT[])` operator: `{tokens:?}`")
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.# # #)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_phrase_pdb_query(_field: AnyElement, terms_to_tokenize: pdb::Query) -> bool {
     panic!(
         "query is incompatible with pg_search's `###(field, pdb.query)` operator: `{terms_to_tokenize:?}`"
     )
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.# # #)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 fn search_with_phrase_boost(_field: AnyElement, terms_to_tokenize: BoostType) -> bool {
     panic!(
         "query is incompatible with pg_search's `###(field, boost)` operator: `{terms_to_tokenize:?}`"
     )
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000, requires = ["SlopType_final"])]
-#[opname(pg_catalog.# # #)]
+#[pg_extern(
+    schema = "pdb",
+    immutable,
+    parallel_safe,
+    cost = 1000000000,
+    requires = ["SlopType_final"]
+)]
 fn search_with_phrase_slop(_field: AnyElement, terms_to_tokenize: SlopType) -> bool {
     panic!(
         "query is incompatible with pg_search's `###(field, slop)` operator: `{terms_to_tokenize:?}`"
@@ -82,11 +75,16 @@ operator_support!(fn search_with_phrase_support, Phrase);
 
 extension_sql!(
     r#"
-        ALTER FUNCTION paradedb.search_with_phrase SUPPORT paradedb.search_with_phrase_support;
-        ALTER FUNCTION paradedb.search_with_phrase_array SUPPORT paradedb.search_with_phrase_support;
-        ALTER FUNCTION paradedb.search_with_phrase_pdb_query SUPPORT paradedb.search_with_phrase_support;
-        ALTER FUNCTION paradedb.search_with_phrase_boost SUPPORT paradedb.search_with_phrase_support;
-        ALTER FUNCTION paradedb.search_with_phrase_slop SUPPORT paradedb.search_with_phrase_support;
+        CREATE OPERATOR pg_catalog.### (PROCEDURE = pdb.search_with_phrase, LEFTARG = anyelement, RIGHTARG = text);
+        CREATE OPERATOR pg_catalog.### (PROCEDURE = pdb.search_with_phrase_array, LEFTARG = anyelement, RIGHTARG = text[]);
+        CREATE OPERATOR pg_catalog.### (PROCEDURE = pdb.search_with_phrase_pdb_query, LEFTARG = anyelement, RIGHTARG = pdb.query);
+        CREATE OPERATOR pg_catalog.### (PROCEDURE = pdb.search_with_phrase_boost, LEFTARG = anyelement, RIGHTARG = pdb.boost);
+        CREATE OPERATOR pg_catalog.### (PROCEDURE = pdb.search_with_phrase_slop, LEFTARG = anyelement, RIGHTARG = pdb.slop);
+        ALTER FUNCTION pdb.search_with_phrase SUPPORT pdb.search_with_phrase_support;
+        ALTER FUNCTION pdb.search_with_phrase_array SUPPORT pdb.search_with_phrase_support;
+        ALTER FUNCTION pdb.search_with_phrase_pdb_query SUPPORT pdb.search_with_phrase_support;
+        ALTER FUNCTION pdb.search_with_phrase_boost SUPPORT pdb.search_with_phrase_support;
+        ALTER FUNCTION pdb.search_with_phrase_slop SUPPORT pdb.search_with_phrase_support;
     "#,
     name = "search_with_phrase_support_fn",
     requires = [

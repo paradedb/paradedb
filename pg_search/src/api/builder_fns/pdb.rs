@@ -523,26 +523,19 @@ mod pdb {
         pgrx::datum::TimestampWithTimeZone
     );
 
-    pub use paradedb::RangeRelation;
-    mod paradedb {
-        use pgrx::PostgresEnum;
-        use serde::Serialize;
-        use std::fmt::{Display, Formatter};
+    #[derive(pgrx::PostgresEnum, serde::Serialize)]
+    pub enum RangeRelation {
+        Intersects,
+        Contains,
+        Within,
+    }
 
-        #[derive(PostgresEnum, Serialize)]
-        pub enum RangeRelation {
-            Intersects,
-            Contains,
-            Within,
-        }
-
-        impl Display for RangeRelation {
-            fn fmt(&self, f: &mut Formatter) -> Result<(), std::fmt::Error> {
-                match self {
-                    RangeRelation::Intersects => write!(f, "Intersects"),
-                    RangeRelation::Contains => write!(f, "Contains"),
-                    RangeRelation::Within => write!(f, "Within"),
-                }
+    impl std::fmt::Display for RangeRelation {
+        fn fmt(&self, f: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> {
+            match self {
+                RangeRelation::Intersects => write!(f, "Intersects"),
+                RangeRelation::Contains => write!(f, "Contains"),
+                RangeRelation::Within => write!(f, "Within"),
             }
         }
     }

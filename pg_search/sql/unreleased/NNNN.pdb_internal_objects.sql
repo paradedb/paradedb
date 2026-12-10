@@ -181,3 +181,9 @@ from (select relname,
       where low < high
       group by relname, low, high
       order by relname, low desc) x;
+
+ALTER FUNCTION paradedb.tantivyvalue_in(cstring) SET SCHEMA pdb;
+ALTER FUNCTION paradedb.tantivyvalue_out(paradedb.tantivyvalue) SET SCHEMA pdb;
+ALTER TYPE paradedb.tantivyvalue SET SCHEMA pdb;
+ALTER TYPE paradedb.rangerelation SET SCHEMA pdb;
+ALTER TYPE paradedb.testtable SET SCHEMA pdb;

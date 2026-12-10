@@ -24,6 +24,7 @@
 //! [`PgSearchScanPlan`]: crate::scan::execution_plan::PgSearchScanPlan
 
 use std::cell::{Cell, RefCell};
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -39,15 +40,14 @@ use datafusion::physical_plan::metrics::{
     BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, RecordOutput,
 };
 use futures::Stream;
-use tantivy::DocAddress;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::index::SegmentId;
 
-use crate::api::{HashSet, OrderByInfo};
+use crate::api::OrderByInfo;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
-    TopKLimit, TopKOffset, TopKSearch, TopKWindow, VectorRouting,
+    TopKEmittedDocs, TopKLimit, TopKOffset, TopKSearch, TopKWindow, VectorRouting,
 };
 use crate::index::reader::vector::VectorFilterPlan;
 use crate::index::reader::vector_scan_stats::VectorScanStats;
@@ -58,7 +58,7 @@ use crate::postgres::customscan::mpp::interrupt::{
     check_for_cancel, check_for_interrupts_or_cancel,
 };
 use crate::postgres::customscan::parallel::checkout_segment_for_source;
-use crate::postgres::heap::VisibilityChecker;
+use crate::postgres::heap::{TopKRetryState, VisibilityChecker};
 use crate::query::SearchQueryInput;
 use crate::scan::Scanner;
 use crate::scan::execution_plan::{
@@ -153,7 +153,6 @@ pub struct LazySortTelemetryState {
     pub queries_executed: usize,
     pub vector_stats: VectorScanStats,
     pub first_pull_aggregation: Option<(IntermediateAggregationResults, Option<usize>)>,
-    pub invisible_topk_docs: HashSet<DocAddress>,
 }
 
 pub type LazySortTelemetry =
@@ -169,7 +168,7 @@ pub type LazySortTelemetry =
 ///   it executes a `TermSetQuery` point lookup (`SearchIndexReader::search_ra_lookup`) without
 ///   advancing the `SA` window offset. Otherwise, it pulls the next expanding `SA` Top-K window
 ///   `[offset .. offset + local_limit)` via `search_top_k_in_segments`. Both `SA` and `RA` pulls
-///   share `emitted_docs: HashSet<DocAddress>` so no document is ever emitted twice.
+///   share `emitted_docs` so no document is ever emitted twice.
 /// - **`RA`-Only Mode (`initial_window == 0.0`)**:
 ///   Used for unscored (`NRJN`) inputs of [`RankJoinExec`](crate::scan::rank_join_exec::RankJoinExec).
 ///   `SA` is immediately marked exhausted (`lit(false)` on the parent `DynamicFilterPhysicalExpr`)
@@ -729,7 +728,9 @@ struct LazySortStreamState {
     segment_target: LazySegmentTarget,
     vector_routing: VectorRouting,
     window_cursor: TopKWindowCursor,
+    retry_state: Option<TopKRetryState>,
     applied_rejections: usize,
+    rejected_ranked_count: usize,
     filter_metrics: FilterStepMetrics,
     dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
     schema: SchemaRef,
@@ -740,7 +741,7 @@ struct LazySortStreamState {
     queries: Count,
     rows_scanned: Option<Count>,
     rows_pruned: Option<Count>,
-    emitted_docs: crate::api::HashSet<tantivy::DocAddress>,
+    emitted_docs: TopKEmittedDocs,
     exhaustion_behavior: ExhaustionBehavior,
     /// The vector statistics of this partition's pulls and where they are published.
     vector: Option<(VectorScanMetrics, VectorScanStats)>,
@@ -753,7 +754,8 @@ impl LazySortStreamState {
     fn init(
         ctx: ScanStreamContext,
         lazy_sort: LazySortConfig,
-        token: crate::postgres::customscan::mpp::MainThreadToken,
+        retry_state: Option<TopKRetryState>,
+        token: MainThreadToken,
     ) -> Result<Self> {
         let ScanStreamContext {
             vector_metrics,
@@ -778,9 +780,10 @@ impl LazySortStreamState {
             planner_estimated_rows: _,
             scanner_config,
             ffhelper,
-            visibility,
+            mut visibility,
             mut reader,
         } = scan_state.take(token).expect("ScanState initialized once");
+        visibility.set_topk_retry_state(retry_state.clone());
         if vector_metrics.is_some() {
             reader.vector_segment_info = true;
         }
@@ -896,7 +899,9 @@ impl LazySortStreamState {
             segment_target,
             vector_routing,
             window_cursor,
+            retry_state,
             applied_rejections: 0,
+            rejected_ranked_count: 0,
             filter_metrics,
             dynamic_filters,
             schema,
@@ -907,7 +912,7 @@ impl LazySortStreamState {
             queries,
             rows_scanned,
             rows_pruned,
-            emitted_docs: crate::api::HashSet::default(),
+            emitted_docs: TopKEmittedDocs::default(),
             exhaustion_behavior,
             vector: vector_metrics.map(|metrics| (metrics, VectorScanStats::default())),
         })
@@ -1028,26 +1033,18 @@ impl LazySortStreamState {
 
     /// Executes one expanding `SA` Top-K window pull, deduplicating against `emitted_docs`
     /// and materializing surviving rows.
-    fn execute_sa_window(
-        &mut self,
-        mut pull: WindowPull,
-        token: MainThreadToken,
-    ) -> Result<Option<RecordBatch>> {
+    fn execute_sa_window(&mut self, mut pull: WindowPull) -> Result<Option<RecordBatch>> {
         let timer = self.baseline_metrics.elapsed_compute().timer();
-        if !pull.is_first_pull
-            && let Some(telemetry) = &self.lazy_sort.telemetry
-        {
-            let excluded = {
-                let telemetry = telemetry.lock().unwrap();
-                let docs = &telemetry.get(token).invisible_topk_docs;
-                (docs.len() != self.applied_rejections).then(|| docs.clone())
-            };
-            if let Some(docs) = excluded {
+        if let Some(retry_state) = &self.retry_state {
+            if let Some(docs) = retry_state.ignore_list_if_changed(self.applied_rejections) {
                 self.applied_rejections = docs.len();
+                self.rejected_ranked_count = docs
+                    .iter()
+                    .filter(|doc| self.emitted_docs.get(doc) == Some(&true))
+                    .count();
                 self.sa_reader.set_topk_rejected_docs(docs);
             }
-            // Excluded hits no longer occupy positions in the already consumed prefix.
-            pull.window.offset.0 -= self.applied_rejections;
+            pull.window.offset.0 -= self.rejected_ranked_count;
         }
         let (pre_filters, _) = update_scanner_filters(
             &self.scanner,
@@ -1084,7 +1081,16 @@ impl LazySortStreamState {
         }
         top_k_search
             .results
-            .retain(|(_, doc_addr)| self.emitted_docs.insert(*doc_addr));
+            .retain(|(_, doc_addr)| match self.emitted_docs.entry(*doc_addr) {
+                Entry::Vacant(entry) => {
+                    entry.insert(true);
+                    true
+                }
+                Entry::Occupied(mut entry) => {
+                    entry.insert(true);
+                    false
+                }
+            });
         let next_batch = if !top_k_search.results.is_empty() {
             let batch = self.scanner.materialize_topk_window(
                 &top_k_search.results,
@@ -1163,6 +1169,7 @@ impl LazySortStreamState {
 pub(super) fn build_lazy_sort_stream(
     ctx: ScanStreamContext,
     lazy_sort: LazySortConfig,
+    retry_state: Option<TopKRetryState>,
 ) -> impl Stream<Item = Result<RecordBatch>> {
     enum LazySortStep {
         Yield(RecordBatch),
@@ -1174,7 +1181,7 @@ pub(super) fn build_lazy_sort_stream(
     async_stream::try_stream! {
         let mut state = crate::postgres::customscan::mpp::try_run_on_main_thread(|token| {
             let ctx = ctx_opt.take().expect("ScanStreamContext initialized once");
-            LazySortStreamState::init(ctx, lazy_sort, token)
+            LazySortStreamState::init(ctx, lazy_sort, retry_state, token)
                 .map(crate::postgres::customscan::mpp::MainThread::new)
         })?;
 
@@ -1210,7 +1217,7 @@ pub(super) fn build_lazy_sort_stream(
 
                     // 3. Execute the `SA` Top-K search, deduplicate against previously emitted `SA`/`RA`
                     //    documents, and materialize surviving rows.
-                    let sa_batch = state.execute_sa_window(pull, token)?;
+                    let sa_batch = state.execute_sa_window(pull)?;
                     check_for_cancel()?;
                     if let Some(batch) = sa_batch {
                         Ok(LazySortStep::Yield(state.record_output(batch)))

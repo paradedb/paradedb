@@ -1008,6 +1008,44 @@ LIMIT 2;
  40 |         4
 (2 rows)
 
+-- Ranked retries skip invisible joined vectors that were seen in the previous pull.
+BEGIN;
+SET LOCAL max_parallel_workers_per_gather = 0;
+SET LOCAL paradedb.limit_fetch_multiplier = 1;
+SET LOCAL paradedb.vector_stats = on;
+DELETE FROM vsp_children WHERE id IN (10, 20, 30, 40);
+PREPARE vsp_join_retry AS
+SELECT c.id
+FROM vsp_children c JOIN vsp_parents p ON p.id = c.parent_id
+WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
+LIMIT 2;
+DO $$
+DECLARE
+    line text;
+    flat_rows integer;
+    rescored_rows CONSTANT integer := 2 * 6;
+BEGIN
+    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE vsp_join_retry'
+    LOOP
+        IF position('Rows Scored:' IN line) > 0 THEN
+            flat_rows := substring(line FROM 'flat=([0-9]+)')::integer;
+        END IF;
+    END LOOP;
+    IF flat_rows IS NULL OR flat_rows >= rescored_rows THEN
+        RAISE EXCEPTION 'expected the retry to skip invisible vectors, scored %', flat_rows;
+    END IF;
+END
+$$;
+\pset format unaligned
+EXECUTE vsp_join_retry;
+id
+11
+21
+(2 rows)
+\pset format aligned
+DEALLOCATE vsp_join_retry;
+ROLLBACK;
 -- Threshold GUC (`paradedb.rank_join_unscored_selectivity_threshold`) switches between
 -- `RankJoinExec` and `HashJoinExec` when `rank_join_min_rows > 0`
 SET paradedb.rank_join_min_rows = 1;

@@ -38,6 +38,7 @@ use crate::index::mvcc::SegmentView;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::datafusion::udaf_by_name;
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
+use crate::postgres::heap::TopKRetryState;
 use crate::scan::CtidResolver;
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::rank_join_exec::RankJoinExec;
@@ -281,6 +282,7 @@ struct ScanRuntime {
     indexrelid: u32,
     ffhelper: Option<Arc<FFHelper>>,
     ctid_plan_position: Option<usize>,
+    topk_retry_state: Option<TopKRetryState>,
 }
 
 /// Walk a decoded subtree collecting each `PgSearchScanPlan`'s runtime handles. Nested stages
@@ -294,6 +296,7 @@ fn collect_scan_runtime(plan: &Arc<dyn ExecutionPlan>, out: &mut Vec<ScanRuntime
             indexrelid: scan.indexrelid,
             ffhelper: scan.ffhelper(),
             ctid_plan_position: scan.deferred_ctid_plan_position(),
+            topk_retry_state: scan.topk_retry_state(),
         });
     }
     for child in plan.children() {
@@ -319,7 +322,9 @@ fn collect_ctid_resolvers(input: &Arc<dyn ExecutionPlan>) -> Vec<(usize, CtidRes
     scans
         .into_iter()
         .filter_map(|s| match (s.ctid_plan_position, s.ffhelper) {
-            (Some(pos), Some(ff)) => Some((pos, CtidResolver::new(s.indexrelid, ff))),
+            (Some(pos), Some(ff)) => {
+                Some((pos, CtidResolver::new(s.indexrelid, ff, s.topk_retry_state)))
+            }
             _ => None,
         })
         .collect()

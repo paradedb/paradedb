@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
+use crate::api::{
+    CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
+};
 use crate::gucs;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
@@ -189,6 +191,9 @@ pub struct TopKWindow {
     pub limit: TopKLimit,
     pub offset: TopKOffset,
 }
+
+/// Candidates already visited by lazy Top-K. The flag records membership in a ranked window.
+pub type TopKEmittedDocs = HashMap<DocAddress, bool>;
 
 pub enum VectorRouting {
     Local,
@@ -449,7 +454,7 @@ fn collect_lookup_only_segment(
     base_filter_weight: Option<&Arc<LazyWeight>>,
     disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
-    emitted_docs: &mut crate::api::HashSet<DocAddress>,
+    emitted_docs: &mut TopKEmittedDocs,
     results: &mut Vec<(SearchIndexScore, DocAddress)>,
 ) {
     let alive_bitset = segment_reader.alive_bitset();
@@ -467,12 +472,12 @@ fn collect_lookup_only_segment(
     while doc_id != tantivy::TERMINATED {
         let addr = DocAddress::new(segment_ord, doc_id);
         if alive_bitset.is_none_or(|b| b.is_alive(doc_id))
-            && !emitted_docs.contains(&addr)
+            && !emitted_docs.contains_key(&addr)
             && base_filter.matches(doc_id)
         {
             let score = disjunct_scorer.score_for(doc_id);
             if score_threshold.is_none_or(|t| score > t) {
-                emitted_docs.insert(addr);
+                emitted_docs.insert(addr, false);
                 results.push((SearchIndexScore::new(score), addr));
             }
         }
@@ -493,7 +498,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
     disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
     base_filter_weight: Option<&Arc<LazyWeight>>,
-    emitted_docs: &mut crate::api::HashSet<DocAddress>,
+    emitted_docs: &mut TopKEmittedDocs,
     results: &mut Vec<(SearchIndexScore, DocAddress)>,
 ) {
     if driver.doc() == tantivy::TERMINATED {
@@ -557,7 +562,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
             tantivy::SeekDangerResult::Found => {
                 let addr = DocAddress::new(segment_ord, doc_id);
                 if alive_bitset.is_none_or(|b| b.is_alive(doc_id))
-                    && !emitted_docs.contains(&addr)
+                    && !emitted_docs.contains_key(&addr)
                     && base_filter.matches(doc_id)
                 {
                     let base_score = if driver_contributes_score {
@@ -567,7 +572,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
                     };
                     let score = base_score + disjunct_scorer.score_for(doc_id);
                     if score_threshold.is_none_or(|t| score > t) {
-                        emitted_docs.insert(addr);
+                        emitted_docs.insert(addr, false);
                         results.push((SearchIndexScore::new(score), addr));
                     }
                 }
@@ -2181,7 +2186,7 @@ impl SearchIndexReader {
         weights: &RaLookupWeights,
         lookup_query: Box<dyn Query>,
         score_threshold: Option<Score>,
-        emitted_docs: &mut crate::api::HashSet<DocAddress>,
+        emitted_docs: &mut TopKEmittedDocs,
     ) -> Vec<(SearchIndexScore, DocAddress)> {
         let lookup_weight = lookup_query
             .weight(EnableScoring::disabled_from_searcher(&self.searcher))
@@ -2245,7 +2250,7 @@ impl SearchIndexReader {
         disjunct_weight: Option<&Arc<LazyWeight>>,
         lookup_weight: &dyn Weight,
         score_threshold: Option<Score>,
-        emitted_docs: &mut crate::api::HashSet<DocAddress>,
+        emitted_docs: &mut TopKEmittedDocs,
         results: &mut Vec<(SearchIndexScore, DocAddress)>,
     ) {
         if let Some(base_weight) = base_filter.scored() {

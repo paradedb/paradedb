@@ -27,16 +27,28 @@ permissions:
   id-token: write
 
 jobs:
+  setup:
+    name: Set Postgres.app PostgreSQL Majors
+    if: ${{ !contains(github.ref, '-rc.') }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      pg_versions: ${{ steps.versions.outputs.pg_versions }}
+    steps:
+      # Postgres.app supports loadable extensions in Application Support with PG18+.
+      - name: Set PostgreSQL Majors
+        id: versions
+        run: echo 'pg_versions=[18,19]' >> "$GITHUB_OUTPUT"
+
   publish-pg_search-postgresapp:
     name: Publish pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
     runs-on: macos-26
-    if: ${{ !contains(github.ref, '-rc.') }}
+    needs: setup
     outputs:
       tag_version: ${{ steps.version.outputs.tag_version }}
     strategy:
       matrix:
-        # Postgres.app supports loadable extensions in Application Support with PG18+.
-        pg_version: [18, 19]
+        pg_version: ${{ fromJSON(needs.setup.outputs.pg_versions) }}
 
     steps:
       # gettext provides envsubst, which sigstore/cosign-installer needs and which
@@ -326,13 +338,14 @@ jobs:
 
   update-postgresapp:
     name: Open Postgres.app Release PR
-    needs: publish-pg_search-postgresapp
+    needs: [setup, publish-pg_search-postgresapp]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     concurrency:
       group: postgresapp-release-pr
     env:
+      PG_VERSIONS: ${{ needs.setup.outputs.pg_versions }}
       TAG_VERSION: ${{ needs.publish-pg_search-postgresapp.outputs.tag_version }}
       UPSTREAM: PostgresApp/PostgresApp
       FORK: paradedb/PostgresApp
@@ -372,9 +385,10 @@ jobs:
           BODY="$WORK/.git/postgresapp-pr.md"
           printf 'Update the pg_search v%s installers listed on https://postgresapp.com/extensions/.\n\n' "$TAG_VERSION" > "$BODY"
 
-          # The package jobs must succeed before this job runs. Resolve both
+          # The package jobs must succeed before this job runs. Resolve all
           # installer URLs from the release before publishing an upstream PR.
-          for major in 18 19; do
+          majors=$(jq -er '.[]' <<< "$PG_VERSIONS")
+          while IFS= read -r major; do
             pkg="pg_search-pg${major}-${TAG_VERSION}.pkg"
             url=$(jq -er --arg pkg "$pkg" '.assets[] | select(.name == $pkg and .state == "uploaded") | .url' <<< "$ASSETS")
             path="docs/_data/extensions/${major}/pg_search.json"
@@ -393,10 +407,10 @@ jobs:
           PYTHON
             git add "$path"
             printf -- '- PostgreSQL %s: <%s>\n' "$major" "$url" >> "$BODY"
-          done
+          done <<< "$majors"
 
           if git diff --cached --quiet; then
-            echo "Postgres.app already lists both installers."
+            echo "Postgres.app already lists the installers."
             exit 0
           fi
 
@@ -412,7 +426,7 @@ jobs:
           github-token: ${{ steps.postgresapp-app-token.outputs.token }}
           repository: paradedb/PostgresApp
           working-directory: ${{ steps.postgresapp-update.outputs.directory }}
-          message: "Update pg_search to v${{ env.TAG_VERSION }} for PostgreSQL 18 and 19"
+          message: "Update pg_search to v${{ env.TAG_VERSION }} for Postgres.app"
 
       - name: Open PR to PostgresApp/PostgresApp
         if: steps.postgresapp-update.outputs.changed == 'true'
@@ -436,7 +450,7 @@ jobs:
             --jq '.[] | select(.headRepositoryOwner.login == "paradedb") | .number')
           if [ -z "$existing" ]; then
             gh pr create --repo "$UPSTREAM" --base "$BASE" --head "paradedb:${BRANCH}" \
-              --title "Update pg_search to ${TAG_VERSION} for PostgreSQL 18 and 19" \
+              --title "Update pg_search to ${TAG_VERSION} for Postgres.app" \
               --body-file .git/postgresapp-pr.md
           fi
 
@@ -454,7 +468,7 @@ jobs:
 
   notify-failure:
     name: Notify Slack on Failure
-    needs: [publish-pg_search-postgresapp, update-postgresapp]
+    needs: [setup, publish-pg_search-postgresapp, update-postgresapp]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

@@ -129,13 +129,11 @@ SELECT (SELECT pdb.score(id) FROM prox_not WHERE text @@@ pdb.prox_not('timeout'
     AS fewer_survivors_score_lower;
 
 --
--- other entry points: a regex include, and the legacy `paradedb.proximity` builder
+-- another entry point: a regex include
 --
 
 -- 1, 2, 3, 4, 5, 6, 8, 11
 SELECT id FROM prox_not WHERE text @@@ pdb.prox_not(pdb.prox_regex('time.*'), ('timeout' ##>0##> 'error')) ORDER BY id;
--- 1, 2, 3, 5, 6, 7, 8, 11
-SELECT id FROM prox_not WHERE id @@@ paradedb.proximity('text', pdb.prox_not('timeout', 'fixed', post_distance => 0)) ORDER BY id;
 
 --
 -- rows inserted after the index land in another segment

@@ -148,6 +148,14 @@ SELECT id FROM dismax_items
 WHERE description @@@ pdb.disjunction_max(ARRAY[]::pdb.query[])
 ORDER BY id;
 
+-- NOT drops a row whose field is NULL, like other predicates on the field.
+CREATE TABLE dismax_nulls (id serial PRIMARY KEY, category text);
+INSERT INTO dismax_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
+CREATE INDEX dismax_nulls_idx ON dismax_nulls USING paradedb (id, (category::pdb.literal));
+SELECT id FROM dismax_nulls WHERE NOT (category @@@ 'shoes OR socks') ORDER BY id;
+SELECT id FROM dismax_nulls WHERE NOT (category @@@ pdb.disjunction_max(ARRAY['shoes', 'socks']::pdb.query[])) ORDER BY id;
+DROP TABLE dismax_nulls;
+
 -- Errors.
 SELECT pdb.disjunction_max(ARRAY['shoes', NULL]::pdb.query[]);
 SELECT id FROM dismax_items

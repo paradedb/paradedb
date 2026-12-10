@@ -19,8 +19,8 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM dismax_items
 WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.match('shoes'), pdb.match('running')], 0.5)
 ORDER BY id;
-                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                       
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on dismax_items
@@ -29,7 +29,7 @@ ORDER BY id;
          Exec Method: ColumnarExecState
          Columnar: id
          Scores: true
-         Tantivy Query: {"with_index":{"query":{"disjunction_max":{"disjuncts":[{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}},{"match":{"field":"description","value":"running","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"tie_breaker":0.5}}}}
+         Tantivy Query: {"with_index":{"query":{"disjunction_max":{"field":"description","disjuncts":[{"match":{"value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}},{"match":{"value":"running","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"tie_breaker":0.5}}}}
 (9 rows)
 
 SELECT id, description, pdb.score(id) FROM dismax_items
@@ -186,8 +186,8 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM dismax_items
 WHERE description @@@ pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5)::pdb.boost(2)
 ORDER BY id;
-                                                                                                                                                                           QUERY PLAN                                                                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                QUERY PLAN                                                                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on dismax_items
@@ -196,7 +196,7 @@ ORDER BY id;
          Exec Method: ColumnarExecState
          Columnar: id
          Scores: true
-         Tantivy Query: {"with_index":{"query":{"boost":{"query":{"disjunction_max":{"disjuncts":[{"parse_with_field":{"field":"description","query_string":"shoes","lenient":null,"conjunction_mode":null}},{"parse_with_field":{"field":"description","query_string":"running","lenient":null,"conjunction_mode":null}}],"tie_breaker":0.5}},"factor":2.0}}}}
+         Tantivy Query: {"with_index":{"query":{"boost":{"query":{"disjunction_max":{"field":"description","disjuncts":[{"parse_with_field":{"query_string":"shoes","lenient":null,"conjunction_mode":null}},{"parse_with_field":{"query_string":"running","lenient":null,"conjunction_mode":null}}],"tie_breaker":0.5}},"factor":2.0}}}}
 (9 rows)
 
 SELECT id, pdb.score(id) FROM dismax_items
@@ -287,6 +287,23 @@ ORDER BY id;
 ----
 (0 rows)
 
+-- NOT drops a row whose field is NULL, like other predicates on the field.
+CREATE TABLE dismax_nulls (id serial PRIMARY KEY, category text);
+INSERT INTO dismax_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
+CREATE INDEX dismax_nulls_idx ON dismax_nulls USING paradedb (id, (category::pdb.literal));
+SELECT id FROM dismax_nulls WHERE NOT (category @@@ 'shoes OR socks') ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM dismax_nulls WHERE NOT (category @@@ pdb.disjunction_max(ARRAY['shoes', 'socks']::pdb.query[])) ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+DROP TABLE dismax_nulls;
 -- Errors.
 SELECT pdb.disjunction_max(ARRAY['shoes', NULL]::pdb.query[]);
 ERROR:  array contains NULL

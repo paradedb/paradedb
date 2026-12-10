@@ -76,16 +76,6 @@ pub fn to_search_query_input(field: FieldName, query: pdb::Query) -> SearchQuery
         pdb::Query::ScoreAdjusted { query, score } => {
             SearchQueryInput::score_adjusted(to_search_query_input(field, *query), score)
         }
-        pdb::Query::DisjunctionMax {
-            disjuncts,
-            tie_breaker,
-        } => SearchQueryInput::DisjunctionMax {
-            disjuncts: disjuncts
-                .into_iter()
-                .map(|disjunct| to_search_query_input(field.clone(), disjunct))
-                .collect(),
-            tie_breaker,
-        },
         query => SearchQueryInput::FieldedQuery { field, query },
     }
 }

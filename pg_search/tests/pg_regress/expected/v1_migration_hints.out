@@ -392,7 +392,7 @@ ORDER BY 1;
 (26 rows)
 
 -- The operator classes and types behind the SQL API are in pdb. paradedb.rangerelation is a
--- domain over pdb.rangerelation, so SQL from older dumps still runs.
+-- domain over pdb.rangerelation. pdb.range_term accepts it, and a comparison needs the enum.
 SELECT opcname, opcnamespace::regnamespace FROM pg_opclass WHERE opcname LIKE 'anyelement_%' ORDER BY 1;
          opcname         | opcnamespace 
 -------------------------+--------------
@@ -420,6 +420,12 @@ ORDER BY id;
   1
   2
 (2 rows)
+
+SELECT 'Within'::paradedb.rangerelation::pdb.rangerelation = 'Within'::pdb.rangerelation AS same;
+ same 
+------
+ t
+(1 row)
 
 -- paradedb.is_merging(), paradedb.validate_checksum(), paradedb.force_merge()
 SELECT EXISTS (SELECT 1 FROM pdb.merge_info('v1_hints_idx')) IS NOT NULL AS ran;

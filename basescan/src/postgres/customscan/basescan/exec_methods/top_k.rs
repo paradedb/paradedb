@@ -484,18 +484,14 @@ impl ExecMethod for TopKScanExecState {
 
     fn record_invisible(&mut self, doc_address: DocAddress) {
         if let Some(telemetry) = &self.telemetry
-            && self
-                .orderby_info
-                .as_deref()
-                .and_then(|orders| orders.first())
-                .is_some_and(OrderByInfo::is_vector_distance)
+            && self.orderby_info.is_some()
         {
             run_on_main_thread(|token| {
                 telemetry
                     .lock()
                     .unwrap()
                     .get_mut(token)
-                    .invisible_vector_docs
+                    .invisible_topk_docs
                     .insert(doc_address);
             });
         }

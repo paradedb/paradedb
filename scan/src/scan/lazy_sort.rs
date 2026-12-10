@@ -153,7 +153,7 @@ pub struct LazySortTelemetryState {
     pub queries_executed: usize,
     pub vector_stats: VectorScanStats,
     pub first_pull_aggregation: Option<(IntermediateAggregationResults, Option<usize>)>,
-    pub invisible_vector_docs: HashSet<DocAddress>,
+    pub invisible_topk_docs: HashSet<DocAddress>,
 }
 
 pub type LazySortTelemetry =
@@ -729,7 +729,7 @@ struct LazySortStreamState {
     segment_target: LazySegmentTarget,
     vector_routing: VectorRouting,
     window_cursor: TopKWindowCursor,
-    applied_vector_exclusions: usize,
+    applied_rejections: usize,
     filter_metrics: FilterStepMetrics,
     dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
     schema: SchemaRef,
@@ -896,7 +896,7 @@ impl LazySortStreamState {
             segment_target,
             vector_routing,
             window_cursor,
-            applied_vector_exclusions: 0,
+            applied_rejections: 0,
             filter_metrics,
             dynamic_filters,
             schema,
@@ -1039,17 +1039,15 @@ impl LazySortStreamState {
         {
             let excluded = {
                 let telemetry = telemetry.lock().unwrap();
-                let docs = &telemetry.get(token).invisible_vector_docs;
-                (docs.len() != self.applied_vector_exclusions).then(|| docs.clone())
+                let docs = &telemetry.get(token).invisible_topk_docs;
+                (docs.len() != self.applied_rejections).then(|| docs.clone())
             };
             if let Some(docs) = excluded {
-                self.sa_reader
-                    .exclude_vector_docs(&docs)
-                    .map_err(|error| DataFusionError::External(Box::new(error)))?;
-                self.applied_vector_exclusions = docs.len();
+                self.applied_rejections = docs.len();
+                self.sa_reader.set_topk_rejected_docs(docs);
             }
             // Excluded hits no longer occupy positions in the already consumed prefix.
-            pull.window.offset.0 -= self.applied_vector_exclusions;
+            pull.window.offset.0 -= self.applied_rejections;
         }
         let (pre_filters, _) = update_scanner_filters(
             &self.scanner,

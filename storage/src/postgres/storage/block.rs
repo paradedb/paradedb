@@ -537,8 +537,7 @@ impl SegmentMetaEntry {
                 let valid_entries =
                     self.header.max_doc as usize + content.num_deleted_docs as usize;
                 unsafe {
-                    log.truncate(valid_entries);
-                    log.add_items(items, None);
+                    log.truncate_and_add_items(valid_entries, items);
                 }
                 let row_limit = indexrel
                     .mutable_segment_rows()

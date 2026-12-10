@@ -362,6 +362,70 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
         }
     }
 
+    /// Removes every item after the first `keep` items, returning how many were removed.
+    /// Afterwards, it adds items, beginning at the first truncated block.
+    ///
+    /// Only a suffix is removed, so the offsets of the items that remain don't move. The caller
+    /// must prevent concurrent appends to this list.
+    pub unsafe fn truncate_and_add_items(&mut self, keep: usize, items: &[T]) -> usize {
+        let mut seen = 0;
+        let mut removed = 0;
+        // Hold header lock for iteration safety. See comment in `list()`.
+        let (_header_lock, mut blockno) = self.get_header_and_start_blockno();
+        let mut blockno_to_add_items_to = None;
+
+        // traverse to 'keep'
+        while blockno != pg_sys::InvalidBlockNumber {
+            let buffer = self.bman.get_buffer(blockno);
+            let page = buffer.page();
+            let max_offset = page.max_offset_number();
+            let next_blockno = page.next_blockno();
+            drop(buffer);
+
+            // truncate that page
+            if seen + max_offset as usize > keep {
+                let first_stale = keep.saturating_sub(seen) as pg_sys::OffsetNumber + 1;
+                let mut stale = (first_stale..=max_offset).collect::<Vec<_>>();
+                let mut buffer = self.bman.get_buffer_mut(blockno);
+                buffer.page_mut().delete_items(&mut stale);
+                removed += stale.len();
+                blockno_to_add_items_to = Some(blockno);
+            } else if seen + max_offset as usize == keep {
+                blockno_to_add_items_to = Some(blockno);
+            }
+
+            seen += max_offset as usize;
+            blockno = next_blockno;
+            if blockno_to_add_items_to.is_some() {
+                break;
+            }
+        }
+        assert!(
+            blockno_to_add_items_to.is_some(),
+            "we should always reach `keep` before running out of blocks. Otherwise `keep` is likely incorrect"
+        );
+
+        // clear all pages after
+        while blockno != pg_sys::InvalidBlockNumber {
+            let mut buffer = self.bman.get_buffer_mut(blockno);
+            let mut page = buffer.page_mut();
+            let max_offset = page.max_offset_number();
+
+            let mut stale = (0..=max_offset).collect::<Vec<_>>();
+            page.delete_items(&mut stale);
+            removed += stale.len();
+
+            blockno = page.next_blockno();
+        }
+
+        // add items, starting at the first truncated buffer
+        let write_at_blockno = blockno_to_add_items_to.expect("should always exist by now");
+        let buffer = self.bman.get_buffer_mut(write_at_blockno);
+        self.add_items(items, Some(buffer));
+
+        removed
+    }
+
     /// Adds the given items to the list.
     pub unsafe fn add_items(&mut self, items: &[T], buffer: Option<BufferMut>) {
         let mut buffer = if let Some(buffer) = buffer {
@@ -428,37 +492,6 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
                 }
             }
         }
-    }
-
-    /// Removes every item after the first `keep` items, returning how many were removed.
-    ///
-    /// Only a suffix is removed, so the offsets of the items that remain don't move. The caller
-    /// must prevent concurrent appends to this list.
-    pub unsafe fn truncate(&mut self, keep: usize) -> usize {
-        let (_header_lock, mut blockno) = self.get_header_and_start_blockno();
-        let mut seen = 0;
-        let mut removed = 0;
-
-        while blockno != pg_sys::InvalidBlockNumber {
-            let buffer = self.bman.get_buffer(blockno);
-            let page = buffer.page();
-            let max_offset = page.max_offset_number();
-            let next_blockno = page.next_blockno();
-            drop(buffer);
-
-            if seen + max_offset as usize > keep {
-                let first_stale = keep.saturating_sub(seen) as pg_sys::OffsetNumber + 1;
-                let mut stale = (first_stale..=max_offset).collect::<Vec<_>>();
-                let mut buffer = self.bman.get_buffer_mut(blockno);
-                buffer.page_mut().delete_items(&mut stale);
-                removed += stale.len();
-            }
-
-            seen += max_offset as usize;
-            blockno = next_blockno;
-        }
-
-        removed
     }
 
     /// Removes the first item which matches the given comparison function.
@@ -837,18 +870,18 @@ mod tests {
         // Enough items to need several pages, cut in the middle of one of them.
         let mut list = LinkedItemList::<MutableSegmentEntry>::create_with_fsm(&indexrel);
         list.add_items(&ctids(0..5000), None);
-        assert_eq!(list.truncate(5000), 0);
-        assert_eq!(list.truncate(1234), 3766);
+        assert_eq!(list.truncate_and_add_items(5000, &[]), 0);
+        assert_eq!(list.truncate_and_add_items(1234, &[]), 3766);
         assert_eq!(listed(&list), (0..1234).collect::<Vec<_>>());
-        assert_eq!(list.truncate(1234), 0);
+        assert_eq!(list.truncate_and_add_items(1234, &[]), 0);
 
         // New items must follow the items that were kept, so the log order holds.
-        list.add_items(&ctids(9000..9003), None);
+        list.truncate_and_add_items(1234, &ctids(9000..9003));
         let expected = (0..1234).chain(9000..9003).collect::<Vec<_>>();
         assert_eq!(listed(&list), expected);
 
         // Nothing kept.
-        assert_eq!(list.truncate(0), expected.len());
+        assert_eq!(list.truncate_and_add_items(0, &[]), expected.len());
         assert!(listed(&list).is_empty());
     }
 

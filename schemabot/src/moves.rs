@@ -741,7 +741,7 @@ impl Moves {
         changed
     }
 
-    // Postgres stores a default by OID, so the names in it follow the move.
+    // Postgres stores a default or a CHECK constraint by OID, so the names in it follow the move.
     fn expression(&self, node: &mut Node) -> bool {
         match &mut node.node {
             Some(NodeEnum::TypeCast(cast)) => {
@@ -995,6 +995,7 @@ impl Moves {
             Some(NodeEnum::CreateDomainStmt(domain)) => {
                 Self::rename(&self.relations, &mut domain.domainname)
                     | self.optional_type(&mut domain.type_name)
+                    | self.nodes(&mut domain.constraints)
             }
             Some(NodeEnum::CompositeTypeStmt(composite)) => {
                 self.optional_relation(&mut composite.typevar)
@@ -1254,16 +1255,18 @@ mod tests {
     }
 
     #[test]
-    fn defaults_follow_the_move() {
+    fn defaults_and_checks_follow_the_move() {
         let base = r#"
             CREATE TYPE t AS ENUM ('a');
             CREATE FUNCTION "g"() RETURNS t LANGUAGE c AS 'MODULE_PATHNAME', 'g';
+            CREATE DOMAIN pdb.dc AS t CHECK (VALUE = g());
             CREATE FUNCTION pdb."h"("x" t[] DEFAULT ARRAY[]::t[]) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'h';
             CREATE TABLE paradedb.tab (x t DEFAULT g(), y t DEFAULT 'a'::t);
         "#;
         let head = r#"
             CREATE TYPE pdb.t AS ENUM ('a');
             CREATE FUNCTION pdb."g"() RETURNS pdb.t LANGUAGE c AS 'MODULE_PATHNAME', 'g';
+            CREATE DOMAIN pdb.dc AS pdb.t CHECK (VALUE = pdb.g());
             CREATE FUNCTION pdb."h"("x" pdb.t[] DEFAULT ARRAY[]::pdb.t[]) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'h';
             CREATE TABLE paradedb.tab (x pdb.t DEFAULT pdb.g(), y pdb.t DEFAULT 'a'::pdb.t);
         "#;

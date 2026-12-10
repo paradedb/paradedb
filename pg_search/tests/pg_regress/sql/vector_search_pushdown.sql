@@ -435,6 +435,13 @@ ORDER BY c.vec <=> $1, c.id
 LIMIT 2;
 
 EXECUTE vsp_join_prep('[1,0,0]'::vector);
+
+-- A generic plan keeps the query vector a Param: plain EXPLAIN builds the join's plan before the
+-- Param is resolved.
+SET plan_cache_mode = force_generic_plan;
+EXPLAIN (COSTS OFF) EXECUTE vsp_join_prep('[1,0,0]'::vector);
+EXECUTE vsp_join_prep('[1,0,0]'::vector);
+RESET plan_cache_mode;
 DEALLOCATE vsp_join_prep;
 
 SELECT set_config('vsp.join_qvec', '[1,0,0]', false);

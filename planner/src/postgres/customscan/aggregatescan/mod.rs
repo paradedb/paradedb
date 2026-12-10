@@ -32,6 +32,7 @@ pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
 pub use targetlist::TargetListEntry;
 
+use crate::postgres::columnar_hint::columnar_hint;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::explainer::Explainer;
@@ -78,6 +79,33 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
+    /// An `Incompatible` reason with a `HINT` that says how to make the query eligible.
+    IncompatibleWithHint {
+        message: String,
+        hint: String,
+    },
+}
+
+impl CustomScanBuildError {
+    /// The reason and the hint of an `Incompatible` query, `None` for `NotInteresting`.
+    pub fn into_reason(self) -> Option<(String, Option<String>)> {
+        match self {
+            Self::NotInteresting => None,
+            Self::Incompatible(message) => Some((message, None)),
+            Self::IncompatibleWithHint { message, hint } => Some((message, Some(hint))),
+        }
+    }
+
+    /// `what` names `field` of the index of `source`, which needs columnar storage.
+    pub fn not_columnar(what: String, source: &SourceContext, field: &str) -> Self {
+        match source.indexrel() {
+            Some(index) => Self::IncompatibleWithHint {
+                message: format!("{what} is not columnar in index \"{}\"", index.name()),
+                hint: columnar_hint(index, field),
+            },
+            None => Self::Incompatible(format!("{what} is not columnar")),
+        }
+    }
 }
 
 impl From<String> for CustomScanBuildError {

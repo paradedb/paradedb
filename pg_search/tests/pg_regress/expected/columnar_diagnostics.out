@@ -1,0 +1,161 @@
+-- A field without columnar storage gets a diagnostic that names the index and a HINT
+-- that adds columnar storage and keeps the tokenizer and its options.
+\set VERBOSITY default
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+CREATE TABLE columnar_diag (
+    id int PRIMARY KEY,
+    title text,
+    category text,
+    body text COLLATE "C",
+    metadata jsonb
+);
+INSERT INTO columnar_diag VALUES
+    (1, 'Product A', 'electronics', 'running databases', '{"color": "Blue"}'),
+    (2, 'Product B', 'electronics', 'a database', '{"size": "M"}'),
+    (3, 'Product A', 'books', 'database design', '{"color": "Red"}');
+CREATE INDEX columnar_diag_idx ON columnar_diag
+USING paradedb (id, title, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english')), metadata);
+-- GROUP BY a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "columnar_diag_idx" (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                    QUERY PLAN                                                                                                    
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: title
+   ->  Sort
+         Sort Key: title
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(10 rows)
+
+-- An aggregate over a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+WARNING:  Aggregate Scan not used: aggregate input field "title" is not columnar in index "columnar_diag_idx" (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                 QUERY PLAN                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+         Table: columnar_diag
+         Index: columnar_diag_idx
+         Exec Method: NormalScanExecState
+         Scores: false
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(7 rows)
+
+-- Top K ordered by a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_idx". This may cause poor performance on large datasets (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: body COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- pdb.exists() on a path of a JSON column without columnar storage.
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
+ERROR:  field "metadata.color" is not columnar in index "columnar_diag_idx", which pdb.exists() requires
+HINT:  Recreate index "columnar_diag_idx" and replace metadata with (metadata::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- The index from the hints: every query above uses the index, and search results stay the same.
+DROP INDEX columnar_diag_idx;
+CREATE INDEX columnar_diag_idx ON columnar_diag
+USING paradedb (id, (title::pdb.unicode_words('columnar=true')),
+                (category::pdb.unicode_words('columnar=true')),
+                ((body)::pdb.simple('stemmer=english', 'columnar=true')),
+                (metadata::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on columnar_diag
+   Index: columnar_diag_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(*)
+     Group By: title
+     Aggregate Definition: {"grouped":{"terms":{"field":"title","order":{"_key":"asc"},"segment_size":65000,"size":65000}}}
+(6 rows)
+
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+   title   | count 
+-----------+-------
+ Product A |     1
+ Product B |     1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on columnar_diag
+   Index: columnar_diag_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(title)
+     Aggregate Definition: {"0":{"value_count":{"field":"title","missing":null}}}
+(5 rows)
+
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+ count 
+-------
+     2
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+                                                                                             QUERY PLAN                                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+         Table: columnar_diag
+         Index: columnar_diag_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: body asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+DROP TABLE columnar_diag;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET max_parallel_workers_per_gather;

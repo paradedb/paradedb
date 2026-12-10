@@ -56,6 +56,7 @@ use crate::postgres::customscan::basescan::exec_methods::{
 };
 use crate::postgres::customscan::basescan::privdat::{PrivateData, VectorFilterPlan};
 
+use crate::postgres::columnar_hint::columnar_hint;
 use crate::postgres::customscan::basescan::projections::snippet::{
     SnippetType, snippet_funcoids, snippet_positions_funcoids, snippets_funcoids, uses_snippets,
 };
@@ -95,6 +96,7 @@ use crate::postgres::customscan::{
 use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
+use crate::postgres::planner_warnings::DISABLE_WARNING_HINT;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
@@ -2597,21 +2599,23 @@ fn warn_vector_metric_mismatch(
         return;
     }
 
-    BaseScan::add_planner_warning(
+    BaseScan::add_planner_warning_with_hint(
         format!(
             "Query has LIMIT {} but is not using Top K scan (using {} instead). \
              Reason: ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
              the {} opclass ({:?}). \
-             This may cause poor performance on large datasets. \
-             Remedies: Either change the ORDER BY operator to {} (matching the index opclass), \
-             or rebuild the index with the {} opclass on the vector column.. \
-             To disable this warning: SET paradedb.planner_warnings = 'off'",
+             This may cause poor performance on large datasets",
             limit_offset.limit,
             method_name,
             op_metric.operator(),
             op_metric,
             field_metric.opclass_name(),
             field_metric,
+        ),
+        format!(
+            "Either change the ORDER BY operator to {} (matching the index opclass), \
+             or rebuild the index with the {} opclass on the vector column. \
+             {DISABLE_WARNING_HINT}",
             field_metric.operator(),
             op_metric.opclass_name(),
         ),
@@ -2665,29 +2669,42 @@ fn validate_topk_expectation(
         ExecMethodType::TopK { .. } => "TopK",
     };
 
-    let (reason, remedies) = match topk_pathkey_info {
+    let (reason, remedy) = match topk_pathkey_info {
         PathKeyInfo::Unusable(UnusableReason::TooManyColumns { count, max }) => (
             format!(
                 "ORDER BY has {} columns but Top K supports maximum {}",
                 count, max
             ),
-            format!("Reduce ORDER BY columns to {} or fewer", max),
+            format!("Reduce ORDER BY columns to {} or fewer.", max),
         ),
         PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched }) => (
             format!(
                 "only partial prefix of ORDER BY can be pushed down ({} columns matched)",
                 matched
             ),
-            "Ensure all ORDER BY columns are indexed with pdb::literal tokenizer for strings, \
-                 or verify that normalizer/collation matches the index"
-                .to_string(),
+            PARTIAL_PREFIX_REMEDY.to_string(),
         ),
-        PathKeyInfo::Unusable(UnusableReason::NotSortable) => (
-            "ORDER BY columns cannot be pushed down to the index".to_string(),
-            "Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. \
-                 For string columns, use pdb.literal tokenizer"
-                .to_string(),
-        ),
+        PathKeyInfo::Unusable(UnusableReason::NotSortable { not_columnar }) => {
+            match (not_columnar, privdata.indexrelid()) {
+                (Some(field), Some(indexrelid)) => {
+                    let index = PgSearchRelation::open(indexrelid);
+                    (
+                        format!(
+                            "ORDER BY column \"{field}\" is not columnar in index \"{}\"",
+                            index.name()
+                        ),
+                        columnar_hint(&index, field),
+                    )
+                }
+                _ => (
+                    "ORDER BY columns cannot be pushed down to the index".to_string(),
+                    "Include the ORDER BY columns in the ParadeDB index. Numeric columns are \
+                     columnar by default. For a text column, add 'columnar=true' to the options \
+                     of its tokenizer, which keeps its search results."
+                        .to_string(),
+                ),
+            }
+        }
         PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
             field_metric,
             op_metric,
@@ -2704,11 +2721,13 @@ fn validate_topk_expectation(
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
             "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
                 .to_string(),
-            "Specify COLLATE \"C\" in your query, or use a byte-ordered collation instead".to_string(),
+            "Specify COLLATE \"C\" in your query, or use a byte-ordered collation instead."
+                .to_string(),
         ),
         PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression) => (
             "ORDER BY expressions containing pdb.score() cannot be evaluated in the index".to_string(),
-            "Only standalone pdb.score() or sums of pdb.score() across tables are supported in ORDER BY".to_string(),
+            "Only standalone pdb.score() or sums of pdb.score() across tables are supported in ORDER BY."
+                .to_string(),
         ),
         PathKeyInfo::UsablePrefix(matched) => (
             format!(
@@ -2719,33 +2738,35 @@ fn validate_topk_expectation(
                     .as_ref()
                     .map_or(0, |o| o.len()),
             ),
-            "Ensure all ORDER BY columns are indexed with pdb::literal tokenizer for strings, \
-                 or verify that normalizer/collation matches the index"
-                .to_string(),
+            PARTIAL_PREFIX_REMEDY.to_string(),
         ),
         PathKeyInfo::None => (
             // This case should normally use Top K with no ordering
             "unknown reason (no pathkeys but should still use Top K)".to_string(),
-            "This is unexpected - please report this issue".to_string(),
+            "This is unexpected - please report this issue.".to_string(),
         ),
         PathKeyInfo::UsableAll(_) => (
             "unknown reason (pathkeys are usable)".to_string(),
-            "This is unexpected - please report this issue".to_string(),
+            "This is unexpected - please report this issue.".to_string(),
         ),
     };
 
-    BaseScan::add_planner_warning(
+    BaseScan::add_planner_warning_with_hint(
         format!(
             "Query has LIMIT {} but is not using Top K scan (using {} instead). \
              Reason: {}. \
-             This may cause poor performance on large datasets. \
-             Remedies: {}. \
-             To disable this warning: SET paradedb.planner_warnings = 'off'",
-            limit, method_name, reason, remedies
+             This may cause poor performance on large datasets",
+            limit, method_name, reason
         ),
+        format!("{remedy} {DISABLE_WARNING_HINT}"),
         table_name,
     );
 }
+
+const PARTIAL_PREFIX_REMEDY: &str = "Include every ORDER BY column in the ParadeDB index with \
+     columnar storage. For a text column, add 'columnar=true' to the options of its tokenizer, \
+     which keeps its search results. Also check that the normalizer and collation of each column \
+     match the index.";
 
 ///
 /// Choose and return an ExecMethodType based on the properties of the builder at planning time.

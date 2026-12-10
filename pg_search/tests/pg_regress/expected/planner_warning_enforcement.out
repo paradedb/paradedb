@@ -23,7 +23,7 @@ VACUUM warning_policy_docs;
 SET paradedb.planner_warnings = 'error';
 EXPLAIN (COSTS OFF)
 SELECT id FROM warning_policy_docs WHERE body ||| 'database' ORDER BY body LIMIT 1;
-WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
                                                                                                 QUERY PLAN                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -39,12 +39,12 @@ WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). 
 
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
 SELECT id FROM warning_policy_docs WHERE body ||| 'database' ORDER BY body LIMIT 1;
-ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
 SELECT id FROM warning_policy_docs WHERE body ||| 'database' ORDER BY body LIMIT 1;
-ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
 EXPLAIN (COSTS OFF)
 SELECT id FROM warning_policy_docs WHERE body ||| 'database' ORDER BY body LIMIT 1;
-WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
                                                                                                 QUERY PLAN                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -71,7 +71,7 @@ EXECUTE warning_policy_query;
 
 SET paradedb.planner_warnings = 'error';
 EXECUTE warning_policy_query;
-ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
 -- Restoring SET LOCAL on commit or rollback must invalidate a permissive plan.
 BEGIN;
 SET LOCAL paradedb.planner_warnings = 'off';
@@ -83,7 +83,7 @@ EXECUTE warning_policy_query;
 
 COMMIT;
 EXECUTE warning_policy_query;
-ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
 BEGIN;
 SET LOCAL paradedb.planner_warnings = 'off';
 EXECUTE warning_policy_query;
@@ -94,7 +94,7 @@ EXECUTE warning_policy_query;
 
 ROLLBACK;
 EXECUTE warning_policy_query;
-ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+ERROR:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
 -- Warning mode also rechecks a plan previously executed with warnings off.
 SET paradedb.planner_warnings = 'off';
 EXECUTE warning_policy_query;
@@ -105,7 +105,7 @@ EXECUTE warning_policy_query;
 
 SET paradedb.planner_warnings = 'warning';
 EXECUTE warning_policy_query;
-WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: warning_policy_docs)
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "warning_policy_idx". This may cause poor performance on large datasets (table: warning_policy_docs)
  id 
 ----
   1

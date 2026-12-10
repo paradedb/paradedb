@@ -121,6 +121,7 @@ use crate::postgres::customscan::{
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::DISABLE_WARNING_HINT;
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{
@@ -130,7 +131,8 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
-use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
@@ -1694,7 +1696,10 @@ impl AggregateScan {
                     aggregate_clause: Box::new(aggregate_clause),
                 })]
             }
-            Err(CustomScanBuildError::Incompatible(e)) => {
+            Err(error) => {
+                let Some((e, hint)) = error.into_reason() else {
+                    return Vec::new();
+                };
                 if ungrouped_pdb_agg {
                     pgrx::error!(
                         "Cannot execute pdb.agg: the DataFusion backend cannot run this spec, \
@@ -1703,20 +1708,36 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    pgrx::error!("Cannot execute pdb.agg: {}", e);
+                    let mut report = ErrorReport::new(
+                        PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                        format!("Cannot execute pdb.agg: {e}"),
+                        pgrx::function_name!(),
+                    );
+                    if let Some(hint) = hint {
+                        report = report.set_hint(hint);
+                    }
+                    report.report(PgLogLevel::ERROR);
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
-                    let warning_msg = format!(
-                        "Aggregate Scan not used: {}. \
-                         To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        e,
-                    );
-                    Self::add_planner_warning(warning_msg, _table.name().to_string());
+                    let table = _table.name().to_string();
+                    match hint {
+                        Some(hint) => Self::add_planner_warning_with_hint(
+                            format!("Aggregate Scan not used: {e}"),
+                            format!("{hint} {DISABLE_WARNING_HINT}"),
+                            table,
+                        ),
+                        None => Self::add_planner_warning(
+                            format!(
+                                "Aggregate Scan not used: {e}. \
+                                 To disable this warning: SET paradedb.planner_warnings = 'off'"
+                            ),
+                            table,
+                        ),
+                    }
                 }
                 Vec::new()
             }
-            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
         }
     }
 

@@ -178,10 +178,81 @@ thread_local! {
 }
 
 fn deprecation_message(feature: &str) -> String {
-    match feature {
-        "key_field" => "key_field is deprecated and no longer has any effect.".to_owned(),
-        _ => format!("{feature} uses the deprecated ParadeDB V1 API"),
-    }
+    let action = match feature {
+        "key_field" => return "key_field is deprecated and has no effect. Remove key_field from the WITH clause.".to_owned(),
+        "datetime_fields" => return "datetime_fields is deprecated. Remove datetime_fields from the WITH clause.".to_owned(),
+        "paradedb.term()"
+        | "paradedb.fuzzy_term()"
+        | "paradedb.match()"
+        | "paradedb.match_conjunction()"
+        | "paradedb.match_disjunction()"
+        | "paradedb.phrase()"
+        | "paradedb.phrase_array()"
+        | "paradedb.proximity()"
+        | "paradedb.proximity_in_order()" => "Rewrite this predicate using the operator shown in the HINT.",
+        "paradedb.exists()"
+        | "paradedb.range()"
+        | "paradedb.term_with_operator()"
+        | "paradedb.terms_with_operator()" => "Rewrite this predicate using the SQL comparison shown in the HINT.",
+        "paradedb.all()"
+        | "paradedb.empty()"
+        | "paradedb.parse()"
+        | "paradedb.parse_with_field()"
+        | "paradedb.phrase_prefix()"
+        | "paradedb.range_term()"
+        | "paradedb.regex()"
+        | "paradedb.regex_phrase()"
+        | "paradedb.to_search_query_input()" => "Replace this call with the search expression shown in the HINT.",
+        "paradedb.schema()"
+        | "paradedb.index_fields()"
+        | "paradedb.index_info()"
+        | "paradedb.vector_info()"
+        | "paradedb.vector_config()"
+        | "paradedb.vector_clusters()"
+        | "paradedb.vector_estimator_info()"
+        | "paradedb.vector_dims()"
+        | "paradedb.merge_info()"
+        | "paradedb.vacuum_info()"
+        | "paradedb.layer_sizes()"
+        | "paradedb.background_layer_sizes()"
+        | "paradedb.combined_layer_sizes()"
+        | "paradedb.storage_info()"
+        | "paradedb.page_info()"
+        | "paradedb.find_ctid()"
+        | "paradedb.index_created_at()"
+        | "paradedb.index_created_by()"
+        | "paradedb.version_info()"
+        | "paradedb.merge_lock_garbage_collect()"
+        | "paradedb.validate_checksum()"
+        | "paradedb.fsm_info()"
+        | "paradedb.fsm_size()"
+        | "paradedb.reset_bgworker_state()"
+        | "paradedb.bgmerger_state()"
+        | "paradedb.random_words()"
+        | "paradedb.score()"
+        | "paradedb.snippet()"
+        | "paradedb.snippets()"
+        | "paradedb.snippet_positions()" => "Replace this call with the pdb function shown in the HINT.",
+        "paradedb.is_merging()" => "Replace this call with the EXISTS query shown in the HINT.",
+        "paradedb.force_merge()" => "Use VACUUM on the table as shown in the HINT.",
+        "paradedb.create_paradedb_test_table()" => "Use the pdb procedure shown in the HINT.",
+        "paradedb.with_index()" => "Apply the predicate to the indexed table or column as shown in the HINT.",
+        LEGACY_QUERY_TYPE => "Rewrite this query value using the search operators or query builder shown in the HINT.",
+        "paradedb.boolean()" => "Rewrite the matching clauses using the SQL conditions in the HINT. Check whether optional clauses affect scoring.",
+        "paradedb.boost()"
+        | "paradedb.const_score()" => "Apply the scoring cast shown in the HINT to the individual search operand.",
+        "paradedb.term_set()" => "Rewrite the term set using the per-field predicates in the HINT. Check scoring when combining fields.",
+        "paradedb.disjunction_max()" => "Check whether this query requires DisMax scoring before using the alternative in the HINT.",
+        "paradedb.field()" => "Move the field configuration into the index column list as shown in the HINT.",
+        "paradedb.tokenizer()" => "Replace this tokenizer configuration using the index-time or query-time form shown in the HINT.",
+        "paradedb.tokenize()" => "Use the tokenizer cast shown in the HINT and check whether the caller needs token positions.",
+        "paradedb.tokenizers()" => "Use the tokenizer reference linked in the HINT to look up available tokenizers.",
+        "USING bm25" => "Replace USING bm25 with USING paradedb in the index definition.",
+        "text_fields" | "json_fields" => "Move the supported field settings into the index column list as shown in the HINT.",
+        "numeric_fields" | "boolean_fields" | "range_fields" => "List the columns directly in the index definition and review the storage settings described in the HINT.",
+        _ => "Apply the migration guidance in the HINT.",
+    };
+    format!("{feature} uses the deprecated ParadeDB V1 API. {action}")
 }
 
 fn deprecation_report(message: String, hint: String) -> ErrorReport {
@@ -213,7 +284,16 @@ fn report_v1_deprecations<F: AsRef<str>>(
                     .collect::<Vec<_>>();
                 let mut hints = found
                     .iter()
-                    .map(|(feature, hint)| format!("{}: {}", feature.as_ref(), hint.text))
+                    .map(|(feature, hint)| {
+                        let feature = feature.as_ref();
+                        match feature {
+                            "key_field" | "datetime_fields" => format!(
+                                "{feature}: Remove {feature} from the WITH clause. {}",
+                                hint.text
+                            ),
+                            _ => format!("{feature}: {}", hint.text),
+                        }
+                    })
                     .collect::<Vec<_>>();
                 let requestable = found
                     .iter()
@@ -224,7 +304,10 @@ fn report_v1_deprecations<F: AsRef<str>>(
                     hints.push(feature_request(&requestable.join(" or ")));
                 }
                 (
-                    format!("{} use the deprecated ParadeDB V1 API", features.join(", ")),
+                    format!(
+                        "This statement uses deprecated ParadeDB V1 features: {}. Review each feature and apply the migration guidance in the HINT.",
+                        features.join(", ")
+                    ),
                     hints.join("\n"),
                 )
             }
@@ -428,7 +511,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
             Some(match CStr::from_ptr((*option).defname).to_bytes() {
                 b"key_field" => (
                     "key_field",
-                    "Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.".into(),
+                    "Indexed columns can appear in any order. A primary key is optional.".into(),
                 ),
                 b"text_fields" => (
                     "text_fields",
@@ -449,7 +532,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
                 b"range_fields" => ("range_fields", SCALAR_OPTIONS_HINT),
                 b"datetime_fields" => (
                     "datetime_fields",
-                    "Remove datetime_fields and list timestamp and date columns directly in CREATE INDEX.".into(),
+                    "List date and timestamp columns directly in the index column list.".into(),
                 ),
                 _ => return None,
             })

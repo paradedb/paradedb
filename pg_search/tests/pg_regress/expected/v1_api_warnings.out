@@ -108,6 +108,18 @@ HINT:  Use field ||| value, or field &&& value for conjunction_mode. For a token
 id|score
 1|1.9061548
 (1 row)
+-- Check the V1 name of a diagnostic function.
+SELECT count(*) AS segments FROM paradedb.index_info('v1_api_idx');
+WARNING:  paradedb.index_info() uses the deprecated ParadeDB V1 API
+HINT:  Use pdb.index_info(...) with the same arguments.
+segments
+1
+(1 row)
+-- The planner does not run for the procedure of a CALL. Check the V1 name of a procedure.
+CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'v1_api_test_table');
+WARNING:  paradedb.create_paradedb_test_table() uses the deprecated ParadeDB V1 API
+HINT:  Use CALL pdb.create_paradedb_test_table(...) with the same arguments.
+DROP TABLE v1_api_test_table;
 -- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
 DO $$
 DECLARE
@@ -161,6 +173,53 @@ ERROR:  paradedb.score(), paradedb.snippet(), paradedb.term() use the deprecated
 HINT:  paradedb.score(): Use pdb.score(...) with the same arguments.
 paradedb.snippet(): Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).
 paradedb.term(): Use field === value for an indexed text token. For other column types, use field = value.
+-- Each diagnostic function has a V1 name in the paradedb schema.
+SELECT paradedb.schema('v1_api_idx'), paradedb.index_fields('v1_api_idx'),
+       paradedb.index_info('v1_api_idx'), paradedb.vector_info('v1_api_idx', 'body'),
+       paradedb.vector_config('v1_api_idx', 'body'), paradedb.vector_clusters('v1_api_idx', 'body'),
+       paradedb.vector_estimator_info('v1_api_idx', 'body'), paradedb.vector_dims('[1,2]'),
+       paradedb.merge_info('v1_api_idx'), paradedb.vacuum_info('v1_api_idx'),
+       paradedb.layer_sizes('v1_api_idx'), paradedb.background_layer_sizes('v1_api_idx'),
+       paradedb.combined_layer_sizes('v1_api_idx'), paradedb.storage_info('v1_api_idx'),
+       paradedb.page_info('v1_api_idx', 0), paradedb.find_ctid('v1_api_idx', '(0,1)'),
+       paradedb.index_created_at('v1_api_idx'), paradedb.index_created_by('v1_api_idx'),
+       paradedb.version_info(), paradedb.merge_lock_garbage_collect('v1_api_idx'),
+       paradedb.is_merging('v1_api_idx'), paradedb.validate_checksum('v1_api_idx'),
+       paradedb.force_merge('v1_api_idx', 1), paradedb.fsm_info('v1_api_idx'),
+       paradedb.fsm_size('v1_api_idx'), paradedb.reset_bgworker_state('v1_api_idx'),
+       paradedb.bgmerger_state('v1_api_idx'), paradedb.random_words(1);
+ERROR:  paradedb.background_layer_sizes(), paradedb.bgmerger_state(), paradedb.combined_layer_sizes(), paradedb.find_ctid(), paradedb.force_merge(), paradedb.fsm_info(), paradedb.fsm_size(), paradedb.index_created_at(), paradedb.index_created_by(), paradedb.index_fields(), paradedb.index_info(), paradedb.is_merging(), paradedb.layer_sizes(), paradedb.merge_info(), paradedb.merge_lock_garbage_collect(), paradedb.page_info(), paradedb.random_words(), paradedb.reset_bgworker_state(), paradedb.schema(), paradedb.storage_info(), paradedb.vacuum_info(), paradedb.validate_checksum(), paradedb.vector_clusters(), paradedb.vector_config(), paradedb.vector_dims(), paradedb.vector_estimator_info(), paradedb.vector_info(), paradedb.version_info() use the deprecated ParadeDB V1 API
+HINT:  paradedb.background_layer_sizes(): Use pdb.background_layer_sizes(...) with the same arguments.
+paradedb.bgmerger_state(): Use pdb.bgmerger_state(...) with the same arguments.
+paradedb.combined_layer_sizes(): Use pdb.combined_layer_sizes(...) with the same arguments.
+paradedb.find_ctid(): Use pdb.find_ctid(...) with the same arguments.
+paradedb.force_merge(): Run VACUUM on the table.
+paradedb.fsm_info(): Use pdb.fsm_info(...) with the same arguments.
+paradedb.fsm_size(): Use pdb.fsm_size(...) with the same arguments.
+paradedb.index_created_at(): Use pdb.index_created_at(...) with the same arguments.
+paradedb.index_created_by(): Use pdb.index_created_by(...) with the same arguments.
+paradedb.index_fields(): Use pdb.index_fields(...) with the same arguments.
+paradedb.index_info(): Use pdb.index_info(...) with the same arguments.
+paradedb.is_merging(): Use EXISTS (SELECT 1 FROM pdb.merge_info(index)).
+paradedb.layer_sizes(): Use pdb.layer_sizes(...) with the same arguments.
+paradedb.merge_info(): Use pdb.merge_info(...) with the same arguments.
+paradedb.merge_lock_garbage_collect(): Use pdb.merge_lock_garbage_collect(...) with the same arguments.
+paradedb.page_info(): Use pdb.page_info(...) with the same arguments.
+paradedb.random_words(): Use pdb.random_words(...) with the same arguments.
+paradedb.reset_bgworker_state(): Use pdb.reset_bgworker_state(...) with the same arguments.
+paradedb.schema(): Use pdb.schema(...) with the same arguments.
+paradedb.storage_info(): Use pdb.storage_info(...) with the same arguments.
+paradedb.vacuum_info(): Use pdb.vacuum_info(...) with the same arguments.
+paradedb.validate_checksum(): Use pdb.verify_index(index).
+paradedb.vector_clusters(): Use pdb.vector_clusters(...) with the same arguments.
+paradedb.vector_config(): Use pdb.vector_config(...) with the same arguments.
+paradedb.vector_dims(): Use pdb.vector_dims(...) with the same arguments.
+paradedb.vector_estimator_info(): Use pdb.vector_estimator_info(...) with the same arguments.
+paradedb.vector_info(): Use pdb.vector_info(...) with the same arguments.
+paradedb.version_info(): Use pdb.version_info().
+CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'v1_api_test_table');
+ERROR:  paradedb.create_paradedb_test_table() uses the deprecated ParadeDB V1 API
+HINT:  Use CALL pdb.create_paradedb_test_table(...) with the same arguments.
 ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ERROR:  key_field, text_fields use the deprecated ParadeDB V1 API
 HINT:  key_field: Remove key_field from the WITH clause. Indexed columns can be in any order, and a primary key is no longer required.
@@ -189,7 +248,7 @@ SELECT pdb.more_like_this(document => '{"body": "running shoes"}') IS NOT NULL A
 has_query
 t
 (1 row)
-SELECT paradedb.index_fields('v1_api_idx') IS NOT NULL AS has_fields;
+SELECT pdb.index_fields('v1_api_idx') IS NOT NULL AS has_fields;
 has_fields
 t
 (1 row)

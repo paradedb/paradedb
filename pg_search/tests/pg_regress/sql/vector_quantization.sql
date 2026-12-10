@@ -7,7 +7,7 @@ SET paradedb.vector_clustering_threshold = 64;
 SET paradedb.vector_cluster_max_probe = 100000;
 SET paradedb.vector_stats = on;
 
-SELECT pg_get_function_result('paradedb.vector_clusters(regclass,text)'::regprocedure)
+SELECT pg_get_function_result('pdb.vector_clusters(regclass,text)'::regprocedure)
     = 'TABLE(segno text, cluster_sizes bigint[])' AS cluster_columns;
 
 CREATE FUNCTION quant_fixture_vector(d integer, n integer)
@@ -59,15 +59,15 @@ CREATE INDEX q_cal_parent_high_idx ON q_cal_parent_high (id);
 ALTER INDEX q_cal_parent_idx ATTACH PARTITION q_cal_parent_low_idx;
 ALTER INDEX q_cal_parent_idx ATTACH PARTITION q_cal_parent_high_idx;
 
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_parent_idx',
     'vec'
 );
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_parent_low',
     'vec'
 );
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_parent_low_idx',
     'vec'
 );
@@ -87,8 +87,8 @@ SELECT
     bool_and(layers IS NULL) AS unquantized_layers_null,
     bool_and(bytes_per_row IS NULL) AS unquantized_bytes_null,
     bool_and(quantizer_kinds IS NULL) AS unquantized_format_null
-FROM paradedb.vector_info('q_cal_unquantized_idx', 'vec');
-SELECT * FROM paradedb.vector_estimator_info(
+FROM pdb.vector_info('q_cal_unquantized_idx', 'vec');
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_unquantized_idx',
     'vec'
 );
@@ -170,10 +170,10 @@ SELECT
     bool_and(layers = ARRAY[1, 1]) AS cosine_layers,
     bool_and(bytes_per_row = 212) AS cosine_bytes_per_row,
     bool_and(quantizer_kinds = ARRAY['sign','sign']) AS cosine_kinds
-FROM paradedb.vector_info('q_cosine_idx', 'vec');
+FROM pdb.vector_info('q_cosine_idx', 'vec');
 
 CREATE TEMP TABLE q_estimator_held_out AS
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_estimator_idx',
     'vec'
 );
@@ -188,7 +188,7 @@ SELECT
 FROM q_estimator_held_out;
 
 CREATE TEMP TABLE q_estimator_provided AS
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_estimator_idx',
     'vec',
     ARRAY(
@@ -262,18 +262,18 @@ FROM segment_info, jsonb_each(segment_info.value) AS segment,
                   'layer1_storage_blocks', 'layer1_sign_word_fallbacks',
                   'exact_reads', 'exact_bytes_read', 'exact_storage_blocks']) AS required(key);
 
-SELECT * FROM paradedb.vector_estimator_info(NULL, 'vec');
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', NULL);
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'missing');
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'id');
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[]::vector[]);
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[NULL::vector]);
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(NULL, 'vec');
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', NULL);
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'missing');
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'id');
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[]::vector[]);
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[NULL::vector]);
+SELECT * FROM pdb.vector_estimator_info(
     'q_cosine_idx',
     'vec',
     ARRAY[quant_fixture_vector(100, 0)]
 );
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cosine_idx',
     'vec',
     ARRAY(
@@ -428,7 +428,7 @@ INSERT INTO q_l2 SELECT g, quant_fixture_vector(768, g) FROM generate_series(101
 VACUUM q_l2;
 
 SELECT bool_or(vector_format = 'ivf') AS l2_has_ivf
-FROM paradedb.vector_info('q_l2_idx', 'vec');
+FROM pdb.vector_info('q_l2_idx', 'vec');
 
 CREATE TEMP TABLE q_l2_quantized AS
 SELECT array_agg(id) AS ids
@@ -454,7 +454,7 @@ INSERT INTO q_odd SELECT g, quant_fixture_vector(100, g) FROM generate_series(10
 VACUUM q_odd;
 
 SELECT bool_or(vector_format = 'ivf') AS odd_has_ivf
-FROM paradedb.vector_info('q_odd_idx', 'vec');
+FROM pdb.vector_info('q_odd_idx', 'vec');
 
 CREATE TEMP TABLE q_odd_quantized AS
 SELECT array_agg(id) AS ids

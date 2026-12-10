@@ -28,7 +28,7 @@ BEGIN
                     EXECUTE format('CREATE INDEX parallel_build_small_idx ON parallel_build_small USING paradedb (id, name, age) WITH (target_segment_count = %s)', ts);
 
                     -- Check index info and display results
-                    SELECT COUNT(*) INTO count_val FROM paradedb.index_info('parallel_build_small_idx');
+                    SELECT COUNT(*) INTO count_val FROM pdb.index_info('parallel_build_small_idx');
                     RAISE INFO 'Config: workers=%, leader_participation=%, segments=%, work_mem=% -> Count: %',
                         mw, lp, ts, mwm, count_val;
 

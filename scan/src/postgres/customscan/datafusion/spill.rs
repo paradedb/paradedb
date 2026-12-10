@@ -484,7 +484,7 @@ mod tests {
         .unwrap();
 
         let seg_count =
-            Spi::get_one::<i64>("SELECT count(*) FROM paradedb.index_info('mpp_spill_items_idx')")
+            Spi::get_one::<i64>("SELECT count(*) FROM pdb.index_info('mpp_spill_items_idx')")
                 .unwrap()
                 .unwrap();
         assert_eq!(seg_count, 3, "expected 3 deterministic segments");

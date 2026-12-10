@@ -1938,11 +1938,28 @@ async fn generated_rank_join(database: Db) {
             let extra = extra_base_where
                 .as_ref()
                 .map_or(0, WhereExpr::rank_join_score_bound);
+            // An `=` filter on a join key is copied to the joined tables, and each copy is
+            // pushed into that table's index query too.
+            let copied_filters: Vec<&str> = match &extra_base_where {
+                Some(base_w) if base_where_is_pushdown_filter => base_w
+                    .required_indexed_atoms()
+                    .into_iter()
+                    .filter_map(|atom| atom.strip_prefix(&format!("{first_table}.")))
+                    .flat_map(|col| join.equi_joined_on(first_table, col))
+                    .collect(),
+                _ => vec![],
+            };
             let (total, smallest) = table_wheres
                 .iter()
                 .take(n_scored)
                 .enumerate()
-                .map(|(i, w)| w.rank_join_score_bound() + if i == 0 { extra } else { 0 })
+                .map(|(i, w)| {
+                    let copies = copied_filters
+                        .iter()
+                        .filter(|table| **table == visible_tables[i])
+                        .count();
+                    w.rank_join_score_bound() + if i == 0 { extra } else { 0 } + copies
+                })
                 .fold((0, usize::MAX), |(total, smallest), bound| {
                     (total + bound, smallest.min(bound))
                 });

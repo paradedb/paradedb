@@ -237,25 +237,26 @@ impl SearchOperator {
         }
         let field = self.require_field(lhs, field);
         // The runtime classification function mirrors this operator's const-fold path and
-        // takes over when the RHS is a `pdb.query` that planning cannot fold.
+        // takes over when the RHS is a `pdb.query` that planning cannot fold. Its signature has no
+        // schema, because `lookup_internal_function` finds the schema.
         let (query_fn, text_fn, array_fn) = match self {
             Self::Conjunction => (
-                c"paradedb.match_conjunction_search_query_input(paradedb.fieldname, pdb.query)",
+                "match_conjunction_search_query_input(paradedb.fieldname, pdb.query)",
                 c"paradedb.match_conjunction(paradedb.fieldname, text)",
                 c"paradedb.match_conjunction(paradedb.fieldname, text[])",
             ),
             Self::Disjunction => (
-                c"paradedb.match_disjunction_search_query_input(paradedb.fieldname, pdb.query)",
+                "match_disjunction_search_query_input(paradedb.fieldname, pdb.query)",
                 c"paradedb.match_disjunction(paradedb.fieldname, text)",
                 c"paradedb.match_disjunction(paradedb.fieldname, text[])",
             ),
             Self::Term => (
-                c"paradedb.term_search_query_input(paradedb.fieldname, pdb.query)",
+                "term_search_query_input(paradedb.fieldname, pdb.query)",
                 c"paradedb.term(paradedb.fieldname, text)",
                 c"paradedb.term_set(paradedb.fieldname, text[])",
             ),
             Self::Phrase => (
-                c"paradedb.phrase_search_query_input(paradedb.fieldname, pdb.query)",
+                "phrase_search_query_input(paradedb.fieldname, pdb.query)",
                 c"paradedb.phrase(paradedb.fieldname, text)",
                 c"paradedb.phrase_array(paradedb.fieldname, text[])",
             ),

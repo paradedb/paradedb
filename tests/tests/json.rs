@@ -92,7 +92,7 @@ fn json_date_query_with_date_in_path(mut conn: PgConnection) {
 #[rstest]
 fn json_arrays(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'mock_items'
     );

@@ -25,8 +25,8 @@ WARNING:  only 0 parallel workers were available for index build
 CREATE INDEX sp_posts_idx ON sp_posts USING paradedb (id, owner_user_id, title) WITH (partition_by = 'owner_user_id', target_segment_count = 6);
 WARNING:  only 0 parallel workers were available for index build
 SELECT relname, count(*) AS segments
-FROM (SELECT 'sp_users_idx' AS relname FROM paradedb.index_info('sp_users_idx')
-      UNION ALL SELECT 'sp_posts_idx' FROM paradedb.index_info('sp_posts_idx')) s
+FROM (SELECT 'sp_users_idx' AS relname FROM pdb.index_info('sp_users_idx')
+      UNION ALL SELECT 'sp_posts_idx' FROM pdb.index_info('sp_posts_idx')) s
 GROUP BY relname ORDER BY relname;
    relname    | segments 
 --------------+----------
@@ -428,8 +428,8 @@ INSERT INTO sp_posts (id, owner_user_id, title, body)
 VALUES (25001, 25001, 'error after cached plan', repeat('b', 900));
 RESET paradedb.global_mutable_segment_rows;
 SELECT relname, count(*) AS segments
-FROM (SELECT 'sp_users_idx' AS relname FROM paradedb.index_info('sp_users_idx')
-      UNION ALL SELECT 'sp_posts_idx' FROM paradedb.index_info('sp_posts_idx')) s
+FROM (SELECT 'sp_users_idx' AS relname FROM pdb.index_info('sp_users_idx')
+      UNION ALL SELECT 'sp_posts_idx' FROM pdb.index_info('sp_posts_idx')) s
 GROUP BY relname ORDER BY relname;
    relname    | segments 
 --------------+----------

@@ -131,6 +131,34 @@ SELECT title FROM v1_hints_fields WHERE title::pdb.alias('title_simple') ||| 'sh
 SELECT title FROM v1_hints_fields WHERE title === 'Running Shoes';
 SELECT title FROM v1_hints_fields WHERE meta->>'color' ||| 'red' AND in_stock;
 
+-- The functions that keep a paradedb name, such as paradedb.index_info(): each one has a pdb
+-- function with the same name and definition. A procedure has no result type, which is NULL here.
+SELECT v.proname,
+       (pg_get_function_arguments(p.oid), pg_get_function_result(p.oid),
+        p.provolatile, p.proisstrict, p.proparallel)
+     IS NOT DISTINCT FROM (pg_get_function_arguments(v.oid), pg_get_function_result(v.oid),
+        v.provolatile, v.proisstrict, v.proparallel) AS same_definition
+FROM pg_proc v
+JOIN pg_proc p ON p.proname = v.proname AND p.prosrc = v.prosrc
+WHERE v.pronamespace = 'paradedb'::regnamespace AND p.pronamespace = 'pdb'::regnamespace
+ORDER BY 1;
+
+-- Operator classes and types in pdb
+SELECT opcname, opcnamespace::regnamespace FROM pg_opclass WHERE opcname LIKE 'anyelement_%' ORDER BY 1;
+SELECT 'Contains'::pdb.rangerelation, 'Orders'::pdb.testtable;
+-- paradedb.rangerelation is a domain for older dumps. A domain over an enum can't use the enum
+-- operators, so a comparison needs pdb.rangerelation.
+SELECT typtype, typbasetype::regtype FROM pg_type WHERE oid = 'paradedb.rangerelation'::regtype;
+SELECT id FROM v1_hints
+WHERE span @@@ pdb.range_term('[6,8)'::int4range, 'Intersects'::paradedb.rangerelation)
+ORDER BY id;
+SELECT 'Within'::paradedb.rangerelation::pdb.rangerelation = 'Within'::pdb.rangerelation AS same;
+
+-- paradedb.is_merging(), paradedb.validate_checksum(), paradedb.force_merge()
+SELECT EXISTS (SELECT 1 FROM pdb.merge_info('v1_hints_idx')) IS NOT NULL AS ran;
+SELECT bool_and(passed) AS passed FROM pdb.verify_index('v1_hints_idx');
+VACUUM v1_hints;
+
 DROP TABLE v1_hints_fields;
 DROP TABLE v1_hints;
 RESET paradedb.planner_warnings;

@@ -66,7 +66,7 @@ mod domain_types {
     #[rstest]
     fn verify_index_schema(#[from(setup_test_table)] mut conn: PgConnection) {
         let rows: Vec<(String, String)> =
-            "SELECT name, field_type FROM paradedb.schema('idx_employees')".fetch(&mut conn);
+            "SELECT name, field_type FROM pdb.schema('idx_employees')".fetch(&mut conn);
 
         assert_eq!(rows[0], ("ctid".into(), "U64".into()));
         assert_eq!(rows[1], ("id".into(), "I64".into()));

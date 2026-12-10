@@ -1,0 +1,33 @@
+---
+title: "0.27.2"
+description: "ParadeDB release notes for 0.27.2"
+noindex: true
+---
+
+See GitHub release: [v0.27.2](https://github.com/paradedb/paradedb/releases/tag/v0.27.2)
+
+## New Features ✨ {#new-features}
+
+### Vector search in EXPLAIN
+
+`EXPLAIN` of a vector search shows a `Vector Search` group: the filter strategy, and under `ANALYZE` the segments searched (IVF, flat or empty), clusters probed, why each segment's probe stopped and the rows scored per quantization layer. `EXPLAIN (ANALYZE, VERBOSE)` adds rows visited, the access path, probe work and per-stage times. The `Vector Filtering` property is `Filtering` inside the `Vector Search` group.
+
+`EXPLAIN ANALYZE` of a Join Scan that orders by vector distance shows the same `Vector Search` group as a Base Scan, once per table searched by vector distance, summed over every task that scanned it, with a `Table` line naming it. Each scan leaf in the DataFusion plan reports the same counters as `vector_*` metrics.
+
+### Other Changes
+
+- Each parallel worker of a `CREATE INDEX` or `REINDEX` shows its phase and progress as its `query` in `pg_stat_activity`, and a build that takes at least `paradedb.index_build_summary_min_duration` (one minute by default) ends with a NOTICE giving each build process's time per phase and each segment's rows, lists, times and size. `pg_stat_progress_create_index` gains the `scanning table` and `committing segment` phases.
+
+## Performance Improvements 🚀 {#performance-improvements}
+
+- Cache indexed mutable segments in shared memory to avoid rebuilding unchanged segments across queries and parallel workers. Configure the cache with `paradedb.enable_mutable_segment_cache` and `paradedb.mutable_segment_cache_size` (64MB by default).
+
+- Queries that run `COUNT(col)` (or a `pdb.agg` `value_count` metric) on indexed text columns no longer decode string values when only nullability is needed. Queries that combine `ORDER BY ... LIMIT` with aggregations or window counts (such as `COUNT(*) OVER ()`) now also defer text decoding until after selecting the top-K rows.
+
+## Stability Improvements 💪 {#stability-improvements}
+
+- A row-value `IN` list of about 1,000 rows no longer fails with `stack depth limit exceeded`. A planning error also no longer makes every later statement on the connection fail with `RefCell already borrowed`.
+
+- A function call with a `VARIADIC` argument around a window aggregate, such as `concat(VARIADIC f(count(*) OVER ()))`, no longer gets the whole array as one argument.
+
+- Fixed a bug where self-join queries with `ORDER BY` on an indexed text column and `LIMIT` over a multi-segment ParadeDB index could return wrong rows or fail with an out-of-bounds error under parallel execution.

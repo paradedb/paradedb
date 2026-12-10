@@ -57,14 +57,14 @@ WITH (quantization = '[1,1]', target_segment_count = 1, target_leaf_size = 10, r
 -- 1. The option took: a replicated index holds two rows per vector, an unreplicated one one.
 SELECT bool_and(vector_format = 'ivf' AND quantized AND vector_total_rows = 2 * vector_num_vectors)
     AS replicated_two_rows_per_vector
-FROM paradedb.vector_info('replication_on_idx', 'emb');
+FROM pdb.vector_info('replication_on_idx', 'emb');
  replicated_two_rows_per_vector 
 --------------------------------
  t
 (1 row)
 
 SELECT bool_and(vector_total_rows = vector_num_vectors) AS unreplicated_one_row_per_vector
-FROM paradedb.vector_info('replication_off_idx', 'emb');
+FROM pdb.vector_info('replication_off_idx', 'emb');
  unreplicated_one_row_per_vector 
 ---------------------------------
  t
@@ -129,7 +129,7 @@ SELECT (SELECT array_agg(id ORDER BY id) FROM (
 ALTER INDEX replication_on_idx SET (replication = 1);
 REINDEX INDEX replication_on_idx;
 SELECT bool_and(vector_total_rows = vector_num_vectors) AS one_row_per_vector
-FROM paradedb.vector_info('replication_on_idx', 'emb');
+FROM pdb.vector_info('replication_on_idx', 'emb');
  one_row_per_vector 
 --------------------
  t
@@ -138,7 +138,7 @@ FROM paradedb.vector_info('replication_on_idx', 'emb');
 ALTER INDEX replication_on_idx SET (replication = 2);
 REINDEX INDEX replication_on_idx;
 SELECT bool_and(vector_total_rows = 2 * vector_num_vectors) AS two_rows_per_vector
-FROM paradedb.vector_info('replication_on_idx', 'emb');
+FROM pdb.vector_info('replication_on_idx', 'emb');
  two_rows_per_vector 
 ---------------------
  t

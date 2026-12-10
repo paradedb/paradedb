@@ -6,7 +6,7 @@ CREATE INDEX keyword_defaults_idx ON keyword_defaults USING paradedb (
     id, (normalized_text::pdb.literal_normalized), (keyword_json::pdb.literal)
 );
 
-SELECT * FROM paradedb.schema('keyword_defaults_idx')
+SELECT * FROM pdb.schema('keyword_defaults_idx')
 WHERE name IN ('normalized_text', 'keyword_json')
 ORDER BY name;
 

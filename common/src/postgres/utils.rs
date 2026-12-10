@@ -1361,7 +1361,7 @@ pub fn strip_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
 ///
 /// PostgreSQL 15 does not have a `readfuncs.c` reader for `PLACEHOLDERVAR`, so any expression
 /// tree serialized via `nodeToString` (for later `stringToNode` deserialization) must have
-/// nested `PlaceHolderVar` nodes (such as those introduced by `paradedb.placeholder_support`
+/// nested `PlaceHolderVar` nodes (such as those introduced by `pdb.placeholder_support`
 /// around `pdb.score(...)` in join/aggregate queries) unwrapped to their `phexpr` first.
 pub unsafe fn strip_placeholder_vars_deep(node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     if !node.contains_type(pg_sys::NodeTag::T_PlaceHolderVar) {

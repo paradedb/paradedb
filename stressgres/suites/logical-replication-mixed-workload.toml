@@ -121,7 +121,7 @@ title = "Index Info Monitor"
 destination = "Subscriber"
 sql = """
 SELECT segno, visible, recyclable, xmax, num_docs, num_deleted, byte_size
-FROM paradedb.index_info('idxtest', true)
+FROM pdb.index_info('idxtest', true)
 ORDER BY byte_size DESC;
 """
 
@@ -138,7 +138,7 @@ SELECT count(*) FILTER (WHERE visible) AS visible,
        pg_relation_size('idxtest') / 8192 AS pages,
        pg_relation_size('idxtest') AS relation_size,
        pg_size_pretty(pg_relation_size('idxtest'))
-FROM paradedb.index_info('idxtest', true);
+FROM pdb.index_info('idxtest', true);
 """
 destinations = ["Subscriber"]
 
@@ -278,7 +278,7 @@ window_height = 10
 log_tps = false
 title = "Find by ctid"
 sql = """
-select ctid::text, id, message, old_message, paradedb.find_ctid('idxtest', ctid) as segment_ids, now()::text, txid_current()::numeric from test where message ilike '%beer%' order by id limit 100;
+select ctid::text, id, message, old_message, pdb.find_ctid('idxtest', ctid) as segment_ids, now()::text, txid_current()::numeric from test where message ilike '%beer%' order by id limit 100;
 """
 destinations = ["Subscriber"]
 

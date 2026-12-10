@@ -21,7 +21,7 @@ CREATE INDEX idxtokenizer_fast ON tokenizer_fast USING paradedb (
     (metadata::pdb.literal_normalized('stopwords_language=English'))
 );
 
-SELECT * FROM paradedb.schema('idxtokenizer_fast') ORDER BY name;
+SELECT * FROM pdb.schema('idxtokenizer_fast') ORDER BY name;
 
 -- Top K over literal
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)

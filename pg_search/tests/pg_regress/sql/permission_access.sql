@@ -31,29 +31,29 @@ BEGIN
 END $$;
 CREATE FUNCTION permission_access.read_queries() RETURNS text[]
 LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
-  'SELECT * FROM paradedb.schema(''permission_access.docs_idx'')',
-  'SELECT paradedb.index_fields(''permission_access.docs_idx'')',
-  'SELECT paradedb.layer_sizes(''permission_access.docs_idx'')',
-  'SELECT paradedb.background_layer_sizes(''permission_access.docs_idx'')',
-  'SELECT paradedb.combined_layer_sizes(''permission_access.docs_idx'')',
-  'SELECT paradedb.index_created_at(''permission_access.docs_idx'')',
-  'SELECT paradedb.index_created_by(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.merge_info(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.schema(''permission_access.docs_idx'')',
+  'SELECT pdb.index_fields(''permission_access.docs_idx'')',
+  'SELECT pdb.layer_sizes(''permission_access.docs_idx'')',
+  'SELECT pdb.background_layer_sizes(''permission_access.docs_idx'')',
+  'SELECT pdb.combined_layer_sizes(''permission_access.docs_idx'')',
+  'SELECT pdb.index_created_at(''permission_access.docs_idx'')',
+  'SELECT pdb.index_created_by(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.merge_info(''permission_access.docs_idx'')',
   'SELECT paradedb.is_merging(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.vacuum_info(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.fsm_info(''permission_access.docs_idx'')',
-  'SELECT paradedb.fsm_size(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.index_info(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.vacuum_info(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.fsm_info(''permission_access.docs_idx'')',
+  'SELECT pdb.fsm_size(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.index_info(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.index_segments(''permission_access.docs_idx'')',
   'SELECT * FROM pdb.synonym_expansion(''permission_access.docs_idx'', ''sofa'')',
   'SELECT * FROM permission_access_searched WHERE body ||| format(''{"unclassified_string":{"string":"sofa","synonyms":%s}}'', ''permission_access.docs_idx''::regclass::oid)::pdb.query',
-  'SELECT * FROM paradedb.vector_info(''permission_access.docs_idx'', ''missing'')',
-  'SELECT * FROM paradedb.vector_config(''permission_access.docs_idx'', ''missing'')',
-  'SELECT * FROM paradedb.vector_clusters(''permission_access.docs_idx'', ''missing'')',
-  'SELECT paradedb.find_ctid(''permission_access.docs_idx'', ''(0,1)''::tid)',
+  'SELECT * FROM pdb.vector_info(''permission_access.docs_idx'', ''missing'')',
+  'SELECT * FROM pdb.vector_config(''permission_access.docs_idx'', ''missing'')',
+  'SELECT * FROM pdb.vector_clusters(''permission_access.docs_idx'', ''missing'')',
+  'SELECT pdb.find_ctid(''permission_access.docs_idx'', ''(0,1)''::tid)',
   'SELECT * FROM paradedb.validate_checksum(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.storage_info(''permission_access.docs_idx'')',
-  'SELECT * FROM paradedb.page_info(''permission_access.docs_idx'', 0)',
+  'SELECT * FROM pdb.storage_info(''permission_access.docs_idx'')',
+  'SELECT * FROM pdb.page_info(''permission_access.docs_idx'', 0)',
   'SELECT * FROM pdb.verify_index(''permission_access.docs_idx'')'
 ] $$;
 
@@ -61,6 +61,8 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
 -- A new signature must be classified and its access/lock policy covered explicitly.
 -- Exceptions: with_index and expand_with_index construct query input; deprecated bgmerger_state,
 -- reset_bgworker_state and both force_merge overloads read no index data.
+-- A `paradedb` function that has a `pdb` function of the same name is a V1 alias. It runs the
+-- same C function, so the `pdb` call covers it.
 -- SQL signatures cannot distinguish IndexOid from pgrx's implicitly locking PgRelation;
 -- the lock-order tests independently check that argument decoding takes no index lock.
 SELECT n.nspname || '.' || p.proname || '(' ||
@@ -75,7 +77,7 @@ ORDER BY 1;
 SET ROLE permission_access_reader;
 SELECT permission_access.assert_denied(permission_access.read_queries()) AS no_grant_denials;
 SELECT permission_access.assert_denied(ARRAY[
-  'SELECT * FROM paradedb.vector_estimator_info(''permission_access.docs_idx'', ''missing'')'
+  'SELECT * FROM pdb.vector_estimator_info(''permission_access.docs_idx'', ''missing'')'
 ]) AS vector_estimator_denial;
 SELECT count(*) AS hidden_inventory FROM pdb.indexes() WHERE schemaname = 'permission_access';
 SELECT count(*) AS hidden_bulk_checks FROM pdb.verify_all_indexes(schema_pattern => 'permission_access');
@@ -83,17 +85,17 @@ RESET ROLE;
 
 GRANT SELECT ON permission_access.docs TO permission_access_reader;
 SET ROLE permission_access_reader;
-SELECT count(*) AS allowed_fields FROM paradedb.schema('permission_access.docs_idx');
-SELECT paradedb.fsm_size('permission_access.docs_idx') > 0 AS allowed_fsm_size;
-SELECT count(*) >= 0 AS allowed_fsm_info FROM paradedb.fsm_info('permission_access.docs_idx');
+SELECT count(*) AS allowed_fields FROM pdb.schema('permission_access.docs_idx');
+SELECT pdb.fsm_size('permission_access.docs_idx') > 0 AS allowed_fsm_size;
+SELECT count(*) >= 0 AS allowed_fsm_info FROM pdb.fsm_info('permission_access.docs_idx');
 SELECT sum(num_docs) AS allowed_docs FROM pdb.index_segments('permission_access.docs_idx');
 SELECT count(*) AS visible_inventory FROM pdb.indexes() WHERE schemaname = 'permission_access';
 SELECT bool_and(passed) AS allowed_verification FROM pdb.verify_index('permission_access.docs_idx');
 SELECT permission_access.assert_denied(ARRAY[
-  'SELECT * FROM paradedb.merge_lock_garbage_collect(''permission_access.docs_idx'')'
+  'SELECT * FROM pdb.merge_lock_garbage_collect(''permission_access.docs_idx'')'
 ]) AS reader_cannot_maintain;
 RESET ROLE;
-SELECT count(*) AS owner_maintenance FROM paradedb.merge_lock_garbage_collect('permission_access.docs_idx');
+SELECT count(*) AS owner_maintenance FROM pdb.merge_lock_garbage_collect('permission_access.docs_idx');
 
 ALTER TABLE permission_access.docs ENABLE ROW LEVEL SECURITY;
 SET ROLE permission_access_reader;

@@ -921,7 +921,7 @@ await dbContext.Database
 To see when the index was built:
 
 ```sql SQL
-SELECT paradedb.index_created_at('search_idx');
+SELECT pdb.index_created_at('search_idx');
 ```
 
 ```ini
@@ -1025,7 +1025,7 @@ None.
 | `num_segments` | int    | Number of Tantivy segments          |
 | `total_docs`   | bigint | Total documents across all segments |
 
-### `paradedb.index_created_at`
+### `pdb.index_created_at`
 
 Inspects when a ParadeDB index was built.
 

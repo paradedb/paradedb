@@ -2,4 +2,4 @@
 header: breaking
 ---
 
-- The index diagnostic and maintenance functions and the `create_paradedb_test_table` procedure are now in the `pdb` schema, for example `pdb.index_info`, `pdb.schema`, `pdb.version_info` and `CALL pdb.create_paradedb_test_table(...)`. The `paradedb` names still work and emit a V1 migration warning. Sessions using `paradedb.planner_warnings = 'error'` reject them.
+- We are consolidating all functions in the `pdb` schema. The index diagnostic and maintenance functions and the `create_paradedb_test_table` procedure are now in the `pdb` schema, for example `pdb.index_info`, `pdb.schema`, `pdb.version_info` and `CALL pdb.create_paradedb_test_table(...)`. The `paradedb` names still work and emit a V1 migration warning. Sessions using `paradedb.planner_warnings = 'error'` reject them.

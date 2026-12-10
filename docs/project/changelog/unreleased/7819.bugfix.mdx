@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Filter predicates comparing an indexed column with a volatile expression (such as `nextval()` or `random()`) are no longer pushed down to the index and evaluated once per scan, restoring per-row PostgreSQL semantics.

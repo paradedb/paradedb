@@ -1,0 +1,147 @@
+-- =====================================================================
+-- Issue #7740: Volatile expressions must not be pushed down to the index
+-- =====================================================================
+-- Verifies that predicates comparing an indexed column with a volatile
+-- expression (e.g. nextval()) are not pushed down and evaluated once at
+-- scan startup, while STABLE expressions continue to be pushed down.
+CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
+SET max_parallel_workers_per_gather = 0;
+CREATE TABLE volatile_filter (
+    id int PRIMARY KEY,
+    n int
+);
+INSERT INTO volatile_filter SELECT i, i FROM generate_series(1, 10) i;
+CREATE INDEX volatile_filter_idx ON volatile_filter USING paradedb (id, n);
+CREATE SEQUENCE volatile_filter_seq;
+-- =====================================================================
+-- Test 1: Volatile OpExpr (n = nextval(...)) must evaluate per row
+-- Previously pushed down as term_with_operator(..., nextval(...)),
+-- returning only 1 row (id=1) and advancing the sequence once.
+-- =====================================================================
+SELECT setval('volatile_filter_seq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+SELECT id FROM volatile_filter
+WHERE id @@@ pdb.all() AND n = nextval('volatile_filter_seq')
+ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  8
+  9
+ 10
+(10 rows)
+
+SELECT last_value FROM volatile_filter_seq;
+ last_value 
+------------
+         10
+(1 row)
+
+-- Native Postgres parity
+SET paradedb.enable_custom_scan = off;
+SELECT setval('volatile_filter_seq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+SELECT id FROM volatile_filter
+WHERE id @@@ pdb.all() AND n = nextval('volatile_filter_seq')
+ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  8
+  9
+ 10
+(10 rows)
+
+SELECT last_value FROM volatile_filter_seq;
+ last_value 
+------------
+         10
+(1 row)
+
+SET paradedb.enable_custom_scan = on;
+-- =====================================================================
+-- Test 2: Volatile ScalarArrayOpExpr (n = ANY(ARRAY[nextval(...)]))
+-- =====================================================================
+SELECT setval('volatile_filter_seq', 1, false);
+ setval 
+--------
+      1
+(1 row)
+
+SELECT id FROM volatile_filter
+WHERE id @@@ pdb.all() AND n = ANY(ARRAY[nextval('volatile_filter_seq')])
+ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+  8
+  9
+ 10
+(10 rows)
+
+SELECT last_value FROM volatile_filter_seq;
+ last_value 
+------------
+         10
+(1 row)
+
+-- =====================================================================
+-- Test 3: STABLE function is still pushed down to the index
+-- =====================================================================
+CREATE FUNCTION volatile_filter_stable_val() RETURNS int
+LANGUAGE plpgsql STABLE AS $$ BEGIN RETURN 5; END $$;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id FROM volatile_filter
+WHERE id @@@ pdb.all() AND n = volatile_filter_stable_val()
+ORDER BY id;
+                                                                                                                  QUERY PLAN                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on volatile_filter
+         Table: volatile_filter
+         Index: volatile_filter_idx
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('n'::paradedb.fieldname, '='::text, volatile_filter_stable_val())"}}}]}}
+(9 rows)
+
+SELECT id FROM volatile_filter
+WHERE id @@@ pdb.all() AND n = volatile_filter_stable_val()
+ORDER BY id;
+ id 
+----
+  5
+(1 row)
+
+-- Cleanup
+DROP FUNCTION volatile_filter_stable_val();
+DROP SEQUENCE volatile_filter_seq;
+DROP TABLE volatile_filter CASCADE;

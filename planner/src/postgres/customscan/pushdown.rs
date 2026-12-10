@@ -260,6 +260,12 @@ pub unsafe fn try_build_pushdown_qual(
         OpExpr::Single(expr) => *expr as *mut pg_sys::Node,
     };
 
+    // Volatile expressions (e.g. `nextval()`, `random()`) must be evaluated
+    // per row by PostgreSQL, not once at scan startup during index pushdown.
+    if pg_sys::contain_volatile_functions(opexpr_node) {
+        return None;
+    }
+
     // If the RHS contains correlated PARAM_EXEC nodes (parameters which depend on an outer
     // relation), we can't push it down because the parameters need runtime evaluation with
     // planstate. Return None to let the caller create a HeapExpr instead.

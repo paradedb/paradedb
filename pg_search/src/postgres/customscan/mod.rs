@@ -23,6 +23,7 @@ pub use planner::postgres::customscan::{
 };
 
 mod hook;
+pub(crate) mod maxsim;
 pub use hook::{
     register_planner_hook, register_rel_pathlist, register_subplan_join_pathlist,
     register_upper_path,

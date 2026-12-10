@@ -3457,6 +3457,61 @@ impl SearchIndexReader {
             .expect("search should not fail")
     }
 
+    pub fn search_maxsim(
+        &self,
+        vector_field: Field,
+        group_field: Field,
+        query_vector: Vec<f32>,
+        limit: usize,
+        mut checker: VisibilityChecker,
+    ) -> tantivy::Result<tantivy::vector::MaxSimFruit> {
+        use tantivy::collector::DocSetCollector;
+
+        checker.set_ffhelper(Arc::new(FFHelper::for_ctid(self)));
+        let visibility = MVCCFilterCollector::new(DocSetCollector, checker);
+        let base = Arc::new(LazyWeight::new(self.query(), false, self.searcher.clone()));
+        let mut weight = VectorFilterWeight {
+            base,
+            constrained: None,
+            visible_docs: Default::default(),
+            constrained_segments: Default::default(),
+        };
+        let mut segments = Vec::new();
+        for (ordinal, reader) in self.segment_readers().iter().enumerate() {
+            pgrx::check_for_interrupts();
+            let ordinal = ordinal as SegmentOrdinal;
+            if !visibility.lock.lock().is_segment_all_visible(ordinal)? {
+                let (_, docs) = visibility.collect_segment(&weight, ordinal, reader)?;
+                let mut visible = tantivy_common::BitSet::with_max_value(reader.max_doc());
+                for doc in docs {
+                    visible.insert(doc);
+                }
+                weight.visible_docs.insert(reader.segment_id(), visible);
+            }
+            segments.push(VectorSegment::from((ordinal, reader)));
+        }
+
+        let params = probe_params(self);
+        let builder = TopDocs::with_limit(limit)
+            .order_by_similarity(vector_field, query_vector.clone())
+            .with_probe_params(params.clone())
+            .with_max_scan_levels(gucs::vector_max_scan_levels())
+            .maxsim(group_field);
+        let budget = VectorSearchBudget::for_segments(vector_field, &params, &segments)?;
+        let check = |_| pgrx::check_for_interrupts();
+        let prepared = builder.prepare(&weight, &segments, budget, check)?;
+        let router = TopClustersBySimilarityCollector::new(
+            vector_field,
+            query_vector,
+            params,
+            prepared.match_fraction(),
+        )?
+        .with_budget(budget);
+        let candidates = router.collect_segments(&prepared.routing_segments(), check)?;
+        let collector = builder.build(prepared.with_candidates(candidates, None)?);
+        collector.merge_fruits(collector.collect_segments(&weight, &segments, check)?)
+    }
+
     fn collect_vector_maybe_auxiliary<'a, S>(
         &self,
         reader_batches: impl Iterator<Item = Vec<(SegmentOrdinal, &'a SegmentReader, SegmentQueryKind)>>,

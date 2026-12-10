@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796796068796,
+  "lastUpdate": 1796884049491,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search 'stackoverflow (bm25)' (100k rows)": [
@@ -805238,6 +805238,120 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16250596060-queries"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ming",
+            "username": "rebasedming",
+            "email": "ming.ying.nyc@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2e87100fce4bdbafd75e966360c6541385f02f73",
+          "message": "ci: benchmark chunked vector search on Stack Overflow (#7890)\n\nAdd two Stack Overflow benchmarks that retrieve up to 400 comment chunks\nwith ANN, then rank up to 100 distinct posts by the minimum candidate\ndistance. Both reuse the query vector from the hybrid RRF benchmarks.\n\nThe low-selectivity variant adds the join from comments to posts and\nusers. It uses both `code developer` full-text predicates from\n`join_top_k_score_desc_low_selectivity`. Each vector layout indexes\n`users.about_me` for the author filter and includes `owner_user_id` in\nthe posts index for join pushdown.\n\nThe existing vector query set runs both benchmarks on all three vector\nindex layouts. Each SQL file retains the exact grouped query in comments\nfor when ParadeDB supports pushing that shape down.\n\n## Verification\n\n- Ran the active SQL against a synthetic Stack Overflow fixture on\nPostgreSQL 19 with ParadeDB 0.28.0 and all three benchmark index\ndefinitions.\n- Confirmed with `EXPLAIN ANALYZE` that both queries fetched 400\ncandidates with an IVF vector scan, and that the joined variant used a\nParadeDB Join Scan with both joins and both text filters inside it.\n- Checked that both prior exact queries are preserved verbatim as line\ncomments.",
+          "timestamp": "2026-12-10T05:05:38Z",
+          "url": "https://github.com/paradedb/paradedb/commit/2e87100fce4bdbafd75e966360c6541385f02f73"
+        },
+        "date": 1796884049371,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "stackoverflow_posts_idx build time",
+            "value": 0.3324063535833333,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "stackoverflow_posts_idx index size",
+            "value": 5035,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "comments_idx build time",
+            "value": 0.2699331467333333,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "comments_idx index size",
+            "value": 6852,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "users_idx build time",
+            "value": 0.005466149066666666,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "users_idx index size",
+            "value": 35,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "join_hybrid_comments_posts_high_selectivity - rrf",
+            "value": 62.298884199999996,
+            "range": "\u00b11.181 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1453.526; n=10; p50=62.170; p95=64.864; p99=66.003; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 10 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY min(distance), post_id) AS rank FROM ( SELECT c.post_id, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.score >= 10 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.id LIMIT 400 ) chunks GROUP BY post_id ORDER BY min(distance), post_id LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_high_selectivity_uuid - rrf",
+            "value": 108.4027276,
+            "range": "\u00b10.310 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1640.262; n=10; p50=108.512; p95=108.924; p99=108.957; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 10 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY min(distance), post_uuid) AS rank FROM ( SELECT c.post_uuid, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.score >= 10 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.comment_uuid LIMIT 400 ) chunks GROUP BY post_uuid ORDER BY min(distance), post_uuid LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_low_selectivity - rrf",
+            "value": 173.66105860000002,
+            "range": "\u00b10.395 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2147.033; n=10; p50=173.655; p95=174.444; p99=174.448; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.post_type_id = 2 AND p.score <= 0 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY min(distance), post_id) AS rank FROM ( SELECT c.post_id, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.post_type_id = 2 AND p.score <= 0 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.id LIMIT 400 ) chunks GROUP BY post_id ORDER BY min(distance), post_id LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_low_selectivity_uuid - rrf",
+            "value": 377.1041772,
+            "range": "\u00b10.205 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2524.012; n=10; p50=377.040; p95=377.570; p99=377.582; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.post_type_id = 2 AND p.score <= 0 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY min(distance), post_uuid) AS rank FROM ( SELECT c.post_uuid, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.post_type_id = 2 AND p.score <= 0 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.comment_uuid LIMIT 400 ) chunks GROUP BY post_uuid ORDER BY min(distance), post_uuid LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_top_k_vector_chunked_low_selectivity",
+            "value": 187.33677569999998,
+            "range": "\u00b10.209 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2456.752; n=10; p50=187.291; p95=187.782; p99=187.909; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT post_id, MIN(distance) AS distance FROM ( SELECT c.post_id, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE c.id @@@ pdb.all() AND p.body ||| 'code developer' AND u.about_me ||| 'code developer' ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.id LIMIT 400 ) chunks GROUP BY post_id ORDER BY distance, post_id LIMIT 100"
+          },
+          {
+            "name": "top_k_vector",
+            "value": 5.7292708999999995,
+            "range": "\u00b10.098 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=275.301; n=10; p50=5.768; p95=5.874; p99=5.898; query=SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT id, post_id FROM comments WHERE id @@@ pdb.all() ORDER BY embedding <=> bench_query_vector('python_pandas_merge'), id LIMIT 400"
+          },
+          {
+            "name": "top_k_vector_chunked",
+            "value": 10.3525131,
+            "range": "\u00b10.022 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=284.698; n=10; p50=10.350; p95=10.394; p99=10.394; query=SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT post_id, MIN(distance) AS distance FROM ( SELECT post_id, embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments WHERE id @@@ pdb.all() AND post_id IS NOT NULL ORDER BY embedding <=> bench_query_vector('python_pandas_merge'), id LIMIT 400 ) chunks GROUP BY post_id ORDER BY distance, post_id LIMIT 100"
+          }
+        ],
+        "publication_id": "16370130327-queries"
       }
     ],
     "pg_search 'stackoverflow (vector_unpartitioned)' (1m rows)": [

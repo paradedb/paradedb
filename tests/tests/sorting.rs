@@ -25,7 +25,7 @@ fn field_sort_fixture(conn: &mut PgConnection) -> Value {
     // ensure our custom scan wins against our small test table
     r#"
         SET enable_indexscan TO off;
-        CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+        CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
         CREATE INDEX bm25_search_idx ON paradedb.bm25_search
         USING paradedb (id, description, (category::pdb.literal_normalized('lowercase=false', 'normalizer=lowercase')), rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
@@ -143,7 +143,7 @@ fn sort_by_raw(mut conn: PgConnection) {
     // ensure our custom scan wins against our small test table
     r#"
         SET enable_indexscan TO off;
-        CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+        CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
         CREATE INDEX bm25_search_idx ON paradedb.bm25_search
         USING paradedb (id, description, (category::pdb.literal_normalized('normalizer=raw', 'lowercase=false')), rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);

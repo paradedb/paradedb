@@ -109,7 +109,7 @@ SELECT id FROM scalar_vectors ORDER BY vec <-> '[1,0,0]' LIMIT 2;
          ->  Seq Scan on scalar_vectors
 (4 rows)
 
-SELECT id, paradedb.vector_dims(vec) AS dimensions,
+SELECT id, pdb.vector_dims(vec) AS dimensions,
        vec <-> vec AS l2, vec <#> vec AS negative_inner_product,
        vec <=> vec AS cosine, paradedb.vector_cmp(vec, vec) AS comparison
 FROM scalar_vectors ORDER BY id;
@@ -244,7 +244,7 @@ DROP TABLE native_vectors;
 CREATE TABLE native_vector_toast (vec pdb.vector(1024));
 INSERT INTO native_vector_toast
 SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
-SELECT paradedb.vector_dims(vec) AS dimensions,
+SELECT pdb.vector_dims(vec) AS dimensions,
        vec = vec::text::pdb.vector AS text_roundtrip,
        vec <-> vec AS self_distance,
        vec <#> vec AS negative_inner_product,
@@ -259,7 +259,7 @@ ALTER TABLE native_vector_toast ALTER COLUMN vec SET COMPRESSION pglz;
 TRUNCATE native_vector_toast;
 INSERT INTO native_vector_toast
 SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
-SELECT paradedb.vector_dims(vec) AS dimensions,
+SELECT pdb.vector_dims(vec) AS dimensions,
        vec = vec::text::pdb.vector AS text_roundtrip,
        vec <-> vec AS self_distance,
        vec <#> vec AS negative_inner_product,
@@ -292,7 +292,7 @@ SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector') AS pgvector_in
 (1 row)
 
 -- Sample embeddings always use the native vector type
-CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 CALL
 SELECT format_type(atttypid, atttypmod) AS embedding_type
 FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
@@ -301,7 +301,7 @@ FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embeddi
  pdb.vector(8)
 (1 row)
 
-SELECT count(*) AS rows, bool_and(paradedb.vector_dims(embedding) = 8) AS dimensions_match
+SELECT count(*) AS rows, bool_and(pdb.vector_dims(embedding) = 8) AS dimensions_match
 FROM mock_items;
  rows | dimensions_match 
 ------+------------------
@@ -346,7 +346,7 @@ ORDER BY embedding <=> '[1,0,0]' LIMIT 2;
 CREATE EXTENSION vector;
 CREATE EXTENSION
 -- Sample embeddings remain native when pgvector is installed
-CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 CALL
 SELECT format_type(atttypid, atttypmod) AS embedding_type
 FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
@@ -355,7 +355,7 @@ FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embeddi
  pdb.vector(8)
 (1 row)
 
-SELECT count(*) AS rows, bool_and(paradedb.vector_dims(embedding) = 8) AS dimensions_match
+SELECT count(*) AS rows, bool_and(pdb.vector_dims(embedding) = 8) AS dimensions_match
 FROM mock_items;
  rows | dimensions_match 
 ------+------------------

@@ -106,7 +106,7 @@ DECLARE
     merged_away BIGINT;
 BEGIN
     INSERT INTO segment_sightings (segno, num_docs, last_seen)
-    SELECT segno, num_docs, sampled_now FROM paradedb.index_info('idxupserts') WHERE NOT mutable
+    SELECT segno, num_docs, sampled_now FROM pdb.index_info('idxupserts') WHERE NOT mutable
     ON CONFLICT (segno) DO UPDATE SET num_docs = EXCLUDED.num_docs, last_seen = EXCLUDED.last_seen;
     GET DIAGNOSTICS segments_now = ROW_COUNT;
     INSERT INTO segment_counts VALUES (sampled_now, segments_now);
@@ -148,7 +148,7 @@ SELECT
     pg_relation_size('idxtest') / current_setting('block_size')::int AS block_count,
     (
       SELECT COUNT(*)::bigint
-      FROM paradedb.index_info('idxtest')
+      FROM pdb.index_info('idxtest')
     ) AS segment_count
 """
 
@@ -374,5 +374,5 @@ ON CONFLICT (id) DO UPDATE SET body = EXCLUDED.body, title = EXCLUDED.title;
 #log_tps = false
 #log_count = false
 #sql = """
-#SELECT count(distinct fsm_blockno) fsm_size, count(*) blocks_under_management FROM paradedb.fsm_info('idxtest');
+#SELECT count(distinct fsm_blockno) fsm_size, count(*) blocks_under_management FROM pdb.fsm_info('idxtest');
 #"""

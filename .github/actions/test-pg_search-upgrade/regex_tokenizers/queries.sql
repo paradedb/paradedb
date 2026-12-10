@@ -28,7 +28,7 @@ BEGIN
     ), 'regex query results changed after upgrade';
     ASSERT NOT EXISTS (
         SELECT 1 FROM (
-            SELECT name, tokenizer FROM paradedb.schema('regex_patterns_idx')
+            SELECT name, tokenizer FROM pdb.schema('regex_patterns_idx')
             WHERE name IN ('digits', 'letters')
         ) current
         FULL JOIN regex_schema_before_upgrade old USING (name)
@@ -56,10 +56,10 @@ DO $$
 BEGIN
     ASSERT (SELECT count(*) FROM regex_results WHERE ids = ARRAY[1, 4]) = 4,
         'REINDEX must give both exact and analyzed queries their field-specific patterns';
-    ASSERT (SELECT tokenizer FROM paradedb.schema('regex_patterns_idx') WHERE name = 'digits')
+    ASSERT (SELECT tokenizer FROM pdb.schema('regex_patterns_idx') WHERE name = 'digits')
         = 'regex_pattern:"[0-9]+"[remove_long=64,lowercase=true]',
         'REINDEX must persist the digits pattern and filters';
-    ASSERT (SELECT tokenizer FROM paradedb.schema('regex_patterns_idx') WHERE name = 'letters')
+    ASSERT (SELECT tokenizer FROM pdb.schema('regex_patterns_idx') WHERE name = 'letters')
         = 'regex_pattern:"[a-z]+"[remove_long=64,lowercase=true]',
         'REINDEX must persist the letters pattern and filters';
 END;

@@ -236,7 +236,7 @@ fn with_limit_and_offset(mut conn: PgConnection) {
 
 #[rstest]
 fn default_tokenizer_config(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'tokenizer_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'tokenizer_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX tokenizer_config_idx ON paradedb.tokenizer_config
@@ -253,7 +253,7 @@ fn default_tokenizer_config(mut conn: PgConnection) {
 
 #[rstest]
 fn ngram_tokenizer_config(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'tokenizer_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'tokenizer_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX tokenizer_config_idx ON paradedb.tokenizer_config
@@ -272,7 +272,7 @@ fn ngram_tokenizer_config(mut conn: PgConnection) {
 
 #[rstest]
 fn chinese_compatible_tokenizer_config(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'tokenizer_config', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'tokenizer_config', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX tokenizer_config_idx ON paradedb.tokenizer_config
@@ -292,7 +292,7 @@ fn chinese_compatible_tokenizer_config(mut conn: PgConnection) {
 #[rstest]
 fn whitespace_tokenizer_config(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+    CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
     CREATE INDEX bm25_search_idx ON paradedb.bm25_search
         USING paradedb (id, (description::pdb.whitespace))"#
@@ -308,7 +308,7 @@ fn whitespace_tokenizer_config(mut conn: PgConnection) {
 #[rstest]
 fn raw_tokenizer_config(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+    CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
     CREATE INDEX bm25_search_idx ON paradedb.bm25_search
         USING paradedb (id, (description::pdb.literal_normalized));
@@ -336,7 +336,7 @@ fn raw_tokenizer_config(mut conn: PgConnection) {
 
 #[rstest]
 fn regex_tokenizer_config(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb')"
+    "CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb')"
         .execute(&mut conn);
 
     r#"CREATE INDEX bm25_search_idx ON paradedb.bm25_search
@@ -410,7 +410,7 @@ fn language_stem_filter(mut conn: PgConnection) {
 #[rstest]
 fn default_config_is_stored_false(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+    CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
     CREATE INDEX bm25_search_idx ON paradedb.bm25_search
         USING paradedb (id, description);
@@ -419,7 +419,7 @@ fn default_config_is_stored_false(mut conn: PgConnection) {
 
     // we are using our default configurations for this index and none of them should be `stored = true`
     let count: (i64,) =
-        r#"SELECT COUNT(*) FROM paradedb.schema('paradedb.bm25_search_idx') WHERE stored = true"#
+        r#"SELECT COUNT(*) FROM pdb.schema('paradedb.bm25_search_idx') WHERE stored = true"#
             .fetch_one(&mut conn);
     assert_eq!(count.0, 0);
 }
@@ -427,7 +427,7 @@ fn default_config_is_stored_false(mut conn: PgConnection) {
 #[rstest]
 fn stopwords_language_tokenizer_config(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+    CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
 
     CREATE INDEX bm25_search_idx ON paradedb.bm25_search
         USING paradedb (id, (description::pdb.simple('stopwords_language=english')));

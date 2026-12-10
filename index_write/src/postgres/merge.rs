@@ -955,7 +955,7 @@ mod tests {
         )
         .unwrap();
         let segments = Spi::get_one::<i64>(
-            "SELECT count(*) FROM paradedb.index_info('backpressure_gap_idx') WHERE visible",
+            "SELECT count(*) FROM pdb.index_info('backpressure_gap_idx') WHERE visible",
         )
         .unwrap()
         .unwrap();

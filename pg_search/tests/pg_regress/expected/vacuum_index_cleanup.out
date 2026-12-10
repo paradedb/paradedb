@@ -57,7 +57,7 @@ SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vi
  f
 (1 row)
 
-SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_bypass_idx');
+SELECT sum(num_deleted) AS deleted_docs FROM pdb.index_info('vic_bypass_idx');
  deleted_docs 
 --------------
             0
@@ -92,7 +92,7 @@ SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vi
  t
 (1 row)
 
-SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_cleanup_idx');
+SELECT sum(num_deleted) AS deleted_docs FROM pdb.index_info('vic_cleanup_idx');
  deleted_docs 
 --------------
             1

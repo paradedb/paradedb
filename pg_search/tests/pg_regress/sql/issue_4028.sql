@@ -10,7 +10,7 @@ USING paradedb (
 	(lower(description)::pdb.literal_normalized('ascii_folding=true'))
 );
 
-SELECT * FROM paradedb.schema('test_bm25');
+SELECT * FROM pdb.schema('test_bm25');
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT * FROM test

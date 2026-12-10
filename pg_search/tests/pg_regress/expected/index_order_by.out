@@ -1353,7 +1353,7 @@ Test 14.1: Verify segment count for parallel test
 SELECT
     'Segment count' as info,
     count(*) as value
-FROM paradedb.index_info('parallel_sorted_test_idx');
+FROM pdb.index_info('parallel_sorted_test_idx');
      info      | value 
 ---------------+-------
  Segment count |     6
@@ -1491,7 +1491,7 @@ Test 15.1: Verify segment count via index_info
 SELECT
     'Segment count' as info,
     count(*) as value
-FROM paradedb.index_info('lazy_checkout_test_idx');
+FROM pdb.index_info('lazy_checkout_test_idx');
      info      | value 
 ---------------+-------
  Segment count |     5

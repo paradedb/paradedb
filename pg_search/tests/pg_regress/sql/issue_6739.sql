@@ -73,7 +73,7 @@ SELECT g,
        CASE WHEN g % 10 = 0 THEN 'rare' ELSE 'common' END
 FROM generate_series(1001, 1500) g;
 
-SELECT count(*) > 1 AS several_segments FROM paradedb.index_info('issue_6739_generic_idx');
+SELECT count(*) > 1 AS several_segments FROM pdb.index_info('issue_6739_generic_idx');
 
 SET plan_cache_mode = force_generic_plan;
 SET paradedb.enable_aggregate_custom_scan = on;

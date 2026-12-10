@@ -63,7 +63,7 @@ ANALYZE mpp_mut_test;
 ANALYZE mpp_mut_categories;
 
 SELECT count(*) AS segments, bool_or(mutable) AS has_mutable
-FROM paradedb.index_info('mpp_mut_categories_idx');
+FROM pdb.index_info('mpp_mut_categories_idx');
 
 -- Serial baseline.
 SET max_parallel_workers_per_gather TO 0;
@@ -132,7 +132,7 @@ ANALYZE mpp_mut_test_small;
 ANALYZE mpp_mut_categories;
 
 SELECT count(*) AS segments, bool_or(mutable) AS has_mutable
-FROM paradedb.index_info('mpp_mut_categories_idx');
+FROM pdb.index_info('mpp_mut_categories_idx');
 
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT t.id, t.message, c.name

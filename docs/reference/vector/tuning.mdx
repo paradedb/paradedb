@@ -152,14 +152,14 @@ Three readings matter for tuning:
 
 ## Inspecting an Index
 
-`paradedb.vector_info` shows how an index's vectors are stored:
+`pdb.vector_info` shows how an index's vectors are stored:
 
 ```sql
 SELECT vector_format,
        count(*) AS segments,
        sum(vector_num_vectors) AS vectors,
        sum(vector_num_centroids) AS clusters
-FROM paradedb.vector_info('search_idx', 'embedding')
+FROM pdb.vector_info('search_idx', 'embedding')
 GROUP BY vector_format;
 ```
 

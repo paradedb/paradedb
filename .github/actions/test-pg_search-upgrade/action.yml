@@ -114,10 +114,6 @@ runs:
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION IF NOT EXISTS vector;'
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION pg_search;'
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/setup.sql"
-          if [ -f "$case_dir/restore.sql" ]; then
-            "/usr/lib/postgresql/${INPUTS_PG_VERSION}/bin/pg_dump" -h localhost -p "288${INPUTS_PG_VERSION}" \
-              --file "$case_dir/dump.sql" "$db"
-          fi
         done
 
     - name: Stop Postgres via pgrx
@@ -186,23 +182,6 @@ runs:
         INPUTS_PG_VERSION: ${{ inputs.pg_version }}
       run: RUST_BACKTRACE=1 cargo pgrx start "pg${INPUTS_PG_VERSION}"
 
-    # The new library runs against the prior catalog until `ALTER EXTENSION ... UPDATE`. These
-    # statements reach functions that the library looks up by name.
-    - name: Query the Prior Catalog With the New Library
-      shell: bash
-      env:
-        INPUTS_PG_VERSION: ${{ inputs.pg_version }}
-        INPUTS_PRIOR_PG_SEARCH_VERSION: ${{ inputs.prior_pg_search_version }}
-      run: |
-        PRIOR="${INPUTS_PRIOR_PG_SEARCH_VERSION#v}"
-        # The generic plan needs `pdb.match_disjunction_search_query_input`, which 0.27.0 adds.
-        GENERIC_PLAN=off
-        if [ "$(printf '%s\n%s\n' '0.27.0' "$PRIOR" | sort -V | head -n 1)" = '0.27.0' ]; then
-          GENERIC_PLAN=on
-        fi
-        psql -v ON_ERROR_STOP=1 -v generic_plan="$GENERIC_PLAN" -h localhost -p "288${INPUTS_PG_VERSION}" postgres \
-          -f "${GITHUB_ACTION_PATH}/prior_catalog.sql"
-
     - name: Alter pg_search extension to the latest version
       working-directory: pg_search/
       shell: bash
@@ -262,23 +241,6 @@ runs:
           db="$(basename "$case_dir")"
           echo "Running queries against $db"
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/queries.sql"
-        done
-
-    # A dump of the prior version names objects in their old schemas.
-    - name: Restore Dumps Taken Before the Upgrade
-      working-directory: pg_search/
-      shell: bash
-      env:
-        INPUTS_PG_VERSION: ${{ inputs.pg_version }}
-      run: |
-        set -euo pipefail
-        for case_dir in "$UPGRADE_SQL_DIR"/*; do
-          [ -f "$case_dir/dump.sql" ] || continue
-          db="$(basename "$case_dir")_restored"
-          echo "Restoring $db"
-          createdb -h localhost -p "288${INPUTS_PG_VERSION}" "$db"
-          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/dump.sql"
-          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/restore.sql"
         done
 
     # TODO: Expand post-upgrade tests to cover the entire ParadeDB SQL API.

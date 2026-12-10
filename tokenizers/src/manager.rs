@@ -841,6 +841,10 @@ impl SearchTokenizer {
         self.with_defaults() == other.with_defaults()
     }
 
+    pub fn stopwords(&self) -> Option<&[String]> {
+        self.filters().stopwords.as_deref()
+    }
+
     /// The same tokenizer without its custom stopword list.
     pub fn without_stopwords(&self) -> Self {
         let mut tokenizer = self.clone();

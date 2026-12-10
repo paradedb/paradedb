@@ -31,20 +31,31 @@ SELECT 'a true b'::pdb.simple('stopwords=true')::text[];
 SELECT 'a nan b'::pdb.simple('stopwords=nan')::text[];
 SELECT 'a /x/ b'::pdb.whitespace('stopwords=/x/')::text[];
 
--- A second stopwords option is an error, not a longer list.
+-- A second stopwords option raises a warning, and the first list is used. Older versions stored
+-- such options, so a dump restore must not fail on them.
 SELECT 'the a b'::pdb.simple('stopwords=the', 'stopwords=a')::text[];
 
--- A list too long to store.
-\set VERBOSITY terse
-DO $$
+-- Options too long to store. The hint names the stopword list only when there is one.
+CREATE FUNCTION pg_temp.too_long(tokenizer text, option text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+    message text;
+    hint text;
 BEGIN
-    EXECUTE format(
-        'SELECT %L::pdb.simple(%L)::text[]',
-        'keep',
-        'stopwords=' || (SELECT string_agg(md5(g::text), ',') FROM generate_series(1, 200) g)
-    );
+    EXECUTE format('SELECT %L::%s(%L)::text[]', 'keep', tokenizer, option);
+    RETURN 'no error';
+EXCEPTION WHEN program_limit_exceeded THEN
+    GET STACKED DIAGNOSTICS message = MESSAGE_TEXT, hint = PG_EXCEPTION_HINT;
+    RETURN message || ', hint: ' || coalesce(nullif(hint, ''), 'none');
 END $$;
-\set VERBOSITY default
+SELECT pg_temp.too_long(
+    'pdb.simple',
+    'stopwords=' || (SELECT string_agg(md5(g::text), ',') FROM generate_series(1, 200) g)
+);
+SELECT pg_temp.too_long(
+    'pdb.regex_pattern',
+    (SELECT string_agg(md5(g::text), '|') FROM generate_series(1, 200) g)
+);
 
 -- An index with a stopword list: the words are not indexed, and a query for them finds nothing.
 CREATE TABLE stopwords_items (id serial PRIMARY KEY, description text);

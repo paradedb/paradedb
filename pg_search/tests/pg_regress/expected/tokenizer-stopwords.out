@@ -99,21 +99,46 @@ SELECT 'a /x/ b'::pdb.whitespace('stopwords=/x/')::text[];
  {a,b}
 (1 row)
 
--- A second stopwords option is an error, not a longer list.
+-- A second stopwords option raises a warning, and the first list is used. Older versions stored
+-- such options, so a dump restore must not fail on them.
 SELECT 'the a b'::pdb.simple('stopwords=the', 'stopwords=a')::text[];
-ERROR:  Option 'stopwords' is given more than once at character 19
--- A list too long to store.
-\set VERBOSITY terse
-DO $$
+WARNING:  Option 'stopwords' is given more than once at character 19
+ text  
+-------
+ {a,b}
+(1 row)
+
+-- Options too long to store. The hint names the stopword list only when there is one.
+CREATE FUNCTION pg_temp.too_long(tokenizer text, option text) RETURNS text
+LANGUAGE plpgsql AS $$
+DECLARE
+    message text;
+    hint text;
 BEGIN
-    EXECUTE format(
-        'SELECT %L::pdb.simple(%L)::text[]',
-        'keep',
-        'stopwords=' || (SELECT string_agg(md5(g::text), ',') FROM generate_series(1, 200) g)
-    );
+    EXECUTE format('SELECT %L::%s(%L)::text[]', 'keep', tokenizer, option);
+    RETURN 'no error';
+EXCEPTION WHEN program_limit_exceeded THEN
+    GET STACKED DIAGNOSTICS message = MESSAGE_TEXT, hint = PG_EXCEPTION_HINT;
+    RETURN message || ', hint: ' || coalesce(nullif(hint, ''), 'none');
 END $$;
-ERROR:  tokenizer options are too long at character 16
-\set VERBOSITY default
+SELECT pg_temp.too_long(
+    'pdb.simple',
+    'stopwords=' || (SELECT string_agg(md5(g::text), ',') FROM generate_series(1, 200) g)
+);
+                              too_long                              
+--------------------------------------------------------------------
+ tokenizer options are too long, hint: Use a shorter stopword list.
+(1 row)
+
+SELECT pg_temp.too_long(
+    'pdb.regex_pattern',
+    (SELECT string_agg(md5(g::text), '|') FROM generate_series(1, 200) g)
+);
+                  too_long                  
+--------------------------------------------
+ tokenizer options are too long, hint: none
+(1 row)
+
 -- An index with a stopword list: the words are not indexed, and a query for them finds nothing.
 CREATE TABLE stopwords_items (id serial PRIMARY KEY, description text);
 INSERT INTO stopwords_items (description) VALUES

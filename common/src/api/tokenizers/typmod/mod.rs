@@ -23,7 +23,7 @@ use crate::postgres::utils::ActiveSnapshotGuard;
 use parking_lot::Mutex;
 use pgrx::datum::DatumWithOid;
 use pgrx::pg_sys::BuiltinOid;
-use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::pg_sys::panic::{CaughtError, ErrorReport};
 use pgrx::spi::{OwnedPreparedStatement, Query};
 use pgrx::{
     Array, PgLogLevel, PgOid, PgSqlErrorCode, PgSubXactCallbackEvent, PgTryBuilder,
@@ -50,17 +50,16 @@ use tokenizers::SearchNormalizer;
 // these C-ABI symbols.
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
-    reject_repeated_keys(typmod_parts.iter());
+    warn_repeated_keys(typmod_parts.iter());
     save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
 }
 
-/// Keys that are an error when given twice. Otherwise the first value wins and the second is
-/// silently ignored.
+/// Keys that raise a warning when given twice. The first value wins.
 const SINGLE_USE_KEYS: &[&str] = &["stopwords"];
 
-// Checked here and not in `TypmodSchema::validate`, which also runs when an existing index
-// loads and so must accept what older versions stored.
-fn reject_repeated_keys<'a>(parts: impl Iterator<Item = Option<&'a CStr>>) {
+// A WARNING, not an ERROR: older versions stored typmods with a repeated key, and `typmod_in`
+// runs again for them on a dump restore, `pg_upgrade` or `ALTER COLUMN TYPE`.
+fn warn_repeated_keys<'a>(parts: impl Iterator<Item = Option<&'a CStr>>) {
     let mut seen = Vec::new();
     for part in parts.flatten() {
         let Some((key, _)) = part.to_str().ok().and_then(|p| p.split_once('=')) else {
@@ -71,13 +70,15 @@ fn reject_repeated_keys<'a>(parts: impl Iterator<Item = Option<&'a CStr>>) {
         }
         if seen.contains(&key) {
             ErrorReport::new(
-                PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,
+                PgSqlErrorCode::ERRCODE_WARNING,
                 format!("Option '{key}' is given more than once"),
                 function_name!(),
             )
-            .report(PgLogLevel::ERROR);
+            .set_detail("Only the first value is used.")
+            .report(PgLogLevel::WARNING);
+        } else {
+            seen.push(key);
         }
-        seen.push(key);
     }
 }
 
@@ -833,15 +834,20 @@ pub fn save_typmod<'a>(typmod: impl Iterator<Item = Option<&'a CStr>>) -> Result
             PgTryBuilder::new(AssertUnwindSafe(|| {
                 Spi::get_one_with_args::<i32>(&query, &datum)
             }))
-            .catch_when(PgSqlErrorCode::ERRCODE_PROGRAM_LIMIT_EXCEEDED, |_| {
+            .catch_when(PgSqlErrorCode::ERRCODE_PROGRAM_LIMIT_EXCEEDED, |e| {
                 // The options are a btree index key, limited to about 2.7 KB after compression.
-                ErrorReport::new(
+                let mut report = ErrorReport::new(
                     PgSqlErrorCode::ERRCODE_PROGRAM_LIMIT_EXCEEDED,
                     "tokenizer options are too long",
                     function_name!(),
-                )
-                .set_hint("Use a shorter stopword list.")
-                .report(PgLogLevel::ERROR);
+                );
+                if let CaughtError::PostgresError(cause) | CaughtError::ErrorReport(cause) = &e {
+                    report = report.set_detail(cause.message());
+                }
+                if as_text.iter().any(|part| part.starts_with("stopwords=")) {
+                    report = report.set_hint("Use a shorter stopword list.");
+                }
+                report.report(PgLogLevel::ERROR);
                 unreachable!("an ERROR report does not return")
             })
             .execute()?

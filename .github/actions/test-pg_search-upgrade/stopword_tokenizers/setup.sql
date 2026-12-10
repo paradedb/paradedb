@@ -18,3 +18,10 @@ INSERT INTO stopword_two_swapped VALUES (1, 'the cat', 'the dog'), (2, 'a cat', 
 CREATE INDEX stopword_two_swapped_idx ON stopword_two_swapped
 USING paradedb (id, (a::pdb.simple), (b::pdb.simple('stopwords=the')))
 WITH (key_field = 'id');
+
+-- Before 0.27.0, any `unicode_words` option stored the `remove_emojis=true` name.
+CREATE TABLE stopword_unicode (id INTEGER PRIMARY KEY, c TEXT);
+INSERT INTO stopword_unicode VALUES (1, 'the cat'), (2, 'a cat');
+CREATE INDEX stopword_unicode_idx ON stopword_unicode
+USING paradedb (id, (c::pdb.unicode_words('stopwords=the')))
+WITH (key_field = 'id');

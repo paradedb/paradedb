@@ -294,10 +294,10 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
     }
 
     let (version, build_mode): (String, String) =
-        sqlx::query_as("SELECT version, build_mode FROM paradedb.version_info()")
+        sqlx::query_as("SELECT version, build_mode FROM pdb.version_info()")
             .fetch_one(&mut conn)
             .await
-            .with_context(|| "Failed to verify paradedb.version_info()")?;
+            .with_context(|| "Failed to verify pdb.version_info()")?;
     println!("Verified pg_search shared library: version={version}, build_mode={build_mode}");
 
     if args.mode == RefreshMode::Index {
@@ -319,7 +319,7 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
         }
         for idx in &indexes {
             let seg_count: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM paradedb.index_info($1::regclass)")
+                sqlx::query_scalar("SELECT count(*) FROM pdb.index_info($1::regclass)")
                     .bind(idx)
                     .fetch_one(&mut conn)
                     .await
@@ -693,11 +693,11 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
         .await
         .with_context(|| "Failed to get index metadata")?;
 
-        // `paradedb.index_info()` (segment count) only applies to pg_search (bm25) indexes;
+        // `pdb.index_info()` (segment count) only applies to pg_search (bm25) indexes;
         // other access methods (e.g. pgvector's hnsw/ivfflat) have no segments.
         let result = if amname == "bm25" {
             let segment_count = sqlx::query_scalar(AssertSqlSafe(format!(
-                "SELECT count(*) FROM paradedb.index_info('{index_name}')"
+                "SELECT count(*) FROM pdb.index_info('{index_name}')"
             )))
             .fetch_one(&mut conn)
             .await
@@ -977,7 +977,7 @@ async fn collect_existing_index_sizes(
         let segment_count = if amname == "bm25" || amname == "paradedb" {
             Some(
                 sqlx::query_scalar::<_, i64>(AssertSqlSafe(format!(
-                    "SELECT count(*) FROM paradedb.index_info('{index_name}')"
+                    "SELECT count(*) FROM pdb.index_info('{index_name}')"
                 )))
                 .fetch_one(&mut conn)
                 .await
@@ -1206,10 +1206,10 @@ async fn write_test_info_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database for version info")?;
-    let row = sqlx::query("SELECT version, build_mode FROM paradedb.version_info()")
+    let row = sqlx::query("SELECT version, build_mode FROM pdb.version_info()")
         .fetch_one(&mut conn)
         .await
-        .with_context(|| "Failed to fetch paradedb.version_info()")?;
+        .with_context(|| "Failed to fetch pdb.version_info()")?;
     let version: String = row.get(0);
     let build_mode: String = row.get(1);
     writeln!(file, "pg_search Version,{version}")?;
@@ -1331,10 +1331,10 @@ async fn write_test_info(file: &mut File, args: &BenchmarkArgs) -> anyhow::Resul
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database for version info")?;
-    let row = sqlx::query("SELECT version, build_mode FROM paradedb.version_info()")
+    let row = sqlx::query("SELECT version, build_mode FROM pdb.version_info()")
         .fetch_one(&mut conn)
         .await
-        .with_context(|| "Failed to fetch paradedb.version_info()")?;
+        .with_context(|| "Failed to fetch pdb.version_info()")?;
     let version: String = row.get(0);
     let build_mode: String = row.get(1);
     writeln!(file, "| pg_search Version | {version} |")?;

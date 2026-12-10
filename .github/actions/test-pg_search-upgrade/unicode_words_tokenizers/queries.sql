@@ -6,7 +6,7 @@ INSERT INTO unicode_words_tokenizers VALUES (2, 'hello again 🎉', 'Hello Again
 DO $$
 BEGIN
     ASSERT EXISTS (
-        SELECT 1 FROM paradedb.index_info('unicode_words_tokenizers_idx') WHERE mutable
+        SELECT 1 FROM pdb.index_info('unicode_words_tokenizers_idx') WHERE mutable
     ), 'the upgraded index must have a mutable segment';
     ASSERT (
         SELECT array_agg(id ORDER BY id) FROM unicode_words_tokenizers
@@ -36,7 +36,7 @@ BEGIN
         WHERE bio ||| 'Hello'
     ) = ARRAY[1, 2, 3], 'immutable writes must work with the legacy unicode_words schema';
     ASSERT NOT EXISTS (
-        SELECT 1 FROM paradedb.schema('unicode_words_tokenizers_idx') current
+        SELECT 1 FROM pdb.schema('unicode_words_tokenizers_idx') current
         FULL JOIN unicode_words_schema_before_upgrade old USING (name)
         WHERE current.tokenizer IS DISTINCT FROM old.tokenizer
     ), 'the existing unicode_words schema must remain unchanged without REINDEX';

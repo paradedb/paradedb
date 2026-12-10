@@ -30,7 +30,7 @@ SELECT pg_relation_size(reltoastrelid) > 0 AS toasted FROM pg_class WHERE relnam
  t
 (1 row)
 
-SELECT mutable FROM paradedb.index_info('data_docstore_vacuum_idx') ORDER BY mutable;
+SELECT mutable FROM pdb.index_info('data_docstore_vacuum_idx') ORDER BY mutable;
  mutable 
 ---------
  f

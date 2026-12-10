@@ -21,6 +21,7 @@ use crate::api::version::Version;
 use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
+use crate::postgres::catalog::lookup_internal_function;
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::ExpressionState;
 use crate::postgres::node::NodeExt;
@@ -29,7 +30,7 @@ use crate::postgres::utils::{resolve_field_value, row_to_search_document};
 use crate::postgres::var::{find_var_relation, system_column_var};
 use crate::query::SearchQueryInput;
 use crate::schema::{CategorizedFieldData, FieldSource, SearchField, SearchIndexSchemaQueryExt};
-use pgrx::{IntoDatum, PgBox, PgList, PgTupleDesc, direct_function_call, pg_sys};
+use pgrx::{PgBox, PgList, PgTupleDesc, pg_sys};
 use std::ptr::NonNull;
 use std::sync::Arc;
 use tantivy::directory::{ManagedDirectory, RamDirectory};
@@ -525,21 +526,13 @@ crate::impl_safe_drop!(RowMatcher, |self| {
 });
 
 fn ctid_is_valid_procoid() -> pg_sys::Oid {
-    unsafe {
-        direct_function_call::<pg_sys::Oid>(
-            pg_sys::regprocedurein,
-            &[c"paradedb.ctid_is_valid(tid)".into_datum()],
-        )
-        .expect("the `paradedb.ctid_is_valid(tid)` function should exist")
-    }
+    lookup_internal_function("ctid_is_valid(tid)")
+        .expect("the `pdb.ctid_is_valid(tid)` function should exist")
+        .1
 }
 
 fn xmin_is_visible_procoid() -> pg_sys::Oid {
-    unsafe {
-        direct_function_call::<pg_sys::Oid>(
-            pg_sys::regprocedurein,
-            &[c"paradedb.xmin_is_visible(xid, oid, tid)".into_datum()],
-        )
-        .expect("the `paradedb.xmin_is_visible(xid, oid, tid)` function should exist")
-    }
+    lookup_internal_function("xmin_is_visible(xid, oid, tid)")
+        .expect("the `pdb.xmin_is_visible(xid, oid, tid)` function should exist")
+        .1
 }

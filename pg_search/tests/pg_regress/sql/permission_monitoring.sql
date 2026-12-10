@@ -56,42 +56,42 @@ BEGIN
 END $$;
 CREATE FUNCTION permission_monitoring.metadata_queries() RETURNS text[]
 LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
- 'SELECT * FROM paradedb.schema(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.index_info(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.index_info(''permission_monitoring.rls_docs_idx'', true)',
+ 'SELECT * FROM pdb.schema(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.index_info(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.index_info(''permission_monitoring.rls_docs_idx'', true)',
  'SELECT * FROM pdb.index_segments(''permission_monitoring.docs_idx'')',
  'SELECT * FROM pdb.index_segments(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.index_fields(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.index_fields(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.layer_sizes(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.layer_sizes(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.background_layer_sizes(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.background_layer_sizes(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.combined_layer_sizes(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.combined_layer_sizes(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.index_created_at(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.index_created_at(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.index_created_by(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.index_created_by(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.merge_info(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.merge_info(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.index_fields(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.index_fields(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.layer_sizes(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.layer_sizes(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.background_layer_sizes(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.background_layer_sizes(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.combined_layer_sizes(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.combined_layer_sizes(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.index_created_at(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.index_created_at(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.index_created_by(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.index_created_by(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.merge_info(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.merge_info(''permission_monitoring.rls_docs_idx'')',
  'SELECT * FROM paradedb.is_merging(''permission_monitoring.docs_idx'')',
  'SELECT * FROM paradedb.is_merging(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.vacuum_info(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.vacuum_info(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.fsm_info(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.fsm_info(''permission_monitoring.rls_docs_idx'')',
- 'SELECT * FROM paradedb.fsm_size(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.fsm_size(''permission_monitoring.rls_docs_idx'')'
+ 'SELECT * FROM pdb.vacuum_info(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.vacuum_info(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.fsm_info(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.fsm_info(''permission_monitoring.rls_docs_idx'')',
+ 'SELECT * FROM pdb.fsm_size(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.fsm_size(''permission_monitoring.rls_docs_idx'')'
 ] $$;
 CREATE FUNCTION permission_monitoring.content_queries() RETURNS text[]
 LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
  'SELECT * FROM permission_monitoring.docs',
  'SELECT * FROM permission_monitoring.rls_docs',
- 'SELECT paradedb.find_ctid(''permission_monitoring.docs_idx'', ''(0,1)''::tid)',
+ 'SELECT pdb.find_ctid(''permission_monitoring.docs_idx'', ''(0,1)''::tid)',
  'SELECT * FROM pdb.verify_index(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.merge_lock_garbage_collect(''permission_monitoring.docs_idx'')',
- 'SELECT * FROM paradedb.vector_estimator_info(''permission_monitoring.docs_idx'', ''missing'')'
+ 'SELECT * FROM pdb.merge_lock_garbage_collect(''permission_monitoring.docs_idx'')',
+ 'SELECT * FROM pdb.vector_estimator_info(''permission_monitoring.docs_idx'', ''missing'')'
 ] $$;
 
 SET ROLE permission_monitoring_reader;
@@ -106,12 +106,12 @@ RESET ROLE;
 -- Direct pg_stat_scan_tables membership, with no table SELECT.
 SET ROLE permission_monitoring_scan;
 SELECT permission_monitoring.assert_allowed(permission_monitoring.metadata_queries()) AS metadata_calls;
-SELECT count(*) AS schema_fields FROM paradedb.schema('permission_monitoring.docs_idx');
+SELECT count(*) AS schema_fields FROM pdb.schema('permission_monitoring.docs_idx');
 SELECT sum(num_docs) AS ordinary_docs FROM pdb.index_segments('permission_monitoring.docs_idx');
 SELECT sum(num_docs) AS global_rls_docs FROM pdb.index_segments('permission_monitoring.rls_docs_idx');
-SELECT sum(num_docs) AS index_info_docs FROM paradedb.index_info('permission_monitoring.docs_idx');
+SELECT sum(num_docs) AS index_info_docs FROM pdb.index_info('permission_monitoring.docs_idx');
 SELECT sum(num_docs) AS invisible_rls_metadata_docs
-FROM paradedb.index_info('permission_monitoring.rls_docs_idx', true);
+FROM pdb.index_info('permission_monitoring.rls_docs_idx', true);
 SELECT count(*) AS visible_indexes, sum(total_docs) AS inventory_docs
 FROM pdb.indexes() WHERE schemaname = 'permission_monitoring';
 SELECT permission_monitoring.assert_denied(permission_monitoring.content_queries()) AS content_denials;

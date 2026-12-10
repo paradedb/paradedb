@@ -69,7 +69,7 @@ fn vacuum_retains_deferred_ctids(
                 coalesce(sum(num_docs) FILTER (WHERE mutable), 0)::bigint,
                 coalesce(sum(num_docs) FILTER (WHERE NOT mutable), 0)::bigint,
                 bool_and(num_docs <= {mutable_segment_rows}) FILTER (WHERE mutable)
-         FROM paradedb.index_info('toast_vacuum_idx')"
+         FROM pdb.index_info('toast_vacuum_idx')"
     )
     .fetch_one(&mut conn);
     assert_eq!(surviving, 2);
@@ -84,7 +84,7 @@ fn vacuum_retains_deferred_ctids(
     "ROLLBACK".execute(&mut snapshot);
     "VACUUM (INDEX_CLEANUP ON) toast_vacuum".execute(&mut conn);
     let (mutable,): (i64,) =
-        "SELECT count(*) FROM paradedb.index_info('toast_vacuum_idx') WHERE mutable"
+        "SELECT count(*) FROM pdb.index_info('toast_vacuum_idx') WHERE mutable"
             .fetch_one(&mut conn);
     assert_eq!(mutable, 0);
     assert_eq!(query.fetch_scalar::<i32>(&mut conn), expected);
@@ -142,7 +142,7 @@ fn merge_defers_unsafe_toast(
         format!("INSERT INTO toast_merge VALUES ({id}, 'token newest')").execute(&mut conn);
     }
     let (mutable, deferred): (i64, i64) =
-        "SELECT count(*), sum(num_docs)::bigint FROM paradedb.index_info('toast_merge_idx') WHERE mutable"
+        "SELECT count(*), sum(num_docs)::bigint FROM pdb.index_info('toast_merge_idx') WHERE mutable"
             .fetch_one(&mut conn);
     assert_eq!((mutable, deferred), (1, 1));
     let query = "SELECT id FROM toast_merge WHERE message ||| 'token' ORDER BY id";
@@ -162,8 +162,7 @@ fn merge_defers_unsafe_toast(
         format!("INSERT INTO toast_merge VALUES ({id}, 'token newest')").execute(&mut conn);
     }
     let (mutable,): (i64,) =
-        "SELECT count(*) FROM paradedb.index_info('toast_merge_idx') WHERE mutable"
-            .fetch_one(&mut conn);
+        "SELECT count(*) FROM pdb.index_info('toast_merge_idx') WHERE mutable".fetch_one(&mut conn);
     assert_eq!(mutable, 0);
     assert_eq!(
         query.fetch_scalar::<i32>(&mut conn),
@@ -200,7 +199,7 @@ fn background_merge_preserves_deferred_segments(
         format!("INSERT INTO toast_no_progress VALUES ({id}, 'token newest')").execute(&mut conn);
     }
     let deferred_query = "SELECT count(*), sum(num_docs)::bigint, array_agg(segno ORDER BY segno)
-                          FROM paradedb.index_info('toast_no_progress_idx') WHERE mutable";
+                          FROM pdb.index_info('toast_no_progress_idx') WHERE mutable";
     let before: (i64, i64, Vec<String>) = deferred_query.fetch_one(&mut conn);
     assert_eq!((before.0, before.1), (1, 6));
 
@@ -210,7 +209,7 @@ fn background_merge_preserves_deferred_segments(
         format!("INSERT INTO toast_no_progress VALUES ({id}, 'token newest')").execute(&mut conn);
     }
     let (immutable_before, layer_size): (i64, i64) =
-        "SELECT count(*), max(byte_size)::bigint FROM paradedb.index_info('toast_no_progress_idx') WHERE NOT mutable"
+        "SELECT count(*), max(byte_size)::bigint FROM pdb.index_info('toast_no_progress_idx') WHERE NOT mutable"
             .fetch_one(&mut conn);
     format!(
         "ALTER INDEX toast_no_progress_idx SET (background_layer_sizes = '{layer_size} bytes')"
@@ -225,7 +224,7 @@ fn background_merge_preserves_deferred_segments(
                  SELECT FROM pg_stat_activity
                  WHERE backend_type = 'background merger for public.toast_no_progress_idx'
                    AND datname = current_database())
-             FROM paradedb.index_info('toast_no_progress_idx') WHERE NOT mutable"
+             FROM pdb.index_info('toast_no_progress_idx') WHERE NOT mutable"
             .fetch_one(&mut conn);
         if immutable < immutable_before && idle {
             break;
@@ -245,7 +244,7 @@ fn background_merge_preserves_deferred_segments(
     "ROLLBACK".execute(&mut snapshot);
     "VACUUM toast_no_progress".execute(&mut conn);
     let (mutable,): (i64,) =
-        "SELECT count(*) FROM paradedb.index_info('toast_no_progress_idx') WHERE mutable"
+        "SELECT count(*) FROM pdb.index_info('toast_no_progress_idx') WHERE mutable"
             .fetch_one(&mut conn);
     assert_eq!(mutable, 0);
     assert_eq!(query.fetch_scalar::<i32>(&mut conn), expected);

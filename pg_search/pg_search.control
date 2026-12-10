@@ -3,4 +3,5 @@ default_version = '@CARGO_VERSION@'
 module_pathname = '$libdir/pg_search'
 relocatable = false
 superuser = false
+# Each SQL object of the extension with no schema in its definition is created in this schema.
 schema = paradedb

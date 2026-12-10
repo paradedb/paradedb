@@ -42,7 +42,7 @@ END
 $$;
 
 DROP TABLE IF EXISTS mock_items_issue_2528;
-CALL paradedb.create_paradedb_test_table(
+CALL pdb.create_paradedb_test_table(
   schema_name => 'public',
   table_name => 'mock_items_issue_2528'
 );
@@ -56,7 +56,7 @@ CREATE INDEX search_idx_issue_2528 ON mock_items_issue_2528 USING paradedb (id, 
 -- we add a new column, "sku", to the table, and populate it with a unique UUID per row
 --
 CREATE SCHEMA IF NOT EXISTS regress;
-CALL paradedb.create_paradedb_test_table(
+CALL pdb.create_paradedb_test_table(
         schema_name => 'regress',
         table_name => 'mock_items'
      );

@@ -216,7 +216,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     customscan::aggregatescan::filterquery::init_filter_query_builder();
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn random_words(num_words: i32) -> String {
     use rand::RngExt;
 

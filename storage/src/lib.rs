@@ -43,7 +43,7 @@ pub mod api {
             assert_eq!(
                 Spi::get_one::<bool>(
                     "SELECT bool_and(vector_format = 'ivf' AND layers = ARRAY[1,4])
-                     FROM paradedb.vector_info('metadata_vectors_idx', 'vec')"
+                     FROM pdb.vector_info('metadata_vectors_idx', 'vec')"
                 )
                 .unwrap(),
                 Some(true)

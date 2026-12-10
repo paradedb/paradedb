@@ -1027,7 +1027,7 @@ fn parse_with_field_conjunction(mut conn: PgConnection) {
 #[rstest]
 fn range_term(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
         schema_name => 'public',
         table_name => 'deliveries',
         table_type => 'Deliveries'
@@ -1429,7 +1429,7 @@ fn term_set_size_cap(mut conn: PgConnection) {
 #[rstest]
 fn autocomplete(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'mock_items'
     );
@@ -1505,7 +1505,7 @@ fn autocomplete(mut conn: PgConnection) {
 #[rstest]
 fn parse_text_and_numeric_fields(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'mock_items'
     );

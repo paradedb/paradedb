@@ -24,7 +24,7 @@ use crate::query::pdb_query::{pdb, to_search_query_input};
 use pgrx::{AnyElement, extension_sql, opname, pg_extern, pg_operator};
 
 /// Runtime classification for `===` expressions that cannot be folded during planning.
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn term_search_query_input(field: FieldName, query: pdb::Query) -> SearchQueryInput {
     to_search_query_input(field, SearchOperator::Term.classify_rhs(query))
 }

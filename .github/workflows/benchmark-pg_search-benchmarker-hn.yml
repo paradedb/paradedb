@@ -13,6 +13,11 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
+      postgres_version:
+        description: "PostgreSQL major version for pg_search and VectorChord (pg_vectorsearch requires PG18)."
+        type: choice
+        options: ["18", "19"]
+        default: "18"
       runner_type:
         description: "Runner availability"
         type: choice
@@ -31,8 +36,8 @@ on:
         description: "pg_search commit/ref to benchmark (defaults to the triggering ref)"
         default: ""
       pdbench_ref:
-        description: "pdbench ref"
-        default: "9372a7d18d8f24046808c512231b0ac9173047a4"
+        description: "pdbench ref (empty uses the pinned revision)"
+        default: ""
       benchmarker_ref:
         description: "benchmarker ref"
         default: "ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3"
@@ -73,13 +78,18 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       HN_SIZE: 28m
-      PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
+      PDBENCH_REF: >-
+        ${{ inputs.pdbench_ref
+        || (inputs.postgres_version == '19' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || (github.event_name == 'workflow_dispatch' && '9372a7d18d8f24046808c512231b0ac9173047a4')
+        || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
       BENCHMARK_ENGINE: ${{ matrix.engine }}
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
-      VECTORCHORD_REF: f9b5e234c44cee69b266b8431f92b7deed4e99d3
+      # Pigsty vchord 1.5.0 for PG19, existing upstream revision for PG18.
+      VECTORCHORD_REF: 68886c5590de12f756dc8161f71e20552b05900e
       RESULTS_DATASET: hackernews-vector-28m${{ matrix.engine == 'pg_vectorsearch' && '-pg-vectorsearch' || matrix.engine == 'vectorchord' && (matrix.prefilter == 'on' && '-vectorchord-prefilter' || '-vectorchord') || '' }}-8cpu-32gb
       HN_CONFIG: benchmarks/hn/${{ matrix.engine == 'pg_vectorsearch' && '28m-pgvectorsearch' || matrix.engine == 'vectorchord' && (matrix.prefilter == 'on' && '28m-vectorchord-prefilter' || '28m-vectorchord') || '28m' }}.toml
 
@@ -155,15 +165,21 @@ jobs:
           token: ${{ steps.pdbench_token.outputs.token }}
           persist-credentials: false
 
+      - name: Check pg_vectorsearch PostgreSQL Compatibility
+        if: matrix.engine == 'pg_vectorsearch' && inputs.postgres_version == '19'
+        run: |
+          echo "::error::pg_vectorsearch is only configured for PostgreSQL 18"
+          exit 1
+
       - name: Set Up Docker Benchmark Cluster
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
+          base_image: paradedb/paradedb:latest-pg${{ inputs.postgres_version || '18' }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: hackernews/vector
           size: ${{ env.HN_SIZE }}/39152428323-1
-          backup: "20261018-214625F"
+          backup: ${{ inputs.postgres_version != '19' && '20261018-214625F' || '' }}
           compose_file: pdbench/datasets/hn/docker-compose.yml
           cpu_limit: "8"
           max_parallel_workers: "8"
@@ -433,7 +449,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' }}",
+             "publish_baseline":"${{ inputs.postgres_version != '19' && github.ref == 'refs/heads/main' && inputs.commit == '' }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
              "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}

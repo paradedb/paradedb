@@ -165,6 +165,9 @@ pub fn aggregate_result_to_datum(
                     &index_info.schema,
                 );
             }
+            if let Some(limit) = agg_type.count_limit() {
+                limit.apply(&mut json_value);
+            }
             JsonB(json_value).into_datum()
         }
         Some(AggregateResult::Metric(metric)) => {
@@ -186,6 +189,9 @@ pub fn aggregate_result_to_datum(
                         agg_json,
                         &index_info.schema,
                     );
+                }
+                if let Some(limit) = agg_type.count_limit() {
+                    limit.apply(&mut json_value);
                 }
                 JsonB(json_value).into_datum()
             } else if is_datetime_type(expected_typoid) {

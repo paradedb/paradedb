@@ -202,6 +202,22 @@ fn request_from_literal(literal: &ScalarValue) -> Result<PdbAggRequest> {
     })
 }
 
+/// For a `pdb_agg` call that is a capped count: the column whose non-NULL
+/// values it counts, and the rows that settle it.
+pub fn capped_count(aggregate: &AggregateFunctionExpr) -> Option<(Arc<dyn PhysicalExpr>, u64)> {
+    if aggregate.fun().name() != PDB_AGG_NAME {
+        return None;
+    }
+    let args = aggregate.expressions();
+    let [request, counted] = args.as_slice() else {
+        return None;
+    };
+    let request = request.downcast_ref::<PhysicalLiteral>()?;
+    // The aggregate reports a request it cannot decode when it runs.
+    let request = request_from_literal(request.value()).ok()?;
+    Some((Arc::clone(counted), request.rows_needed()?))
+}
+
 /// `pdb_agg(request, keys..., metric arguments...)`: the document of `request`
 /// over the rows of `plan`. The keys are the `terms` fields of the spec and the
 /// metric arguments those of the aggregates the aggregate scan plans for it,
@@ -1275,7 +1291,7 @@ mod tests {
     }
 
     fn request(spec: Value) -> PdbAggRequest {
-        PdbAggRequest::lower(spec, MvccVisibility::default(), &|name| {
+        PdbAggRequest::lower(spec, MvccVisibility::default(), None, &|name| {
             let field_type = match name {
                 "category" | "brand" => SearchFieldType::Text(pg_sys::TEXTOID),
                 "price" => SearchFieldType::F64(pg_sys::FLOAT8OID),

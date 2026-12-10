@@ -31,6 +31,7 @@ pub use ::scan::postgres::customscan::datafusion::*;
 use datafusion::logical_expr::{AggregateUDF, ScalarUDF};
 use std::sync::Arc;
 
+pub mod capped_counts;
 pub mod explain;
 mod expr_translators;
 pub mod int_arith;

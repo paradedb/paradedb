@@ -30,6 +30,7 @@ pub mod scan_state;
 
 use crate::api::MvccVisibilityExt;
 use crate::gucs::WorkMem;
+use crate::postgres::customscan::datafusion::capped_counts::with_capped_counts;
 use crate::postgres::customscan::orderby::validate_topk_compatibility;
 use crate::postgres::node::{MutateControl, NodeExt};
 use crate::postgres::search_operator_relations;
@@ -1518,7 +1519,8 @@ impl AggregateScan {
             df_state.num_group_exprs = built.num_group_exprs;
             df_state.pdb_plan = built.pdb_plan;
             df_state.pdb_root_having = built.pdb_root_having;
-            build_physical_plan(ctx, built.logical).await
+            let ctx = with_capped_counts(ctx, built.capped_rows.as_deref());
+            build_physical_plan(&ctx, built.logical).await
         });
         match built {
             Ok(p) => p,
@@ -1587,7 +1589,8 @@ impl AggregateScan {
                         None,
                     )
                     .await?;
-                    build_physical_plan(ctx, built.logical).await
+                    let ctx = with_capped_counts(ctx, built.capped_rows.as_deref());
+                    build_physical_plan(&ctx, built.logical).await
                 })
             };
             let plan_result =

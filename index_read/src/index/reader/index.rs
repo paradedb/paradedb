@@ -25,7 +25,9 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use crate::aggregate::capped_counts_collector::StopWhenReached;
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
+use crate::api::aggregate::CountTotals;
 use crate::api::version::Version;
 use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
 use crate::gucs;
@@ -3432,6 +3434,20 @@ impl SearchIndexReader {
         collector: C,
     ) -> C::Fruit {
         self.collect_readers(self.segment_readers_in_segments(segment_ids), collector)
+    }
+
+    /// [`Self::collect`] that ends once `totals`, which `collector` adds to, are reached:
+    /// between the blocks of a segment, and before the next segment is opened.
+    pub fn collect_until_reached<C: Collector>(
+        &self,
+        collector: C,
+        totals: &CountTotals,
+    ) -> C::Fruit {
+        self.collect_readers(
+            self.candidate_segment_readers()
+                .take_while(|_| !totals.all_reached()),
+            StopWhenReached::new(collector, totals.clone()),
+        )
     }
 
     fn collect_readers<'a, C: Collector>(

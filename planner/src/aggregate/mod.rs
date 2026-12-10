@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+pub mod capped_counts;
 mod count_all_collector;
 pub mod exec;
 
@@ -26,7 +27,7 @@ use crate::aggregate::count_all_collector::CountAllCollector;
 use crate::aggregate::exec::AggregationExec;
 use crate::aggregate::interrupt_collector::InterruptableCollector;
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
-use crate::api::aggregate::MvccVisibilityExt;
+use crate::api::aggregate::{MvccVisibilityExt, SharedTotals};
 use crate::api::version::VersionInfo;
 use crate::api::{HashSet, MvccVisibility};
 use crate::index::mvcc::{MvccSatisfies, SegmentView};
@@ -271,6 +272,8 @@ struct ParallelAggregation {
     segment_view_bytes: Vec<u8>,
     segment_ids: Vec<SegmentDeletedDocs>,
     ambulkdelete_epoch: u32,
+    /// Room for what each capped count has reached over every participant.
+    count_totals: Vec<u64>,
 }
 
 impl ParallelStateType for State {}
@@ -292,6 +295,7 @@ impl ParallelProcess for ParallelAggregation {
             &self.ambulkdelete_epoch,
             &self.bitmap_handle_bytes,
             &self.segment_view_bytes,
+            &self.count_totals,
         ]
     }
 }
@@ -327,12 +331,15 @@ impl ParallelAggregation {
             segment_view_bytes: postcard::to_allocvec(segment_view.entries())?,
             segment_ids,
             ambulkdelete_epoch,
+            count_totals: vec![0; SharedTotals::len_for(capped_counts::totals_in(aggregation)?)],
         })
     }
 }
 
 struct ParallelAggregationWorker<'a> {
     state: &'a mut State,
+    /// `None` without workers to share the totals of capped counts with.
+    count_totals: Option<SharedTotals>,
     config: Config,
     aggregation: Option<AggregateRequest>,
     query: Arc<SearchQueryInput>,
@@ -393,6 +400,7 @@ impl<'a> ParallelAggregationWorker<'a> {
     ) -> Self {
         Self {
             state,
+            count_totals: None,
             config: Config::new(
                 indexrelid,
                 segment_ids.len(),
@@ -497,6 +505,10 @@ impl<'a> ParallelAggregationWorker<'a> {
         let count_all = matches!(self.aggregation.as_ref(), Some(AggregateRequest::Sql(clause))
                 if clause.is_bare_doc_count()
                     && matches!(clause.aggregates().next(), Some(AggregateType::CountAny { .. })));
+        let capped_rows = match self.aggregation.as_ref() {
+            Some(AggregateRequest::Sql(clause)) => clause.capped_rows(),
+            _ => None,
+        };
         let mut aggregations: Aggregations = self.aggregation.take().unwrap().try_into()?;
         let include_doc_count = aggregations.contains_key(DocCountKey::NAME);
         let schema = indexrel.schema()?;
@@ -521,16 +533,22 @@ impl<'a> ParallelAggregationWorker<'a> {
             .config
             .collect_visibility_stats()
             .then(|| Arc::new(Mutex::new(VisibilityStats::default())));
+        let count_totals = capped_rows.and_then(|rows_needed| {
+            capped_counts::count_totals(&aggregations, rows_needed, self.count_totals)
+        });
         let (base_collector, vischeck) = aggregations.plan(
             reader,
             &heaprel,
             self.config.solve_mvcc(),
             limits,
             visibility_stats.clone(),
+            count_totals.clone().map(|totals| Arc::new(totals) as _),
         );
 
         let start = std::time::Instant::now();
-        let intermediate_results = if let Some(vischeck) = vischeck {
+        let intermediate_results = if let Some(count_totals) = count_totals {
+            capped_counts::collect_until_reached(reader, base_collector, vischeck, &count_totals)
+        } else if let Some(vischeck) = vischeck {
             if count_all {
                 reader.collect(CountAllCollector::new(
                     base_collector,
@@ -597,6 +615,12 @@ impl ParallelWorker for ParallelAggregationWorker<'_> {
             postcard::from_bytes(segment_view_bytes)
                 .expect("segment_view_bytes should deserialize"),
         );
+        let count_totals = state_manager
+            .slice_mut::<u64>(8)
+            .expect("wrong type for count_totals")
+            .expect("missing count_totals value");
+        // SAFETY: the DSM segment that holds the totals outlives the worker.
+        let count_totals = unsafe { SharedTotals::over(count_totals) };
         let aggregation = serde_json::from_slice::<AggregateRequest>(agg_req_bytes)
             .expect("agg_req_bytes should deserialize into an Aggregations");
         let query = serde_json::from_slice::<SearchQueryInput>(query_bytes)
@@ -605,6 +629,7 @@ impl ParallelWorker for ParallelAggregationWorker<'_> {
             .expect("bitmap_handle_bytes should deserialize");
         Self {
             state,
+            count_totals: Some(count_totals),
             config: *config,
             aggregation: Some(aggregation),
             query: Arc::new(query),
@@ -1212,7 +1237,9 @@ mod scrub_missing_sentinel_value_tests {
     }
 }
 
-pub use index_read::aggregate::{COLLECTOR_BATCH_SIZE, interrupt_collector, mvcc_collector};
+pub use index_read::aggregate::{
+    COLLECTOR_BATCH_SIZE, capped_counts_collector, interrupt_collector, mvcc_collector,
+};
 
 #[cfg(test)]
 mod tests {

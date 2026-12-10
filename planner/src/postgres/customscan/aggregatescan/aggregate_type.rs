@@ -19,7 +19,8 @@
 use std::sync::Arc;
 
 use crate::api::{
-    CTID_FIELD_NAME, FieldName, HashSet, MvccVisibility, is_agg_funcoid, pdb_agg_spec,
+    CTID_FIELD_NAME, CountLimit, FieldName, HashSet, MvccVisibility, PdbAggSpec, is_agg_funcoid,
+    pdb_agg_spec,
 };
 use crate::customscan::builders::custom_path::RestrictInfoType;
 use crate::customscan::solve_expr::SolvePostgresExpressions;
@@ -98,6 +99,8 @@ pub enum AggregateType {
         filter: Option<Arc<SearchQueryInput>>,
         indexrelid: pg_sys::Oid,
         mvcc_visibility: MvccVisibility,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count_limit: Option<CountLimit>,
     },
 }
 
@@ -185,7 +188,11 @@ impl AggregateType {
             // Without the spec the scan declines, and Postgres runs the
             // aggregate itself.
             let arg = args.get_ptr(0).expect("pdb.agg missing argument");
-            let (mut json_value, mvcc_visibility) = pdb_agg_spec(
+            let PdbAggSpec {
+                spec: mut json_value,
+                visibility: mvcc_visibility,
+                count_limit,
+            } = pdb_agg_spec(
                 aggfnoid,
                 (*arg).expr as *mut pg_sys::Node,
                 args.get_ptr(1).map(|arg| (*arg).expr as *mut pg_sys::Node),
@@ -221,6 +228,7 @@ impl AggregateType {
                 filter: filter_query,
                 indexrelid: index.oid(),
                 mvcc_visibility,
+                count_limit,
             });
         }
 
@@ -456,6 +464,34 @@ impl AggregateType {
             // Standard SQL aggregates always use default MVCC behavior
             _ => MvccVisibility::default(),
         }
+    }
+
+    /// The cap on this aggregate's count. Only a `pdb.agg()` count can have one.
+    pub fn count_limit(&self) -> Option<CountLimit> {
+        match self {
+            AggregateType::Custom { count_limit, .. } => *count_limit,
+            AggregateType::CountAny { .. }
+            | AggregateType::Count { .. }
+            | AggregateType::Sum { .. }
+            | AggregateType::Avg { .. }
+            | AggregateType::Min { .. }
+            | AggregateType::Max { .. } => None,
+        }
+    }
+
+    /// The rows that settle every one of `aggregates`, when all of them are
+    /// capped counts, with or without a FILTER.
+    pub fn capped_rows<'a>(aggregates: impl Iterator<Item = &'a AggregateType>) -> Option<u64> {
+        let mut most = None;
+        for aggregate in aggregates {
+            most = Some(
+                aggregate
+                    .count_limit()?
+                    .rows_needed()
+                    .max(most.unwrap_or(0)),
+            );
+        }
+        most
     }
 
     /// Determines the single query-level visibility setting for a group of aggregates.
@@ -736,7 +772,15 @@ impl std::fmt::Display for AggregateType {
             AggregateType::Avg { .. } => write!(f, "AVG({})", self.field_name().unwrap()),
             AggregateType::Min { .. } => write!(f, "MIN({})", self.field_name().unwrap()),
             AggregateType::Max { .. } => write!(f, "MAX({})", self.field_name().unwrap()),
-            AggregateType::Custom { agg_json, .. } => write!(f, "CUSTOM_AGG({})", agg_json),
+            AggregateType::Custom {
+                agg_json,
+                count_limit,
+                ..
+            } => write!(
+                f,
+                "CUSTOM_AGG({})",
+                CountLimit::written(agg_json, *count_limit)
+            ),
         }
     }
 }

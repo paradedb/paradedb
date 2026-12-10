@@ -140,6 +140,50 @@ await dbContext
 
 See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/metric/struct.CountAggregation.html) for all available `value_count` options, including `missing`, which supplies a value for documents without one.
 
+## Cap a Count
+
+To show a total such as "1000+ results", add `track_total_hits` beside `filter` or `value_count`. As in Elasticsearch, the count is tracked up to that number, and `relation` says whether it is exact:
+
+- `"eq"`: the number is the exact count.
+- `"gte"`: more rows matched than the limit, and the number is the limit.
+
+```sql SQL
+SELECT pdb.agg('{"filter": "*", "track_total_hits": 10}') FROM mock_items
+WHERE id @@@ pdb.all();
+```
+
+```ini Expected Response
+                agg
+------------------------------------
+ {"value": 10.0, "relation": "gte"}
+(1 row)
+```
+
+With a limit above the number of matching rows, the count is exact:
+
+```sql SQL
+SELECT pdb.agg('{"filter": "*", "track_total_hits": 100}') FROM mock_items
+WHERE id @@@ pdb.all();
+```
+
+```ini Expected Response
+                agg
+-----------------------------------
+ {"value": 41.0, "relation": "eq"}
+(1 row)
+```
+
+When every aggregate in the query has a `track_total_hits`, ParadeDB stops reading rows once the counts are settled, which takes one row more than the largest limit. This holds for `{"filter": "*"}` and `value_count`, also under an aggregate `FILTER`. Over a join, only `value_count` stops early. Under the default visibility, only rows the transaction can see count towards the limit.
+
+In these cases the result is capped the same way, but every matching row is still read:
+
+- another aggregate in the query has no limit;
+- the count is over a join and the counted field is an array;
+- `pdb.agg` is used as a window function over a join and the query has an `ORDER BY`, since finding the first rows takes every row of the join;
+- `pdb.agg` is used as a window function on one table and the scan runs with parallel workers, which share one pass over the index.
+
+`track_total_hits` must be a positive integer, or `true` for the exact count, which is also what a count without it returns. `false` is not accepted: `pdb.agg` always returns its count. It caps the one total of a query, so it is not accepted with `GROUP BY`, on other aggregations, on nested aggregations, or inside `pdb.combine_agg`.
+
 ## SQL Count Syntax
 
 Use `COUNT(*)` to count all matching rows, including rows with null values, without reading a field's columnar data:

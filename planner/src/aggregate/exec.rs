@@ -34,7 +34,7 @@ use pgrx::pg_sys;
 use tantivy::aggregation::agg_req::{AggregationVariants, Aggregations};
 use tantivy::aggregation::{
     AggContextParams, AggregationLimitsGuard, DistributedAggregationCollector,
-    DocVisibilityFilterFactory,
+    DocVisibilityFilterFactory, SharedCounts,
 };
 
 pub trait AggregationExec {
@@ -43,6 +43,8 @@ pub trait AggregationExec {
     /// nothing left to wrap: either `solve_mvcc` is off, or the request is
     /// cardinality-only over string fields, in which case MVCC is solved
     /// inside the aggregation with a per-value visibility filter.
+    /// The collector adds what its counts reach to `shared_counts`, for a
+    /// caller that stops the scan once they have enough.
     fn plan(
         &self,
         reader: &SearchIndexReader,
@@ -50,6 +52,7 @@ pub trait AggregationExec {
         solve_mvcc: bool,
         limits: AggregationLimitsGuard,
         visibility_stats: Option<Arc<Mutex<VisibilityStats>>>,
+        shared_counts: Option<Arc<dyn SharedCounts>>,
     ) -> (DistributedAggregationCollector, Option<VisibilityChecker>);
 }
 
@@ -62,6 +65,7 @@ impl AggregationExec for Aggregations {
         solve_mvcc: bool,
         limits: AggregationLimitsGuard,
         visibility_stats: Option<Arc<Mutex<VisibilityStats>>>,
+        shared_counts: Option<Arc<dyn SharedCounts>>,
     ) -> (DistributedAggregationCollector, Option<VisibilityChecker>) {
         let use_cardinality_fast_path = solve_mvcc
             && !self.is_empty()
@@ -108,6 +112,9 @@ impl AggregationExec for Aggregations {
                 }))
             });
             params = params.with_doc_visibility_factory(factory);
+        }
+        if let Some(shared_counts) = shared_counts {
+            params = params.with_shared_counts(shared_counts);
         }
         let collector = DistributedAggregationCollector::from_aggs(self.clone(), params);
         let vischeck = (solve_mvcc && !use_cardinality_fast_path).then(|| {

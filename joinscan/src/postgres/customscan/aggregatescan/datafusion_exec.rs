@@ -48,7 +48,7 @@ use crate::postgres::customscan::aggregatescan::privdat::{
     ColumnRef, CompareOp, DataFusionTopK, FilterExpr, TopKSortTarget,
 };
 use crate::postgres::customscan::datafusion::cardinality_agg::tantivy_cardinality_udaf;
-use crate::postgres::customscan::datafusion::carry_value::carry_value;
+use crate::postgres::customscan::datafusion::carry_value::{CARRY_VALUE_NAME, carry_value};
 use crate::postgres::customscan::datafusion::numeric_agg::{
     numeric_bytes_avg_udaf, numeric_bytes_sum_udaf, numeric64_avg_udaf, numeric64_sum_udaf,
 };
@@ -116,6 +116,9 @@ pub struct JoinAggregatePlan {
     /// rather than inside the plan. Grouping sets emit no root row for an empty
     /// input, so the executor has to make one and judge it itself.
     pub pdb_root_having: Option<Expr>,
+    /// Set when every aggregate is a capped count: the rows that settle each,
+    /// for `capped_counts::with_capped_counts` to plan the early stop.
+    pub capped_rows: Option<Vec<u64>>,
 }
 
 /// Build the complete DataFusion logical plan for an aggregate-on-join query:
@@ -369,6 +372,12 @@ pub async fn build_join_aggregate_plan(
         })
         .transpose()?;
 
+    // A carried value is the same on every row of its group, so it does not
+    // need the rows a settled count gives up.
+    let capped_rows = capped_count_rows(&pdb_entries)
+        .filter(|_| agg_exprs.iter().all(is_carried_value))
+        .filter(|_| group_exprs.is_empty() && targetlist.window_aggregates.is_empty());
+
     // Step 4: Apply aggregate, then HAVING (post-aggregate)
     let pdb_plan = (!pdb_entries.is_empty())
         .then(|| PdbAggPlan::build(&pdb_entries, group_exprs.len(), agg_exprs.len()))
@@ -555,6 +564,7 @@ pub async fn build_join_aggregate_plan(
         num_group_exprs,
         pdb_plan,
         pdb_root_having,
+        capped_rows,
     })
 }
 
@@ -788,6 +798,25 @@ fn isolate_cloned_sources(plan: LogicalPlan, offset: usize) -> Result<LogicalPla
         Ok(Transformed::yes(LogicalPlan::TableScan(scan)))
     })
     .map(|t| t.data)
+}
+
+fn is_carried_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Alias(alias) => is_carried_value(&alias.expr),
+        Expr::AggregateFunction(aggregate) => aggregate.func.name() == CARRY_VALUE_NAME,
+        _ => false,
+    }
+}
+
+/// The rows that settle each entry, when all of them are capped counts.
+fn capped_count_rows(entries: &[(usize, &PdbAggRequest, bool)]) -> Option<Vec<u64>> {
+    if entries.is_empty() {
+        return None;
+    }
+    entries
+        .iter()
+        .map(|(_, request, _)| request.rows_needed())
+        .collect()
 }
 
 /// Aggregate with every `pdb.agg()` level folded in as grouping sets, then

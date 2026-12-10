@@ -29,7 +29,7 @@ use super::datafusion_build::{
 };
 use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
 use super::privdat::FilterExpr;
-use crate::api::{SortDirection, pdb_agg_spec};
+use crate::api::{CountLimit, PdbAggSpec, SortDirection, pdb_agg_spec};
 use crate::nodecast;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -110,7 +110,7 @@ impl std::fmt::Display for AggKind {
             AggKind::BoolOr => write!(f, "BOOL_OR"),
             AggKind::ArrayAgg => write!(f, "ARRAY_AGG"),
             AggKind::StringAgg(_) => write!(f, "STRING_AGG"),
-            AggKind::PdbAgg(request) => write!(f, "pdb.agg({})", request.agg_json),
+            AggKind::PdbAgg(request) => write!(f, "pdb.agg({})", request.written()),
         }
     }
 }
@@ -762,6 +762,14 @@ pub unsafe fn extract_aggregate_targetlist(
         );
     }
 
+    if !group_columns.is_empty()
+        && aggregates.iter().any(|agg| {
+            matches!(&agg.agg_kind, AggKind::PdbAgg(request) if request.count_limit.is_some())
+        })
+    {
+        return Err(CountLimit::WITH_GROUP_BY.into());
+    }
+
     if group_columns.is_empty() && aggregates.is_empty() && window_aggregates.is_empty() {
         return Err(format!(
             "{} target contains no supported grouping columns or aggregates",
@@ -1112,6 +1120,12 @@ unsafe fn extract_raw_window_entry(
             );
         }
         let mut request = lower_pdb_agg(inner_aggref, context.sources)?;
+        if request.count_limit.is_some() {
+            return Err(
+                "\"track_total_hits\" on `pdb.agg()` inside `pdb.combine_agg()` is not supported"
+                    .into(),
+            );
+        }
         request.assign_plan_positions(|field| {
             context
                 .plan
@@ -1381,10 +1395,14 @@ pub unsafe fn lower_pdb_agg_call(
     visibility_arg: Option<*mut pg_sys::Node>,
     sources: &[SourceContext],
 ) -> Result<PdbAggRequest, String> {
-    let (spec, visibility) = spec_arg
+    let PdbAggSpec {
+        spec,
+        visibility,
+        count_limit,
+    } = spec_arg
         .and_then(|spec_arg| pdb_agg_spec(funcoid, spec_arg, visibility_arg))
         .ok_or("pdb.agg argument must be a constant for aggregate pushdown")?;
-    PdbAggRequest::lower(spec, visibility, &|field| {
+    PdbAggRequest::lower(spec, visibility, count_limit, &|field| {
         let resolved = resolve_source_field(sources, field)?;
         Ok(PdbAggFieldRef {
             rti: resolved.source_rti,

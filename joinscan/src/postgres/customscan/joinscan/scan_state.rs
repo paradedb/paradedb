@@ -558,6 +558,9 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
             .with_physical_optimizer_rule(Arc::new(
                 crate::scan::segmented_topk_rule::SegmentedTopKRule,
             ))
+            .with_physical_optimizer_rule(Arc::new(
+                crate::postgres::customscan::datafusion::capped_counts::CappedCountsRule,
+            ))
             .with_physical_optimizer_rule(Arc::new(FilterPushdown::new_post_optimization()))
             .with_physical_optimizer_rule(Arc::new(
                 crate::scan::filter_passthrough_exec::UnwrapFilterPassthroughRule,

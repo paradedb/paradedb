@@ -729,7 +729,7 @@ unsafe fn describe_window_func(wf: &pg_sys::WindowFunc, root: *mut pg_sys::Plann
                 let first_te = agg_args.get_ptr(0)?;
                 pdb_agg_spec((*aggref).aggfnoid.to_u32(), (*first_te).expr.cast(), None)
             })
-            .map(|(spec, _)| spec.to_string())
+            .map(|spec| spec.written().to_string())
             .unwrap_or_else(|| "...".to_string());
         return format!("pdb.{func_name}(pdb.agg('{spec}')){filter_suffix} OVER ()");
     }
@@ -737,7 +737,7 @@ unsafe fn describe_window_func(wf: &pg_sys::WindowFunc, root: *mut pg_sys::Plann
         let spec = args
             .get_ptr(0)
             .and_then(|spec| pdb_agg_spec(wf.winfnoid.to_u32(), spec, None))
-            .map(|(spec, _)| spec.to_string())
+            .map(|spec| spec.written().to_string())
             .unwrap_or_else(|| "...".to_string());
         return format!("pdb.{func_name}('{spec}'){filter_suffix} OVER ()");
     }

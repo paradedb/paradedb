@@ -1048,6 +1048,63 @@ impl SearchIndexReader {
         )?)
     }
 
+    /// Whether `VectorFilterStrategy::plan` would select shortlist post-filtering
+    /// (`PostFilterStage::AfterQuantizedScoring`) for `name` given `estimated_matches` and a
+    /// filter that uses fast fields.
+    pub fn supports_shortlist_post_filter(
+        &self,
+        name: &FieldName,
+        estimated_matches: usize,
+        uses_fast_fields: bool,
+    ) -> Result<bool> {
+        struct FastFieldHintWeight;
+        impl Weight for FastFieldHintWeight {
+            fn uses_fast_fields(&self) -> bool {
+                true
+            }
+            fn scorer(
+                &self,
+                _reader: &SegmentReader,
+                _boost: Score,
+            ) -> tantivy::Result<Box<dyn Scorer>> {
+                unreachable!("FastFieldHintWeight is only used for VectorFilterStrategy::plan")
+            }
+            fn explain(
+                &self,
+                _reader: &SegmentReader,
+                _doc: DocId,
+            ) -> tantivy::Result<tantivy::query::Explanation> {
+                unreachable!("FastFieldHintWeight is only used for VectorFilterStrategy::plan")
+            }
+        }
+
+        if !uses_fast_fields
+            || estimated_matches < tantivy::vector::MIN_SHORTLIST_FILTER_MATCHES
+            || gucs::vector_max_scan_levels() == 0
+        {
+            return Ok(false);
+        }
+        let field = self.schema.tantivy_schema().get_field(&name.root())?;
+        let segments = self
+            .candidate_segment_readers()
+            .map(VectorSegment::from)
+            .collect::<Vec<_>>();
+        let strategy = VectorFilterStrategy::plan(
+            field,
+            &FastFieldHintWeight,
+            estimated_matches,
+            gucs::vector_max_scan_levels(),
+            &segments,
+        )?;
+        Ok(matches!(
+            strategy,
+            VectorFilterStrategy::Post {
+                stage: tantivy::vector::PostFilterStage::AfterQuantizedScoring,
+                ..
+            }
+        ))
+    }
+
     pub fn vector_search_budget(&self, name: &FieldName) -> VectorSearchBudget {
         let field = self
             .schema

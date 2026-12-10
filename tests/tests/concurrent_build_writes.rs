@@ -292,7 +292,7 @@ async fn concurrent_build_compacts_mutable_segments_during_validation(database: 
         SELECT
             count(*) FILTER (WHERE visible AND mutable),
             count(*) FILTER (WHERE visible)
-        FROM paradedb.index_info('cic_vector_writes_idx');
+        FROM pdb.index_info('cic_vector_writes_idx');
         "#,
     )
     .fetch_one(&mut conn)
@@ -403,7 +403,7 @@ async fn abandoned_invalid_index_is_not_merged(database: Db) -> Result<()> {
         SELECT
             count(*) FILTER (WHERE visible AND mutable),
             count(*) FILTER (WHERE visible AND NOT mutable)
-        FROM paradedb.index_info('abandoned_invalid_idx');
+        FROM pdb.index_info('abandoned_invalid_idx');
         "#,
     )
     .fetch_one(&mut conn)

@@ -12,7 +12,7 @@ INSERT INTO alias_json (metadata) VALUES
 
 CREATE INDEX alias_idx ON alias_json USING paradedb (id, metadata, (metadata::pdb.simple('alias=metadata_simple')));
 
-SELECT * FROM paradedb.schema('alias_idx');
+SELECT * FROM pdb.schema('alias_idx');
 SELECT * FROM alias_json WHERE id @@@ pdb.parse('metadata_simple.name:red');
 
 DROP TABLE alias_json;

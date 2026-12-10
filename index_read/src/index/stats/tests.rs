@@ -489,11 +489,10 @@ mod tests {
         // layer by a third over. Five near-equal segments fill 3.4 layers only with the fifth one
         // in, so one candidate takes them all. Background layers would hand the merge to a worker
         // that cannot see this transaction's segments.
-        let largest: i64 = Spi::get_one(
-            "SELECT max(byte_size)::bigint FROM paradedb.index_info('stats_unboxed_idx');",
-        )
-        .unwrap()
-        .unwrap();
+        let largest: i64 =
+            Spi::get_one("SELECT max(byte_size)::bigint FROM pdb.index_info('stats_unboxed_idx');")
+                .unwrap()
+                .unwrap();
         Spi::run(&format!(
             "ALTER INDEX stats_unboxed_idx SET (layer_sizes = '{}', background_layer_sizes = '0');",
             largest * 17 / 5

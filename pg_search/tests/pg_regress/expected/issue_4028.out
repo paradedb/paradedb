@@ -11,7 +11,7 @@ USING paradedb (
 	id,
 	(lower(description)::pdb.literal_normalized('ascii_folding=true'))
 );
-SELECT * FROM paradedb.schema('test_bm25');
+SELECT * FROM pdb.schema('test_bm25');
     name     | field_type | stored | indexed | fast | fieldnorms | expand_dots |               tokenizer                | record | normalizer 
 -------------+------------+--------+---------+------+------------+-------------+----------------------------------------+--------+------------
  ctid        | U64        | f      | t       | t    | f          |             |                                        |        | 

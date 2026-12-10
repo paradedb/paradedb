@@ -24,13 +24,13 @@ CREATE INDEX typmod_products_idx ON typmod_products
 CREATE INDEX typmod_suppliers_idx ON typmod_suppliers
     USING paradedb (id, ((name)::pdb.literal_normalized));
 SET paradedb.enable_join_custom_scan = on;
-SELECT name, fast FROM paradedb.schema('typmod_products_idx') WHERE name = 'name';
+SELECT name, fast FROM pdb.schema('typmod_products_idx') WHERE name = 'name';
  name | fast 
 ------+------
  name | t
 (1 row)
 
-SELECT name, fast FROM paradedb.schema('typmod_suppliers_idx') WHERE name = 'name';
+SELECT name, fast FROM pdb.schema('typmod_suppliers_idx') WHERE name = 'name';
  name | fast 
 ------+------
  name | t

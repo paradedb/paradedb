@@ -37,8 +37,8 @@ CREATE INDEX idx_parallel ON parallel_test USING paradedb (
 ) WITH (target_segment_count=4);
 
 -- Verify parallel build created multiple segments (proves parallel workers were used)
-SELECT COUNT(*) AS segment_count FROM paradedb.index_info('idx_parallel');
-SELECT SUM(num_docs) AS total_docs FROM paradedb.index_info('idx_parallel');
+SELECT COUNT(*) AS segment_count FROM pdb.index_info('idx_parallel');
+SELECT SUM(num_docs) AS total_docs FROM pdb.index_info('idx_parallel');
 
 -- Verify search works on parallel-built index
 -- Note: EXPLAIN omitted for parallel queries as plans vary with parallel workers
@@ -78,7 +78,7 @@ CREATE INDEX idx_mvcc ON mvcc_test USING paradedb (
 );
 
 -- Verify segment count after initial insert (should be at least 1)
-SELECT COUNT(*) AS initial_segment_count FROM paradedb.index_info('idx_mvcc');
+SELECT COUNT(*) AS initial_segment_count FROM pdb.index_info('idx_mvcc');
 
 -- Modify data: UPDATE row 1, DELETE row 2, INSERT row 4
 UPDATE mvcc_test SET content = 'unique_delta_updated' WHERE id = 1;
@@ -116,10 +116,10 @@ SELECT COUNT(*) AS new_row_visible FROM mvcc_test WHERE id @@@ pdb.parse('conten
 SELECT COUNT(*) AS total_visible FROM mvcc_test;
 
 -- Verify segment count after modifications (should not decrease)
-SELECT COUNT(*) AS post_modify_segment_count FROM paradedb.index_info('idx_mvcc');
+SELECT COUNT(*) AS post_modify_segment_count FROM pdb.index_info('idx_mvcc');
 
 -- Verify total docs in index (may include deleted docs not yet vacuumed, should be >= 3)
-SELECT SUM(num_docs) AS total_index_docs FROM paradedb.index_info('idx_mvcc');
+SELECT SUM(num_docs) AS total_index_docs FROM pdb.index_info('idx_mvcc');
 
 ------------------------------------------------------------
 -- TEST: CREATE INDEX with existing modifications (catchup)
@@ -150,8 +150,8 @@ CREATE INDEX idx_catchup ON catchup_test USING paradedb (
     id, (ROW(content)::catchup_comp)
 );
 
--- Verify index structure via paradedb.index_info (should have at least 1 segment)
-SELECT COUNT(*) AS segment_count FROM paradedb.index_info('idx_catchup');
+-- Verify index structure via pdb.index_info (should have at least 1 segment)
+SELECT COUNT(*) AS segment_count FROM pdb.index_info('idx_catchup');
 
 -- Verify index reflects current state, not original state
 
@@ -553,7 +553,7 @@ WITH (
 );
 
 -- Verify schema shows priority as fast field
-SELECT name, field_type, fast FROM paradedb.schema('columnar_comp_test_idx')
+SELECT name, field_type, fast FROM pdb.schema('columnar_comp_test_idx')
 WHERE name = 'priority';
 
 -- Should use ColumnarExecState (not NormalScanExecState)

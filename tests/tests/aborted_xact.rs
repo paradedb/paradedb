@@ -35,7 +35,7 @@ fn aborted_segments_not_visible(mut conn: PgConnection) {
 
     // there's one segment, from CREATE INDEX
     let (pre_update_visible_segments,) =
-        "SELECT count(*) FROM paradedb.index_info('idxtest_table')".fetch_one::<(i64,)>(&mut conn);
+        "SELECT count(*) FROM pdb.index_info('idxtest_table')".fetch_one::<(i64,)>(&mut conn);
 
     assert_eq!(pre_update_visible_segments, 1);
 
@@ -46,8 +46,7 @@ fn aborted_segments_not_visible(mut conn: PgConnection) {
     // so that means this will return two segments.  The original one made by CREATE INDEX and
     // the segment from above
     let (post_visible_segments,) =
-        "SELECT count(*) FROM paradedb.index_info('idxtest_table', true)"
-            .fetch_one::<(i64,)>(&mut conn);
+        "SELECT count(*) FROM pdb.index_info('idxtest_table', true)".fetch_one::<(i64,)>(&mut conn);
     assert_eq!(post_visible_segments, 2);
 
     // and even tho this will search both segments, it will not return the row from the aborted xact

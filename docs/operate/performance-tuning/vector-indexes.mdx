@@ -52,7 +52,7 @@ To see how much of an index is clustered:
 SELECT vector_format,
        count(*) AS segments,
        sum(vector_num_vectors) AS vectors
-FROM paradedb.vector_info('search_idx', 'embedding')
+FROM pdb.vector_info('search_idx', 'embedding')
 GROUP BY vector_format;
 ```
 

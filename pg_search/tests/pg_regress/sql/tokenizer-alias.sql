@@ -9,4 +9,4 @@ INSERT INTO need_alias (title, description) VALUES ('the title', 'the descriptio
 
 CREATE INDEX idxneed_alias ON need_alias USING paradedb (id, ((title || ' ' || description)::pdb.simple));
 
-SELECT * FROM paradedb.schema('idxneed_alias') ORDER BY name;
+SELECT * FROM pdb.schema('idxneed_alias') ORDER BY name;

@@ -23,7 +23,7 @@ use tests::fixtures::*;
 #[rstest]
 fn test_aggregate_with_mvcc(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+    CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
     CREATE INDEX idxbm25_search ON paradedb.bm25_search
     USING paradedb (id, description, (category::pdb.unicode_words('normalizer=raw', 'columnar=true')), rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
     INSERT INTO paradedb.bm25_search (description, category, rating) VALUES
@@ -54,7 +54,7 @@ fn test_aggregate_with_mvcc(mut conn: PgConnection) {
 #[rstest]
 fn test_aggregate_without_mvcc(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
+    CALL pdb.create_paradedb_test_table(table_name => 'bm25_search', schema_name => 'paradedb');
     CREATE INDEX idxbm25_search ON paradedb.bm25_search
     USING paradedb (id, description, (category::pdb.unicode_words('normalizer=raw', 'columnar=true')), rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
     INSERT INTO paradedb.bm25_search (description, category, rating) VALUES

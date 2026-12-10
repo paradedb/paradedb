@@ -55,7 +55,7 @@ UPDATE mpp_mut_categories SET name = name || ' (updated)' WHERE id <= 10;
 ANALYZE mpp_mut_test;
 ANALYZE mpp_mut_categories;
 SELECT count(*) AS segments, bool_or(mutable) AS has_mutable
-FROM paradedb.index_info('mpp_mut_categories_idx');
+FROM pdb.index_info('mpp_mut_categories_idx');
  segments | has_mutable 
 ----------+-------------
         1 | t
@@ -228,7 +228,7 @@ UPDATE mpp_mut_categories SET name = name || ' (updated again)' WHERE id <= 5;
 ANALYZE mpp_mut_test_small;
 ANALYZE mpp_mut_categories;
 SELECT count(*) AS segments, bool_or(mutable) AS has_mutable
-FROM paradedb.index_info('mpp_mut_categories_idx');
+FROM pdb.index_info('mpp_mut_categories_idx');
  segments | has_mutable 
 ----------+-------------
         3 | t

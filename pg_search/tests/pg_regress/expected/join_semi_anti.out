@@ -585,6 +585,191 @@ WARNING:  JoinScan not used: window function FILTER clause depends on non-column
  20 | 1000
 (10 rows)
 
+-- =====================================================================
+-- 8. NOT IN subquery whose join key references a pruned side
+-- =====================================================================
+-- Inside the subquery, `b.y = c.y` references tb, the nullable side of
+-- `ta LEFT JOIN tb ... WHERE b.x IS NULL`, which can be planned as an anti
+-- join that prunes tb from the output. The key must still reach join-key
+-- validation so it is rewritten or the pushdown declines. Results must 
+-- match Postgres.
+DROP TABLE IF EXISTS ta, tb, tc, touter, tall CASCADE;
+CREATE TABLE ta (id int PRIMARY KEY, x int);
+CREATE TABLE tb (id int PRIMARY KEY, x int, y int);
+CREATE TABLE tc (id int PRIMARY KEY, y int);
+CREATE TABLE touter (id int PRIMARY KEY, cid int, txt text);
+CREATE TABLE tall (id int PRIMARY KEY, name text);
+INSERT INTO ta SELECT g, g FROM generate_series(1, 6) g;
+INSERT INTO tb VALUES (1, 1, 10), (2, 2, 20);
+INSERT INTO tc VALUES (1, 10), (2, 20), (3, 30);
+INSERT INTO touter SELECT g, g, 'fine' FROM generate_series(1, 5) g;
+INSERT INTO tall SELECT g, 'n' || g FROM generate_series(1, 5) g;
+CREATE INDEX ON ta USING paradedb (id, x);
+CREATE INDEX ON tb USING paradedb (id, x, y);
+CREATE INDEX ON tc USING paradedb (id, y);
+CREATE INDEX ON touter USING paradedb (id, cid, txt);
+CREATE INDEX ON tall USING paradedb (id, name);
+-- Ground truth from Postgres. Expected: 0, then no rows.
+SET paradedb.enable_join_custom_scan TO off;
+SET paradedb.enable_aggregate_custom_scan TO off;
+SELECT count(*) FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine';
+ count 
+-------
+     0
+(1 row)
+
+SELECT o.id, t.name FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine'
+ORDER BY o.id LIMIT 10;
+ id | name 
+----+------
+(0 rows)
+
+RESET paradedb.enable_aggregate_custom_scan;
+SET paradedb.enable_join_custom_scan TO on;
+-- 8a. AggregateScan over the outer join. Expected: 0.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT count(*) FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine';
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
+                                                                                                 QUERY PLAN                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   Output: count(*)
+   ->  Hash Join
+         Hash Cond: (t.id = o.cid)
+         ->  Seq Scan on public.tall t
+               Output: t.id, t.name
+         ->  Hash
+               Output: o.cid
+               ->  Custom Scan (ParadeDB Base Scan) on public.touter o
+                     Output: o.cid
+                     Filter: (NOT (ANY (o.cid = (hashed SubPlan any_1).col1)))
+                     Table: touter
+                     Index: touter_id_cid_txt_idx
+                     Worker Selection: Cost model
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"txt","value":"fine","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+                     SubPlan any_1
+                       ->  Nested Loop Left Join
+                             Output: c.id
+                             Join Filter: (b.y = c.y)
+                             ->  Nested Loop Anti Join
+                                   Output: b.y
+                                   Join Filter: (a.x = b.x)
+                                   ->  Seq Scan on public.ta a
+                                         Output: a.id, a.x
+                                   ->  Materialize
+                                         Output: b.x, b.y
+                                         ->  Seq Scan on public.tb b
+                                               Output: b.x, b.y
+                             ->  Materialize
+                                   Output: c.id, c.y
+                                   ->  Seq Scan on public.tc c
+                                         Output: c.id, c.y
+(34 rows)
+
+SELECT count(*) FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine';
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
+ count 
+-------
+     0
+(1 row)
+
+-- 8b. JoinScan with LIMIT. Expected: no rows.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT o.id, t.name FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine'
+ORDER BY o.id LIMIT 10;
+WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
+WARNING:  JoinScan not used: subquery cannot be pushed into the scan (tables: o, t)
+                                                                                                    QUERY PLAN                                                                                                    
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   Output: o.id, t.name
+   ->  Sort
+         Output: o.id, t.name
+         Sort Key: o.id
+         ->  Hash Join
+               Output: o.id, t.name
+               Hash Cond: (t.id = o.cid)
+               ->  Seq Scan on public.tall t
+                     Output: t.id, t.name
+               ->  Hash
+                     Output: o.id, o.cid
+                     ->  Custom Scan (ParadeDB Base Scan) on public.touter o
+                           Output: o.id, o.cid
+                           Filter: (NOT (ANY (o.cid = (hashed SubPlan any_1).col1)))
+                           Table: touter
+                           Index: touter_id_cid_txt_idx
+                           Worker Selection: Cost model
+                           Exec Method: NormalScanExecState
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"txt","value":"fine","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+                           SubPlan any_1
+                             ->  Nested Loop Left Join
+                                   Output: c.id
+                                   Join Filter: (b.y = c.y)
+                                   ->  Nested Loop Anti Join
+                                         Output: b.y
+                                         Join Filter: (a.x = b.x)
+                                         ->  Seq Scan on public.ta a
+                                               Output: a.id, a.x
+                                         ->  Materialize
+                                               Output: b.x, b.y
+                                               ->  Seq Scan on public.tb b
+                                                     Output: b.x, b.y
+                                   ->  Materialize
+                                         Output: c.id, c.y
+                                         ->  Seq Scan on public.tc c
+                                               Output: c.id, c.y
+(38 rows)
+
+SELECT o.id, t.name FROM touter o JOIN tall t ON o.cid = t.id
+WHERE o.cid NOT IN (
+    SELECT c.id FROM ta a
+    LEFT JOIN tb b ON a.x = b.x
+    LEFT JOIN tc c ON b.y = c.y
+    WHERE b.x IS NULL
+) AND o.txt ||| 'fine'
+ORDER BY o.id LIMIT 10;
+WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
+WARNING:  JoinScan not used: subquery cannot be pushed into the scan (tables: o, t)
+ id | name 
+----+------
+(0 rows)
+
+DROP TABLE ta, tb, tc, touter, tall CASCADE;
 -- Cleanup
 DROP TABLE table_a CASCADE;
 DROP TABLE table_b CASCADE;

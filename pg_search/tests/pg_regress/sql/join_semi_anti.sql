@@ -310,10 +310,8 @@ LIMIT 10;
 -- Inside the subquery, `b.y = c.y` references tb, the nullable side of
 -- `ta LEFT JOIN tb ... WHERE b.x IS NULL`, which can be planned as an anti
 -- join that prunes tb from the output. The key must still reach join-key
--- validation so it is rewritten or the pushdown declines. Dropping it
--- turned the join into a condition-less NestedLoopJoinExec: AggregateScan
--- returned 2 instead of 0, and JoinScan failed with "no relation entry for
--- relid 4". Results must match Postgres.
+-- validation so it is rewritten or the pushdown declines. Results must 
+-- match Postgres.
 DROP TABLE IF EXISTS ta, tb, tc, touter, tall CASCADE;
 CREATE TABLE ta (id int PRIMARY KEY, x int);
 CREATE TABLE tb (id int PRIMARY KEY, x int, y int);

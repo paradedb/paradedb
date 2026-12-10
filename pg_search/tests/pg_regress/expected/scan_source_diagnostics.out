@@ -1,0 +1,103 @@
+-- Warnings about a partial index name the index and its WHERE clause.
+\set VERBOSITY default
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+SET paradedb.enable_join_custom_scan = on;
+CREATE TABLE ssd_left (id int PRIMARY KEY, category text, active boolean);
+INSERT INTO ssd_left SELECT g, (ARRAY['a', 'b', 'c'])[1 + (g % 3)], (g % 2 = 0)
+FROM generate_series(1, 900) g;
+CREATE TABLE ssd_right (id int PRIMARY KEY, left_id int);
+INSERT INTO ssd_right SELECT g, g FROM generate_series(1, 900) g;
+CREATE INDEX ssd_left_idx ON ssd_left USING paradedb (id, category) WHERE active;
+CREATE INDEX ssd_right_idx ON ssd_right USING paradedb (id, left_id);
+ANALYZE ssd_left;
+ANALYZE ssd_right;
+-- The query can match rows that the partial index does not have.
+SELECT explain_redact_oid($$
+SELECT count(*) FROM ssd_left WHERE category ||| 'a'
+$$, 'COSTS OFF');
+WARNING:  Aggregate Scan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (table: ssd_left)
+HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                                                                                                              explain_redact_oid                                                                                                                                                                                                                                                                               
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Seq Scan on ssd_left
+         Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (pdb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[ssd_left.*])::record[] WHEN (pdb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[ssd_left.*])::record[] WHEN (active IS NOT TRUE) THEN (ARRAY[ssd_left.*])::record[] ELSE '{}'::record[] END, ROW())
+(3 rows)
+
+SELECT count(*) FROM ssd_left WHERE category ||| 'a';
+WARNING:  Aggregate Scan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (table: ssd_left)
+HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+ count 
+-------
+   300
+(1 row)
+
+SELECT explain_redact_oid($$
+SELECT count(*) FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
+WHERE l.category ||| 'a'
+$$, 'COSTS OFF');
+WARNING:  Aggregate Scan (DataFusion) not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (table: join)
+HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                                                                                                       explain_redact_oid                                                                                                                                                                                                                                                                       
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Hash Join
+         Hash Cond: (l.id = r.left_id)
+         ->  Index Scan using ssd_left_pkey on ssd_left l
+               Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (pdb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[l.*])::record[] WHEN (pdb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[l.*])::record[] WHEN (active IS NOT TRUE) THEN (ARRAY[l.*])::record[] ELSE '{}'::record[] END, ROW())
+         ->  Hash
+               ->  Seq Scan on ssd_right r
+(7 rows)
+
+SELECT explain_redact_oid($$
+SELECT l.id FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
+WHERE l.category ||| 'a' ORDER BY l.id LIMIT 5
+$$, 'COSTS OFF');
+WARNING:  JoinScan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (tables: l, r)
+HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
+To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                                                                                                                       explain_redact_oid                                                                                                                                                                                                                                                                       
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Merge Join
+         Merge Cond: (l.id = r.left_id)
+         ->  Index Scan using ssd_left_pkey on ssd_left l
+               Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (pdb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[l.*])::record[] WHEN (pdb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[l.*])::record[] WHEN (active IS NOT TRUE) THEN (ARRAY[l.*])::record[] ELSE '{}'::record[] END, ROW())
+         ->  Sort
+               Sort Key: r.left_id
+               ->  Seq Scan on ssd_right r
+(8 rows)
+
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb)
+FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
+WHERE l.category ||| 'a';
+ERROR:  Cannot execute pdb.agg: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows
+HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
+-- The index from the hint covers every row and gives the same count.
+DROP INDEX ssd_left_idx;
+CREATE INDEX ssd_left_idx ON ssd_left USING paradedb (id, category);
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM ssd_left WHERE category ||| 'a';
+                                                                                         QUERY PLAN                                                                                         
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on ssd_left
+   Index: ssd_left_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT count(*) FROM ssd_left WHERE category ||| 'a';
+ count 
+-------
+   300
+(1 row)
+
+DROP TABLE ssd_left, ssd_right;
+RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET max_parallel_workers_per_gather;

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- When a query does not imply the `WHERE` clause of a partial index, the aggregate scan and join scan warnings now name the index and its `WHERE` clause. A `HINT` says to recreate the index without the clause if the query needs the other rows.

@@ -74,8 +74,8 @@ use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::ParallelScanArgs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::aggregatescan::datafusion_build::{
-    all_have_paradedb_index, collect_join_agg_sources, extract_join_tree_from_parse,
-    has_any_paradedb_index,
+    JoinTreeDecline, all_have_paradedb_index, collect_join_agg_sources,
+    extract_join_tree_from_parse, has_any_paradedb_index,
 };
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     build_join_aggregate_plan, create_aggregate_session_context,
@@ -412,6 +412,11 @@ enum AggregateDeclineReason {
     /// extraction, fast-field population) — the underlying helper already
     /// produces a contextual string.
     Other(String),
+    /// A free-form message with a `HINT` that says how to make the query eligible.
+    OtherWithHint {
+        message: String,
+        hint: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -438,19 +443,47 @@ impl AggregateDeclineReason {
             Self::NondeterministicCollation => {
                 "DISTINCT on a nondeterministic collation is not supported".into()
             }
-            Self::Other(msg) => msg.clone().into(),
+            Self::Other(msg) | Self::OtherWithHint { message: msg, .. } => msg.clone().into(),
+        }
+    }
+
+    fn hint(&self) -> Option<&str> {
+        match self {
+            Self::OtherWithHint { hint, .. } => Some(hint),
+            _ => None,
         }
     }
 
     fn emit(&self, alias: String) {
-        AggregateScan::add_planner_warning(
-            format!("Aggregate Scan (DataFusion) not used: {}", self.detail()),
-            alias,
-        );
+        let message = format!("Aggregate Scan (DataFusion) not used: {}", self.detail());
+        match self.hint() {
+            Some(hint) => AggregateScan::add_planner_warning_with_hint(message, hint, alias),
+            None => AggregateScan::add_planner_warning(message, alias),
+        }
     }
 
     fn emit_error(&self, func: RequiredPdbFunc) {
-        pgrx::error!("Cannot execute {}: {}", func.as_str(), self.detail());
+        let mut report = ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+            format!("Cannot execute {}: {}", func.as_str(), self.detail()),
+            pgrx::function_name!(),
+        );
+        if let Some(hint) = self.hint() {
+            report = report.set_hint(hint);
+        }
+        report.report(PgLogLevel::ERROR);
+    }
+}
+
+impl From<JoinTreeDecline> for AggregateDeclineReason {
+    fn from(decline: JoinTreeDecline) -> Self {
+        match decline.hint {
+            Some(hint) => Self::OtherWithHint {
+                message: decline.reason,
+                hint,
+            },
+            None => Self::Other(decline.reason),
+        }
     }
 }
 
@@ -1941,7 +1974,7 @@ impl AggregateScan {
         // Extract the join tree from the parse tree
         let (mut plan, multi_table_clauses) =
             unsafe { extract_join_tree_from_parse(root, &sources, path_info) }
-                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                .map_err(|e| warn(e.into()))?;
 
         let is_join = input_rel.reloptkind == pg_sys::RelOptKind::RELOPT_JOINREL;
         // The planner can simplify the operator out of the quals, so the query as written counts too.

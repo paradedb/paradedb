@@ -1,5 +1,3 @@
--- Regression coverage for issue #7906.
---
 -- `pg_get_viewdef` and `pg_dump` print the casts to `pdb.boost`, `pdb.const`, `pdb.fuzzy` and
 -- `pdb.slop`. A view created again from that text must return the same rows and scores, or a
 -- restore loses the view or changes its query.

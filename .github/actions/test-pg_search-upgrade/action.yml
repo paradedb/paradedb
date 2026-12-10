@@ -192,8 +192,15 @@ runs:
       shell: bash
       env:
         INPUTS_PG_VERSION: ${{ inputs.pg_version }}
+        INPUTS_PRIOR_PG_SEARCH_VERSION: ${{ inputs.prior_pg_search_version }}
       run: |
-        psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" postgres <<'SQL'
+        PRIOR="${INPUTS_PRIOR_PG_SEARCH_VERSION#v}"
+        # The generic plan needs `pdb.match_disjunction_search_query_input`, which 0.27.0 adds.
+        GENERIC_PLAN=off
+        if [ "$(printf '%s\n%s\n' '0.27.0' "$PRIOR" | sort -V | head -n 1)" = '0.27.0' ]; then
+          GENERIC_PLAN=on
+        fi
+        psql -v ON_ERROR_STOP=1 -v generic_plan="$GENERIC_PLAN" -h localhost -p "288${INPUTS_PG_VERSION}" postgres <<'SQL'
         BEGIN;
 
         CREATE TABLE before_update (id integer PRIMARY KEY, body text NOT NULL);
@@ -204,10 +211,12 @@ runs:
 
         SELECT count(*) FROM pdb.indexes();
 
+        \if :generic_plan
         SET LOCAL plan_cache_mode = force_generic_plan;
         PREPARE before_update_fuzzy(pdb.fuzzy) AS
         SELECT id FROM before_update WHERE body ||| $1 ORDER BY id;
         EXECUTE before_update_fuzzy('shoes');
+        \endif
 
         -- DROP SCHEMA fires the pgvector compatibility event trigger.
         CREATE SCHEMA before_update_schema;

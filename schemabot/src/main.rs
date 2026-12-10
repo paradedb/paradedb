@@ -52,9 +52,7 @@ fn run() -> Result<i32, String> {
                 std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
             }).collect::<Result<Vec<_>, _>>()?;
             let mut before = sql::read(before)?;
-            for note in moves::apply(&mut before, &fragments) {
-                eprintln!("SchemaBot: {note}");
-            }
+            moves::apply(&mut before, &fragments);
             let after = sql::read(after)?;
             let diff = schema::diff(&before, &after)?;
             if diff.sql.is_empty() && diff.manual.is_empty() {

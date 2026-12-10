@@ -324,14 +324,6 @@ jobs:
           asset_name: ${{ steps.pkg.outputs.pkg_name }}.cosign.bundle
           overwrite: true
 
-      - name: Notify Slack on Failure
-        if: failure()
-        uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
-        with:
-          webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}
-          mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
-          title: "${{ github.workflow }} Failed"
-
   update-postgresapp:
     name: Open Postgres.app Release PR
     needs: publish-pg_search-postgresapp
@@ -460,8 +452,14 @@ jobs:
               --comment "Superseded by the combined pg_search v${TAG_VERSION} installer update."
           done
 
+  notify-failure:
+    name: Notify Slack on Failure
+    needs: [publish-pg_search-postgresapp, update-postgresapp]
+    if: always() && contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
       - name: Notify Slack on Failure
-        if: failure()
         uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
           webhook_url: ${{ secrets.SLACK_GITHUB_CHANNEL_WEBHOOK_URL }}

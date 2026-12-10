@@ -41,7 +41,7 @@ jobs:
         run: echo 'pg_versions=[18,19]' >> "$GITHUB_OUTPUT"
 
   publish-pg_search-postgresapp:
-    name: Publish pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
+    name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
     runs-on: macos-26
     needs: setup
     outputs:

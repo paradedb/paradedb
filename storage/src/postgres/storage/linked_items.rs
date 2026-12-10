@@ -363,7 +363,7 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
     }
 
     /// Removes every item after the first `keep` items, returning how many were removed.
-    /// Afterwards, it adds items, beginning at the first truncated block.
+    /// Afterwards, it adds items, beginning after `keep` items, reusing any truncated pages.
     ///
     /// Only a suffix is removed, so the offsets of the items that remain don't move. The caller
     /// must prevent concurrent appends to this list.
@@ -372,7 +372,7 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
         let mut removed = 0;
         // Hold header lock for iteration safety. See comment in `list()`.
         let (_header_lock, mut blockno) = self.get_header_and_start_blockno();
-        let mut blockno_to_add_items_to = None;
+        let mut blockno_to_start_add_items = None;
 
         // traverse to 'keep'
         while blockno != pg_sys::InvalidBlockNumber {
@@ -386,22 +386,24 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
             if seen + max_offset as usize > keep {
                 let first_stale = keep.saturating_sub(seen) as pg_sys::OffsetNumber + 1;
                 let mut stale = (first_stale..=max_offset).collect::<Vec<_>>();
-                let mut buffer = self.bman.get_buffer_mut(blockno);
-                buffer.page_mut().delete_items(&mut stale);
+                if !stale.is_empty() {
+                    let mut buffer = self.bman.get_buffer_mut(blockno);
+                    buffer.page_mut().delete_items(&mut stale);
+                }
                 removed += stale.len();
-                blockno_to_add_items_to = Some(blockno);
+                blockno_to_start_add_items = Some(blockno);
             } else if seen + max_offset as usize == keep {
-                blockno_to_add_items_to = Some(blockno);
+                blockno_to_start_add_items = Some(blockno);
             }
 
             seen += max_offset as usize;
             blockno = next_blockno;
-            if blockno_to_add_items_to.is_some() {
+            if blockno_to_start_add_items.is_some() {
                 break;
             }
         }
         assert!(
-            blockno_to_add_items_to.is_some(),
+            blockno_to_start_add_items.is_some(),
             "we should always reach `keep` before running out of blocks. Otherwise `keep` is likely incorrect"
         );
 
@@ -410,16 +412,17 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
             let mut buffer = self.bman.get_buffer_mut(blockno);
             let mut page = buffer.page_mut();
             let max_offset = page.max_offset_number();
+            let next_blockno = page.next_blockno();
 
-            let mut stale = (0..=max_offset).collect::<Vec<_>>();
+            let mut stale = (pg_sys::FirstOffsetNumber..=max_offset).collect::<Vec<_>>();
             page.delete_items(&mut stale);
             removed += stale.len();
 
-            blockno = page.next_blockno();
+            blockno = next_blockno;
         }
 
         // add items, starting at the first truncated buffer
-        let write_at_blockno = blockno_to_add_items_to.expect("should always exist by now");
+        let write_at_blockno = blockno_to_start_add_items.expect("should always exist by now");
         let buffer = self.bman.get_buffer_mut(write_at_blockno);
         self.add_items(items, Some(buffer));
 

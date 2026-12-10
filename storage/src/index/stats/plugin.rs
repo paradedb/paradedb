@@ -77,7 +77,7 @@ impl SegmentPlugin for StatsPlugin {
 
     fn merge(&self, ctx: PluginMergeContext) -> tantivy::Result<()> {
         let (logical, vector_partition) = merged_partition_metadata(ctx.readers, ctx.schema)?;
-        write_stats(
+        write_segment_stats(
             ctx.target_segment,
             ctx.schema,
             logical.as_ref(),
@@ -109,7 +109,7 @@ impl PluginWriter for StatsWriter {
         segment: &Segment,
         _doc_id_map: Option<&DocIdMapping>,
     ) -> tantivy::Result<()> {
-        write_stats(
+        write_segment_stats(
             segment,
             &segment.schema(),
             self.logical.as_deref(),
@@ -138,7 +138,7 @@ fn encode<T: Serialize>(value: &T) -> tantivy::Result<Vec<u8>> {
     postcard::to_allocvec(value).map_err(|e| TantivyError::InternalError(e.to_string()))
 }
 
-fn write_stats(
+pub fn write_segment_stats(
     segment: &Segment,
     schema: &Schema,
     logical: Option<&LogicalBoundsByField>,

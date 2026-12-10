@@ -182,6 +182,7 @@ static COLUMNAR_EXEC_COLUMN_THRESHOLD_NAME: &CStr = c"paradedb.columnar_exec_col
 static PER_TUPLE_COST: GucSetting<f64> = GucSetting::<f64>::new(100_000_000.0);
 
 static GLOBAL_TARGET_SEGMENT_COUNT: GucSetting<i32> = GucSetting::<i32>::new(0);
+static BUILD_COMPACTION_FAN_IN: GucSetting<i32> = GucSetting::<i32>::new(16);
 /// The shortest index build, in milliseconds, that ends with a summary; `-1` for none.
 static INDEX_BUILD_SUMMARY_MIN_DURATION: GucSetting<i32> = GucSetting::<i32>::new(60_000);
 static GLOBAL_ENABLE_BACKGROUND_MERGING: GucSetting<bool> = GucSetting::<bool>::new(true);
@@ -797,6 +798,24 @@ pub fn init() {
         GucFlags::default(),
     );
 
+    unsafe {
+        GucRegistry::define_int_guc_with_hooks(
+            c"paradedb.build_compaction_fan_in",
+            c"Maximum fan-in for tiered compaction of staged segments during index builds",
+            c"Compacts contiguous staged build runs in tiers of this size so large builds keep \
+              open temp files and final-merge fan-in bounded. Set to 0 to disable intermediate \
+              compaction and merge all staged segments at the end. Default is 16.",
+            &BUILD_COMPACTION_FAN_IN,
+            0,
+            1024,
+            GucContext::Userset,
+            GucFlags::default(),
+            Some(check_build_compaction_fan_in),
+            None,
+            None,
+        );
+    }
+
     GucRegistry::define_int_guc(
         c"paradedb.index_build_summary_min_duration",
         c"Shortest CREATE INDEX or REINDEX that ends with a build summary",
@@ -1268,6 +1287,28 @@ pub fn init() {
 }
 
 #[pgrx::pg_guard]
+unsafe extern "C-unwind" fn check_build_compaction_fan_in(
+    newval: *mut std::ffi::c_int,
+    _extra: *mut *mut std::ffi::c_void,
+    _source: pg_sys::GucSource::Type,
+) -> bool {
+    if newval.is_null() {
+        return false;
+    }
+    let val = unsafe { *newval };
+    if val == 1 {
+        unsafe {
+            pgrx::guc::GucCheckError::new(
+                "paradedb.build_compaction_fan_in must be 0 (disabled) or at least 2",
+            )
+            .apply();
+        }
+        return false;
+    }
+    true
+}
+
+#[pgrx::pg_guard]
 unsafe extern "C-unwind" fn check_mutable_segment_cache_size(
     newval: *mut std::ffi::c_int,
     _extra: *mut *mut std::ffi::c_void,
@@ -1395,6 +1436,11 @@ pub fn max_topk_chunk_size() -> i32 {
 
 pub fn global_target_segment_count() -> i32 {
     GLOBAL_TARGET_SEGMENT_COUNT.get()
+}
+
+pub fn build_compaction_fan_in() -> Option<usize> {
+    let val = BUILD_COMPACTION_FAN_IN.get();
+    (val >= 2).then_some(val as usize)
 }
 
 pub fn global_enable_background_merging() -> bool {

@@ -17,7 +17,7 @@
 
 use crate::api::FieldName;
 use crate::api::tokenizers::typmod::load_typmod;
-use crate::postgres::catalog::lookup_type_name;
+use crate::postgres::catalog::{lookup_index_expressions, lookup_type_name};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::index::root_index_name;
 use crate::postgres::rel::PgSearchRelation;
@@ -82,9 +82,10 @@ pub fn columnar_hint(index: &PgSearchRelation, field: &str) -> Option<String> {
             ))
         }
         FieldSource::Expression { att_idx, .. } => {
-            let expression = index.index_expressions().get_ptr(att_idx)?;
+            // `pg_get_indexdef` prints these, not the folded `index_expressions()`.
+            let expression = *lookup_index_expressions(index.oid()).get(att_idx)?;
             let tokenized = matches!(search_field.field_type(), SearchFieldType::Tokenized(..));
-            let operand = deparse_expr(None, index, strip_tokenizer_cast(expression.cast()));
+            let operand = deparse_expr(None, index, strip_tokenizer_cast(expression));
             let current = if tokenized {
                 format!("({operand}::{})", tokenizer_cast(&tokenizer, &options))
             } else {

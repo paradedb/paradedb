@@ -70,21 +70,43 @@ SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
 DROP TABLE columnar_diag;
 
 -- With pdb in search_path, the HINT still writes the pdb tokenizer, and it names the column
--- under an alias or an expression.
+-- under an alias or an expression. It writes the expression as pg_get_indexdef does, before
+-- the planner folds constants and inlines SQL functions.
+CREATE FUNCTION columnar_diag_up(t text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT upper(t) $$;
 CREATE TABLE columnar_diag_expr (id int PRIMARY KEY, lt text, ng text, ci citext, meta jsonb);
 INSERT INTO columnar_diag_expr VALUES (1, 'Foo Bar', 'abcdef', 'AbC', '{"color": "Blue"}');
 CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
 USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower')),
+                ((lt || ('a' || 'b'))::pdb.simple('alias=lt_ab')),
+                (columnar_diag_up(lt)::pdb.simple('alias=lt_up')),
                 (ng::pdb.ngram(3, 5, 'alias=ng3')), ci,
                 (meta::pdb.simple('stemmer=english')));
+SELECT pg_get_indexdef('columnar_diag_expr_idx'::regclass);
 SET search_path = public, pdb;
 SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (lt || ('a' || 'b')) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
 SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
 SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
 RESET search_path;
 -- A citext column has no tokenizer to add 'columnar=true' to, so there is no HINT.
 SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
+
+-- The index from the hints: the queries above find the row.
+DROP INDEX columnar_diag_expr_idx;
+CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
+USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower', 'columnar=true')),
+                ((lt || ('a'::text || 'b'::text))::pdb.simple('alias=lt_ab', 'columnar=true')),
+                (columnar_diag_up(lt)::pdb.simple('alias=lt_up', 'columnar=true')),
+                (ng::pdb.ngram('3', '5', 'alias=ng3', 'columnar=true')), ci,
+                (meta::pdb.simple('stemmer=english', 'columnar=true')));
+SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (lt || ('a' || 'b')) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
 DROP TABLE columnar_diag_expr;
+DROP FUNCTION columnar_diag_up;
 
 -- An index with JSON field options: the HINT sets "fast" in the option, which keeps the
 -- tokenizer.
@@ -135,6 +157,14 @@ USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
 EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
 SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists();
+-- The index from the HINT: Top K and pdb.exists() use it.
+DROP INDEX columnar_diag_part_idx;
+CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
+USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english', 'columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
+SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists() ORDER BY id;
 DROP TABLE columnar_diag_part;
 
 DROP EXTENSION citext;

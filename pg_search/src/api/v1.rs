@@ -27,19 +27,57 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, c_void};
 
-#[derive(Default)]
 enum FeatureRequestLink {
-    #[default]
     Omit,
     Include,
 }
 
+enum Action {
+    V1(&'static str),
+    RemoveIndexOption { ignored: bool },
+}
+
 struct MigrationHint {
+    action: Action,
     text: &'static str,
     link: FeatureRequestLink,
 }
 
 impl MigrationHint {
+    const fn v1(action: &'static str, text: &'static str) -> Self {
+        Self {
+            action: Action::V1(action),
+            text,
+            link: FeatureRequestLink::Omit,
+        }
+    }
+
+    fn message(&self, feature: &str) -> String {
+        match self.action {
+            Action::V1(action) => {
+                format!("{feature} uses the deprecated ParadeDB V1 API. {action}")
+            }
+            Action::RemoveIndexOption { ignored } => {
+                let status = if ignored {
+                    "is deprecated and has no effect"
+                } else {
+                    "is deprecated"
+                };
+                format!("{feature} {status}. Remove {feature} from the WITH clause.")
+            }
+        }
+    }
+
+    fn grouped_hint(&self, feature: &str) -> String {
+        match self.action {
+            Action::RemoveIndexOption { .. } => format!(
+                "{feature}: Remove {feature} from the WITH clause. {}",
+                self.text
+            ),
+            Action::V1(_) => format!("{feature}: {}", self.text),
+        }
+    }
+
     fn with_link(&self) -> String {
         match self.link {
             FeatureRequestLink::Omit => self.text.to_owned(),
@@ -50,121 +88,299 @@ impl MigrationHint {
     }
 }
 
-impl From<&'static str> for MigrationHint {
-    fn from(text: &'static str) -> Self {
-        Self {
-            text,
-            link: FeatureRequestLink::default(),
-        }
-    }
-}
-
 fn feature_request(features: &str) -> String {
     format!(
         "To request support for {features}, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml"
     )
 }
 
+const REWRITE_OPERATOR: &str = "Rewrite this predicate using the operator shown in the HINT.";
+const REWRITE_COMPARISON: &str =
+    "Rewrite this predicate using the SQL comparison shown in the HINT.";
+const REPLACE_SEARCH_EXPRESSION: &str =
+    "Replace this call with the search expression shown in the HINT.";
+const REPLACE_FUNCTION: &str = "Replace this call with the pdb function shown in the HINT.";
+const APPLY_SCORING_CAST: &str =
+    "Apply the scoring cast shown in the HINT to the individual search operand.";
+const MOVE_FIELD_SETTINGS: &str =
+    "Move the supported field settings into the index column list as shown in the HINT.";
+
 const LEGACY_QUERY_TYPE: &str = "paradedb.searchqueryinput";
-const LEGACY_QUERY_HINT: MigrationHint = MigrationHint {
-    text: "Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.",
-    link: FeatureRequestLink::Omit,
-};
+const LEGACY_QUERY_HINT: MigrationHint = MigrationHint::v1(
+    "Rewrite this query value using the search operators or query builder shown in the HINT.",
+    "Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.",
+);
 
 fn migration_hint(name: &str) -> Option<MigrationHint> {
     Some(match name {
-        "all" => "Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).".into(),
-        "empty" => "Use table_alias @@@ pdb.empty().".into(),
-        "parse" => "Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).".into(),
-        "parse_with_field" => "Use field @@@ query_string. To set lenient or conjunction_mode, use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).".into(),
+        "all" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).",
+        ),
+        "empty" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use table_alias @@@ pdb.empty().",
+        ),
+        "parse" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use table_alias @@@ pdb.parse(query_string, lenient, conjunction_mode).",
+        ),
+        "parse_with_field" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use field @@@ query_string. To set lenient or conjunction_mode, use field @@@ pdb.parse_with_field(query_string, lenient, conjunction_mode).",
+        ),
         "boolean" => MigrationHint {
+            action: Action::V1(
+                "Rewrite the matching clauses using the SQL conditions in the HINT. Check whether optional clauses affect scoring.",
+            ),
             text: "Combine required and excluded predicates with SQL AND, OR, and NOT. For minimum_should_match, write the accepted combinations with AND and OR. Optional clauses that affect only scoring have no direct replacement.",
             link: FeatureRequestLink::Include,
         },
         "boost" => MigrationHint {
+            action: Action::V1(APPLY_SCORING_CAST),
             text: "Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted.",
             link: FeatureRequestLink::Include,
         },
         "const_score" => MigrationHint {
+            action: Action::V1(APPLY_SCORING_CAST),
             text: "Cast an individual search operand to pdb.const, such as field ||| value::pdb.const(score). A compound query cannot take a constant score.",
             link: FeatureRequestLink::Include,
         },
         "disjunction_max" => MigrationHint {
+            action: Action::V1(
+                "Check whether this query requires DisMax scoring before using the alternative in the HINT.",
+            ),
             text: "DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores.",
             link: FeatureRequestLink::Include,
         },
-        "exists" => "Use field IS NOT NULL.".into(),
-        "fuzzy_term" => "Use field === value::pdb.fuzzy(distance, prefix, transposition_cost_one). Set distance and transposition_cost_one explicitly. paradedb.fuzzy_term defaults them to 2 and true, and the cast defaults transposition_cost_one to false.".into(),
-        "match" => "Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.".into(),
-        "match_conjunction" => "Use field &&& value.".into(),
-        "match_disjunction" => "Use field ||| value.".into(),
-        "phrase" => "Use field ### phrase with the phrase as one text value, such as field ### 'running shoes'. A text array on the right side is not tokenized. For slop, use field ### phrase::pdb.slop(slop).".into(),
-        "phrase_array" => "Use field ### tokens, where tokens is a text array.".into(),
-        "phrase_prefix" => "Use field @@@ pdb.phrase_prefix(phrases, max_expansion).".into(),
-        "proximity" => "Use field @@@ (left_term ## distance ## right_term).".into(),
-        "proximity_in_order" => "Use field @@@ (left_term ##> distance ##> right_term).".into(),
-        "range" => "Use the SQL comparison operators on the column, such as field >= lower AND field < upper.".into(),
-        "range_term" => "Use field @@@ pdb.range_term(value) or field @@@ pdb.range_term(range, relation).".into(),
-        "regex" => "Use field @@@ pdb.regex(pattern).".into(),
-        "regex_phrase" => "Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).".into(),
-        "term" => "Use field === value for an indexed text token. For other column types, use field = value.".into(),
+        "exists" => MigrationHint::v1(REWRITE_COMPARISON, "Use field IS NOT NULL."),
+        "fuzzy_term" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field === value::pdb.fuzzy(distance, prefix, transposition_cost_one). Set distance and transposition_cost_one explicitly. paradedb.fuzzy_term defaults them to 2 and true, and the cast defaults transposition_cost_one to false.",
+        ),
+        "match" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.",
+        ),
+        "match_conjunction" => MigrationHint::v1(REWRITE_OPERATOR, "Use field &&& value."),
+        "match_disjunction" => MigrationHint::v1(REWRITE_OPERATOR, "Use field ||| value."),
+        "phrase" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field ### phrase with the phrase as one text value, such as field ### 'running shoes'. A text array on the right side is not tokenized. For slop, use field ### phrase::pdb.slop(slop).",
+        ),
+        "phrase_array" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field ### tokens, where tokens is a text array.",
+        ),
+        "phrase_prefix" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use field @@@ pdb.phrase_prefix(phrases, max_expansion).",
+        ),
+        "proximity" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field @@@ (left_term ## distance ## right_term).",
+        ),
+        "proximity_in_order" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field @@@ (left_term ##> distance ##> right_term).",
+        ),
+        "range" => MigrationHint::v1(
+            REWRITE_COMPARISON,
+            "Use the SQL comparison operators on the column, such as field >= lower AND field < upper.",
+        ),
+        "range_term" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use field @@@ pdb.range_term(value) or field @@@ pdb.range_term(range, relation).",
+        ),
+        "regex" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use field @@@ pdb.regex(pattern).",
+        ),
+        "regex_phrase" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).",
+        ),
+        "term" => MigrationHint::v1(
+            REWRITE_OPERATOR,
+            "Use field === value for an indexed text token. For other column types, use field = value.",
+        ),
         "term_set" => MigrationHint {
+            action: Action::V1(
+                "Rewrite the term set using the per-field predicates in the HINT. Check scoring when combining fields.",
+            ),
             text: "For a single field, use field === tokens for indexed text tokens, where tokens is a text array, or field IN (...) for other column types. For terms spanning multiple fields, combine per-field predicates with SQL OR. This can change scores.",
             link: FeatureRequestLink::Include,
         },
-        "term_with_operator" => "Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.".into(),
-        "terms_with_operator" => "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in a text array, use field === tokens.".into(),
-        "to_search_query_input" => "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query.".into(),
+        "term_with_operator" => MigrationHint::v1(
+            REWRITE_COMPARISON,
+            "Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.",
+        ),
+        "terms_with_operator" => MigrationHint::v1(
+            REWRITE_COMPARISON,
+            "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in a text array, use field === tokens.",
+        ),
+        "to_search_query_input" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query.",
+        ),
         "with_index" => MigrationHint {
+            action: Action::V1(
+                "Apply the predicate to the indexed table or column as shown in the HINT.",
+            ),
             text: "Apply the search predicate to the indexed table or column. ParadeDB selects the index automatically.",
             link: FeatureRequestLink::Include,
         },
-        "score" => "Use pdb.score(...) with the same arguments.".into(),
-        "snippet" => "Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).".into(),
-        "snippets" => "Use pdb.snippets(...) with the same arguments.".into(),
-        "snippet_positions" => "Use pdb.snippet_positions(...) with the same arguments.".into(),
-        "schema" => "Use pdb.schema(...) with the same arguments.".into(),
-        "index_fields" => "Use pdb.index_fields(...) with the same arguments.".into(),
-        "index_info" => "Use pdb.index_info(...) with the same arguments.".into(),
-        "vector_info" => "Use pdb.vector_info(...) with the same arguments.".into(),
-        "vector_config" => "Use pdb.vector_config(...) with the same arguments.".into(),
-        "vector_clusters" => "Use pdb.vector_clusters(...) with the same arguments.".into(),
-        "vector_estimator_info" => "Use pdb.vector_estimator_info(...) with the same arguments.".into(),
-        "vector_dims" => "Use pdb.vector_dims(...) with the same arguments.".into(),
-        "merge_info" => "Use pdb.merge_info(...) with the same arguments.".into(),
-        "vacuum_info" => "Use pdb.vacuum_info(...) with the same arguments.".into(),
-        "layer_sizes" => "Use pdb.layer_sizes(...) with the same arguments.".into(),
-        "background_layer_sizes" => "Use pdb.background_layer_sizes(...) with the same arguments.".into(),
-        "combined_layer_sizes" => "Use pdb.combined_layer_sizes(...) with the same arguments.".into(),
-        "storage_info" => "Use pdb.storage_info(...) with the same arguments.".into(),
-        "page_info" => "Use pdb.page_info(...) with the same arguments.".into(),
-        "find_ctid" => "Use pdb.find_ctid(...) with the same arguments.".into(),
-        "index_created_at" => "Use pdb.index_created_at(...) with the same arguments.".into(),
-        "index_created_by" => "Use pdb.index_created_by(...) with the same arguments.".into(),
-        "version_info" => "Use pdb.version_info().".into(),
-        "merge_lock_garbage_collect" => "Use pdb.merge_lock_garbage_collect(...) with the same arguments.".into(),
-        "is_merging" => "Use EXISTS (SELECT 1 FROM pdb.merge_info(index)).".into(),
-        "validate_checksum" => "Use pdb.verify_index(index).".into(),
-        "force_merge" => "Run VACUUM on the table.".into(),
-        "fsm_info" => "Use pdb.fsm_info(...) with the same arguments.".into(),
-        "fsm_size" => "Use pdb.fsm_size(...) with the same arguments.".into(),
-        "reset_bgworker_state" => "Use pdb.reset_bgworker_state(...) with the same arguments.".into(),
-        "bgmerger_state" => "Use pdb.bgmerger_state(...) with the same arguments.".into(),
-        "random_words" => "Use pdb.random_words(...) with the same arguments.".into(),
-        "create_paradedb_test_table" => "Use CALL pdb.create_paradedb_test_table(...) with the same arguments.".into(),
+        "score" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.score(...) with the same arguments.",
+        ),
+        "snippet" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).",
+        ),
+        "snippets" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.snippets(...) with the same arguments.",
+        ),
+        "snippet_positions" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.snippet_positions(...) with the same arguments.",
+        ),
+        "schema" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.schema(...) with the same arguments.",
+        ),
+        "index_fields" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.index_fields(...) with the same arguments.",
+        ),
+        "index_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.index_info(...) with the same arguments.",
+        ),
+        "vector_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.vector_info(...) with the same arguments.",
+        ),
+        "vector_config" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.vector_config(...) with the same arguments.",
+        ),
+        "vector_clusters" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.vector_clusters(...) with the same arguments.",
+        ),
+        "vector_estimator_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.vector_estimator_info(...) with the same arguments.",
+        ),
+        "vector_dims" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.vector_dims(...) with the same arguments.",
+        ),
+        "merge_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.merge_info(...) with the same arguments.",
+        ),
+        "vacuum_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.vacuum_info(...) with the same arguments.",
+        ),
+        "layer_sizes" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.layer_sizes(...) with the same arguments.",
+        ),
+        "background_layer_sizes" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.background_layer_sizes(...) with the same arguments.",
+        ),
+        "combined_layer_sizes" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.combined_layer_sizes(...) with the same arguments.",
+        ),
+        "storage_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.storage_info(...) with the same arguments.",
+        ),
+        "page_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.page_info(...) with the same arguments.",
+        ),
+        "find_ctid" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.find_ctid(...) with the same arguments.",
+        ),
+        "index_created_at" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.index_created_at(...) with the same arguments.",
+        ),
+        "index_created_by" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.index_created_by(...) with the same arguments.",
+        ),
+        "version_info" => MigrationHint::v1(REPLACE_FUNCTION, "Use pdb.version_info()."),
+        "merge_lock_garbage_collect" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.merge_lock_garbage_collect(...) with the same arguments.",
+        ),
+        "is_merging" => MigrationHint::v1(
+            "Replace this call with the EXISTS query shown in the HINT.",
+            "Use EXISTS (SELECT 1 FROM pdb.merge_info(index)).",
+        ),
+        "validate_checksum" => MigrationHint::v1(REPLACE_FUNCTION, "Use pdb.verify_index(index)."),
+        "force_merge" => MigrationHint::v1(
+            "Use VACUUM on the table as shown in the HINT.",
+            "Run VACUUM on the table.",
+        ),
+        "fsm_info" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.fsm_info(...) with the same arguments.",
+        ),
+        "fsm_size" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.fsm_size(...) with the same arguments.",
+        ),
+        "reset_bgworker_state" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.reset_bgworker_state(...) with the same arguments.",
+        ),
+        "bgmerger_state" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.bgmerger_state(...) with the same arguments.",
+        ),
+        "random_words" => MigrationHint::v1(
+            REPLACE_FUNCTION,
+            "Use pdb.random_words(...) with the same arguments.",
+        ),
+        "create_paradedb_test_table" => MigrationHint::v1(
+            "Use the pdb procedure shown in the HINT.",
+            "Use CALL pdb.create_paradedb_test_table(...) with the same arguments.",
+        ),
         "field" => MigrationHint {
+            action: Action::V1(
+                "Move the field configuration into the index column list as shown in the HINT.",
+            ),
             text: "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct replacement.",
             link: FeatureRequestLink::Include,
         },
         "tokenizer" => MigrationHint {
+            action: Action::V1(
+                "Replace this tokenizer configuration using the index-time or query-time form shown in the HINT.",
+            ),
             text: "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a query-time override, cast the search text, such as value::pdb.whitespace. Tokenizer casts do not support custom stopword lists. For a query-time list, pass tokenizer JSON to pdb.match.",
             link: FeatureRequestLink::Include,
         },
         "tokenize" => MigrationHint {
+            action: Action::V1(
+                "Use the tokenizer cast shown in the HINT and check whether the caller needs token positions.",
+            ),
             text: "Use input_text::pdb.simple::text[] with the corresponding tokenizer and options. Tokenizer casts return tokens without their original positions.",
             link: FeatureRequestLink::Include,
         },
         "tokenizers" => MigrationHint {
+            action: Action::V1(
+                "Use the tokenizer reference linked in the HINT to look up available tokenizers.",
+            ),
             text: "See https://www.paradedb.com/docs/reference/tokenizers/overview for available tokenizer casts.",
             link: FeatureRequestLink::Include,
         },
@@ -175,84 +391,6 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
 
 thread_local! {
     static LOGGED_FEATURES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-}
-
-fn deprecation_message(feature: &str) -> String {
-    let action = match feature {
-        "key_field" => return "key_field is deprecated and has no effect. Remove key_field from the WITH clause.".to_owned(),
-        "datetime_fields" => return "datetime_fields is deprecated. Remove datetime_fields from the WITH clause.".to_owned(),
-        "paradedb.term()"
-        | "paradedb.fuzzy_term()"
-        | "paradedb.match()"
-        | "paradedb.match_conjunction()"
-        | "paradedb.match_disjunction()"
-        | "paradedb.phrase()"
-        | "paradedb.phrase_array()"
-        | "paradedb.proximity()"
-        | "paradedb.proximity_in_order()" => "Rewrite this predicate using the operator shown in the HINT.",
-        "paradedb.exists()"
-        | "paradedb.range()"
-        | "paradedb.term_with_operator()"
-        | "paradedb.terms_with_operator()" => "Rewrite this predicate using the SQL comparison shown in the HINT.",
-        "paradedb.all()"
-        | "paradedb.empty()"
-        | "paradedb.parse()"
-        | "paradedb.parse_with_field()"
-        | "paradedb.phrase_prefix()"
-        | "paradedb.range_term()"
-        | "paradedb.regex()"
-        | "paradedb.regex_phrase()"
-        | "paradedb.to_search_query_input()" => "Replace this call with the search expression shown in the HINT.",
-        "paradedb.schema()"
-        | "paradedb.index_fields()"
-        | "paradedb.index_info()"
-        | "paradedb.vector_info()"
-        | "paradedb.vector_config()"
-        | "paradedb.vector_clusters()"
-        | "paradedb.vector_estimator_info()"
-        | "paradedb.vector_dims()"
-        | "paradedb.merge_info()"
-        | "paradedb.vacuum_info()"
-        | "paradedb.layer_sizes()"
-        | "paradedb.background_layer_sizes()"
-        | "paradedb.combined_layer_sizes()"
-        | "paradedb.storage_info()"
-        | "paradedb.page_info()"
-        | "paradedb.find_ctid()"
-        | "paradedb.index_created_at()"
-        | "paradedb.index_created_by()"
-        | "paradedb.version_info()"
-        | "paradedb.merge_lock_garbage_collect()"
-        | "paradedb.validate_checksum()"
-        | "paradedb.fsm_info()"
-        | "paradedb.fsm_size()"
-        | "paradedb.reset_bgworker_state()"
-        | "paradedb.bgmerger_state()"
-        | "paradedb.random_words()"
-        | "paradedb.score()"
-        | "paradedb.snippet()"
-        | "paradedb.snippets()"
-        | "paradedb.snippet_positions()" => "Replace this call with the pdb function shown in the HINT.",
-        "paradedb.is_merging()" => "Replace this call with the EXISTS query shown in the HINT.",
-        "paradedb.force_merge()" => "Use VACUUM on the table as shown in the HINT.",
-        "paradedb.create_paradedb_test_table()" => "Use the pdb procedure shown in the HINT.",
-        "paradedb.with_index()" => "Apply the predicate to the indexed table or column as shown in the HINT.",
-        LEGACY_QUERY_TYPE => "Rewrite this query value using the search operators or query builder shown in the HINT.",
-        "paradedb.boolean()" => "Rewrite the matching clauses using the SQL conditions in the HINT. Check whether optional clauses affect scoring.",
-        "paradedb.boost()"
-        | "paradedb.const_score()" => "Apply the scoring cast shown in the HINT to the individual search operand.",
-        "paradedb.term_set()" => "Rewrite the term set using the per-field predicates in the HINT. Check scoring when combining fields.",
-        "paradedb.disjunction_max()" => "Check whether this query requires DisMax scoring before using the alternative in the HINT.",
-        "paradedb.field()" => "Move the field configuration into the index column list as shown in the HINT.",
-        "paradedb.tokenizer()" => "Replace this tokenizer configuration using the index-time or query-time form shown in the HINT.",
-        "paradedb.tokenize()" => "Use the tokenizer cast shown in the HINT and check whether the caller needs token positions.",
-        "paradedb.tokenizers()" => "Use the tokenizer reference linked in the HINT to look up available tokenizers.",
-        "USING bm25" => "Replace USING bm25 with USING paradedb in the index definition.",
-        "text_fields" | "json_fields" => "Move the supported field settings into the index column list as shown in the HINT.",
-        "numeric_fields" | "boolean_fields" | "range_fields" => "List the columns directly in the index definition and review the storage settings described in the HINT.",
-        _ => "Apply the migration guidance in the HINT.",
-    };
-    format!("{feature} uses the deprecated ParadeDB V1 API. {action}")
 }
 
 fn deprecation_report(message: String, hint: String) -> ErrorReport {
@@ -276,7 +414,7 @@ fn report_v1_deprecations<F: AsRef<str>>(
     if mode == PlannerWarnings::Error && explain_mode() != ExplainMode::PlanOnly {
         // One error for the whole statement, so the user does not need a run per feature.
         let (message, hint) = match found.as_slice() {
-            [(feature, hint)] => (deprecation_message(feature.as_ref()), hint.with_link()),
+            [(feature, hint)] => (hint.message(feature.as_ref()), hint.with_link()),
             _ => {
                 let features = found
                     .iter()
@@ -284,16 +422,7 @@ fn report_v1_deprecations<F: AsRef<str>>(
                     .collect::<Vec<_>>();
                 let mut hints = found
                     .iter()
-                    .map(|(feature, hint)| {
-                        let feature = feature.as_ref();
-                        match feature {
-                            "key_field" | "datetime_fields" => format!(
-                                "{feature}: Remove {feature} from the WITH clause. {}",
-                                hint.text
-                            ),
-                            _ => format!("{feature}: {}", hint.text),
-                        }
-                    })
+                    .map(|(feature, hint)| hint.grouped_hint(feature.as_ref()))
                     .collect::<Vec<_>>();
                 let requestable = found
                     .iter()
@@ -325,7 +454,7 @@ fn report_v1_deprecations<F: AsRef<str>>(
             } else {
                 PgLogLevel::WARNING_CLIENT_ONLY
             };
-            deprecation_report(deprecation_message(feature), hint.with_link()).report(level);
+            deprecation_report(hint.message(feature), hint.with_link()).report(level);
         }
     }
 }
@@ -511,11 +640,16 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
             Some(match CStr::from_ptr((*option).defname).to_bytes() {
                 b"key_field" => (
                     "key_field",
-                    "Indexed columns can appear in any order. A primary key is optional.".into(),
+                    MigrationHint {
+                        action: Action::RemoveIndexOption { ignored: true },
+                        text: "Indexed columns can appear in any order. A primary key is optional.",
+                        link: FeatureRequestLink::Omit,
+                    },
                 ),
                 b"text_fields" => (
                     "text_fields",
                     MigrationHint {
+                        action: Action::V1(MOVE_FIELD_SETTINGS),
                         text: "Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.",
                         link: FeatureRequestLink::Include,
                     },
@@ -523,6 +657,7 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
                 b"json_fields" => (
                     "json_fields",
                     MigrationHint {
+                        action: Action::V1(MOVE_FIELD_SETTINGS),
                         text: "Index the JSON column directly or use a tokenizer cast. There is no equivalent setting for expand_dots=false.",
                         link: FeatureRequestLink::Include,
                     },
@@ -532,7 +667,11 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
                 b"range_fields" => ("range_fields", SCALAR_OPTIONS_HINT),
                 b"datetime_fields" => (
                     "datetime_fields",
-                    "List date and timestamp columns directly in the index column list.".into(),
+                    MigrationHint {
+                        action: Action::RemoveIndexOption { ignored: false },
+                        text: "List date and timestamp columns directly in the index column list.",
+                        link: FeatureRequestLink::Omit,
+                    },
                 ),
                 _ => return None,
             })
@@ -541,6 +680,9 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
 }
 
 const SCALAR_OPTIONS_HINT: MigrationHint = MigrationHint {
+    action: Action::V1(
+        "List the columns directly in the index definition and review the storage settings described in the HINT.",
+    ),
     text: "List the columns directly in CREATE INDEX. ParadeDB infers their types and applies the default index settings. Some legacy per-field storage settings have no direct replacement.",
     link: FeatureRequestLink::Include,
 };
@@ -598,7 +740,13 @@ unsafe fn warn_utility(node: *mut pg_sys::Node) {
         }
         let mut found = Vec::new();
         if am == c"bm25" {
-            found.push(("USING bm25", "Use USING paradedb.".into()));
+            found.push((
+                "USING bm25",
+                MigrationHint::v1(
+                    "Replace USING bm25 with USING paradedb in the index definition.",
+                    "Use USING paradedb.",
+                ),
+            ));
         }
         found.extend(legacy_options(index.options));
         report_v1_deprecations(mode, found);

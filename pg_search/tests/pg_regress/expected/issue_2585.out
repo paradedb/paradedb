@@ -24,6 +24,7 @@ CREATE INDEX ON issue_2585_test USING paradedb (
     is_null
 );
 SELECT * FROM issue_2585_test WHERE content ||| 'content' AND titles IS NOT NULL AND metadata IS NOT NULL AND is_null IS NOT NULL;
+WARNING:  Query on table "issue_2585_test" has predicates not covered by the index: (metadata IS NOT NULL), (titles IS NOT NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |     content      |        titles         |     metadata      | is_null 
 ----+------------------+-----------------------+-------------------+---------
   1 | Sample content 1 | {"Title 1","Title 2"} | {"key": "value1"} | f
@@ -31,6 +32,7 @@ SELECT * FROM issue_2585_test WHERE content ||| 'content' AND titles IS NOT NULL
 (2 rows)
 
 SELECT * FROM issue_2585_test WHERE content ||| 'fields' AND titles IS NULL AND metadata IS NULL AND is_null IS FALSE;
+WARNING:  Query on table "issue_2585_test" has predicates not covered by the index: (metadata IS NULL), (titles IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |      content       | titles | metadata | is_null 
 ----+--------------------+--------+----------+---------
   7 | All fields present |        |          | f

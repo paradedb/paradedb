@@ -17,7 +17,7 @@
 
 use crate::index::reader::index::enable_scoring;
 use std::sync::{Arc, OnceLock};
-use tantivy::query::{BooleanQuery, Occur, PruningScorer, Query, Scorer, Weight};
+use tantivy::query::{BooleanQuery, Occur, PruningScorer, Query, Scorer, TermQuery, Weight};
 use tantivy::{DocAddress, DocId, DocSet, Score, Searcher, SegmentOrdinal, SegmentReader};
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -62,6 +62,18 @@ impl LazyWeight {
             self.need_scores,
             self.searcher.clone(),
         )
+    }
+
+    /// The single-term pruning scorer needs term frequencies for its block bounds.
+    pub(super) fn supports_rank_lookup_pruning(&self) -> bool {
+        self.query.downcast_ref::<TermQuery>().is_none_or(|term| {
+            self.searcher
+                .schema()
+                .get_field_entry(term.term().field())
+                .field_type()
+                .get_index_record_option()
+                .is_some_and(|option| option.has_freq())
+        })
     }
 
     pub(super) fn get(&self) -> &dyn Weight {

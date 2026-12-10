@@ -41,7 +41,7 @@ ANALYZE psv_outer;
 ANALYZE psv_inner;
 -- The fixture is only useful while it holds both segment kinds, so record the composition.
 SELECT count(*) AS segments, count(*) FILTER (WHERE mutable) AS mutable_segments
-FROM paradedb.index_info('psv_inner_idx');
+FROM pdb.index_info('psv_inner_idx');
  segments | mutable_segments 
 ----------+------------------
         2 |                1
@@ -57,6 +57,7 @@ WHERE NOT (psv_outer.age IN (
   AND (psv_outer.age IS NOT NULL)
   AND (psv_outer.id @@@ pdb.all());
 WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: psv_outer)
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                     
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -96,6 +97,7 @@ WHERE NOT (psv_outer.age IN (
   AND (psv_outer.age IS NOT NULL)
   AND (psv_outer.id @@@ pdb.all());
 WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: psv_outer)
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
      5
@@ -112,6 +114,7 @@ WHERE psv_outer.age IN (
         LIMIT 5)
   AND (psv_outer.id @@@ pdb.all())
 ORDER BY id;
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -159,6 +162,7 @@ WHERE psv_outer.age IN (
         LIMIT 5)
   AND (psv_outer.id @@@ pdb.all())
 ORDER BY id;
+WARNING:  Query on table "psv_inner" has predicate not covered by the index: (rating = 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | age 
 ----+-----
   2 |  20

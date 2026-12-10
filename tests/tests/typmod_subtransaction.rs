@@ -42,7 +42,7 @@ async fn lookup(conn: &mut PgConnection, id: i32) -> sqlx::Result<String> {
 /// Saves `option` and caches its id in this backend, then deletes the row, so that only the
 /// cache can still resolve the id.
 async fn cache_only(conn: &mut PgConnection, option: &str) -> Result<i32> {
-    let id: i32 = sqlx::query_scalar("SELECT paradedb._save_typmod(ARRAY[$1])")
+    let id: i32 = sqlx::query_scalar("SELECT pdb._save_typmod(ARRAY[$1])")
         .bind(option)
         .fetch_one(&mut *conn)
         .await?;
@@ -424,7 +424,7 @@ async fn retry_index_after_rollback_of_found_row(database: Db) -> Result<()> {
          USING paradedb (id, (body::pdb.simple('{option}')))"
     );
     conn.execute("BEGIN; SAVEPOINT attempt").await?;
-    sqlx::query("SELECT paradedb._save_typmod(ARRAY[$1])")
+    sqlx::query("SELECT pdb._save_typmod(ARRAY[$1])")
         .bind(option)
         .execute(&mut conn)
         .await?;
@@ -469,7 +469,7 @@ async fn rolled_back_typmod_is_not_loadable(
         conn.execute(AssertSqlSafe(savepoint)).await?;
         // Insert directly so the first cache access goes through load_typmod, without
         // save_typmod having registered the transaction callbacks for it.
-        let id: i32 = sqlx::query_scalar("SELECT paradedb._save_typmod(ARRAY[$1])")
+        let id: i32 = sqlx::query_scalar("SELECT pdb._save_typmod(ARRAY[$1])")
             .bind(&option)
             .fetch_one(&mut conn)
             .await?;

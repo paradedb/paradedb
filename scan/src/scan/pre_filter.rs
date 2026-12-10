@@ -411,7 +411,7 @@ pub fn supports_probe_dynamic_filter_column(
         return false;
     };
     let tantivy_field_type = tantivy_schema.get_field_entry(tantivy_field).field_type();
-    resolve_predicate_exact_postings(data_type, &search_field, tantivy_field_type).is_some()
+    resolve_predicate_substrates(data_type, &search_field, tantivy_field_type).is_some()
 }
 
 /// Convert a [`RankLookupPhysicalExpr`] into a zero-scoring Tantivy query (`ConstScoreQuery(..., 0.0)`)
@@ -1330,7 +1330,7 @@ impl TermPredicate for ExprTermPredicate {
         if num_rows == 0 {
             return;
         }
-        // `resolve_predicate_exact_postings` restricts bytes/string columns to the view types
+        // `resolve_predicate_substrates` restricts bytes/string columns to the view types
         // emitted by `SearchFieldType::arrow_data_type` (`BinaryView` and `Utf8View`).
         let array: ArrayRef = if matches!(self.probe_data_type, DataType::BinaryView) {
             Arc::new(BinaryViewArray::from_iter_values(
@@ -1547,20 +1547,63 @@ fn extract_conjunct_term_bounds(
     visitor.bounds
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PredicateSubstrates {
+    has_fast_field: bool,
+    exact_postings: ExactPostings,
+}
+
+struct ResolvedPushdownColumn<'a> {
+    scan_field: &'a Field,
+    search_field: crate::schema::SearchField,
+    tantivy_field: tantivy::schema::Field,
+    tantivy_field_type: &'a FieldType,
+}
+
+/// Validates that `col` maps to an eager, non-list column in `scan_schema` backed by an existing
+/// Tantivy field in `schema`.
+fn resolve_pushdown_column<'a>(
+    col: &Column,
+    scan_schema: &'a Schema,
+    schema: &'a crate::schema::SearchIndexSchema,
+) -> Option<ResolvedPushdownColumn<'a>> {
+    let scan_field = scan_schema.fields().get(col.index())?;
+    if scan_field.name() != col.name()
+        || is_deferred_field(scan_field)
+        || matches!(
+            scan_field.data_type(),
+            DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(..)
+        )
+    {
+        return None;
+    }
+
+    let search_field = schema.search_field(col.name())?;
+    let tantivy_schema = schema.tantivy_schema();
+    let tantivy_field = tantivy_schema.get_field(col.name()).ok()?;
+    let tantivy_field_type = tantivy_schema.get_field_entry(tantivy_field).field_type();
+    Some(ResolvedPushdownColumn {
+        scan_field,
+        search_field,
+        tantivy_field,
+        tantivy_field_type,
+    })
+}
+
 /// Checks whether `probe_data_type`, `search_field`, and `tantivy_field_type` store identical
 /// raw values in Tantivy (without lossy normalization, facet `\0` encoding, IPv6 mapping, or
-/// JSON path prefixes) and returns [`ExactPostings`] when at least one of the fast field or
-/// exact inverted index postings can evaluate [`ExprTermPredicate`].
+/// JSON path prefixes) and returns the usable fast-field / exact-postings substrates when at
+/// least one can evaluate [`ExprTermPredicate`].
 ///
 /// Only the 7 scalar Arrow types emitted by `SearchFieldType::arrow_data_type` (`Int64`,
 /// `UInt64`, `Float64`, `Boolean`, `Timestamp(Microsecond, None)`, `Utf8View`, `BinaryView`)
 /// are matched here because eager named scan columns never carry narrower numeric or non-view
 /// string/binary Arrow types.
-fn resolve_predicate_exact_postings(
+fn resolve_predicate_substrates(
     probe_data_type: &DataType,
     search_field: &crate::schema::SearchField,
     tantivy_field_type: &FieldType,
-) -> Option<ExactPostings> {
+) -> Option<PredicateSubstrates> {
     use crate::schema::SearchFieldType;
 
     let (has_exact_fast_field, exact_postings) = match tantivy_field_type {
@@ -1678,7 +1721,232 @@ fn resolve_predicate_exact_postings(
     if !has_exact_fast_field && exact_postings == ExactPostings::Unavailable {
         return None;
     }
-    Some(exact_postings)
+    Some(PredicateSubstrates {
+        has_fast_field: has_exact_fast_field,
+        exact_postings,
+    })
+}
+
+/// Checks whether `try_convert_in_list_to_query` can convert an `InListExpr` on this column into
+/// a `TermSetQuery`, and whether the resulting `TermSetWeight` will report `uses_fast_fields()`.
+fn resolve_in_list_substrates(
+    probe_data_type: &DataType,
+    search_field: &crate::schema::SearchField,
+    tantivy_field_type: &FieldType,
+) -> Option<PredicateSubstrates> {
+    if search_field.is_text() && !search_field.is_keyword() {
+        return None;
+    }
+    if !PdbOwnedValue::supports_execution_data_type(probe_data_type, &search_field.field_type()) {
+        return None;
+    }
+    let has_fast_field = match tantivy_field_type {
+        FieldType::U64(opts)
+        | FieldType::I64(opts)
+        | FieldType::F64(opts)
+        | FieldType::Bool(opts) => opts.is_fast(),
+        FieldType::Str(_) => {
+            search_field.exact_fast_field_for_term_set() == ExactFastField::Available
+        }
+        _ => return None,
+    };
+    let exact_postings = if tantivy_field_type.is_indexed() {
+        ExactPostings::Available
+    } else {
+        ExactPostings::Unavailable
+    };
+    if !has_fast_field && exact_postings == ExactPostings::Unavailable {
+        return None;
+    }
+    Some(PredicateSubstrates {
+        has_fast_field,
+        exact_postings,
+    })
+}
+
+/// How reliably [`try_dynamic_filter_pushdown`] can push at least one entry in `dynamic_filters`
+/// into Tantivy on workers, and whether the resulting `TermSetWeight` uses fast fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DynamicFilterPushdownEligibility {
+    /// No dynamic filter is eligible for index pushdown.
+    None,
+    /// Pushdown depends on runtime build-side cardinality fitting in an `InListExpr` (for example
+    /// `HashJoinFilterPushdown::InList`, or a normalized keyword text column under `Auto` where
+    /// `TermSetQuery` can push `InListExpr` but `TermPredicateQuery` rejects it).
+    Conditional { uses_fast_fields: bool },
+    /// At least one dynamic filter is guaranteed to push down regardless of build-side
+    /// cardinality (`HashJoinFilterPushdown::Auto` or `Hash`).
+    Guaranteed { uses_fast_fields: bool },
+}
+
+impl DynamicFilterPushdownEligibility {
+    /// Combines pushdown eligibility across multiple dynamic filters on the same scan.
+    ///
+    /// `BooleanWeight::uses_fast_fields` is true if any pushed sub-weight uses fast fields, so a
+    /// guaranteed fast-field filter dominates. Whenever pushdown is only conditional, keep the
+    /// conservative (lower `match_fraction`) outcome so routing never under-provisions clusters.
+    fn merge(self, other: Self) -> Self {
+        use DynamicFilterPushdownEligibility as E;
+        match (self, other) {
+            (
+                E::Guaranteed {
+                    uses_fast_fields: true,
+                },
+                _,
+            )
+            | (
+                _,
+                E::Guaranteed {
+                    uses_fast_fields: true,
+                },
+            ) => E::Guaranteed {
+                uses_fast_fields: true,
+            },
+            (
+                E::Guaranteed {
+                    uses_fast_fields: false,
+                },
+                _,
+            )
+            | (
+                _,
+                E::Guaranteed {
+                    uses_fast_fields: false,
+                },
+            ) => E::Guaranteed {
+                uses_fast_fields: false,
+            },
+            (
+                E::Conditional {
+                    uses_fast_fields: false,
+                },
+                _,
+            )
+            | (
+                _,
+                E::Conditional {
+                    uses_fast_fields: false,
+                },
+            ) => E::Conditional {
+                uses_fast_fields: false,
+            },
+            (
+                E::Conditional {
+                    uses_fast_fields: true,
+                },
+                _,
+            )
+            | (
+                _,
+                E::Conditional {
+                    uses_fast_fields: true,
+                },
+            ) => E::Conditional {
+                uses_fast_fields: true,
+            },
+            (E::None, E::None) => E::None,
+        }
+    }
+}
+
+fn classify_single_dynamic_filter(
+    df: &Arc<dyn PhysicalExpr>,
+    scan_schema: &Schema,
+    schema: &crate::schema::SearchIndexSchema,
+    pushdown_mode: crate::gucs::HashJoinFilterPushdown,
+) -> DynamicFilterPushdownEligibility {
+    use crate::gucs::HashJoinFilterPushdown;
+
+    if !df.is::<DynamicFilterPhysicalExpr>() {
+        return DynamicFilterPushdownEligibility::None;
+    }
+    let children = df.children();
+    if children.len() != 1 {
+        return DynamicFilterPushdownEligibility::None;
+    }
+    let Some(col) = children[0].downcast_ref::<Column>() else {
+        return DynamicFilterPushdownEligibility::None;
+    };
+    let Some(resolved) = resolve_pushdown_column(col, scan_schema, schema) else {
+        return DynamicFilterPushdownEligibility::None;
+    };
+    let probe_data_type = resolved.scan_field.data_type();
+
+    match pushdown_mode {
+        HashJoinFilterPushdown::Off => DynamicFilterPushdownEligibility::None,
+        HashJoinFilterPushdown::Hash => resolve_predicate_substrates(
+            probe_data_type,
+            &resolved.search_field,
+            resolved.tantivy_field_type,
+        )
+        .map_or(DynamicFilterPushdownEligibility::None, |s| {
+            DynamicFilterPushdownEligibility::Guaranteed {
+                uses_fast_fields: s.has_fast_field,
+            }
+        }),
+        HashJoinFilterPushdown::Auto => {
+            if let Some(s) = resolve_predicate_substrates(
+                probe_data_type,
+                &resolved.search_field,
+                resolved.tantivy_field_type,
+            ) {
+                DynamicFilterPushdownEligibility::Guaranteed {
+                    uses_fast_fields: s.has_fast_field,
+                }
+            } else if let Some(s) = resolve_in_list_substrates(
+                probe_data_type,
+                &resolved.search_field,
+                resolved.tantivy_field_type,
+            ) {
+                DynamicFilterPushdownEligibility::Conditional {
+                    uses_fast_fields: s.has_fast_field,
+                }
+            } else {
+                DynamicFilterPushdownEligibility::None
+            }
+        }
+        HashJoinFilterPushdown::InList => resolve_in_list_substrates(
+            probe_data_type,
+            &resolved.search_field,
+            resolved.tantivy_field_type,
+        )
+        .map_or(DynamicFilterPushdownEligibility::None, |s| {
+            DynamicFilterPushdownEligibility::Conditional {
+                uses_fast_fields: s.has_fast_field,
+            }
+        }),
+    }
+}
+
+/// Classifies `dynamic_filters` against `scan_schema`, `schema`, and `pushdown_mode` using the
+/// same bare-column, Arrow-type, index-compatibility, and GUC rules as
+/// [`try_dynamic_filter_pushdown`].
+pub fn classify_dynamic_filter_pushdown(
+    dynamic_filters: &[Arc<dyn PhysicalExpr>],
+    scan_schema: &Schema,
+    schema: &crate::schema::SearchIndexSchema,
+    pushdown_mode: crate::gucs::HashJoinFilterPushdown,
+) -> DynamicFilterPushdownEligibility {
+    if pushdown_mode == crate::gucs::HashJoinFilterPushdown::Off {
+        return DynamicFilterPushdownEligibility::None;
+    }
+    let mut combined = DynamicFilterPushdownEligibility::None;
+    for df in dynamic_filters {
+        combined = combined.merge(classify_single_dynamic_filter(
+            df,
+            scan_schema,
+            schema,
+            pushdown_mode,
+        ));
+        if combined
+            == (DynamicFilterPushdownEligibility::Guaranteed {
+                uses_fast_fields: true,
+            })
+        {
+            break;
+        }
+    }
+    combined
 }
 
 /// Extracts the single probe [`Column`] from a [`HashTableLookupExpr`] or non-negated
@@ -1687,7 +1955,7 @@ fn resolve_predicate_exact_postings(
 /// Only bare `Column` probes are accepted (matching `try_convert_in_list_to_query` and
 /// `RankJoinRule::leaf_supports_probe_pushdown`): same-family integer joins (`int4 = int8`)
 /// already share `DataType::Int64`, while cross-type Postgres join keys (such as `float8 = int4`)
-/// are projected through `pdb_eval_expr_*` rather than a DataFusion `CastExpr` over a scan column.
+/// arrive as a `CastExpr` or `pdb_eval_expr_*` call over the scan column, so they are rejected.
 fn remap_predicate_expr_to_zero(
     expr_arc: &Arc<dyn PhysicalExpr>,
 ) -> Option<(&Column, Arc<dyn PhysicalExpr>)> {
@@ -1724,25 +1992,14 @@ fn try_convert_predicate_to_query(
     strategy_sink: Option<Arc<std::sync::atomic::AtomicU8>>,
 ) -> Option<Box<dyn Query>> {
     let (col, remapped_expr) = remap_predicate_expr_to_zero(expr_arc)?;
-
-    let scan_field = scan_schema.fields().get(col.index())?;
-    if scan_field.name() != col.name()
-        || is_deferred_field(scan_field)
-        || matches!(
-            scan_field.data_type(),
-            DataType::List(_) | DataType::LargeList(_) | DataType::FixedSizeList(..)
-        )
-    {
-        return None;
-    }
-
-    let search_field = schema.search_field(col.name())?;
-    let tantivy_schema = schema.tantivy_schema();
-    let tantivy_field = tantivy_schema.get_field(col.name()).ok()?;
-    let tantivy_field_type = tantivy_schema.get_field_entry(tantivy_field).field_type();
-    let probe_data_type = scan_field.data_type().clone();
-    let exact_postings =
-        resolve_predicate_exact_postings(&probe_data_type, &search_field, tantivy_field_type)?;
+    let resolved = resolve_pushdown_column(col, scan_schema, schema)?;
+    let probe_data_type = resolved.scan_field.data_type().clone();
+    let exact_postings = resolve_predicate_substrates(
+        &probe_data_type,
+        &resolved.search_field,
+        resolved.tantivy_field_type,
+    )?
+    .exact_postings;
 
     let batch_schema = Arc::new(Schema::new(vec![Field::new(
         col.name(),
@@ -1750,14 +2007,14 @@ fn try_convert_predicate_to_query(
         true,
     )]));
 
-    let field_type = search_field.field_type();
-    let bounds = if search_field.stats_order_matches_values() {
+    let field_type = resolved.search_field.field_type();
+    let bounds = if resolved.search_field.stats_order_matches_values() {
         extract_conjunct_term_bounds(
             root_expr,
             col,
             &field_type,
-            tantivy_field,
-            tantivy_field_type,
+            resolved.tantivy_field,
+            resolved.tantivy_field_type,
             index_created_by_version,
         )
     } else {
@@ -1777,11 +2034,11 @@ fn try_convert_predicate_to_query(
         batch_schema,
         probe_data_type,
     });
-    // `resolve_predicate_exact_postings` already rejected non-`"raw"` fast fields on `Str`
+    // `resolve_predicate_substrates` already rejected non-`"raw"` fast fields on `Str`
     // columns, so `ExactFastField::Available` lets `TermSetWeight` use the raw `StrColumn`
     // dictionary for both `pdb.literal` (`"keyword"` + `"raw"`) and tokenized `TEXT | FAST`
     // columns with `ExactPostings::Unavailable`.
-    let pred_query = TermPredicateQuery::new(tantivy_field, predicate)
+    let pred_query = TermPredicateQuery::new(resolved.tantivy_field, predicate)
         .with_bounds(bounds)
         .with_exact_postings(exact_postings)
         .with_exact_fast_field(ExactFastField::Available)

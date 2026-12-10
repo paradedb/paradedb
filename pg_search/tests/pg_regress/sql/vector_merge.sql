@@ -52,19 +52,19 @@ $$;
 
 -- The merge produced a clustered segment...
 SELECT bool_or(vector_format = 'ivf') AS has_ivf
-FROM paradedb.vector_info('remerge_idx', 'vec');
+FROM pdb.vector_info('remerge_idx', 'vec');
 
 -- ...whose reported vector count is distinct docs (= its doc count)...
 SELECT bool_and(v.vector_num_vectors = i.num_docs) AS num_vectors_is_distinct_docs
-FROM paradedb.vector_info('remerge_idx', 'vec') v
-JOIN paradedb.index_info('remerge_idx') i USING (segno)
+FROM pdb.vector_info('remerge_idx', 'vec') v
+JOIN pdb.index_info('remerge_idx') i USING (segno)
 WHERE v.vector_format = 'ivf';
 
 -- ...and the per-cluster sizes are memberships, which under primary-only
 -- assignment total exactly the distinct-doc count.
 SELECT sum(vector_total_rows) = sum(vector_num_vectors)
          AS cluster_sizes_are_memberships
-FROM paradedb.vector_info('remerge_idx', 'vec')
+FROM pdb.vector_info('remerge_idx', 'vec')
 WHERE vector_format = 'ivf';
 
 -- ...routed by a quantized stacked router whose bottom level holds at most
@@ -75,7 +75,7 @@ SELECT bool_and(CASE WHEN vector_format = 'ivf'
                           AND vector_router_levels[1] <= vector_num_centroids
                      ELSE vector_router IS NULL AND vector_router_levels IS NULL
                 END) AS router_levels_reported
-FROM paradedb.vector_info('remerge_idx', 'vec');
+FROM pdb.vector_info('remerge_idx', 'vec');
 
 -- Wave 2: make the IVF segment a merge SOURCE. The layer must
 -- admit it (it is ~2.5-3.1mb; 3500kb leaves headroom) and the total corpus
@@ -92,11 +92,11 @@ END
 $$;
 
 SELECT bool_or(vector_format = 'ivf') AS still_has_ivf
-FROM paradedb.vector_info('remerge_idx', 'vec');
+FROM pdb.vector_info('remerge_idx', 'vec');
 
 SELECT bool_and(v.vector_num_vectors = i.num_docs) AS num_vectors_is_distinct_docs
-FROM paradedb.vector_info('remerge_idx', 'vec') v
-JOIN paradedb.index_info('remerge_idx') i USING (segno)
+FROM pdb.vector_info('remerge_idx', 'vec') v
+JOIN pdb.index_info('remerge_idx') i USING (segno)
 WHERE v.vector_format = 'ivf';
 
 -- Heap still has every row. IVF doc/cluster accounting above already proves
@@ -110,7 +110,6 @@ SELECT count(*) = count(DISTINCT id) AS ann_returns_unique_ids
 FROM (
     SELECT id
     FROM remerge
-    WHERE id @@@ pdb.all()
     ORDER BY vec <-> '[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]'
     LIMIT 60000
 ) q;

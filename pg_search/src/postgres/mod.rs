@@ -105,7 +105,7 @@ fn build_amroutine() -> PgBox<pg_sys::IndexAmRoutine> {
     amroutine
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn fsm_info(
     index: access::IndexOid,
 ) -> iter::TableIterator<
@@ -120,19 +120,19 @@ unsafe fn fsm_info(
     storage::fsm::fsm_info(index)
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn fsm_size(index: access::IndexOid) -> i64 {
     storage::fsm::fsm_size(index)
 }
 
 #[allow(unused_variables)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn reset_bgworker_state(index: PgRelation) {
     storage::metadata::reset_bgworker_state(index)
 }
 
 #[allow(unused_variables)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn bgmerger_state(
     index: PgRelation,
 ) -> iter::TableIterator<'static, (name!(pid, i32), name!(state, String))> {

@@ -24,12 +24,11 @@ INSERT INTO mv VALUES
     (5, 'mid',   '[0.7,  0.7, 0.0]');
 
 SELECT mutable, num_docs
-FROM paradedb.index_info('mv_idx')
+FROM pdb.index_info('mv_idx')
 ORDER BY mutable DESC, num_docs DESC;
 
 SELECT id, label
 FROM mv
-WHERE id @@@ pdb.all()
 ORDER BY vec <-> '[1, 0, 0]'
 LIMIT 3;
 

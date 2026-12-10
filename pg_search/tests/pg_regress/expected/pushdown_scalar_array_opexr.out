@@ -30,6 +30,7 @@ SELECT * FROM scalar_array_pushdown
 WHERE uuid_col = ANY(ARRAY['550e8400-e29b-41d4-a716-446655440000'::uuid, '550e8400-e29b-41d4-a716-446655440001'::uuid])
 ORDER BY id
 LIMIT 10;
+WARNING:  Query on table "scalar_array_pushdown" has predicate not covered by the index: (uuid_col = ANY ('{550e8400-e29b-41d4-a716-446655440000,550e8400-e29b-41d4-a716-446655440001}'::uuid[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                   QUERY PLAN                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -49,6 +50,7 @@ SELECT * FROM scalar_array_pushdown
 WHERE text_col = ANY(ARRAY['Alice', 'Bob'])
 ORDER BY id
 LIMIT 10;
+WARNING:  Query on table "scalar_array_pushdown" has predicate not covered by the index: (text_col = ANY ('{Alice,Bob}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                   QUERY PLAN                                                                  
 ----------------------------------------------------------------------------------------------------------------------------------------------
  Limit

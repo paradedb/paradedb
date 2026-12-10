@@ -204,7 +204,7 @@ LIMIT 26;
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 -- ============================================================
@@ -253,6 +253,7 @@ SELECT count(*) FROM (
 ) sub;
 WARNING:  JoinScan not used: LIMIT pushdown is unsafe due to un-absorbed relations (tables: c, p)
 WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: ec, p)
+WARNING:  Query on table "lj_people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     26
@@ -276,6 +277,7 @@ ORDER BY p.id DESC
 LIMIT 26;
 WARNING:  JoinScan not used: LIMIT pushdown is unsafe due to un-absorbed relations (tables: c, p)
 WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: ec, p)
+WARNING:  Query on table "lj_people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                              QUERY PLAN                                                                                                                              
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

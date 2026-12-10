@@ -49,7 +49,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT t1.val, t2.val
@@ -103,7 +103,7 @@ OFFSET 5 LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (17 rows)
 
 SELECT t1.val, t2.val
@@ -190,7 +190,7 @@ LIMIT 5 OFFSET 10;
      :           CooperativeExec
      :             PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (17 rows)
 
 SELECT t1.val, t2.val
@@ -241,7 +241,7 @@ LIMIT 5 OFFSET 10;
      :           CooperativeExec
      :             PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (17 rows)
 
 SELECT t1.val, t2.val
@@ -334,7 +334,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT setseed(0.5);
@@ -389,7 +389,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT setseed(0.5);
@@ -515,7 +515,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 -- =============================================================================
@@ -558,7 +558,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=2, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=2, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t2, segments=2, dynamic_filters=2, query="all"
 (15 rows)
 
 SELECT t1.val, t2.val
@@ -631,9 +631,9 @@ LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=t2, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=t3, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=t3, segments=1, dynamic_filters=2, query="all"
 (18 rows)
 
 SELECT t1.val, t2.val, t3.val
@@ -663,6 +663,7 @@ LIMIT 10;
 -- Multiple segments ensure the scan produces multiple batches so Top K can
 -- tighten its threshold between batches and the pre-filter actually prunes.
 -- =============================================================================
+SET paradedb.enable_rank_join = off;
 DROP TABLE IF EXISTS dyn_filter_t1 CASCADE;
 DROP TABLE IF EXISTS dyn_filter_t2 CASCADE;
 CREATE TABLE dyn_filter_t1 (id INTEGER PRIMARY KEY, val TEXT) WITH (autovacuum_enabled = false);
@@ -714,8 +715,8 @@ JOIN dyn_filter_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val'
 ORDER BY t1.val ASC
 LIMIT 10;
-                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                        
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: t1 INNER t2
    Join Cond: t1.id = t2.t1_id
@@ -726,7 +727,7 @@ LIMIT 10;
      :   TantivyDecodeExec: decode=[val], metrics=[output_rows=10, output_bytes=320.0 B, output_batches=1]
      :     SegmentedTopKExec: expr=[val@1 ASC NULLS LAST], k=10, metrics=[rows_input=20.00 K, rows_output=10, segments_seen=2]
      :       VisibilityFilterExec: tables=[t1, t2], metrics=[output_rows=20.00 K, output_bytes=504.5 KB, output_batches=3, ctids_fetched=40.00 K, ctids_lazy=0]
-     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@1)], projection=[ctid_0@0, val@2, ctid_1@3], metrics=[output_rows=20.00 K, output_bytes=576.0 KB, output_batches=3, build_mem_used=546.9 KB, array_map_created_count=1, build_input_batches=4, build_input_rows=20.00 K, input_batches=4, input_rows=20.00 K, avg_fanout=100% (20.00 K/20.00 K), probe_hit_rate=100% (20.00 K/20.00 K)]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@1)], projection=[ctid_0@0, val@2, ctid_1@3], metrics=[output_rows=20.00 K, output_bytes=576.0 KB, output_batches=3, build_mem_used=546.9 KB, array_map_created_count=1, build_input_batches=4, build_input_rows=20.00 K, input_batches=4, input_rows=20.00 K, avg_fanout=100% (20.00 K/20.00 K), output_rows_skew=0%, probe_hit_rate=100% (20.00 K/20.00 K)]
      :           CooperativeExec
      :             PgSearchScan: table=t1, segments=2, fetch=[val], dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20.00 K, output_bytes=468.8 KB, output_batches=4, rows_pruned=0, rows_scanned=20.00 K]
      :           CooperativeExec
@@ -754,6 +755,7 @@ LIMIT 10;
  val 10005 | val 10004
 (10 rows)
 
+RESET paradedb.enable_rank_join;
 -- =============================================================================
 -- TEST 5b: Top K dynamic score filter pushdown
 -- ORDER BY score DESC on the probe side allows Top K to tighten its score
@@ -768,8 +770,8 @@ WHERE t1.val ||| 'val'
   AND t2.val ||| 'val'
 ORDER BY pdb.score(t2.id) DESC, t2.id
 LIMIT 10;
-                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                   
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: t1 INNER t2
    Join Cond: t1.id = t2.t1_id
@@ -779,7 +781,7 @@ LIMIT 10;
      : ProjectionExec: expr=[id@1 as col_1, id@4 as col_2, pdb.score(t2)@2 as col_3, ctid_0@0 as ctid_0, ctid_1@3 as ctid_1], metrics=[output_rows=10, output_bytes=360.0 B, output_batches=1]
      :   SortExec: TopK(fetch=10), expr=[pdb.score(t2)@2 DESC, id@4 ASC NULLS LAST], preserve_partitioning=[false], filter=[pdb.score(t2)@2 IS NULL OR pdb.score(t2)@2 > 0.000025033638 OR pdb.score(t2)@2 = 0.000025033638 AND id@4 < 10], metrics=[output_rows=10, output_bytes=360.0 B, output_batches=1, row_replacements=10]
      :     VisibilityFilterExec: tables=[t1, t2], metrics=[output_rows=8.19 K, output_bytes=288.0 KB, output_batches=1, ctids_fetched=16.38 K, ctids_lazy=0]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@2)], projection=[ctid_0@0, id@1, pdb.score(t2)@2, ctid_1@3, id@5], metrics=[output_rows=8.19 K, output_bytes=288.0 KB, output_batches=1, build_mem_used=390.6 KB, array_map_created_count=1, build_input_batches=4, build_input_rows=20.00 K, input_batches=4, input_rows=8.19 K, avg_fanout=100% (8.19 K/8.19 K), probe_hit_rate=100% (8.19 K/8.19 K)]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@2)], projection=[ctid_0@0, id@1, pdb.score(t2)@2, ctid_1@3, id@5], metrics=[output_rows=8.19 K, output_bytes=288.0 KB, output_batches=1, build_mem_used=390.6 KB, array_map_created_count=1, build_input_batches=4, build_input_rows=20.00 K, input_batches=4, input_rows=8.19 K, avg_fanout=100% (8.19 K/8.19 K), output_rows_skew=0%, probe_hit_rate=100% (8.19 K/8.19 K)]
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=2, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20.00 K, output_bytes=312.5 KB, output_batches=4]
      :         CooperativeExec
@@ -799,6 +801,7 @@ RESET paradedb.enable_rank_join;
 -- has already tightened its threshold from earlier batches). This ensures the
 -- pre-filter is active when it encounters NULL values.
 -- =============================================================================
+SET paradedb.enable_rank_join = off;
 DROP TABLE IF EXISTS null_val_t1 CASCADE;
 DROP TABLE IF EXISTS null_val_t2 CASCADE;
 CREATE TABLE null_val_t1 (id INTEGER PRIMARY KEY, val TEXT) WITH (autovacuum_enabled = false);
@@ -864,11 +867,11 @@ LIMIT 25;
    Limit: 25
    Order By: t1.val desc, t1.id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, val@2 as col_2, ctid_0@0 as ctid_0], metrics=[output_rows=25, output_bytes=808.0 B, output_batches=1]
-     :   TantivyDecodeExec: decode=[val], metrics=[output_rows=25, output_bytes=808.0 B, output_batches=1]
+     : ProjectionExec: expr=[id@1 as col_1, val@2 as col_2, ctid_0@0 as ctid_0], metrics=[output_rows=25, output_bytes=832.0 B, output_batches=1]
+     :   TantivyDecodeExec: decode=[val], metrics=[output_rows=25, output_bytes=832.0 B, output_batches=1]
      :     SegmentedTopKExec: expr=[val@2 DESC, id@1 ASC NULLS LAST], k=25, metrics=[rows_input=20.00 K, rows_output=25, segments_seen=2]
      :       VisibilityFilterExec: tables=[t1, t2], pruned=[t2], metrics=[output_rows=20.00 K, output_bytes=541.2 KB, output_batches=3, ctids_fetched=20.00 K, ctids_lazy=0]
-     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@0)], projection=[ctid_0@0, id@1, val@2, ctid_1@4], metrics=[output_rows=20.00 K, output_bytes=769.0 KB, output_batches=3, build_mem_used=547.1 KB, array_map_created_count=1, build_input_batches=4, build_input_rows=20.00 K, input_batches=4, input_rows=20.00 K, avg_fanout=100% (20.00 K/20.00 K), probe_hit_rate=100% (20.00 K/20.00 K)]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@0)], projection=[ctid_0@0, id@1, val@2, ctid_1@4], metrics=[output_rows=20.00 K, output_bytes=769.0 KB, output_batches=3, build_mem_used=549.4 KB, array_map_created_count=1, build_input_batches=4, build_input_rows=20.00 K, input_batches=4, input_rows=20.00 K, avg_fanout=100% (20.00 K/20.00 K), output_rows_skew=0%, probe_hit_rate=100% (20.00 K/20.00 K)]
      :           CooperativeExec
      :             PgSearchScan: table=t1, segments=2, fetch=[val], dynamic_filters=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"val"}}]}}]}}, metrics=[output_rows=20.00 K, output_bytes=469.0 KB, output_batches=4, rows_pruned=0, rows_scanned=20.00 K]
      :           CooperativeExec
@@ -963,6 +966,7 @@ LIMIT 10;
  10005 | val 10005
 (10 rows)
 
+RESET paradedb.enable_rank_join;
 -- TEST 9: WHERE val IS NULL alone (no BM25 predicate)
 -- Should fetch exactly the 10 NULL rows. 
 -- Verifies the scanner can yield rows when the only filter is a NULL check.

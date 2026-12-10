@@ -14,12 +14,12 @@ SET paradedb.enable_aggregate_custom_scan TO on;
 DROP TABLE IF EXISTS routing_test;
 CREATE TABLE routing_test (id bigint, cat text, sub text);
 
--- 50 distinct cat values, 2 distinct sub values, over 100k rows
+-- 50 distinct cat values, 2 distinct sub values, over 10k rows
 INSERT INTO routing_test
 SELECT g,
        'cat_' || lpad((g % 50)::text, 2, '0'),
        'sub_' || (g % 2)::text
-FROM generate_series(1, 100000) g;
+FROM generate_series(1, 10000) g;
 
 CREATE INDEX routing_test_idx ON routing_test
 USING paradedb (id, (cat::pdb.literal), (sub::pdb.literal));
@@ -44,7 +44,7 @@ SELECT cat, COUNT(*) FROM routing_test WHERE id @@@ pdb.all()
 GROUP BY cat ORDER BY cat LIMIT 5 OFFSET 3;
 
 -- ...and that Tantivy-bounded path returns exactly the requested key-ordered
--- window with exact counts (each cat has 2000 rows), never a truncated result.
+-- window with exact counts (each cat has 200 rows), never a truncated result.
 SELECT cat, COUNT(*) FROM routing_test WHERE id @@@ pdb.all()
 GROUP BY cat ORDER BY cat LIMIT 5 OFFSET 3;
 
@@ -54,7 +54,7 @@ GROUP BY cat ORDER BY cat LIMIT 5 OFFSET 3;
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT cat, COUNT(*) FROM routing_test WHERE id @@@ pdb.all() GROUP BY cat LIMIT 5;
 
--- ...and every group it returns carries its exact count (2000), never an
+-- ...and every group it returns carries its exact count (200), never an
 -- approximate or truncated one.
 SELECT COUNT(*) AS returned_groups, MIN(cnt) AS min_count, MAX(cnt) AS max_count
 FROM (

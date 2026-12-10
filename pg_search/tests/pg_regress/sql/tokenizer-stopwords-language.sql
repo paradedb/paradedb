@@ -20,3 +20,11 @@ SELECT * FROM stopwords_lang WHERE t &&& 'stopwords list?';
 SELECT * FROM stopwords_lang WHERE t ||| 'stopwords list?';
 SELECT * FROM stopwords_lang WHERE t ### 'stopwords list?';
 SELECT * FROM stopwords_lang WHERE t === 'stopwords';
+
+-- Adding an English stopword to a document preserves its BM25 score.
+INSERT INTO stopwords_lang (t) VALUES ('red fox'), ('the red fox');
+WITH hits AS MATERIALIZED (
+    SELECT pdb.score(id) AS score FROM stopwords_lang WHERE t &&& 'red fox'
+)
+SELECT count(*) AS matches, min(score) = max(score) AND min(score) > 0 AS same_positive_score
+FROM hits;

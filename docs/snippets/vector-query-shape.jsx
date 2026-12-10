@@ -2,15 +2,8 @@ export const VectorQueryShape = () => {
   /* The part of the query that is broken, or "none". One part is broken at a time. */
   const [broken, setBroken] = useState("none");
 
-  /* The four parts in the order the query states them: the text when it holds, and the text when it is broken. */
+  /* The parts in the order the query states them: the text when it holds, and the text when it is broken. */
   const parts = {
-    operator: {
-      need: "A ParadeDB search operator in WHERE",
-      on: "WHERE id @@@ pdb.all()",
-      off: "WHERE id @@@ pdb.all()",
-      gone: true,
-      lead: true,
-    },
     metric: {
       need: "A distance operator that matches the index",
       on: "<=>",
@@ -45,44 +38,28 @@ export const VectorQueryShape = () => {
         "        TopK Limit: 5",
       ],
     },
-    operator: {
-      verdict: "Postgres sort",
-      line: "No search operator, so the index is not used. No warning is raised.",
-      plan: ["Limit", "  ->  *Sort", "        ->  *Seq Scan on mock_items"],
-    },
     metric: {
       verdict: "Postgres sort",
       line: "The index was built for cosine distance. This operator asks for L2.",
       warning:
         "ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine)",
-      plan: [
-        "Limit",
-        "  ->  *Sort",
-        "        ->  Custom Scan (ParadeDB Base Scan) on mock_items",
-        "              *Exec Method: NormalScanExecState",
-      ],
+      plan: ["Limit", "  ->  *Sort", "        ->  Seq Scan on mock_items"],
     },
     vector: {
       verdict: "Postgres sort",
       line: "A subquery is not a constant, so the ordering is not pushed down.",
-      warning: "ORDER BY columns cannot be pushed down to the index",
       plan: [
         "Limit",
         "  InitPlan 1",
         "    ->  Seq Scan on mock_items mock_items_1",
         "  ->  *Sort",
-        "        ->  Custom Scan (ParadeDB Base Scan) on mock_items",
-        "              *Exec Method: NormalScanExecState",
+        "        ->  Seq Scan on mock_items",
       ],
     },
     limit: {
       verdict: "Postgres sort",
       line: "Without a LIMIT every row is sorted. No warning is raised.",
-      plan: [
-        "*Sort",
-        "  ->  Custom Scan (ParadeDB Base Scan) on mock_items",
-        "        *Exec Method: NormalScanExecState",
-      ],
+      plan: ["*Sort", "  ->  Seq Scan on mock_items"],
     },
   };
 
@@ -126,8 +103,6 @@ export const VectorQueryShape = () => {
             {" id, description "}
             <span className="vf-kw">FROM</span>
             {" mock_items\n"}
-            {part("operator")}
-            {"\n"}
             <span className="vf-kw">ORDER BY</span>
             {" embedding "}
             {part("metric")}

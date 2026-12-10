@@ -347,6 +347,47 @@ impl PgSearchRelation {
         self.is_valid() && self.is_ready() && self.is_live()
     }
 
+    /// Returns true when Postgres is actively validating this index during
+    /// `CREATE INDEX CONCURRENTLY` or `REINDEX INDEX CONCURRENTLY`.
+    pub fn is_validating(&self) -> bool {
+        if self.is_valid() || !self.is_ready() || !self.is_live() {
+            return false;
+        }
+        unsafe {
+            pg_sys::pgstat_clear_backend_activity_snapshot();
+            let index_oid = u32::from(self.oid()) as i64;
+            let index_oid_param = u32::from(pg_sys::PROGRESS_CREATEIDX_INDEX_OID) as usize;
+            let phase_param = pg_sys::PROGRESS_CREATEIDX_PHASE as usize;
+            for backend in 1..=pg_sys::pgstat_fetch_stat_numbackends() {
+                #[cfg(feature = "pg15")]
+                let status = pg_sys::pgstat_fetch_stat_beentry(backend);
+                #[cfg(not(feature = "pg15"))]
+                let status = {
+                    let entry = pg_sys::pgstat_get_local_beentry_by_index(backend);
+                    if entry.is_null() {
+                        continue;
+                    }
+                    &raw mut (*entry).backendStatus
+                };
+                if !status.is_null()
+                    && (*status).st_databaseid == pg_sys::MyDatabaseId
+                    && (*status).st_progress_command
+                        == pg_sys::ProgressCommandType::PROGRESS_COMMAND_CREATE_INDEX
+                    && (*status).st_progress_param[index_oid_param] == index_oid
+                    && matches!(
+                        (*status).st_progress_param[phase_param],
+                        p if p == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_IDXSCAN as i64
+                            || p == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_SORT as i64
+                            || p == pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN as i64
+                    )
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Allows the user to decide for themselves if this [`PgSearchRelation`] instance (and all its
     /// clones) need to do WAL or not.
     pub fn set_need_wal(&mut self, need_wal: bool) {

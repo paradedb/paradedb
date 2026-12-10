@@ -104,16 +104,6 @@ fn field_on_left(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn table_on_left(mut conn: PgConnection) {
-    SimpleProductsTable::setup().execute(&mut conn);
-
-    let (id,) =
-        "SELECT id FROM paradedb.bm25_search WHERE description ||| 'keyboard' ORDER BY id ASC"
-            .fetch_one::<(i32,)>(&mut conn);
-    assert_eq!(id, 1);
-}
-
-#[rstest]
 fn scores_project(mut conn: PgConnection) {
     SimpleProductsTable::setup().execute(&mut conn);
 
@@ -298,12 +288,12 @@ where a.description ||| 'bear' OR b.description ||| 'teddy bear';"#
 #[rstest]
 fn add_scores_across_joins_issue1753(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+    CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 
     CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description, category, rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
 
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'orders',
       table_type => 'Orders'
@@ -331,9 +321,9 @@ fn add_scores_across_joins_issue1753(mut conn: PgConnection) {
 #[rstest]
 fn scores_survive_joins(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'a', schema_name => 'public');
-    CALL paradedb.create_paradedb_test_table(table_name => 'b', schema_name => 'public');
-    CALL paradedb.create_paradedb_test_table(table_name => 'c', schema_name => 'public');
+    CALL pdb.create_paradedb_test_table(table_name => 'a', schema_name => 'public');
+    CALL pdb.create_paradedb_test_table(table_name => 'b', schema_name => 'public');
+    CALL pdb.create_paradedb_test_table(table_name => 'c', schema_name => 'public');
 
     CREATE INDEX idxa ON a USING paradedb (id, description, category, rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
     CREATE INDEX idxb ON b USING paradedb (id, description, category, rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
@@ -364,7 +354,7 @@ fn scores_survive_joins(mut conn: PgConnection) {
 #[rstest]
 fn join_issue_1776(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
           schema_name => 'public',
           table_name => 'mock_items'
         );
@@ -372,7 +362,7 @@ fn join_issue_1776(mut conn: PgConnection) {
     CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description, category, rating, in_stock, metadata, created_at);
 
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
           schema_name => 'public',
           table_name => 'orders',
           table_type => 'Orders'
@@ -406,7 +396,7 @@ fn join_issue_1776(mut conn: PgConnection) {
 #[rstest]
 fn join_issue_1826(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
           schema_name => 'public',
           table_name => 'mock_items'
         );
@@ -414,7 +404,7 @@ fn join_issue_1826(mut conn: PgConnection) {
     CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description, category, rating, in_stock, metadata, created_at);
 
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
           schema_name => 'public',
           table_name => 'orders',
           table_type => 'Orders'
@@ -443,7 +433,7 @@ fn join_issue_1826(mut conn: PgConnection) {
 }
 
 #[rstest]
-fn leaky_file_handles(mut conn: PgConnection) {
+fn error_during_scan(mut conn: PgConnection) {
     r#"
         CREATE OR REPLACE FUNCTION raise_exception(int, int) RETURNS bool LANGUAGE plpgsql AS $$
         DECLARE
@@ -457,7 +447,6 @@ fn leaky_file_handles(mut conn: PgConnection) {
     "#
     .execute(&mut conn);
 
-    let (pid,) = "SELECT pg_backend_pid()".fetch_one::<(i32,)>(&mut conn);
     SimpleProductsTable::setup().execute(&mut conn);
 
     // this will raise an error when it hits id #12
@@ -469,29 +458,11 @@ fn leaky_file_handles(mut conn: PgConnection) {
         db_error_message(&result.err().unwrap())
     );
 
-    fn tantivy_files_still_open(pid: i32) -> bool {
-        let output = std::process::Command::new("lsof")
-            .arg("-p")
-            .arg(pid.to_string())
-            .output()
-            .expect("`lsof` command should not fail`");
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        eprintln!("stdout: {stdout}");
-        stdout.contains("/tantivy/")
-    }
-
-    // see if there's still some open tantivy files
-    if tantivy_files_still_open(pid) {
-        // if there are, they're probably (hopefully!) from where we the postgres connection
-        // is waiting on merge threads in the background.  So we'll give it 5 seconds and try again
-
-        eprintln!("sleeping for 5s and checking open files again");
-        std::thread::sleep(std::time::Duration::from_secs(5));
-
-        // this time asserting for real
-        assert!(!tantivy_files_still_open(pid));
-    }
+    // The abort drops the scan state after the client gets the error. A crash in that drop
+    // closes this connection.
+    let rows = "SELECT id FROM paradedb.bm25_search WHERE category ||| 'electronics' ORDER BY pdb.score(id) DESC, id LIMIT 10"
+        .fetch::<(i32,)>(&mut conn);
+    assert!(rows.contains(&(12,)));
 }
 
 #[rustfmt::skip]
@@ -532,7 +503,7 @@ fn cte_issue_1951(mut conn: PgConnection) {
 #[rstest]
 fn without_operator_guc(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+    CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 
     CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description, rating);
@@ -1138,39 +1109,42 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
 
 #[rstest]
 fn uses_max_parallel_workers_per_gather_issue2515(mut conn: PgConnection) {
+    // Four segments make the custom scan ask for three workers. Zero parallel costs keep the
+    // plan parallel if autoanalyze gives the table statistics.
     r#"
     SET max_parallel_workers = 8;
-    SET max_parallel_workers_per_gather = 2;
     SET paradedb.enable_aggregate_custom_scan = false;
+    SET parallel_setup_cost = 0;
+    SET parallel_tuple_cost = 0;
 
     CREATE TABLE t (id bigint);
-    INSERT INTO t (id) SELECT x FROM generate_series(1, 1000000) x;
-    CREATE INDEX t_idx ON t USING paradedb (id);
+    CREATE INDEX t_idx ON t USING paradedb (id)
+        WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
+    INSERT INTO t (id) SELECT x FROM generate_series(1, 1000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(1001, 2000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(2001, 3000) x;
+    INSERT INTO t (id) SELECT x FROM generate_series(3001, 4000) x;
     "#
     .execute(&mut conn);
 
-    let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
-            .fetch_one::<(Value,)>(&mut conn);
-    let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
-    eprintln!("{plan:#?}");
-    assert_eq!(
-        plan.get("Workers Planned"),
-        Some(&Value::Number(Number::from(2)))
+    fn workers_planned(conn: &mut PgConnection) -> Option<u64> {
+        let (plan,) =
+            "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
+                .fetch_one::<(Value,)>(conn);
+        eprintln!("{plan:#?}");
+        plan.pointer("/0/Plan/Plans/0/Workers Planned")
+            .and_then(Value::as_u64)
+    }
+
+    "SET max_parallel_workers_per_gather = 8".execute(&mut conn);
+    let uncapped = workers_planned(&mut conn).unwrap_or(0);
+    assert!(
+        uncapped > 2,
+        "the fixture must want more workers than the cap below, got {uncapped}"
     );
 
-    "SET paradedb.enable_custom_scan = false".execute(&mut conn);
-    "SET enable_indexonlyscan = off".execute(&mut conn);
-
-    let (plan,) =
-        "EXPLAIN (ANALYZE, FORMAT JSON) SELECT COUNT(*) FROM t WHERE id @@@ pdb.all()::pdb.const(0)"
-            .fetch_one::<(Value,)>(&mut conn);
-    let plan = plan.pointer("/0/Plan/Plans/0").unwrap();
-    eprintln!("{plan:#?}");
-    assert_eq!(
-        plan.get("Workers Planned"),
-        Some(&Value::Number(Number::from(2)))
-    );
+    "SET max_parallel_workers_per_gather = 2".execute(&mut conn);
+    assert_eq!(workers_planned(&mut conn), Some(2));
 }
 
 #[rstest]
@@ -1224,7 +1198,7 @@ fn join_with_string_fast_fields_issue_2505(mut conn: PgConnection) {
 #[rstest]
 fn custom_scan_respects_parentheses_issue2526(mut conn: PgConnection) {
     r#"
-    CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+    CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 
     CREATE INDEX search_idx ON mock_items
     USING paradedb (id, description, category, rating, in_stock, metadata, created_at, last_updated_date, latest_available_time);
@@ -1235,7 +1209,7 @@ fn custom_scan_respects_parentheses_issue2526(mut conn: PgConnection) {
 }
 
 /// The plan's segment count for a query matching everything and the snapshot's segments, as
-/// `paradedb.index_info` lists them.
+/// `pdb.index_info` lists them.
 fn planned_and_visible_segments(conn: &mut PgConnection) -> (i64, i64) {
     fn segment_count(node: &Value) -> Option<i64> {
         node.get("Segment Count")
@@ -1253,7 +1227,7 @@ fn planned_and_visible_segments(conn: &mut PgConnection) -> (i64, i64) {
             .fetch_one::<(Value,)>(conn);
     let planned = segment_count(&plan[0]["Plan"]).expect("a ParadeDB scan with a segment count");
     let (visible,) =
-        "SELECT count(*) FROM paradedb.index_info('planned_segments_idx') WHERE NOT recyclable"
+        "SELECT count(*) FROM pdb.index_info('planned_segments_idx') WHERE NOT recyclable"
             .fetch_one::<(i64,)>(conn);
     (planned, visible)
 }

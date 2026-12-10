@@ -119,8 +119,8 @@ pub enum PgVersion {
     V15,
     V16,
     V17,
-    #[default]
     V18,
+    #[default]
     V19,
 }
 

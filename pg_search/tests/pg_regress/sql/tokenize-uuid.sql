@@ -15,17 +15,17 @@ INSERT INTO test_table (uuid) VALUES
 
 -- verify default is literal
 CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, uuid);
-SELECT * FROM paradedb.schema('idx_test_table_uuid');
+SELECT * FROM pdb.schema('idx_test_table_uuid');
 DROP INDEX idx_test_table_uuid;
 
 -- use unicode
 CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, (uuid::pdb.unicode_words));
-SELECT * FROM paradedb.schema('idx_test_table_uuid');
+SELECT * FROM pdb.schema('idx_test_table_uuid');
 DROP INDEX idx_test_table_uuid;
 
 -- use alias
 CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, (uuid::pdb.unicode_words('alias=uuid_words')));
-SELECT * FROM paradedb.schema('idx_test_table_uuid');
+SELECT * FROM pdb.schema('idx_test_table_uuid');
 DROP INDEX idx_test_table_uuid;
 
 DROP TABLE test_table;

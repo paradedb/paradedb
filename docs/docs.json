@@ -3,6 +3,14 @@
   "theme": "aspen",
   "name": "ParadeDB",
   "description": "One Postgres for your application data, full-text search, vector retrieval, and aggregations.",
+  "markdown": {
+    "instructions": [
+      "- Create a ParadeDB index with `CREATE INDEX products_search ON products USING paradedb (id, description, price);`. Omit the deprecated `key_field` option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.",
+      "- For full-text search, prefer `|||` to match any token, `&&&` to match all tokens, `===` to match an exact indexed token, and `###` to match a phrase.",
+      "- Use `pdb.vector(N)` for new embeddings. ParadeDB also indexes existing pgvector `vector(N)` columns.",
+      "- Use `EXPLAIN` to verify that the query uses a ParadeDB scan."
+    ]
+  },
   "colors": {
     "primary": "#4f46e5",
     "light": "#4f46e5",
@@ -16,7 +24,7 @@
   "navigation": {
     "versions": [
       {
-        "version": "v0.27.1",
+        "version": "v0.28.0",
         "tabs": [
           {
             "tab": "Start",
@@ -123,7 +131,6 @@
                   {
                     "group": "Query Types",
                     "pages": [
-                      "reference/full-text/query-builder",
                       "reference/full-text/match",
                       "reference/full-text/term",
                       {
@@ -140,17 +147,18 @@
                       "reference/full-text/range-term",
                       "reference/full-text/more-like-this",
                       "reference/full-text/query-parser",
-                      "reference/full-text/all"
+                      "reference/full-text/all",
+                      "reference/full-text/query-builder"
                     ]
                   },
                   {
                     "group": "Relevance Tuning",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning",
-                      "reference/full-text/highlight"
+                      "reference/full-text/relevance-tuning"
                     ]
                   },
+                  "reference/full-text/highlight",
                   {
                     "group": "Synonyms",
                     "pages": [
@@ -333,16 +341,24 @@
                 "pages": [
                   "project/changelog",
                   {
-                    "group": "v0.27",
+                    "group": "v0.28",
                     "pages": [
-                      "project/changelog/0.27.1",
-                      "project/changelog/0.27.0"
+                      "project/changelog/0.28.0"
                     ],
                     "expanded": false
                   },
                   {
                     "group": "Older",
                     "pages": [
+                      {
+                        "group": "v0.27",
+                        "pages": [
+                          "project/changelog/0.27.2",
+                          "project/changelog/0.27.1",
+                          "project/changelog/0.27.0"
+                        ],
+                        "expanded": false
+                      },
                       {
                         "group": "v0.26",
                         "pages": [

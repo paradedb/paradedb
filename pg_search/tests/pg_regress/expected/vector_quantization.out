@@ -10,7 +10,7 @@ SET paradedb.vector_adaptive_probing = off;
 SET paradedb.vector_clustering_threshold = 64;
 SET paradedb.vector_cluster_max_probe = 100000;
 SET paradedb.vector_stats = on;
-SELECT pg_get_function_result('paradedb.vector_clusters(regclass,text)'::regprocedure)
+SELECT pg_get_function_result('pdb.vector_clusters(regclass,text)'::regprocedure)
     = 'TABLE(segno text, cluster_sizes bigint[])' AS cluster_columns;
  cluster_columns 
 -----------------
@@ -62,17 +62,17 @@ CREATE INDEX q_cal_parent_low_idx ON q_cal_parent_low (id);
 CREATE INDEX q_cal_parent_high_idx ON q_cal_parent_high (id);
 ALTER INDEX q_cal_parent_idx ATTACH PARTITION q_cal_parent_low_idx;
 ALTER INDEX q_cal_parent_idx ATTACH PARTITION q_cal_parent_high_idx;
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_parent_idx',
     'vec'
 );
 ERROR:  cannot diagnose a partitioned index parent; child indexes: q_cal_parent_high_idx, q_cal_parent_low_idx; run vector_estimator_info for each child index
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_parent_low',
     'vec'
 );
 ERROR:  "q_cal_parent_low" is not an index
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_parent_low_idx',
     'vec'
 );
@@ -92,13 +92,13 @@ SELECT
     bool_and(layers IS NULL) AS unquantized_layers_null,
     bool_and(bytes_per_row IS NULL) AS unquantized_bytes_null,
     bool_and(quantizer_kinds IS NULL) AS unquantized_format_null
-FROM paradedb.vector_info('q_cal_unquantized_idx', 'vec');
+FROM pdb.vector_info('q_cal_unquantized_idx', 'vec');
  unquantized_false | unquantized_layers_null | unquantized_bytes_null | unquantized_format_null 
 -------------------+-------------------------+------------------------+-------------------------
  t                 | t                       | t                      | t
 (1 row)
 
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cal_unquantized_idx',
     'vec'
 );
@@ -182,14 +182,14 @@ SELECT
     bool_and(layers = ARRAY[1, 1]) AS cosine_layers,
     bool_and(bytes_per_row = 212) AS cosine_bytes_per_row,
     bool_and(quantizer_kinds = ARRAY['sign','sign']) AS cosine_kinds
-FROM paradedb.vector_info('q_cosine_idx', 'vec');
+FROM pdb.vector_info('q_cosine_idx', 'vec');
  cosine_has_ivf | cosine_quantized | cosine_layers | cosine_bytes_per_row | cosine_kinds 
 ----------------+------------------+---------------+----------------------+--------------
  t              | t                | t             | t                    | t
 (1 row)
 
 CREATE TEMP TABLE q_estimator_held_out AS
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_estimator_idx',
     'vec'
 );
@@ -207,7 +207,7 @@ FROM q_estimator_held_out;
 (1 row)
 
 CREATE TEMP TABLE q_estimator_provided AS
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_estimator_idx',
     'vec',
     ARRAY(
@@ -250,13 +250,12 @@ SELECT
 FROM (
     SELECT id, vec <=> quant_fixture_vector(768, 0) AS distance
     FROM q_cosine
-    WHERE id @@@ pdb.all()
     ORDER BY vec <=> quant_fixture_vector(768, 0), id
     LIMIT 10
 ) hits;
 WITH plan AS (
     SELECT quant_explain(
-        'SELECT id FROM q_cosine WHERE id @@@ pdb.all() '
+        'SELECT id FROM q_cosine '
         'ORDER BY vec <=> quant_fixture_vector(768, 0), id LIMIT 10'
     ) AS value
 ), segment_info AS (
@@ -277,7 +276,7 @@ FROM segment_info;
 SET paradedb.vector_cluster_max_probe = 100000;
 WITH plan AS (
     SELECT quant_explain(
-        'SELECT id FROM q_cosine WHERE id @@@ pdb.all() '
+        'SELECT id FROM q_cosine '
         'ORDER BY vec <=> quant_fixture_vector(768, 0), id LIMIT 10'
     ) AS value
 ), segment_info AS (
@@ -297,25 +296,25 @@ FROM segment_info, jsonb_each(segment_info.value) AS segment,
  t
 (1 row)
 
-SELECT * FROM paradedb.vector_estimator_info(NULL, 'vec');
+SELECT * FROM pdb.vector_estimator_info(NULL, 'vec');
 ERROR:  index must not be NULL
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', NULL);
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', NULL);
 ERROR:  field must not be NULL
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'missing');
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'missing');
 ERROR:  field "missing" is absent from the index schema
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'id');
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'id');
 ERROR:  field "id" is not a vector field
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[]::vector[]);
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[]::vector[]);
 ERROR:  queries must not be empty
-SELECT * FROM paradedb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[NULL::vector]);
+SELECT * FROM pdb.vector_estimator_info('q_cosine_idx', 'vec', ARRAY[NULL::vector]);
 ERROR:  estimator query 1 is NULL
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cosine_idx',
     'vec',
     ARRAY[quant_fixture_vector(100, 0)]
 );
 ERROR:  estimator query 1 has dimension 100; expected 768
-SELECT * FROM paradedb.vector_estimator_info(
+SELECT * FROM pdb.vector_estimator_info(
     'q_cosine_idx',
     'vec',
     ARRAY(
@@ -329,13 +328,12 @@ SELECT array_agg(id) AS ids
 FROM (
     SELECT id
     FROM q_cosine
-    WHERE id @@@ pdb.all()
     ORDER BY vec <=> quant_fixture_vector(768, 0), id
     LIMIT 10
 ) hits;
 WITH plan AS (
     SELECT quant_explain(
-        'SELECT id FROM q_cosine WHERE id @@@ pdb.all() '
+        'SELECT id FROM q_cosine '
         'ORDER BY vec <=> quant_fixture_vector(768, 0), id LIMIT 10'
     ) AS value
 ), segment_info AS (
@@ -488,7 +486,7 @@ INSERT INTO q_l2 SELECT g, quant_fixture_vector(768, g) FROM generate_series(1, 
 INSERT INTO q_l2 SELECT g, quant_fixture_vector(768, g) FROM generate_series(101, 200) g;
 VACUUM q_l2;
 SELECT bool_or(vector_format = 'ivf') AS l2_has_ivf
-FROM paradedb.vector_info('q_l2_idx', 'vec');
+FROM pdb.vector_info('q_l2_idx', 'vec');
  l2_has_ivf 
 ------------
  t
@@ -499,7 +497,6 @@ SELECT array_agg(id) AS ids
 FROM (
     SELECT id
     FROM q_l2
-    WHERE id @@@ pdb.all()
     ORDER BY vec <-> quant_fixture_vector(768, 0), id
     LIMIT 10
 ) hits;
@@ -517,7 +514,7 @@ INSERT INTO q_odd SELECT g, quant_fixture_vector(100, g) FROM generate_series(1,
 INSERT INTO q_odd SELECT g, quant_fixture_vector(100, g) FROM generate_series(101, 200) g;
 VACUUM q_odd;
 SELECT bool_or(vector_format = 'ivf') AS odd_has_ivf
-FROM paradedb.vector_info('q_odd_idx', 'vec');
+FROM pdb.vector_info('q_odd_idx', 'vec');
  odd_has_ivf 
 -------------
  t
@@ -528,7 +525,6 @@ SELECT array_agg(id) AS ids
 FROM (
     SELECT id
     FROM q_odd
-    WHERE id @@@ pdb.all()
     ORDER BY vec <-> quant_fixture_vector(100, 0), id
     LIMIT 10
 ) hits;
@@ -546,7 +542,6 @@ SELECT
 FROM (
     SELECT id, vec <=> quant_fixture_vector(768, 0) AS distance
     FROM q_cosine
-    WHERE id @@@ pdb.all()
     ORDER BY vec <=> quant_fixture_vector(768, 0), id
     LIMIT 10
 ) hits;
@@ -564,7 +559,7 @@ FULL JOIN q_cosine_lvl0 lvl0 USING (ordinal);
 
 WITH plan AS (
     SELECT quant_explain(
-        'SELECT id FROM q_cosine WHERE id @@@ pdb.all() '
+        'SELECT id FROM q_cosine '
         'ORDER BY vec <=> quant_fixture_vector(768, 0), id LIMIT 10'
     ) AS value
 ), segment_info AS (
@@ -592,7 +587,7 @@ FROM segment_info;
 
 WITH plan AS (
     SELECT quant_explain(
-        'SELECT id FROM q_flat WHERE id @@@ pdb.all() '
+        'SELECT id FROM q_flat '
         'ORDER BY vec <=> quant_fixture_vector(100, 0), id LIMIT 10'
     ) AS value
 ), segment_info AS (
@@ -623,7 +618,6 @@ BEGIN
     EXECUTE $q$
         EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON)
         SELECT id FROM q_cosine
-        WHERE id @@@ pdb.all()
         ORDER BY vec <=> quant_fixture_vector(768, 0), id
         LIMIT 10
     $q$ INTO plan;

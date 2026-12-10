@@ -101,6 +101,7 @@ SELECT * FROM numeric_pushdown
 WHERE id @@@ pdb.all()
 AND numeric_col::int > 1
 ORDER BY id LIMIT 10;
+WARNING:  Query on table "numeric_pushdown" has predicate not covered by the index: ((numeric_col)::integer > 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                         QUERY PLAN                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -119,6 +120,7 @@ SELECT * FROM numeric_pushdown
 WHERE id @@@ pdb.all()
 AND numeric_col::int > 1
 ORDER BY id LIMIT 10;
+WARNING:  Query on table "numeric_pushdown" has predicate not covered by the index: ((numeric_col)::integer > 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | text_col | numeric_col | float_col | int_col 
 ----+----------+-------------+-----------+---------
   2 | Charlie  |           2 |         2 |       2
@@ -134,3 +136,125 @@ ORDER BY id LIMIT 10;
 (10 rows)
 
 DROP TABLE numeric_pushdown;
+-- ============================================================================
+-- PART 2: Numeric predicates on JSON fields
+-- ============================================================================
+CREATE TABLE json_numeric_pushdown (id integer PRIMARY KEY, data jsonb);
+INSERT INTO json_numeric_pushdown VALUES
+    (1, '{"n": 100}'),
+    (2, '{"n": 100.0}'),
+    (3, '{"n": -42}'),
+    (4, '{"n": 42.5}'),
+    (5, '{"n": 9007199254740992}'),
+    (6, '{"n": 9007199254740993}'),
+    (7, '{"n": 9007199254740994}'),
+    (8, '{"n": 18446744073709551614}'),
+    (9, '{"n": 18446744073709551615}');
+CREATE INDEX json_numeric_pushdown_idx ON json_numeric_pushdown USING paradedb (id, data);
+-- Equality and membership include both JSON representations of 100.
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 100;
+                                                            QUERY PLAN                                                             
+-----------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Base Scan) on json_numeric_pushdown
+   Table: json_numeric_pushdown
+   Index: json_numeric_pushdown_idx
+   Exec Method: ColumnarExecState
+   Columnar: id
+   Scores: false
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"data.n","value":"100"}}]}}
+(7 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 100
+ORDER BY id;
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric IN (-42, 42.5, 100, 18446744073709551615)
+ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+  4
+  9
+(5 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric NOT IN (-42, 42.5, 100, 18446744073709551615)
+ORDER BY id;
+WARNING:  Query on table "json_numeric_pushdown" has predicate not covered by the index: (((data ->> 'n'::text))::numeric <> ALL ('{-42,42.5,100,18446744073709551615}'::numeric[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  5
+  6
+  7
+  8
+(4 rows)
+
+-- Distinguish adjacent integers above the exact float8 range and at the uint64 limit.
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric = 9007199254740993
+ORDER BY id;
+ id 
+----
+  6
+(1 row)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all() AND (data->>'n')::numeric > 18446744073709551614
+ORDER BY id;
+WARNING:  Query on table "json_numeric_pushdown" has predicate not covered by the index: (((data ->> 'n'::text))::numeric > '18446744073709551614'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  9
+(1 row)
+
+-- The exact numeric range contains only 2^53 + 1.
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::numeric >= 9007199254740993 AND (data->>'n')::numeric < 9007199254740994
+ORDER BY id;
+WARNING:  Query on table "json_numeric_pushdown" has predicates not covered by the index: (((data ->> 'n'::text))::numeric < '9007199254740994'::numeric), (((data ->> 'n'::text))::numeric >= '9007199254740993'::numeric). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  6
+(1 row)
+
+-- With float8 bounds, 2^53 and 2^53 + 1 round to the same number.
+DROP INDEX json_numeric_pushdown_idx;
+CREATE INDEX json_numeric_v2_columnar_idx ON json_numeric_pushdown
+USING paradedb (id, (data::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::float8 >= 9007199254740993 AND (data->>'n')::float8 < 9007199254740994;
+                                                                                                                                     QUERY PLAN                                                                                                                                      
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Base Scan) on json_numeric_pushdown
+   Table: json_numeric_pushdown
+   Index: json_numeric_v2_columnar_idx
+   Exec Method: ColumnarExecState
+   Columnar: id
+   Scores: false
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"data.n","lower_bound":{"included":9007199254740992.0},"upper_bound":null}},{"range":{"field":"data.n","lower_bound":null,"upper_bound":{"excluded":9007199254740994.0}}}]}}
+(7 rows)
+
+SELECT id FROM json_numeric_pushdown
+WHERE id @@@ pdb.all()
+  AND (data->>'n')::float8 >= 9007199254740993 AND (data->>'n')::float8 < 9007199254740994
+ORDER BY id;
+ id 
+----
+  5
+  6
+(2 rows)
+
+DROP TABLE json_numeric_pushdown;

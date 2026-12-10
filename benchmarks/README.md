@@ -4,7 +4,7 @@
 
 Benchmark CI runs in three stages:
 
-1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled dataset files from S3 into a Postgres 18 cluster and publishes reusable heap snapshots to `s3://paradedb-benchmark/snapshots/{dataset}/v1/{size}/pg_backrest/` (or `zst` archives for Stack Exchange and Wikipedia).
+1. **Heap snapshots** (`.github/workflows/generate-benchmark-snapshots.yml`, triggered manually on `main`): loads sampled datasets from S3 and publishes reusable heaps. Heap paths include the PostgreSQL major at `snapshots/pg{major}/{dataset}/{version}/{size}/`, where `{version}` is the last segment of the dataset's `s3_base_path`. Native jobs publish pgBackRest backups. Stack Exchange and Wikipedia publish `zst/heap.tar.zst`.
 2. **Benchmark runs** (nightly on `main`, PR labels, or manual `workflow_dispatch`):
    - Query suite: `.github/workflows/benchmark-pg_search-queries.yml` (Stack Overflow `100k`, `1m`, `20m`).
    - Vector suites (pdbench for recall calibration, k6 for latency and throughput):
@@ -22,7 +22,7 @@ RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before
 
 ## Benchmarking a PR
 
-Apply `benchmark-stackoverflow` to run the Stack Overflow query suite or `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
+Apply `benchmark-stackoverflow` to run the Stack Overflow query suite on the `bm25` index. `benchmark-stackoverflow-vector-by-join-key`, `benchmark-stackoverflow-vector-by-embedding` and `benchmark-stackoverflow-vector-unpartitioned` run its vector queries on one layout each. Apply `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
 
 To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset `size` (`100k` or `1m` gives a faster turnaround than `20m`). Turn off `publish_baseline` for PR comparisons.
 
@@ -50,10 +50,10 @@ The `benchmarks` binary also runs single-query latency benchmarks locally agains
 
 ### Loading a Small Dataset and Iterating
 
-The pgBackRest snapshots in S3 are Linux/arm64 Postgres 18 cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
+The Stack Overflow pgBackRest snapshots in S3 are Linux/arm64 PostgreSQL cluster images produced in CI, so on a macOS laptop you typically load a small sample (such as `100k`) with `load-heap` and iterate locally with `benchmark`:
 
 ```bash
-POSTGRES_URL="postgresql://localhost:28818/postgres"
+POSTGRES_URL="postgresql://localhost:28819/postgres"
 
 # Load a small sample once
 cargo run --release -- load-heap \
@@ -92,12 +92,13 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 ### Notable `benchmark` Options
 
 - `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
-- `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`).
+- `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`). It also selects the queries by their `-- @query_set` tag. An index runs the sets that `[indexes.{index}]` in `config.toml` lists. A query file without the tag is in the `default` set.
 - `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
 - `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
 - `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).
+- `--list-queries`: Prints the names of the queries that `--index` and `--query-filter` select, and exits. A filter that matches no query of the dataset is an error.
 - `--vacuum`: Controls whether vacuum runs (`VACUUM FULL ANALYZE` before index creation on full builds, `VACUUM ANALYZE` before queries). Defaults to `true`.
 
 ## Datasets
@@ -107,10 +108,20 @@ Each query benchmark dataset lives under `datasets/{name}/`:
 - `config.toml`
 - `create_tables.sql`
 - `indexes/{index}.sql` (one file per index variant, e.g. `bm25`; chosen with `benchmark --index`)
-- `prewarm.sql`
 - `queries/{query}/*.sql` or `queries/{query}.sql` (or under `queries/{index}/` when index variants need different SQL)
 - `after_create_index.sql` (optional)
+- `query_fixtures/{query_set}.sql` (optional): what the queries of a set read, such as query vectors. It runs before the queries of that set, with and without `--skip-index`, and it is not an input of the index cache key.
 
 Queries can be defined either as a nested directory (e.g. `queries/{query}/` containing a `README.md` and one or more `.sql` variant files such as `postgres.sql`, `hash_partitioned.sql`, `range_partitioned.sql`) or as a standalone `queries/{query}.sql` file. When multiple variants are present in a query directory, they are benchmarked and charted together under `{query} - {variant}`.
+
+A query file joins a query set with a `-- @query_set {name}` line. A file without the line is in the `default` set. An index runs the `default` set, unless `config.toml` gives it other sets:
+
+```toml
+[indexes.vector_by_embedding]
+query_sets = ["vector"]
+statement_timeout_ms = 60000
+```
+
+With these settings, `--index vector_by_embedding` runs the `vector` queries only. A query that reaches the 60-second timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
 
 To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

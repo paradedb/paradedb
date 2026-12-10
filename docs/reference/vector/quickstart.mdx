@@ -7,10 +7,12 @@ canonical: https://www.paradedb.com/docs/reference/vector/quickstart
 
 <Note>
   We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  improvements. If you have an existing pgvector column, see [Compatibility with
+  pgvector
+  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
 </Note>
 
-This guide runs a nearest-neighbor search on the `mock_items` table using the `search_idx` index. For the mental model, see [How Vector Search Works](/concepts/vector/overview).
+This quickstart uses `search_idx` to find the nearest neighbors in `mock_items`. See [How Vector Search Works](/concepts/vector/overview) for how ParadeDB runs the search.
 
 <Note>
   If you haven’t created `search_idx` yet, complete [Create Your First
@@ -38,17 +40,11 @@ INSERT INTO documents (id, body, embedding)
 VALUES ($1, $2, $3);
 ```
 
-<Note>
-  `pdb.vector` requires `0.27.2` or later. To use an existing pgvector column
-  instead, see [Compatibility with pgvector
-  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
-</Note>
-
 ## 2. Query
 
-A vector search is an `ORDER BY` on the distance with a `LIMIT`. To use the ParadeDB index it also needs a ParadeDB search operator in the `WHERE` clause. With no filter, use `pdb.all()`.
+A vector search is an `ORDER BY` on the distance with a `LIMIT`. ParadeDB can use the vector index without a search predicate.
 
-In an application, the query vector comes from your embedding model and is passed in as a parameter. This guide uses the embedding stored for one row, `Sleek running shoes`, as the query vector. Read it first:
+In an application, the query vector comes from your embedding model and is passed in as a parameter. This guide uses the embedding stored for one row, `Sleek running shoes`, as the query vector:
 
 ```sql
 SELECT embedding FROM mock_items WHERE id = 3;
@@ -67,7 +63,6 @@ SELECT embedding FROM mock_items WHERE id = 3;
 ```sql SQL
 SELECT id, description
 FROM mock_items
-WHERE id @@@ pdb.all()
 ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.185394,-0.194613]'
 LIMIT 5;
 ```
@@ -85,20 +80,16 @@ const queryEmbedding = source.embedding;
 await db
   .select({ id: mockItems.id, description: mockItems.description })
   .from(mockItems)
-  .where(search.all(mockItems.id))
   .orderBy(search.cosineDistance(mockItems.embedding, queryEmbedding))
   .limit(5);
 ```
 
 ```python Django
-from paradedb import All, ParadeDB
 from paradedb.vector import CosineDistance
 
 query_embedding = MockItem.objects.get(id=3).embedding
 
-MockItem.objects.filter(
-    id=ParadeDB(All())
-).order_by(
+MockItem.objects.order_by(
     CosineDistance('embedding', query_embedding)
 ).values('id', 'description')[:5]
 ```
@@ -106,7 +97,7 @@ MockItem.objects.filter(
 ```python SQLAlchemy
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-from paradedb.sqlalchemy import search, vector
+from paradedb.sqlalchemy import vector
 
 with Session(engine) as session:
     query_embedding = session.scalar(
@@ -115,7 +106,6 @@ with Session(engine) as session:
 
     stmt = (
         select(MockItem.id, MockItem.description)
-        .where(search.all(MockItem.id))
         .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
         .limit(5)
     )
@@ -138,7 +128,7 @@ var queryEmbedding = await dbContext
     .SingleAsync();
 
 await dbContext
-    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
@@ -258,11 +248,6 @@ await dbContext
  13 | Sturdy hiking boots
 (5 rows)
 ```
-
-<Warning>
-  Without a search operator in `WHERE`, the query returns correct results but
-  does not use the index, and no warning is raised.
-</Warning>
 
 ## 3. Verify
 

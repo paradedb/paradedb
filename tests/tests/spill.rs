@@ -19,8 +19,9 @@
 //! (`paradedb.spill_to_disk = on`) across serial and MPP execution and the plan
 //! shapes that upstream DataFusion can spill (`AggregateExec`, `RepartitionExec`).
 
+use async_std::task::block_on;
 use rstest::*;
-use sqlx::{PgConnection, Row};
+use sqlx::{Connection, PgConnection, Row};
 use tests::fixtures::*;
 
 const MPP_SPILL_WORK_MEM: &str = "4MB";
@@ -58,6 +59,9 @@ impl SpillShape {
     /// whereas 3-worker MPP partitions the 3 immutable segments evenly across three
     /// workers (~9.3k groups per worker). The MPP budget forces spilling without
     /// depending on concurrent partitions overlapping their memory use.
+    ///
+    /// The cases run on one fixture, and each case adds a segment of about 300 updated
+    /// rows to these three.
     fn work_mem(self, mode: ExecutionMode) -> &'static str {
         match (mode, self) {
             (ExecutionMode::Serial, Self::MultiType) => "16MB",
@@ -166,6 +170,16 @@ impl SpillShape {
     }
 }
 
+const UPDATE_INTO_MUTABLE_SEGMENT: &str = r#"
+    SET paradedb.global_mutable_segment_rows = 1000;
+    UPDATE spill_events
+    SET qty = COALESCE(qty, 0) + 5,
+        price = price + 1.25,
+        content = 'Updated Section ' || id
+    WHERE id % 97 = 0 AND id % 31 <> 0;
+    RESET paradedb.global_mutable_segment_rows;
+"#;
+
 fn setup_spill_tables(conn: &mut PgConnection) {
     let mut inserts = String::new();
     for seg in 0..3 {
@@ -255,14 +269,8 @@ fn setup_spill_tables(conn: &mut PgConnection) {
 
     -- Exercise MVCC visibility filtering across both deleted immutable-segment rows
     -- and updated rows residing in a mutable segment.
-    SET paradedb.global_mutable_segment_rows = 1000;
     DELETE FROM spill_events WHERE id % 31 = 0;
-    UPDATE spill_events
-    SET qty = COALESCE(qty, 0) + 5,
-        price = price + 1.25,
-        content = 'Updated Section ' || id
-    WHERE id % 97 = 0 AND id % 31 <> 0;
-    RESET paradedb.global_mutable_segment_rows;
+    {UPDATE_INTO_MUTABLE_SEGMENT}
 
     ANALYZE spill_categories;
     ANALYZE spill_events;
@@ -364,27 +372,16 @@ fn fetch_sorted_rows(conn: &mut PgConnection, query: &str) -> Vec<String> {
     formatted
 }
 
-#[rstest]
-#[case::multi_type_group_by(SpillShape::MultiType)]
-#[case::dependent_row_value_group_by(SpillShape::DependentRowValue)]
-#[case::small_build_join_group_by(SpillShape::SmallBuildJoin)]
-fn datafusion_spill_to_disk(
-    // Run cases serially so concurrent MPP worker pools and `CREATE DATABASE` / `DROP DATABASE`
-    // churn do not perturb Stage 2 partition overlap near tight `work_mem` thresholds.
-    #[from(serial_conn)] mut conn: SerialConn,
-    #[case] shape: SpillShape,
-    #[values(ExecutionMode::Serial, ExecutionMode::Mpp)] mode: ExecutionMode,
-) {
-    setup_spill_tables(&mut conn);
-    configure_candidate_gucs(&mut conn, mode, shape);
+fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode: ExecutionMode) {
+    configure_candidate_gucs(conn, mode, shape);
 
     let (bm25_query, pg_query) = shape.queries();
 
     // 1. With `paradedb.spill_to_disk = off` (default), exceeding `work_mem` must fail cleanly.
-    "SET paradedb.spill_to_disk TO off;".execute(&mut conn);
-    let err = bm25_query
-        .fetch_dynamic_result(&mut conn)
-        .expect_err("expected query to fail on work_mem overflow with spill_to_disk=off");
+    "SET paradedb.spill_to_disk TO off;".execute(conn);
+    let Err(err) = bm25_query.fetch_dynamic_result(conn) else {
+        panic!("expected {mode:?} {shape:?} to fail on work_mem overflow with spill_to_disk=off");
+    };
     let err_text = err.to_string();
     assert!(
         err_text.contains("raise work_mem")
@@ -396,10 +393,10 @@ fn datafusion_spill_to_disk(
 
     // 2. With `paradedb.spill_to_disk = on`, `EXPLAIN (ANALYZE, VERBOSE)` must confirm the
     // expected plan shape and a non-zero `spill_count`.
-    "SET paradedb.spill_to_disk TO on;".execute(&mut conn);
+    "SET paradedb.spill_to_disk TO on;".execute(conn);
     let explain_lines: Vec<String> =
         format!("EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, BUFFERS OFF) {bm25_query}")
-            .fetch_scalar(&mut conn);
+            .fetch_scalar(conn);
     let plan_text = explain_lines.join("\n");
 
     assert!(
@@ -428,11 +425,13 @@ fn datafusion_spill_to_disk(
         "expected non-zero spill_count for {mode:?} {shape:?}, got:\n{plan_text}"
     );
 
-    // 3. Verify exact result parity against native PostgreSQL execution.
-    let candidate_rows = fetch_sorted_rows(&mut conn, bm25_query);
+    // 3. Verify exact result parity against native PostgreSQL execution. The periodic sweep
+    // freezes an idle mutable segment, so the updated rows go into a new one first.
+    UPDATE_INTO_MUTABLE_SEGMENT.execute(conn);
+    let candidate_rows = fetch_sorted_rows(conn, bm25_query);
     assert!(
         candidate_rows.len() > 25_000,
-        "expected >25k groups after filtering and MVCC churn, got {}",
+        "expected >25k groups after filtering and MVCC churn for {mode:?} {shape:?}, got {}",
         candidate_rows.len()
     );
 
@@ -442,13 +441,35 @@ fn datafusion_spill_to_disk(
     SET paradedb.enable_join_custom_scan TO off;
     SET work_mem TO '256MB';
     "#
-    .execute(&mut conn);
-    let baseline_rows = fetch_sorted_rows(&mut conn, pg_query);
+    .execute(conn);
+    let baseline_rows = fetch_sorted_rows(conn, pg_query);
 
     assert_eq!(
         candidate_rows, baseline_rows,
         "spilled custom scan results differed from PostgreSQL for {mode:?} {shape:?}"
     );
+}
+
+#[rstest]
+fn datafusion_spill_to_disk(database: Db) {
+    // All six cases use one build of the fixture. Each case runs in a new session, so no
+    // setting or memory reservation is left from the case before it.
+    let mut conn = block_on(database.connection());
+    "CREATE EXTENSION IF NOT EXISTS pg_search;".execute(&mut conn);
+    setup_spill_tables(&mut conn);
+    block_on(conn.close()).expect("close the setup connection");
+
+    for shape in [
+        SpillShape::MultiType,
+        SpillShape::DependentRowValue,
+        SpillShape::SmallBuildJoin,
+    ] {
+        for mode in [ExecutionMode::Serial, ExecutionMode::Mpp] {
+            let mut conn = block_on(database.connection());
+            assert_spills_like_postgres(&mut conn, shape, mode);
+            block_on(conn.close()).expect("close the case connection");
+        }
+    }
 }
 
 #[test]

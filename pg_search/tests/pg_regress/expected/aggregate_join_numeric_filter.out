@@ -127,13 +127,13 @@ JOIN agg_numeric_orders o ON o.name = p.name
 WHERE p.id @@@ pdb.all()
 $$);
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (table: join)
-                                                                                                                                                                                    explain_redact_oid                                                                                                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                               explain_redact_oid                                                                                                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Hash Join
          Hash Cond: (p.name = o.name)
          ->  Bitmap Heap Scan on agg_numeric_products p
-               Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"all":{"field":"id"}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (paradedb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[p.*])::record[] WHEN (paradedb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[p.*])::record[] ELSE '{}'::record[] END, ROW())
+               Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"all":{"field":"id"}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (pdb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[p.*])::record[] WHEN (pdb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[p.*])::record[] ELSE '{}'::record[] END, ROW())
                ->  Bitmap Index Scan on agg_numeric_products_idx
                      Index Cond: (id @@@ '{"with_index":{"oid":N,"query":{"all":{"field":"id"}}}}'::paradedb.searchqueryinput)
          ->  Hash

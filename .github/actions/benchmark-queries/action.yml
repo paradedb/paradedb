@@ -41,7 +41,7 @@ inputs:
   pg_version:
     description: "PostgreSQL major version."
     required: false
-    default: "18"
+    default: "19"
   rebuild_index:
     description: "Force rebuilding the index from the heap snapshot instead of restoring a cached index."
     required: false
@@ -54,8 +54,32 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # A `query_filter` that matches no query of the dataset fails here, before the restore. One
+    # that matches only the queries of other indexes skips this size.
+    - name: Select Queries
+      id: select
+      working-directory: ${{ inputs.source_directory }}/benchmarks/
+      shell: bash
+      env:
+        DATASET: ${{ inputs.dataset }}
+        INDEX: ${{ inputs.index }}
+        QUERY_FILTER: ${{ inputs.query_filter }}
+        PG_VERSION: ${{ inputs.pg_version }}
+      run: |
+        set -euo pipefail
+        POSTGRES_URL="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
+        filter_args=()
+        if [ -n "${QUERY_FILTER}" ]; then filter_args+=(--query-filter "${QUERY_FILTER}"); fi
+        queries="$(cargo run --release -- benchmark --url "$POSTGRES_URL" --dataset "$DATASET" \
+          --index "$INDEX" --list-queries "${filter_args[@]}")"
+        if [ -z "$queries" ]; then
+          echo "::notice::No query of index \`${INDEX}\` matches \`${QUERY_FILTER}\`. Skipping this size."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Restore Snapshot and Prepare Index
       id: prep
+      if: steps.select.outputs.skip != 'true'
       shell: bash
       env:
         SOURCE_DIR: ${{ inputs.source_directory }}
@@ -107,7 +131,7 @@ runs:
             builder_commit=""
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
             (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- restore-snapshot \
-              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA")
+              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA" --pg-major "$PG_VERSION")
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx start "pg${PG_VERSION}")
           fi
         fi
@@ -159,6 +183,7 @@ runs:
         build_metrics: ${{ steps.prep.outputs.build_metrics_file }}
 
     - name: Run Benchmarks
+      if: steps.select.outputs.skip != 'true'
       working-directory: ${{ inputs.source_directory }}/benchmarks/
       shell: bash
       env:
@@ -208,7 +233,7 @@ runs:
         printf '%s\n\n' "$CACHE_SUMMARY" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Upload Query Benchmark Results
-      if: always()
+      if: always() && steps.select.outputs.skip != 'true'
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       env:
         DATASET: ${{ inputs.dataset }}
@@ -233,6 +258,7 @@ runs:
       run: ./.github/scripts/render_crashdump.sh
 
     - name: Stage Results for Publication
+      if: steps.select.outputs.skip != 'true'
       uses: ./.github/actions/stage-benchmark-results
       with:
         benchmark_type: queries

@@ -405,6 +405,9 @@ spec:
       - pg_cron
     parameters:
       cron.database_name: postgres
+      # Match session IDs across arrivals, departures, and connection-slot exhaustion.
+      log_connections: "authorization"
+      log_disconnections: "on"
 
   monitoring:
     enablePodMonitor: false
@@ -470,7 +473,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: docker.io/postgres:18
+          image: docker.io/postgres:19
           imagePullPolicy: IfNotPresent
           args: ["-c", "wal_level=logical"]
           env:

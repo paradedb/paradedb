@@ -90,7 +90,7 @@ WHERE l.body @@@ 'small' ORDER BY l.id LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=l, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"small","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=r, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 -- Results match PostgreSQL, NULLs propagate, and a mixed-width result does not
@@ -513,8 +513,8 @@ WHERE m.body @@@ 'x' AND m.a * n.b > 3 ORDER BY m.id LIMIT 5;
      :   │       CoalescePartitionsExec
      :   │         [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=n, segments=2, dynamic_filters=1, query="all"
-     :   │         t1: PgSearchScan: table=n, segments=2, dynamic_filters=1, query="all"
+     :   │         t0: PgSearchScan: table=n, segments=2, dynamic_filters=2, query="all"
+     :   │         t1: PgSearchScan: table=n, segments=2, dynamic_filters=2, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=2, partitions=4
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -648,9 +648,9 @@ WHERE m.body @@@ 'x' AND m.a + n.b > 3 ORDER BY m.id LIMIT 5;
      :   │       CoalescePartitionsExec
      :   │         [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=3, input_tasks=3
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=n, segments=3, dynamic_filters=1, query="all"
-     :   │         t1: PgSearchScan: table=n, segments=3, dynamic_filters=1, query="all"
-     :   │         t2: PgSearchScan: table=n, segments=3, dynamic_filters=1, query="all"
+     :   │         t0: PgSearchScan: table=n, segments=3, dynamic_filters=2, query="all"
+     :   │         t1: PgSearchScan: table=n, segments=3, dynamic_filters=2, query="all"
+     :   │         t2: PgSearchScan: table=n, segments=3, dynamic_filters=2, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=3, partitions=9
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=3, output_partitions=3

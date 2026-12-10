@@ -36,7 +36,7 @@ ORDER BY a.id LIMIT 3;
      :     VisibilityFilterExec: tables=[a, b]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(a_id@1, id@1)], projection=[ctid_0@2, id@3, ctid_1@0]
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
@@ -62,8 +62,8 @@ SELECT b.id, a.id AS a_id,
 FROM system_columns_b b LEFT JOIN system_columns_a a ON a.id = b.a_id
 WHERE b.val ||| 'val'
 ORDER BY b.id LIMIT 10;
-                                                                                                                     QUERY PLAN                                                                                                                     
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                              QUERY PLAN                                                                                                                              
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: b.id, a.id, a.ctid, a.xmax, b.ctid, b.xmax
    Relation Tree: b LEFT a
@@ -73,12 +73,12 @@ ORDER BY b.id LIMIT 10;
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, ctid_1@2 as col_3, NULL as col_4, ctid_0@0 as col_5, NULL as col_6, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
      :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
-     :     VisibilityFilterExec: tables=[b]
-     :       HashJoinExec: mode=CollectLeft, join_type=Left, on=[(a_id@1, id@1)], projection=[ctid_0@0, id@2, ctid_1@3, id@4]
+     :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(a_id@1, id@1)], projection=[ctid_0@0, id@2, ctid_1@3, id@4]
+     :       SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       CooperativeExec
+     :         PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT b.id, a.id AS a_id,

@@ -76,6 +76,7 @@ SELECT d.id, d.title,
 FROM documents d
 WHERE d.parents ||| 'Factures'
 ORDER BY d.id;
+WARNING:  Query on table "files" has predicate not covered by the index: (documentid = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                      QUERY PLAN                                                                                                                                                                     
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -108,6 +109,7 @@ SELECT d.id, d.title,
 FROM documents d
 WHERE d.parents ||| 'Factures'
 ORDER BY d.id;
+WARNING:  Query on table "files" has predicate not covered by the index: (documentid = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id  |    title     | invoice_file_count 
 ------+--------------+--------------------
  doc1 | Invoice 2023 |                  2
@@ -149,6 +151,7 @@ SELECT d.id, d.title,
 FROM documents d
 WHERE d.parents ||| 'Factures'
 ORDER BY d.id;
+WARNING:  Query on table "files" has predicate not covered by the index: (documentid = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id  |    title     | invoice_file_count 
 ------+--------------+--------------------
  doc1 | Invoice 2023 |                  2
@@ -227,6 +230,7 @@ SELECT d.id, d.title,
 FROM documents d
 WHERE d.parents ||| 'Factures'
 ORDER BY d.id;
+WARNING:  Query on table "files" has predicate not covered by the index: (documentid = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
   id  |    title     | nonexistent_count 
 ------+--------------+-------------------
  doc1 | Invoice 2023 |                 0

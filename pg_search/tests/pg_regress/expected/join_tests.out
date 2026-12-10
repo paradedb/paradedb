@@ -187,6 +187,7 @@ INNER JOIN books b ON a.id = b.author_id AND a.birth_year < 2000
 WHERE (a.bio ||| 'writer' OR b.content ||| 'mystery')
 ORDER BY a.id, b.id, author_score DESC, book_score DESC;
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: a, b)
+WARNING:  Query on table "authors" has predicate not covered by the index: (birth_year < 2000). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
    author_name   |     book_title      | author_score | book_score 
 -----------------+---------------------+--------------+------------
  J.K. Rowling    | Magic Detective     |            0 |  1.3025584
@@ -290,6 +291,7 @@ INNER JOIN books b ON b.price BETWEEN 20.00 AND 30.00 AND a.id = b.author_id
 WHERE (a.bio ||| 'author' OR b.content ||| 'romance')
 ORDER BY a.id, b.id, author_score DESC, book_score DESC;
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: a, b)
+WARNING:  Query on table "books" has predicates not covered by the index: (price <= 30.00), (price >= 20.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  author_name  |      book_title      | author_score | book_score 
 --------------+----------------------+--------------+------------
  J.K. Rowling | Harry Potter Magic   |   0.66167223 |          0
@@ -394,6 +396,7 @@ INNER JOIN books b ON a.id = b.author_id
 WHERE (a.bio ||| 'science' OR b.content ||| 'mystery' OR b.price > 25.00)
 ORDER BY a.id, b.id, author_score DESC, book_score DESC;
 WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a, b)
+WARNING:  Query on table "books" has predicate not covered by the index: (price > 25.00). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
    author_name   |      book_title      | author_score | book_score 
 -----------------+----------------------+--------------+------------
  J.K. Rowling    | Harry Potter Magic   |            0 |          0
@@ -417,6 +420,8 @@ WHERE (a.bio ||| 'smartphone' AND a.birth_year > 1950)
    OR (b.content ||| 'magic' AND b.publication_year > 1980)
 ORDER BY a.id, b.id, author_score DESC, book_score DESC;
 WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a, b)
+WARNING:  Query on table "authors" has predicate not covered by the index: (birth_year > 1950). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "books" has predicate not covered by the index: (publication_year > 1980). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  author_name  |      book_title      | author_score | book_score 
 --------------+----------------------+--------------+------------
  J.K. Rowling | Harry Potter Magic   |            0 |  1.3025584
@@ -440,6 +445,8 @@ WHERE (a.bio ||| 'British' AND b.is_published = true)
    OR (b.content ||| 'horror' AND r.score >= 4)
 ORDER BY a.id, b.id, r.id, author_score DESC, book_score DESC, review_score DESC;
 WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a, b, r)
+WARNING:  Query on table "books" has predicate not covered by the index: is_published. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "reviews" has predicate not covered by the index: (score >= 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  author_name | book_title | review_content | author_score | book_score | review_score 
 -------------+------------+----------------+--------------+------------+--------------
 (0 rows)
@@ -455,6 +462,7 @@ WHERE (a.bio ||| 'laptop')
   AND (c.name ||| 'Electronics')
 ORDER BY a.id, author_score DESC;
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: a, c)
+WARNING:  Query on table "authors" has predicate not covered by the index: (birth_year > 1000). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  author_name | author_score 
 -------------+--------------
 (0 rows)
@@ -598,6 +606,8 @@ JOIN books b ON a.id = b.author_id
 WHERE (a.bio ||| 'author' OR b.content ||| 'story')
   AND (a.is_active = true OR b.is_published = true);
 WARNING:  Aggregate Scan (DataFusion) not used: join predicates must reference columnar indexed fields (table: join)
+WARNING:  Query on table "authors" has predicate not covered by the index: is_active. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "books" has predicate not covered by the index: is_published. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total_results |  avg_author_score  |   avg_book_score   
 ---------------+--------------------+--------------------
              8 | 0.5164865255355835 | 0.2097555547952652
@@ -648,6 +658,9 @@ WHERE (
 ORDER BY a.id, b.id, r.id, author_score DESC, book_score DESC
 LIMIT 10;
 WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a, b, r)
+WARNING:  Query on table "authors" has predicates not covered by the index: (birth_year > 1000), is_active. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "books" has predicate not covered by the index: is_published. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "reviews" has predicate not covered by the index: (score > 4). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  author_name  |      book_title      | review_content | author_score | book_score | review_score 
 --------------+----------------------+----------------+--------------+------------+--------------
  J.K. Rowling | Harry Potter Magic   |                |            0 |          0 |             

@@ -34,7 +34,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use futures::executor::block_on;
-use lockfree_object_pool::MutexObjectPool;
 use proptest::prelude::*;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -42,7 +41,7 @@ use sqlx::{Connection, PgConnection};
 
 use crate::fixtures::ConnExt;
 use crate::fixtures::db::Query;
-use crate::fixtures::fault_grace::{TransientKind, classify_transient};
+use crate::fixtures::fault_grace::{QgenConnectionPool, TransientKind, classify_transient};
 use crossrelgen::CrossRelExpr;
 use joingen::{JoinExpr, JoinType};
 use opexprgen::{ArrayQuantifier, Operator};
@@ -232,30 +231,49 @@ impl std::fmt::Display for SetupScript {
 /// Builds the schema every generator queries against and returns the SQL as a reproduction
 /// script, retrying transient faults per [`crate::fixtures::fault_grace`] (under a plain
 /// `cargo test` the first error panics). Each attempt runs in one transaction so a connection
-/// killed midway rolls back cleanly and the retry starts from scratch (`CREATE TABLE` has no
-/// `IF NOT EXISTS`). `BEGIN`/`COMMIT` are kept out of the returned script, which is replayed
-/// statement by statement.
+/// killed midway rolls back cleanly. If the connection is lost during `COMMIT`, the
+/// retry checks whether the fixture already committed before running its DDL again.
+/// `BEGIN`/`COMMIT` are kept out of the returned reproduction script.
 ///
 /// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`).
 pub fn generated_queries_setup(
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     tables: &[(&str, usize)],
     columns_def: &[Column],
 ) -> SetupScript {
     use crate::fixtures::fault_grace::{RetryError, sql_attempt};
-    let attempt = |conn: &mut PgConnection| -> Result<SetupScript, sqlx::Error> {
-        "BEGIN;".execute_result(conn)?;
-        match generated_queries_setup_inner(conn, tables, columns_def) {
-            Ok(setup_script) => {
-                "COMMIT;".execute_result(conn)?;
-                Ok(setup_script)
-            }
-            Err(err) => {
-                // Best effort: if the connection is already gone the server rolls back on its own.
-                let _ = "ROLLBACK;".execute_result(conn);
-                Err(err)
+    let mut pending_commit: Option<SetupScript> = None;
+    let mut attempt = |conn: &mut PgConnection| -> Result<SetupScript, sqlx::Error> {
+        // Each generator owns its test database. The fixture tables commit together,
+        // so the first table tells us whether the previous attempt committed.
+        if let Some(table) = pending_commit
+            .as_ref()
+            .and_then(|script| script.tables.first())
+        {
+            let committed = block_on(
+                sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
+                    .bind(table)
+                    .fetch_one(&mut *conn),
+            )?;
+            if committed {
+                return Ok(pending_commit.take().expect("setup attempted a commit"));
             }
         }
+        pending_commit = None;
+
+        "BEGIN;".execute_result(conn)?;
+        let result = generated_queries_setup_inner(conn, tables, columns_def).and_then(|script| {
+            if let Err(error) = "COMMIT;".execute_result(conn) {
+                pending_commit = Some(script);
+                return Err(error);
+            }
+            Ok(script)
+        });
+        if result.is_err() {
+            // Best effort: if the connection is gone PostgreSQL ends the transaction.
+            let _ = "ROLLBACK;".execute_result(conn);
+        }
+        result
     };
     match crate::fixtures::fault_grace::retry_transient(pool, "generated queries setup", |conn| {
         sql_attempt(attempt(conn))
@@ -1059,7 +1077,7 @@ pub fn compare_outcome_retrying<R, F>(
     baseline_query: &str,
     candidate_query: &str,
     gucs: &PgGucs,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     run_query: F,
 ) -> CaseOutcome
@@ -1083,7 +1101,7 @@ pub fn compare_outcome_retrying_on<R, F>(
     sides: &Sides,
     baseline_query: &str,
     candidate_query: &str,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     run_query: F,
 ) -> CaseOutcome
@@ -1130,7 +1148,7 @@ pub fn compare_plan_retrying(
     baseline_query: &str,
     candidate_query: &str,
     gucs: &PgGucs,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     expected_any: &[&str],
     forbidden_any: &[&str],
@@ -1152,7 +1170,7 @@ pub fn compare_plan_retrying_on(
     sides: &Sides,
     baseline_query: &str,
     candidate_query: &str,
-    pool: &MutexObjectPool<PgConnection>,
+    pool: &QgenConnectionPool,
     setup: &SetupScript,
     expected_any: &[&str],
     forbidden_any: &[&str],

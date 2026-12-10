@@ -20,7 +20,7 @@ CREATE INDEX idxexpr
                     id,
                     (lower(t)::pdb.literal)
             );
-SELECT * FROM paradedb.schema('idxexpr') ORDER BY name;
+SELECT * FROM pdb.schema('idxexpr') ORDER BY name;
  name | field_type | stored | indexed | fast | fieldnorms | expand_dots |        tokenizer         | record | normalizer 
 ------+------------+--------+---------+------+------------+-------------+--------------------------+--------+------------
  ctid | U64        | f      | t       | t    | f          |             |                          |        | 

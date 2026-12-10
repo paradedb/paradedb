@@ -133,7 +133,7 @@ jobs:
       - name: Generate Dockerfiles
         id: dockerfiles
         env:
-          PG_VERSIONS: ${{ inputs.pg_version || '[15, 16, 17, 18, 19]' }}
+          PG_VERSIONS: ${{ inputs.pg_version }}
           STEP_VERSION_VERSION: ${{ steps.version.outputs.version }}
         run: |
           PG_MAJORS=$(jq -r 'map(tostring) | join(" ")' <<< "$PG_VERSIONS")
@@ -215,12 +215,12 @@ jobs:
     needs:
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ (github.event.inputs.images || 'all') != 'extension' }}
+    if: ${{ inputs.images != 'extension' }}
     strategy:
       matrix:
         pg_version: ${{ fromJson(needs.generate-dockerfiles.outputs.pg_versions) }}
     env:
-      default_pg_version: 18
+      default_pg_version: 19
 
     steps:
       - name: Checkout Git Repository
@@ -342,7 +342,7 @@ jobs:
     needs:
       - generate-dockerfiles
       - test-generated-dockerfiles
-    if: ${{ needs.generate-dockerfiles.outputs.extension_image_pg_versions != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && (github.event.inputs.images || 'all') != 'runnable' }}
+    if: ${{ needs.generate-dockerfiles.outputs.extension_image_pg_versions != '[]' && !contains(needs.generate-dockerfiles.outputs.version, '-rc.') && inputs.images != 'runnable' }}
     strategy:
       matrix:
         # Mounted extension images require PostgreSQL 18+ because

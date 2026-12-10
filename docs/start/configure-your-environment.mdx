@@ -21,7 +21,7 @@ ParadeDB comes with a helpful procedure that creates a table populated with mock
 you get started. Run the following command to create this table.
 
 ```sql
-CALL paradedb.create_paradedb_test_table(
+CALL pdb.create_paradedb_test_table(
   schema_name => 'public',
   table_name => 'mock_items'
 );
@@ -55,7 +55,7 @@ To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.t
 ```bash
 npm init -y
 npm pkg set type=module
-npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.9.0 tsx
+npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.10.0 tsx
 ```
 
 Create a `db.ts` file with your database connection and a schema for ParadeDB's built-in test table:
@@ -63,6 +63,7 @@ Create a `db.ts` file with your database connection and a schema for ParadeDB's 
 ```ts db.ts
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+import { indexing } from "@paradedb/drizzle-paradedb";
 import {
   boolean,
   customType,
@@ -75,7 +76,6 @@ import {
   time,
   timestamp,
   varchar,
-  vector,
 } from "drizzle-orm/pg-core";
 
 export const client = postgres(
@@ -96,7 +96,7 @@ export const mockItems = pgTable("mock_items", {
   weightRange: customType<{ data: string }>({
     dataType: () => "int4range",
   })("weight_range"),
-  embedding: vector("embedding", { dimensions: 8 }),
+  embedding: indexing.vector("embedding", { dimensions: 8 }),
 });
 ```
 
@@ -118,7 +118,7 @@ Create and populate `mock_items`:
 
 ```ts
 await db.execute(sql`
-  CALL paradedb.create_paradedb_test_table(
+  CALL pdb.create_paradedb_test_table(
     schema_name => 'public',
     table_name => 'mock_items'
   )
@@ -144,7 +144,7 @@ Use Python 3.11 or later and a [Django](https://www.djangoproject.com/) project 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.18.0
+pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.20.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -212,7 +212,7 @@ from django.db import connection
 
 with connection.cursor() as cursor:
     cursor.execute("""
-        CALL paradedb.create_paradedb_test_table(
+        CALL pdb.create_paradedb_test_table(
           schema_name => 'public',
           table_name  => 'mock_items_tmp'
         );
@@ -233,7 +233,7 @@ With Python 3.11 or later, install [SQLAlchemy](https://www.sqlalchemy.org/), [A
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.17.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.19.0
 ```
 
 Initialize Alembic:
@@ -370,7 +370,7 @@ def upgrade() -> None:
     """Upgrade schema."""
     op.execute(
         """
-        CALL paradedb.create_paradedb_test_table(
+        CALL pdb.create_paradedb_test_table(
           schema_name => 'public',
           table_name => 'mock_items'
         )
@@ -413,7 +413,7 @@ cd paradedb
 Add the [rails-paradedb](https://rubygems.org/gems/rails-paradedb) gem to your `Gemfile`:
 
 ```ruby Gemfile
-gem "rails-paradedb", "0.16.0", require: "parade_db"
+gem "rails-paradedb", "0.18.0", require: "parade_db"
 ```
 
 Then install it:
@@ -446,7 +446,7 @@ Update the generated migration to create `mock_items`:
 ```ruby db/migrate/*_create_mock_items_table.rb
 def up
   execute <<~SQL
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name => 'mock_items'
     );
@@ -493,7 +493,7 @@ dotnet new tool-manifest
 dotnet tool install dotnet-ef --version 11.0.0
 dotnet add package Microsoft.EntityFrameworkCore.Design --version 11.0.0
 dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.7.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.8.0
 ```
 
 <Note>
@@ -521,7 +521,7 @@ adapter to search your ParadeDB indexes through that interface using an existing
 EF Core query.
 
 ```bash
-dotnet add package ParadeDB.VectorData --version 0.7.0
+dotnet add package ParadeDB.VectorData --version 0.8.0
 ```
 
 See the [ParadeDB.VectorData package page](https://www.nuget.org/packages/ParadeDB.VectorData) for a setup example.
@@ -601,7 +601,7 @@ public sealed class AppDbContext : DbContext
             entity.Property(item => item.LastUpdatedDate).HasColumnName("last_updated_date").HasColumnType("date");
             entity.Property(item => item.LatestAvailableTime).HasColumnName("latest_available_time").HasColumnType("time");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range").HasColumnType("int4range");
-            entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("vector(8)");
+            entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
         });
     }
 }
@@ -632,7 +632,7 @@ Open the generated migration in `Migrations/*_CreateMockItems.cs` and add this s
 
 ```cs
 migrationBuilder.Sql("""
-    CALL paradedb.create_paradedb_test_table(
+    CALL pdb.create_paradedb_test_table(
       schema_name => 'public',
       table_name  => 'mock_items_tmp'
     );

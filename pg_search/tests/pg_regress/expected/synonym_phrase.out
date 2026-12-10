@@ -24,8 +24,8 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM phrase_products
 WHERE description ### (SELECT pdb.expand('red sofa', rule) FROM phrase_synonyms);
 WARNING:  a `pdb.expand` subquery reads its rules from the table on every query, because "phrase_synonyms" has no synonym index for these rules with the tokenizer of field `description`. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                            QUERY PLAN                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                          QUERY PLAN                                                                                          
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on public.phrase_products
    Output: phrase_products.id
    Table: phrase_products
@@ -34,7 +34,7 @@ WARNING:  a `pdb.expand` subquery reads its rules from the table on every query,
    Exec Method: ColumnarExecState
    Columnar: id
    Scores: false
-   Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('phrase_products_idx'::regclass, paradedb.phrase_search_query_input('description'::paradedb.fieldname, $1))"}}}
+   Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('phrase_products_idx'::regclass, pdb.phrase_search_query_input('description'::paradedb.fieldname, $1))"}}}
    InitPlan expr_1
      ->  Aggregate
            Output: pdb.expand('red sofa'::text, (phrase_synonyms.rule)::text)

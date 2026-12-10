@@ -792,6 +792,33 @@ impl CustomScan for AggregateScan {
         }
     }
 
+    fn visit_plan_queries(
+        private_data: &Self::PrivateData,
+        visit: &mut impl FnMut(pg_sys::Oid, &crate::query::SearchQueryInput),
+    ) {
+        match private_data {
+            PrivateData::Tantivy {
+                indexrelid,
+                aggregate_clause,
+                ..
+            } => {
+                let index_rel = PgSearchRelation::open(*indexrelid);
+                let heaprelid = index_rel
+                    .heap_relation()
+                    .map(|relation| relation.oid())
+                    .unwrap_or(*indexrelid);
+                aggregate_clause.visit_queries(&mut |query| visit(heaprelid, query));
+            }
+            PrivateData::DataFusion { plan, .. } => {
+                for source in plan.sources() {
+                    for query in source.scan_info.mode.queries() {
+                        visit(source.scan_info.heaprelid, query);
+                    }
+                }
+            }
+        }
+    }
+
     fn plan_custom_path(mut builder: CustomScanBuilder<Self>) -> pg_sys::CustomScan {
         unsafe { bitmap_intersection::keep_bitmap_child_plan(&mut builder) };
 

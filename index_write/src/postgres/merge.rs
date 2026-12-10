@@ -291,6 +291,17 @@ impl IndexLayerSizes {
         self.user_configured_bg_layers
     }
 
+    fn for_validating(mut self) -> Self {
+        self.foreground_layer_sizes
+            .retain(|&layer_size| layer_size < LARGE_MERGE_THRESHOLD);
+        self.background_layer_sizes
+            .retain(|&layer_size| layer_size < LARGE_MERGE_THRESHOLD);
+        self.backpressure_layer_size = self
+            .backpressure_layer_size
+            .filter(|&layer_size| layer_size < LARGE_MERGE_THRESHOLD);
+        self
+    }
+
     fn combined(&self) -> Vec<u64> {
         let mut combined = self.foreground_layer_sizes.clone();
         combined.extend_from_slice(&self.background_layer_sizes);
@@ -329,8 +340,8 @@ fn backpressure(
 /// Prefer a background worker; help with one eligible merge when workers are busy or unavailable.
 /// Returns true only for an empty background selection with no temporary exclusions.
 pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::Result<bool> {
-    // don't kick off merges for invalid indexes
-    if !index.is_valid() {
+    let validating = !index.is_valid();
+    if validating && !index.is_validating() {
         return Ok(false);
     }
 
@@ -339,7 +350,10 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
     {
         return Ok(false);
     }
-    let layer_sizes = IndexLayerSizes::from(index);
+    let mut layer_sizes = IndexLayerSizes::from(index);
+    if validating {
+        layer_sizes = layer_sizes.for_validating();
+    }
     let target_segment_count = index.target_segment_count();
     let metadata = MetaPage::open(index);
     let (merge_pins, merge_lock) = if matches!(style, MergeStyle::Background) {
@@ -501,6 +515,10 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             return;
         }
         let index = index.unwrap();
+        let validating = !index.is_valid();
+        if validating && !index.is_validating() {
+            return;
+        }
         // we allow up to 2 mergers per index: one for "small" layers and one for "large" layers
         // this checks to see if a merger is already running for the given layer
         let merge_slot = MergeSlot::new(index.oid(), args.slot_variant()).lock();
@@ -511,7 +529,10 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
         }
         let metadata = MetaPage::open(&index);
 
-        let layer_sizes = IndexLayerSizes::from(&index);
+        let mut layer_sizes = IndexLayerSizes::from(&index);
+        if validating {
+            layer_sizes = layer_sizes.for_validating();
+        }
         let mut merge_policy = LayeredMergePolicy::new(layer_sizes.combined());
 
         let merge_pins = metadata.pin_merge();
@@ -525,10 +546,13 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             #[cfg(feature = "pg_test")]
             crate::postgres::storage::coordination_test::selection_pause();
             merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
-            let (candidates, _, skipped) = merge_policy
+            let (mut candidates, _, skipped) = merge_policy
                 .simulate_supported(&merger)
                 .expect("should be able to validate merge candidates");
             warn_unsupported_vector_merge(&index, skipped);
+            if validating {
+                candidates.truncate(1);
+            }
             merge_index(
                 &index,
                 merger,
@@ -538,7 +562,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
                 MergeMode::Background,
                 current_xid,
                 next_xid,
-            )
+            );
         }))
         // A crash here dies in this background worker: it never reaches a client
         // connection, and Postgres logs only to the container's stdout, so nothing
@@ -554,7 +578,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             caught.rethrow()
         })
         .execute();
-    })
+    });
 }
 
 #[inline]
@@ -955,7 +979,7 @@ mod tests {
         )
         .unwrap();
         let segments = Spi::get_one::<i64>(
-            "SELECT count(*) FROM paradedb.index_info('backpressure_gap_idx') WHERE visible",
+            "SELECT count(*) FROM pdb.index_info('backpressure_gap_idx') WHERE visible",
         )
         .unwrap()
         .unwrap();
@@ -1402,5 +1426,111 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(cnt, 2);
+    }
+
+    #[pg_test]
+    fn test_validating_layer_sizes_exclude_large() {
+        let layers = IndexLayerSizes {
+            user_configured_bg_layers: true,
+            visible_segment_count: 100,
+            foreground_layer_sizes: vec![1024 * 1024, LARGE_MERGE_THRESHOLD],
+            background_layer_sizes: vec![
+                1024 * 1024,
+                10 * 1024 * 1024,
+                LARGE_MERGE_THRESHOLD,
+                1024 * 1024 * 1024,
+            ],
+            backpressure_layer_size: Some(LARGE_MERGE_THRESHOLD),
+        }
+        .for_validating();
+
+        assert_eq!(layers.foreground_layer_sizes, vec![1024 * 1024]);
+        assert_eq!(
+            layers.background_layer_sizes,
+            vec![1024 * 1024, 10 * 1024 * 1024]
+        );
+        assert_eq!(layers.backpressure_layer_size, None);
+        assert!(layers.user_configured_background_layers());
+
+        let small_backpressure = IndexLayerSizes {
+            user_configured_bg_layers: true,
+            visible_segment_count: 100,
+            foreground_layer_sizes: vec![],
+            background_layer_sizes: vec![LARGE_MERGE_THRESHOLD],
+            backpressure_layer_size: Some(50 * 1024 * 1024),
+        }
+        .for_validating();
+        assert!(small_backpressure.background_layer_sizes.is_empty());
+        assert_eq!(
+            small_backpressure.backpressure_layer_size,
+            Some(50 * 1024 * 1024)
+        );
+    }
+
+    #[pg_test]
+    unsafe fn test_is_index_validating_transitions() {
+        let index_oid = create_index_with_layer_sizes(LayerSizes::Default);
+        {
+            let index = PgSearchRelation::open(index_oid);
+            assert!(index.is_valid());
+            assert!(!index.is_validating());
+        }
+
+        Spi::run(&format!(
+            "UPDATE pg_index SET indisvalid = false WHERE indexrelid = {};",
+            u32::from(index_oid)
+        ))
+        .unwrap();
+        pg_sys::CommandCounterIncrement();
+
+        {
+            let index = PgSearchRelation::open(index_oid);
+            assert!(!index.is_valid());
+            assert!(!index.is_validating());
+        }
+
+        let oid_param = u32::from(pg_sys::PROGRESS_CREATEIDX_INDEX_OID) as i32;
+        let phase_param = pg_sys::PROGRESS_CREATEIDX_PHASE as i32;
+        pg_sys::pgstat_progress_start_command(
+            pg_sys::ProgressCommandType::PROGRESS_COMMAND_CREATE_INDEX,
+            index_oid,
+        );
+        PgTryBuilder::new(AssertUnwindSafe(|| {
+            pg_sys::pgstat_progress_update_param(oid_param, u32::from(index_oid) as i64);
+            for phase in [
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_IDXSCAN,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_SORT,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN,
+            ] {
+                pg_sys::pgstat_progress_update_param(phase_param, phase as i64);
+                let index = PgSearchRelation::open(index_oid);
+                assert!(index.is_validating());
+            }
+
+            pg_sys::pgstat_progress_update_param(
+                phase_param,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_WAIT_3 as i64,
+            );
+            let index = PgSearchRelation::open(index_oid);
+            assert!(!index.is_validating());
+
+            pg_sys::pgstat_progress_update_param(
+                phase_param,
+                pg_sys::PROGRESS_CREATEIDX_PHASE_VALIDATE_TABLESCAN as i64,
+            );
+            drop(index);
+            Spi::run(&format!(
+                "UPDATE pg_index SET indisready = false WHERE indexrelid = {};",
+                u32::from(index_oid)
+            ))
+            .unwrap();
+            pg_sys::CommandCounterIncrement();
+            let index = PgSearchRelation::open(index_oid);
+            assert!(!index.is_validating());
+        }))
+        .finally(|| {
+            pg_sys::pgstat_progress_end_command();
+        })
+        .execute();
     }
 }

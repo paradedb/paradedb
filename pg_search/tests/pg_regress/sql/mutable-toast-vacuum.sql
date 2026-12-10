@@ -13,6 +13,8 @@ CREATE TABLE data_docstore_vacuum (
     id SERIAL PRIMARY KEY,
     doc_text VARCHAR
 );
+-- Without compression, a 9 kB value is enough to go to the TOAST table.
+ALTER TABLE data_docstore_vacuum ALTER COLUMN doc_text SET STORAGE EXTERNAL;
 
 CREATE INDEX data_docstore_vacuum_idx ON data_docstore_vacuum
 USING paradedb (id, doc_text)
@@ -20,15 +22,16 @@ WITH (mutable_segment_rows=2, background_layer_sizes='0', layer_sizes='1kb, 100k
 
 -- Several large toasted rows, landing in mutable segments.
 INSERT INTO data_docstore_vacuum (doc_text)
-SELECT repeat('BigData_ ', 200000) FROM generate_series(1, 6);
+SELECT repeat('BigData_ ', 1000) FROM generate_series(1, 6);
+SELECT pg_relation_size(reltoastrelid) > 0 AS toasted FROM pg_class WHERE relname = 'data_docstore_vacuum';
 
-SELECT mutable FROM paradedb.index_info('data_docstore_vacuum_idx') ORDER BY mutable;
+SELECT mutable FROM pdb.index_info('data_docstore_vacuum_idx') ORDER BY mutable;
 SELECT count(*) FROM data_docstore_vacuum WHERE doc_text ||| 'BigData_';
 
 -- Delete and update some rows to leave dead heap tuples (with toasted values) that
 -- VACUUM must reclaim from the mutable segment.
 DELETE FROM data_docstore_vacuum WHERE id IN (2, 4);
-UPDATE data_docstore_vacuum SET doc_text = repeat('BigData_ ', 200000) WHERE id = 6;
+UPDATE data_docstore_vacuum SET doc_text = repeat('BigData_ ', 1000) WHERE id = 6;
 
 -- This is the operation that previously errored on toasted mutable-segment rows.
 VACUUM data_docstore_vacuum;
@@ -41,7 +44,7 @@ SELECT count(*) FROM data_docstore_vacuum WHERE doc_text ||| 'BigData_';
 DO $$
 BEGIN
   FOR i IN 1..10 LOOP
-    UPDATE data_docstore_vacuum SET doc_text = repeat('BigData_ ', 200000) WHERE id = 1;
+    UPDATE data_docstore_vacuum SET doc_text = repeat('BigData_ ', 1000) WHERE id = 1;
   END LOOP;
 END$$;
 VACUUM data_docstore_vacuum;

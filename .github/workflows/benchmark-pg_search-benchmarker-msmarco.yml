@@ -67,7 +67,7 @@ jobs:
       - retry=when-interrupted
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
-      - extras=s3-cache+git-cache+apt-cache
+      - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       MSMARCO_SIZE: 113m
       PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
@@ -156,6 +156,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
+          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
           ref: ${{ env.BENCHMARK_REF }}
           dataset: msmarco
           size: ${{ env.MSMARCO_SIZE }}
@@ -266,7 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
-            -c "SELECT json_agg(v) FROM paradedb.vector_info('msmarco_bm25_idx', 'emb') AS v" \
+            -c "SELECT json_agg(v) FROM pdb.vector_info('msmarco_bm25_idx', 'emb') AS v" \
             > benchmark-artifacts/vector-info.json
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
             -c "SELECT to_json(reloptions) FROM pg_class WHERE oid = 'msmarco_bm25_idx'::regclass" \

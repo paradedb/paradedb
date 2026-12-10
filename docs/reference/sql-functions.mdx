@@ -6,9 +6,9 @@ canonical: https://www.paradedb.com/docs/reference/sql-functions
 
 This page lists the callable, user-facing SQL functions and function-like casts that make up ParadeDB's SQL API. It intentionally omits planner support functions, type input/output functions such as `pdb.simple_in`, and generated cast helper names. Use the casts documented here instead of calling those helpers directly.
 
-Older `paradedb.*` query builders and scoring functions are also intentionally omitted because `pdb.*` supersedes them.
+Older `paradedb.*` query builders, scoring functions, and tokenizer functions are also intentionally omitted because `pdb.*` supersedes them.
 
-Use `pdb` for query builders, scoring, and aggregates. Tokenizer utilities use `paradedb`. Index diagnostics and maintenance functions span both schemas, as listed below.
+Use `pdb` for query builders, scoring, aggregates, and tokenizer casts. Index diagnostics and maintenance functions span both schemas, as listed below.
 
 ## Query Builders
 
@@ -98,16 +98,6 @@ on PostgreSQL 17+, including `pg_maintain`, or table ownership on older versions
 
 Supported aggregate JSON shapes are documented under [Aggregates](/reference/aggregates/overview), including [terms](/reference/aggregates/bucket/terms), [range](/reference/aggregates/bucket/range), [histogram](/reference/aggregates/bucket/histogram), [date histogram](/reference/aggregates/bucket/datehistogram), [filters](/reference/aggregates/bucket/filters), [sum](/reference/aggregates/metrics/sum), [average](/reference/aggregates/metrics/average), [min/max](/reference/aggregates/metrics/minmax), [count](/reference/aggregates/metrics/count), [stats](/reference/aggregates/metrics/stats), [percentiles](/reference/aggregates/metrics/percentiles), [cardinality](/reference/aggregates/metrics/cardinality), and [top hits](/reference/aggregates/metrics/tophits).
 
-## Tokenizer Utilities
-
-| Function              | Signature                                                                                                                                                                                                                                                                                                                                                                                                                | Use                                                                        | Reference                                    |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- | -------------------------------------------- |
-| `paradedb.tokenizer`  | `paradedb.tokenizer(name text, remove_long int default 255, lowercase bool default true, min_gram int default null, max_gram int default null, prefix_only bool default null, language text default null, pattern text default null, stemmer text default null, stopwords_language text default null, stopwords_languages text[] default null, stopwords text[] default null, ascii_folding bool default null) -> jsonb` | Build JSON tokenizer configuration for `pdb.match` or `paradedb.tokenize`. | [Tokenizers](/reference/tokenizers/overview) |
-| `paradedb.tokenize`   | `paradedb.tokenize(tokenizer_setting jsonb, input_text text) -> table(token text, position int)`                                                                                                                                                                                                                                                                                                                         | Preview tokenizer output for a tokenizer configuration.                    | [Tokenizers](/reference/tokenizers/overview) |
-| `paradedb.tokenizers` | `paradedb.tokenizers() -> table(tokenizer text)`                                                                                                                                                                                                                                                                                                                                                                         | List tokenizer names available to `paradedb.tokenizer`.                    | [Tokenizers](/reference/tokenizers/overview) |
-
-ParadeDB also generates cast-support helpers such as `pdb.tokenize_simple`, `pdb.tokenize_icu`, `pdb.tokenize_ngram`, and `pdb.tokenize_edge_ngram`. Use tokenizer casts or `paradedb.tokenize(...)` instead of calling these generated helpers directly.
-
 ## Index Diagnostics and Maintenance
 
 | Function                              | Signature                                                                                                                                                                                                                                | Use                                                                                | Reference                                                                                        |
@@ -146,6 +136,12 @@ Related views:
 ## Tokenizer Casts
 
 Tokenizer configuration is usually expressed through casts when creating an index or issuing tokenizer-specific queries.
+
+To see the tokens that a tokenizer produces, cast the text to the tokenizer and then to `text[]`:
+
+```sql
+SELECT 'Hello world!'::pdb.simple::text[];
+```
 
 | Cast or typmod             | Use                                                                         | Reference                                                                           |
 | -------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |

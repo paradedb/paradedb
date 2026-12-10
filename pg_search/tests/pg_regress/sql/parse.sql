@@ -1,6 +1,7 @@
+SET paradedb.planner_warnings = 'off';
 \i common/common_setup.sql
 
-CALL paradedb.create_paradedb_test_table(
+CALL pdb.create_paradedb_test_table(
   schema_name => 'public',
   table_name => 'mock_items'
 );

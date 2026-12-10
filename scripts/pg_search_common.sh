@@ -9,7 +9,8 @@
 #  - 15.20
 #  - 16.16
 #  - 17.12
-#  - 18.7 (default)
+#  - 18.7
+#  - 19.0 (default)
 #
 # After sourcing, the following are available:
 #  - BUILD_PARAMS: array of build flags (--release, --profile <value>)
@@ -53,8 +54,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Change to pg_search directory
 cd "${SCRIPT_DIR}/../pg_search"
 
-# Set PostgreSQL version or use default 18.7
-PGVER=${PGVER:-18.7}
+# Set PostgreSQL version or use default 19.0
+PGVER=${PGVER:-19.0}
 
 # Extract major version and set port and feature flag
 BASEVER=${PGVER%%.*}

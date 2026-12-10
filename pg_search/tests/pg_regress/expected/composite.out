@@ -1000,13 +1000,13 @@ CREATE INDEX verify_idx
 ON verify_table
 USING paradedb (id, (ROW(first_field, second_field)::verify_composite));
 -- Verify the composite fields exist in the index schema
-SELECT EXISTS (SELECT 1 FROM paradedb.schema('verify_idx') WHERE name = 'first_field') AS first_field_exists;
+SELECT EXISTS (SELECT 1 FROM pdb.schema('verify_idx') WHERE name = 'first_field') AS first_field_exists;
  first_field_exists 
 --------------------
  t
 (1 row)
 
-SELECT EXISTS (SELECT 1 FROM paradedb.schema('verify_idx') WHERE name = 'second_field') AS second_field_exists;
+SELECT EXISTS (SELECT 1 FROM pdb.schema('verify_idx') WHERE name = 'second_field') AS second_field_exists;
  second_field_exists 
 ---------------------
  t
@@ -1067,7 +1067,7 @@ ON products_schema
 USING paradedb (id, (ROW(product_name, product_desc, product_price)::product_schema));
 -- Query the index schema to verify composite fields exist
 SELECT EXISTS (
-    SELECT 1 FROM paradedb.schema('idx_products_schema')
+    SELECT 1 FROM pdb.schema('idx_products_schema')
     WHERE name IN ('product_name', 'product_desc', 'product_price')
 ) AS fields_exist;
  fields_exist 
@@ -1076,7 +1076,7 @@ SELECT EXISTS (
 (1 row)
 
 -- Verify all three fields are present
-SELECT COUNT(*) AS field_count FROM paradedb.schema('idx_products_schema')
+SELECT COUNT(*) AS field_count FROM pdb.schema('idx_products_schema')
 WHERE name IN ('product_name', 'product_desc', 'product_price');
  field_count 
 -------------
@@ -1136,7 +1136,7 @@ CREATE INDEX idx_tokenized ON tokenized_test USING paradedb (
     (ROW(title, title)::tokenized_fields)
 );
 -- Validate that pdb.simple tokenizer was applied (should show 'default' tokenizer for title_simple)
-SELECT * FROM paradedb.schema('idx_tokenized') ORDER BY name;
+SELECT * FROM pdb.schema('idx_tokenized') ORDER BY name;
      name     | field_type | stored | indexed | fast | fieldnorms | expand_dots |            tokenizer             |  record  | normalizer 
 --------------+------------+--------+---------+------+------------+-------------+----------------------------------+----------+------------
  ctid         | U64        | f      | t       | t    | f          |             |                                  |          | 
@@ -1198,7 +1198,7 @@ CREATE INDEX idx_ngram ON ngram_test USING paradedb (
     (ROW(content, content)::ngram_fields)
 );
 -- Validate that ngram tokenizer was applied (should show 'ngram_mingram:2_maxgram:4...' for content_ngram)
-SELECT * FROM paradedb.schema('idx_ngram') ORDER BY name;
+SELECT * FROM pdb.schema('idx_ngram') ORDER BY name;
      name      | field_type | stored | indexed | fast | fieldnorms | expand_dots |                 tokenizer                  |  record  | normalizer 
 ---------------+------------+--------+---------+------+------------+-------------+--------------------------------------------+----------+------------
  content       | Str        | f      | t       | f    | t          |             | unicode_words_removeemojis:false           | position | 
@@ -1260,7 +1260,7 @@ CREATE INDEX idx_stemmer ON stemmer_test USING paradedb (
     (ROW(content, content)::stemmer_fields)
 );
 -- Validate that stemmer tokenizer was applied (should show 'default[stemmer=English]' for content_stemmed)
-SELECT * FROM paradedb.schema('idx_stemmer') ORDER BY name;
+SELECT * FROM pdb.schema('idx_stemmer') ORDER BY name;
       name       | field_type | stored | indexed | fast | fieldnorms | expand_dots |            tokenizer             |  record  | normalizer 
 -----------------+------------+--------+---------+------+------------+-------------+----------------------------------+----------+------------
  content         | Str        | f      | t       | f    | t          |             | unicode_words_removeemojis:false | position | 
@@ -2014,6 +2014,7 @@ SELECT id, name, rating, in_stock
 FROM smoke_test
 WHERE id @@@ pdb.parse('category:Electronics') AND rating > 4.0 AND in_stock = true
 ORDER BY rating DESC, id;
+WARNING:  Query on table "smoke_test" has predicate not covered by the index: in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -2030,6 +2031,7 @@ SELECT id, name, rating, in_stock
 FROM smoke_test
 WHERE id @@@ pdb.parse('category:Electronics') AND rating > 4.0 AND in_stock = true
 ORDER BY rating DESC, id;
+WARNING:  Query on table "smoke_test" has predicate not covered by the index: in_stock. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |       name        | rating | in_stock 
 ----+-------------------+--------+----------
   3 | Gaming Mouse      |    4.8 | t
@@ -2559,7 +2561,7 @@ CREATE INDEX idx_json_composite ON json_test USING paradedb (
     (ROW(metadata, tags)::json_composite)
 );
 -- Validate schema shows JSON field
-SELECT * FROM paradedb.schema('idx_json_composite') ORDER BY name;
+SELECT * FROM pdb.schema('idx_json_composite') ORDER BY name;
    name   | field_type | stored | indexed | fast | fieldnorms | expand_dots |            tokenizer             |  record  | normalizer 
 ----------+------------+--------+---------+------+------------+-------------+----------------------------------+----------+------------
  ctid     | U64        | f      | t       | t    | f          |             |                                  |          | 
@@ -2704,7 +2706,7 @@ CREATE INDEX idx_multi_tokenizer ON multi_tokenizer_test USING paradedb (
     (ROW(description, description::pdb.ngram(3,3))::multi_tokenizer_composite)
 );
 -- Validate schema shows both fields with different tokenizers
-SELECT * FROM paradedb.schema('idx_multi_tokenizer') ORDER BY name;
+SELECT * FROM pdb.schema('idx_multi_tokenizer') ORDER BY name;
      name      | field_type | stored | indexed | fast | fieldnorms | expand_dots |                 tokenizer                  |  record  | normalizer 
 ---------------+------------+--------+---------+------+------------+-------------+--------------------------------------------+----------+------------
  ctid          | U64        | f      | t       | t    | f          |             |                                            |          | 
@@ -2809,7 +2811,7 @@ CREATE INDEX idx_numeric_expr ON numeric_expr_test USING paradedb (
     (ROW(price, price * 0.9)::numeric_expr_composite)
 );
 -- Validate schema
-SELECT * FROM paradedb.schema('idx_numeric_expr') ORDER BY name;
+SELECT * FROM pdb.schema('idx_numeric_expr') ORDER BY name;
        name       | field_type | stored | indexed | fast | fieldnorms | expand_dots | tokenizer | record | normalizer 
 ------------------+------------+--------+---------+------+------------+-------------+-----------+--------+------------
  ctid             | U64        | f      | t       | t    | f          |             |           |        | 

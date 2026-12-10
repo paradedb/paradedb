@@ -122,7 +122,7 @@ jobs:
         with:
           packages: >-
             --no-install-recommends
-            lsof build-essential clang lld flex bison pkg-config ca-certificates git
+            build-essential clang lld flex bison pkg-config ca-certificates git
             libreadline-dev zlib1g-dev libssl-dev libkrb5-dev liblz4-dev libzstd-dev
             libcurl4-openssl-dev libopenblas-dev gdb
 
@@ -230,7 +230,7 @@ jobs:
       - name: Source LLVM coverage environment (pgrx)
         if: matrix.pg_impl == 'pgrx' && (github.event_name != 'pull_request' || matrix.pg_version == 19)
         run: |
-          source <(cargo llvm-cov show-env --export-prefix)
+          source <(cargo llvm-cov show-env --sh)
           cargo llvm-cov clean --workspace
           env | grep -E '^(RUSTC_WRAPPER=|RUSTFLAGS=|LLVM_PROFILE_FILE=|CARGO_LLVM_COV|__CARGO_LLVM_COV)' >> "$GITHUB_ENV"
 
@@ -286,7 +286,7 @@ jobs:
             # builds and installs. `cargo llvm-cov` passes its target dir as `--target-dir`, so that
             # build lands in target/ instead of target/llvm-cov-target/ and is missing from the report.
             # Exporting the environment instead, as the pgrx job does, keeps both under target/.
-            source <(cargo llvm-cov show-env --export-prefix)
+            source <(cargo llvm-cov show-env --sh)
             cargo llvm-cov clean --workspace
             RUST_BACKTRACE=1 cargo test --jobs $(nproc) "${CRATES[@]}" --features pg${{ matrix.pg_version }} --no-default-features
             cargo llvm-cov report --lcov --output-path ../coverage-unit-${{ matrix.pg_version }}-${{ matrix.pg_impl }}-${{ matrix.arch }}.lcov

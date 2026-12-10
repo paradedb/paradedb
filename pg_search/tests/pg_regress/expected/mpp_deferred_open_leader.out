@@ -1,8 +1,14 @@
 -- A NOT IN subquery on the probe side of a broadcast join: the distributed planner caps the
 -- null-aware anti join to one task and leaves it in the leader's stage, so the leader itself
--- must scan the 2-segment jn_excl leaf. Its reader is built from the manifest captured at
--- query start (no second open), replaying the same view the workers open; the query keeps its
--- MPP launch and returns the serial result.
+-- must scan a 2-segment leaf. Its reader is built from the manifest captured at query start
+-- (no second open), replaying the same view the workers open; the query keeps its MPP launch
+-- and returns the serial result.
+--
+-- Which leaf the leader hosts depends on the join's orientation. Before DataFusion 56 a
+-- null-aware anti join could not be swapped, so it ran as LeftAnti with mdo_excl on the probe
+-- side and the leader scanned mdo_excl. DataFusion 56 swaps it to RightAnti: mdo_excl becomes
+-- the build side and is broadcast from a worker stage, and the leader scans mdo_items instead.
+-- Either way the leader opens a 2-segment leaf, which is what this test pins.
 CREATE EXTENSION IF NOT EXISTS pg_search;
 SET paradedb.enable_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -31,16 +37,15 @@ SET max_parallel_workers = 8;
 SET min_parallel_table_scan_size = 0;
 SET parallel_setup_cost = 0;
 SET parallel_tuple_cost = 0;
--- The 2-segment mdo_excl leaf must sit in the leader's box: the lines before the first stage
--- separator. Asserted structurally rather than by storing the whole plan, which is sensitive
--- to DataFusion's rendering.
+-- A 2-segment leaf must sit in the leader's box: the lines before the first stage separator.
+-- Asserted structurally rather than by storing the whole plan, which is sensitive to
+-- DataFusion's rendering.
 CREATE TEMP TABLE mdo_outcome (line text);
 DO $$
 DECLARE
     r record;
     in_leader_box boolean := true;
     leaf_in_leader boolean := false;
-    leaf_seen boolean := false;
 BEGIN
     FOR r IN EXECUTE 'EXPLAIN (VERBOSE, COSTS OFF)
         SELECT i.id FROM mdo_items i JOIN mdo_small s ON s.val = i.id
@@ -51,17 +56,14 @@ BEGIN
         IF r."QUERY PLAN" LIKE '%└──%' THEN
             in_leader_box := false;
         END IF;
-        IF r."QUERY PLAN" LIKE '%table=mdo_excl, segments=2%' THEN
-            leaf_seen := true;
-            leaf_in_leader := leaf_in_leader OR in_leader_box;
+        IF in_leader_box AND r."QUERY PLAN" LIKE '%PgSearchScan: table=%, segments=2%' THEN
+            leaf_in_leader := true;
         END IF;
     END LOOP;
-    IF NOT leaf_seen THEN
-        INSERT INTO mdo_outcome VALUES ('plan: UNEXPECTED, no 2-segment mdo_excl leaf');
-    ELSIF leaf_in_leader THEN
-        INSERT INTO mdo_outcome VALUES ('plan: mdo_excl leaf is leader-hosted');
+    IF leaf_in_leader THEN
+        INSERT INTO mdo_outcome VALUES ('plan: a 2-segment leaf is leader-hosted');
     ELSE
-        INSERT INTO mdo_outcome VALUES ('plan: UNEXPECTED, mdo_excl leaf is worker-hosted');
+        INSERT INTO mdo_outcome VALUES ('plan: UNEXPECTED, no 2-segment leaf is leader-hosted');
     END IF;
 END$$;
 -- JoinScan: the leader opens and scans mdo_excl itself.
@@ -132,11 +134,11 @@ BEGIN
     END IF;
 END$$;
 SELECT line FROM mdo_outcome ORDER BY line;
-                 line                 
---------------------------------------
+                  line                   
+-----------------------------------------
  aggregatescan: launched workers
  joinscan: launched workers
- plan: mdo_excl leaf is leader-hosted
+ plan: a 2-segment leaf is leader-hosted
 (3 rows)
 
 -- Serial parity.

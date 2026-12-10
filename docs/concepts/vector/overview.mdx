@@ -36,9 +36,8 @@ clustered, what the query reads, and how a filter is applied.
 
 ## Clusters
 
-ParadeDB groups nearby vectors into clusters. A query does not compare itself
-against every vector. It ranks the clusters by how close they are to the query
-and reads the nearest ones.
+ParadeDB groups nearby vectors into clusters. At query time, it ranks the
+clusters by distance to the query vector and searches the closest ones first.
 
 Reading more clusters finds more of the true nearest neighbors and takes longer.
 One setting, [`paradedb.vector_cluster_max_probe`](/reference/vector/tuning),

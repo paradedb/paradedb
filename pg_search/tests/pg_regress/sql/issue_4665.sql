@@ -54,7 +54,7 @@ ANALYZE issue_4665_test;
 
 -- Confirm multiple segments were produced
 SELECT COUNT(*) > 1 AS has_multiple_segments
-FROM paradedb.index_info('issue_4665_idx');
+FROM pdb.index_info('issue_4665_idx');
 
 -- ============================================================================
 -- CUSTOM plan

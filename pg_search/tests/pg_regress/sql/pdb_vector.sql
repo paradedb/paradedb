@@ -47,7 +47,7 @@ CREATE TABLE scalar_vectors (id integer, vec pdb.vector(3));
 INSERT INTO scalar_vectors VALUES (1, '[1,0,0]'), (2, '[0,1,0]'), (3, NULL);
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id FROM scalar_vectors ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-SELECT id, paradedb.vector_dims(vec) AS dimensions,
+SELECT id, pdb.vector_dims(vec) AS dimensions,
        vec <-> vec AS l2, vec <#> vec AS negative_inner_product,
        vec <=> vec AS cosine, paradedb.vector_cmp(vec, vec) AS comparison
 FROM scalar_vectors ORDER BY id;
@@ -88,7 +88,7 @@ DROP INDEX native_vectors_idx;
 CREATE INDEX native_vectors_idx ON native_vectors USING paradedb (id, vec);
 SELECT id FROM native_vectors WHERE id @@@ pdb.all() ORDER BY vec <-> '[1,0,0]' LIMIT 3;
 DROP INDEX native_vectors_idx;
-CREATE INDEX native_vectors_idx ON native_vectors USING bm25 (id, vec pdb.vector_ip_ops);
+CREATE INDEX native_vectors_idx ON native_vectors USING paradedb (id, vec pdb.vector_ip_ops);
 SELECT id FROM native_vectors WHERE id @@@ pdb.all() ORDER BY vec <#> '[1,0,0]' LIMIT 3;
 DROP TABLE native_vectors;
 
@@ -96,7 +96,7 @@ DROP TABLE native_vectors;
 CREATE TABLE native_vector_toast (vec pdb.vector(1024));
 INSERT INTO native_vector_toast
 SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
-SELECT paradedb.vector_dims(vec) AS dimensions,
+SELECT pdb.vector_dims(vec) AS dimensions,
        vec = vec::text::pdb.vector AS text_roundtrip,
        vec <-> vec AS self_distance,
        vec <#> vec AS negative_inner_product,
@@ -106,7 +106,7 @@ ALTER TABLE native_vector_toast ALTER COLUMN vec SET COMPRESSION pglz;
 TRUNCATE native_vector_toast;
 INSERT INTO native_vector_toast
 SELECT array_agg((i % 13)::real ORDER BY i)::pdb.vector FROM generate_series(1,1024) i;
-SELECT paradedb.vector_dims(vec) AS dimensions,
+SELECT pdb.vector_dims(vec) AS dimensions,
        vec = vec::text::pdb.vector AS text_roundtrip,
        vec <-> vec AS self_distance,
        vec <#> vec AS negative_inner_product,
@@ -130,10 +130,10 @@ CREATE EXTENSION pg_search;
 SELECT EXISTS (SELECT FROM pg_extension WHERE extname = 'vector') AS pgvector_installed;
 
 -- Sample embeddings always use the native vector type
-CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 SELECT format_type(atttypid, atttypmod) AS embedding_type
 FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
-SELECT count(*) AS rows, bool_and(paradedb.vector_dims(embedding) = 8) AS dimensions_match
+SELECT count(*) AS rows, bool_and(pdb.vector_dims(embedding) = 8) AS dimensions_match
 FROM mock_items;
 DROP TABLE mock_items;
 CREATE TABLE native_vectors (id integer PRIMARY KEY, embedding pdb.vector(3));
@@ -150,10 +150,10 @@ ORDER BY embedding <=> '[1,0,0]' LIMIT 2;
 CREATE EXTENSION vector;
 
 -- Sample embeddings remain native when pgvector is installed
-CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 SELECT format_type(atttypid, atttypmod) AS embedding_type
 FROM pg_attribute WHERE attrelid = 'mock_items'::regclass AND attname = 'embedding';
-SELECT count(*) AS rows, bool_and(paradedb.vector_dims(embedding) = 8) AS dimensions_match
+SELECT count(*) AS rows, bool_and(pdb.vector_dims(embedding) = 8) AS dimensions_match
 FROM mock_items;
 DROP TABLE mock_items;
 

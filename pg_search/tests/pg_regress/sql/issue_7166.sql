@@ -8,12 +8,12 @@ INSERT INTO issue_7166 VALUES
     (4, '{"n": 6}'),
     (5, '{"n": 6.5}'),
     (6, '{"n": 8}');
+SET paradedb.planner_warnings = 'off';
 CREATE INDEX issue_7166_idx ON issue_7166
 USING paradedb (id, payload)
 WITH (json_fields = '{"payload": {"indexed": true, "fast": true, "expand_dots": true}}');
 ANALYZE issue_7166;
 
-SET paradedb.planner_warnings = 'off';
 SET paradedb.enable_custom_scan = on;
 
 -- Integer bounds on a JSON path that also holds fractional values keep their kind

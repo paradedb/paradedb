@@ -60,7 +60,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[table_a]
      :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(a_id@0, id@1)]
      :         CooperativeExec
-     :           PgSearchScan: table=table_b, segments=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
+     :           PgSearchScan: table=table_b, segments=1, dynamic_filters=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
      :         CooperativeExec
      :           PgSearchScan: table=table_a, segments=1, dynamic_filters=2, query={"with_index":{"query":{"tokenized_phrase":{"field":"category","phrase":"target_category","slop":null}}}}
 (15 rows)
@@ -228,8 +228,8 @@ WHERE (id, category) IN (
 AND id @@@ pdb.all()
 ORDER BY id ASC
 LIMIT 10;
-                                                            QUERY PLAN                                                             
------------------------------------------------------------------------------------------------------------------------------------
+                                                                     QUERY PLAN                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: table_a.id, table_a.category
    Relation Tree: table_a SEMI table_b
@@ -242,7 +242,7 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[table_a]
      :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(a_id@0, id@1), (category@1, category@2)]
      :         CooperativeExec
-     :           PgSearchScan: table=table_b, segments=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
+     :           PgSearchScan: table=table_b, segments=1, dynamic_filters=1, visibility=eager, query={"term":{"field":"group_id","value":"group_1"}}
      :         CooperativeExec
      :           PgSearchScan: table=table_a, segments=1, dynamic_filters=2, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (15 rows)

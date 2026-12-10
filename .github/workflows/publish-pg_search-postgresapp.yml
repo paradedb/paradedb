@@ -40,7 +40,7 @@ jobs:
         id: versions
         run: echo 'pg_versions=[18,19]' >> "$GITHUB_OUTPUT"
 
-  publish-pg_search-postgresapp:
+  build-and-upload-postgresapp:
     name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
     runs-on: macos-26
     needs: setup
@@ -338,7 +338,7 @@ jobs:
 
   update-postgresapp:
     name: Open Postgres.app Release PR
-    needs: [setup, publish-pg_search-postgresapp]
+    needs: [setup, build-and-upload-postgresapp]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -346,7 +346,7 @@ jobs:
       group: postgresapp-release-pr
     env:
       PG_VERSIONS: ${{ needs.setup.outputs.pg_versions }}
-      TAG_VERSION: ${{ needs.publish-pg_search-postgresapp.outputs.tag_version }}
+      TAG_VERSION: ${{ needs.build-and-upload-postgresapp.outputs.tag_version }}
       UPSTREAM: PostgresApp/PostgresApp
       FORK: paradedb/PostgresApp
 
@@ -468,7 +468,7 @@ jobs:
 
   notify-failure:
     name: Notify Slack on Failure
-    needs: [setup, publish-pg_search-postgresapp, update-postgresapp]
+    needs: [setup, build-and-upload-postgresapp, update-postgresapp]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

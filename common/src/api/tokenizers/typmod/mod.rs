@@ -26,14 +26,15 @@ use pgrx::pg_sys::BuiltinOid;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::spi::{OwnedPreparedStatement, Query};
 use pgrx::{
-    Array, PgLogLevel, PgOid, PgSqlErrorCode, PgSubXactCallbackEvent, PgXactCallbackEvent, Spi,
-    extension_sql, function_name, pg_extern, pg_sys, register_subxact_callback,
-    register_xact_callback,
+    Array, PgLogLevel, PgOid, PgSqlErrorCode, PgSubXactCallbackEvent, PgTryBuilder,
+    PgXactCallbackEvent, Spi, extension_sql, function_name, pg_extern, pg_sys,
+    register_subxact_callback, register_xact_callback,
 };
 use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, CString};
 use std::fmt::Display;
 use std::ops::Index;
+use std::panic::AssertUnwindSafe;
 use std::str::FromStr;
 use std::sync::OnceLock;
 use tantivy::tokenizer::Language;
@@ -49,7 +50,35 @@ use tokenizers::SearchNormalizer;
 // these C-ABI symbols.
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
+    reject_repeated_keys(typmod_parts.iter());
     save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
+}
+
+/// Keys that are an error when given twice. Otherwise the first value wins and the second is
+/// silently ignored.
+const SINGLE_USE_KEYS: &[&str] = &["stopwords"];
+
+// Checked here and not in `TypmodSchema::validate`, which also runs when an existing index
+// loads and so must accept what older versions stored.
+fn reject_repeated_keys<'a>(parts: impl Iterator<Item = Option<&'a CStr>>) {
+    let mut seen = Vec::new();
+    for part in parts.flatten() {
+        let Some((key, _)) = part.to_str().ok().and_then(|p| p.split_once('=')) else {
+            continue;
+        };
+        if !SINGLE_USE_KEYS.contains(&key) {
+            continue;
+        }
+        if seen.contains(&key) {
+            ErrorReport::new(
+                PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,
+                format!("Option '{key}' is given more than once"),
+                function_name!(),
+            )
+            .report(PgLogLevel::ERROR);
+        }
+        seen.push(key);
+    }
 }
 
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
@@ -188,7 +217,10 @@ impl FromStr for Property {
         match value {
             None => Ok(Property::None(key)),
             Some(s) => {
-                if s.starts_with('/') && s.ends_with('/') {
+                // A stopword can look like a number, a boolean or a regex.
+                if key.as_deref() == Some("stopwords") {
+                    Ok(Property::String(key, s.to_string()))
+                } else if s.starts_with('/') && s.ends_with('/') {
                     let regex = s.trim_matches('/').to_string();
                     Ok(Property::Regex(
                         key,
@@ -797,8 +829,23 @@ pub fn save_typmod<'a>(typmod: impl Iterator<Item = Option<&'a CStr>>) -> Result
         None => {
             let (schema, _) = lookup_internal_function("_save_typmod(text[])")
                 .expect("the `pdb._save_typmod(text[])` function should exist");
-            Spi::get_one_with_args::<i32>(&format!("SELECT {schema}._save_typmod($1)"), &datum)?
-                .ok_or(Error::NullTypmodEntry)?
+            let query = format!("SELECT {schema}._save_typmod($1)");
+            PgTryBuilder::new(AssertUnwindSafe(|| {
+                Spi::get_one_with_args::<i32>(&query, &datum)
+            }))
+            .catch_when(PgSqlErrorCode::ERRCODE_PROGRAM_LIMIT_EXCEEDED, |_| {
+                // The options are a btree index key, limited to about 2.7 KB after compression.
+                ErrorReport::new(
+                    PgSqlErrorCode::ERRCODE_PROGRAM_LIMIT_EXCEEDED,
+                    "tokenizer options are too long",
+                    function_name!(),
+                )
+                .set_hint("Use a shorter stopword list.")
+                .report(PgLogLevel::ERROR);
+                unreachable!("an ERROR report does not return")
+            })
+            .execute()?
+            .ok_or(Error::NullTypmodEntry)?
         }
     };
     remember_added(AddedEntry::Save(as_text.clone()));

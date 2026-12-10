@@ -96,6 +96,8 @@ With this configuration:
 - **Search time**: queries against `description` automatically use the `unicode_words` tokenizer
 
 The `search_tokenizer` value can include parameters, e.g. `search_tokenizer='simple(lowercase=false)'`.
+Commas separate the parameters, so `stopwords` takes a single word here, such as `search_tokenizer='simple(stopwords=the)'`.
+For a longer list, use a [tokenizer cast](/reference/token-filters/stopwords#custom-lists) on the field.
 
 Because `search_tokenizer` only affects query-time behavior, you can change it without reindexing:
 

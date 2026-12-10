@@ -60,7 +60,10 @@ SELECT 'The cat in the hat'::pdb.simple('stopwords=the,in')::text[];
 (1 row)
 ```
 
-The words are compared with the lowercased tokens, so write them in lowercase. A custom list can be used together with `stopwords_language`.
+A word in the list must match a token exactly. Tokens are lowercased before this step, so write the words in lowercase unless the cast sets `lowercase=false`.
+A custom list can be used together with `stopwords_language`.
+
+The options of one cast can take up to about 2,700 bytes after compression, which is room for a few hundred words.
 
 ## Example
 

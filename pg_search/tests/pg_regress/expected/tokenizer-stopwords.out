@@ -74,6 +74,46 @@ SELECT 'the fox'::pdb.simple('stopwords=')::text[];
  {the,fox}
 (1 row)
 
+-- A word that looks like a number, a boolean or a regex is still a word.
+SELECT 'a 0 b'::pdb.simple('stopwords=0')::text[];
+ text  
+-------
+ {a,b}
+(1 row)
+
+SELECT 'a true b'::pdb.simple('stopwords=true')::text[];
+ text  
+-------
+ {a,b}
+(1 row)
+
+SELECT 'a nan b'::pdb.simple('stopwords=nan')::text[];
+ text  
+-------
+ {a,b}
+(1 row)
+
+SELECT 'a /x/ b'::pdb.whitespace('stopwords=/x/')::text[];
+ text  
+-------
+ {a,b}
+(1 row)
+
+-- A second stopwords option is an error, not a longer list.
+SELECT 'the a b'::pdb.simple('stopwords=the', 'stopwords=a')::text[];
+ERROR:  Option 'stopwords' is given more than once at character 19
+-- A list too long to store.
+\set VERBOSITY terse
+DO $$
+BEGIN
+    EXECUTE format(
+        'SELECT %L::pdb.simple(%L)::text[]',
+        'keep',
+        'stopwords=' || (SELECT string_agg(md5(g::text), ',') FROM generate_series(1, 200) g)
+    );
+END $$;
+ERROR:  tokenizer options are too long at character 16
+\set VERBOSITY default
 -- An index with a stopword list: the words are not indexed, and a query for them finds nothing.
 CREATE TABLE stopwords_items (id serial PRIMARY KEY, description text);
 INSERT INTO stopwords_items (description) VALUES
@@ -129,3 +169,21 @@ SELECT id FROM stopwords_items WHERE description ### 'shoes trail'::pdb.slop(2) 
 (1 row)
 
 DROP TABLE stopwords_items;
+-- In the search_tokenizer option, commas separate the parameters, so only the first word is a stopword.
+CREATE TABLE stopwords_search (id serial PRIMARY KEY, description text);
+INSERT INTO stopwords_search (description) VALUES ('the cat'), ('a cat'), ('the dog');
+CREATE INDEX stopwords_search_idx ON stopwords_search
+USING paradedb (id, (description::pdb.simple))
+WITH (search_tokenizer = 'simple(stopwords=the,a)');
+SELECT id FROM stopwords_search WHERE description ||| 'the' ORDER BY id;
+ id 
+----
+(0 rows)
+
+SELECT id FROM stopwords_search WHERE description ||| 'a' ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+DROP TABLE stopwords_search;

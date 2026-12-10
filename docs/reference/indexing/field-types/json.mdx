@@ -237,3 +237,15 @@ modelBuilder.Entity<MockItem>()
 ```
 
 </CodeGroup>
+
+## Keys with Dots
+
+By default, a dot in a key splits the key into a path, so `{"a.b": "x"}` is indexed like `{"a": {"b": "x"}}`.
+To index a key with dots as one key, add `expand_dots=false` to the tokenizer cast:
+
+```sql
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (metadata::pdb.unicode_words('expand_dots=false')));
+```
+
+To search such a key, escape its dots in a query string, such as `metadata @@@ 'a\.b:x'`.

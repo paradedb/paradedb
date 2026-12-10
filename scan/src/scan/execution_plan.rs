@@ -92,8 +92,9 @@ pub use crate::scan::lazy_sort::{
     LazyParallelMode, LazySortConfig, LazySortTelemetry, LazySortTelemetryState, TopKSelectivity,
 };
 use crate::scan::pre_filter::{
-    DynamicFilterPushdownOutcome, DynamicFilterStrategySinks, InListLinearFallback, PreFilter,
-    collect_filters, try_dynamic_filter_pushdown,
+    DynamicFilterPushdownEligibility, DynamicFilterPushdownOutcome, DynamicFilterStrategySinks,
+    InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown, collect_filters,
+    try_dynamic_filter_pushdown,
 };
 use crate::scan::range_partitioning::{
     RangePartitioning, RangeSplitPoints, RangeSplitPointsDataFusionExt,
@@ -2744,6 +2745,122 @@ pub fn visit_scan_nodes(plan: &Arc<dyn ExecutionPlan>, visit: &mut impl FnMut(&P
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct RoutingSelectivityInputs {
+    base_match_fraction: f64,
+    join_filter: DynamicJoinFilter,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DynamicJoinFilter {
+    /// No pushable dynamic join filter exists on this scan; the static query is final.
+    None,
+    /// A dynamic join filter can push down on workers with estimated selectivity
+    /// `join_selectivity` and known shortlist post-filter eligibility.
+    Present {
+        join_selectivity: TopKSelectivity,
+        shortlist_post_filter: ShortlistPostFilter,
+        pushdown: JoinFilterPushdownCertainty,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JoinFilterPushdownCertainty {
+    /// Pushdown is guaranteed regardless of build-side cardinality (`Auto` / `Hash`).
+    Guaranteed,
+    /// Pushdown depends on runtime build-side cardinality fitting in `InListExpr`; route
+    /// conservatively for the smaller of the pushed and unpushed match fractions so workers
+    /// never under-provision clusters if pushdown does not fire.
+    Conditional,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortlistPostFilter {
+    /// Workers will select `PostFilterStage::AfterQuantizedScoring` (each opened cluster charges
+    /// `1.0` work unit regardless of true join selectivity).
+    Eligible,
+    /// Workers will use `Pre` or `PostFilterStage::BeforeQuantizedScoring`.
+    Ineligible,
+}
+
+fn routing_match_fraction(inputs: RoutingSelectivityInputs) -> f64 {
+    let base = inputs.base_match_fraction.clamp(0.0, 1.0);
+    match inputs.join_filter {
+        DynamicJoinFilter::None => base,
+        DynamicJoinFilter::Present {
+            join_selectivity,
+            shortlist_post_filter,
+            pushdown,
+        } => {
+            let pushed = match shortlist_post_filter {
+                ShortlistPostFilter::Eligible => 1.0,
+                ShortlistPostFilter::Ineligible => (base * join_selectivity.0).clamp(0.0, 1.0),
+            };
+            match pushdown {
+                JoinFilterPushdownCertainty::Guaranteed => pushed,
+                JoinFilterPushdownCertainty::Conditional => pushed.min(base),
+            }
+        }
+    }
+}
+
+fn estimate_routing_match_fraction(
+    scan: &PgSearchScanPlan,
+    reader: &SearchIndexReader,
+    field_name: &crate::api::FieldName,
+) -> f64 {
+    let base_match_fraction = reader.estimate_vector_match_fraction();
+    let eligibility = classify_dynamic_filter_pushdown(
+        &scan.dynamic_filters,
+        &scan.schema(),
+        reader.schema(),
+        crate::gucs::hash_join_filter_pushdown(),
+    );
+
+    let (pushdown, dyn_uses_fast_fields) = match eligibility {
+        DynamicFilterPushdownEligibility::None => {
+            return routing_match_fraction(RoutingSelectivityInputs {
+                base_match_fraction,
+                join_filter: DynamicJoinFilter::None,
+            });
+        }
+        DynamicFilterPushdownEligibility::Conditional { uses_fast_fields } => {
+            (JoinFilterPushdownCertainty::Conditional, uses_fast_fields)
+        }
+        DynamicFilterPushdownEligibility::Guaranteed { uses_fast_fields } => {
+            (JoinFilterPushdownCertainty::Guaranteed, uses_fast_fields)
+        }
+    };
+
+    let join_selectivity = scan
+        .lazy_sort()
+        .map_or(TopKSelectivity::ALL, |ls| ls.unpushed_join_selectivity);
+    let estimated_matches = (reader.estimate_vector_matches() * join_selectivity.0).ceil() as usize;
+    let static_uses_fast_fields = match reader.vector_filter_strategy {
+        Some(VectorFilterStrategy::Post { .. }) => true,
+        Some(VectorFilterStrategy::Pre { uses_fast_fields }) => uses_fast_fields,
+        None => reader.weight().uses_fast_fields(),
+    };
+    let uses_fast_fields = static_uses_fast_fields || dyn_uses_fast_fields;
+    let shortlist_post_filter = if reader
+        .supports_shortlist_post_filter(field_name, estimated_matches, uses_fast_fields)
+        .unwrap_or(false)
+    {
+        ShortlistPostFilter::Eligible
+    } else {
+        ShortlistPostFilter::Ineligible
+    };
+
+    routing_match_fraction(RoutingSelectivityInputs {
+        base_match_fraction,
+        join_filter: DynamicJoinFilter::Present {
+            join_selectivity,
+            shortlist_post_filter,
+            pushdown,
+        },
+    })
+}
+
 pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
     run_on_main_thread(|token| {
         let mut plans = HashMap::default();
@@ -2762,21 +2879,22 @@ pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
                 | ExecutionState::RangePartitioned { scan_state, .. } => scan_state.get_mut(token),
                 ExecutionState::Consumed | ExecutionState::Uninitialized => return,
             };
+            let match_fraction = estimate_routing_match_fraction(scan, &scan_state.reader, name);
             let key = serde_json::to_vec(&(
                 scan_state.source_idx,
                 scan.indexrelid,
                 name,
                 query,
                 scan.resolved_query(),
+                match_fraction.to_bits(),
             ))
             .expect("vector routing identity must serialize");
             let plan = plans.entry(key).or_insert_with(|| {
-                // Build-side join filters are not available until workers execute.
                 Arc::new(SharedVectorRouting::from(
                     scan_state.reader.vector_routing_plan(
                         name,
                         query,
-                        0.0,
+                        match_fraction,
                         scan_state.reader.vector_search_budget(name),
                     ),
                 ))

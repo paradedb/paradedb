@@ -17,25 +17,26 @@
 
 use crate::schema::{text, wrap};
 use crate::sql::{ParsedStatement, comparison};
-use pg_query::{Node, NodeEnum, protobuf as pb};
+use pg_query::{DeparseOptions, Node, NodeEnum, protobuf as pb};
 use std::collections::HashMap;
+use std::hash::Hash;
 
 type Name = Vec<String>;
 
-// `ALTER ... SET SCHEMA` keeps the object's OID, so the operators, casts, types
-// and indexes that depend on it stay valid. A DROP and CREATE cannot do that, so
-// the moves in the fragments are applied to the base schema before the diff.
+// The install and update scripts run with `search_path` set to the schema in
+// `pg_search.control`, so an unqualified name in them means this schema.
+const EXTENSION_SCHEMA: &str = "paradedb";
+
+// `ALTER ... SET SCHEMA` keeps the OID, so its dependents stay valid. Apply the
+// moves to the base before the diff.
 #[derive(Default)]
 pub struct Moves {
-    // Types and relations, by each name the base or a fragment writes them with.
     relations: HashMap<Name, String>,
-    // Routines by name and argument types.
     signatures: HashMap<(Name, Vec<String>), String>,
-    // Routines that every reference by name can mean, such as an operator's function.
     routines: HashMap<Name, String>,
-    // Operator classes and families by access method and name.
     classes: HashMap<(String, Name), String>,
     families: HashMap<(String, Name), String>,
+    pub notes: Vec<String>,
 }
 
 struct Routine {
@@ -101,25 +102,56 @@ fn name(nodes: &[Node]) -> Option<Name> {
         .collect()
 }
 
+fn canonical(name: &[String]) -> Name {
+    match name {
+        [single] => vec![EXTENSION_SCHEMA.to_owned(), single.clone()],
+        _ => name.to_vec(),
+    }
+}
+
 fn relation_name(relation: &pb::RangeVar) -> Name {
-    [&relation.schemaname, &relation.relname]
+    let name: Name = [&relation.schemaname, &relation.relname]
         .into_iter()
         .filter(|name| !name.is_empty())
         .cloned()
-        .collect()
+        .collect();
+    canonical(&name)
 }
 
-fn moved(schema: &str, current: &Name) -> Vec<Node> {
+fn moved(schema: &str, current: &[String]) -> Vec<Node> {
     vec![
         text(schema),
         text(current.last().map_or("", String::as_str)),
     ]
 }
 
-// A fragment may qualify an object that the base defines without a schema,
-// because the update script resolves that name in the extension schema.
-fn names_match(alter: &Name, defined: &Name) -> bool {
-    alter == defined || (alter.len() == 2 && defined.len() == 1 && alter[1] == defined[0])
+fn relocated(schema: Option<&String>, current: &Name) -> Name {
+    match schema {
+        Some(schema) => vec![schema.clone(), current.last().cloned().unwrap_or_default()],
+        None => current.clone(),
+    }
+}
+
+// Returns a moved object and the name it takes from another object.
+fn collision<K: Clone + Eq + Hash>(objects: impl IntoIterator<Item = (K, K)>) -> Option<(K, K)> {
+    let mut owners: HashMap<K, K> = HashMap::new();
+    for (before, after) in objects {
+        match owners.get(&after) {
+            Some(owner) if *owner != before => {
+                let mover = if before == after {
+                    owner.clone()
+                } else {
+                    before
+                };
+                return Some((mover, after));
+            }
+            Some(_) => {}
+            None => {
+                owners.insert(after, before);
+            }
+        }
+    }
+    None
 }
 
 fn object_names(object: Option<&Node>) -> Option<Name> {
@@ -192,22 +224,28 @@ fn definitions(base: &[ParsedStatement]) -> Definitions {
             Some(NodeEnum::CreateFunctionStmt(function)) => {
                 if let Some(name) = name(&function.funcname) {
                     found.routines.push(Routine {
-                        name,
+                        name: canonical(&name),
                         arguments: routine_arguments(function),
                         procedure: function.is_procedure,
                     });
                 }
             }
             Some(NodeEnum::CreateEnumStmt(enumeration)) => {
-                found.types.extend(name(&enumeration.type_name));
+                found
+                    .types
+                    .extend(name(&enumeration.type_name).map(|name| canonical(&name)));
             }
             Some(NodeEnum::CreateDomainStmt(domain)) => {
-                found.types.extend(name(&domain.domainname));
+                found
+                    .types
+                    .extend(name(&domain.domainname).map(|name| canonical(&name)));
             }
             Some(NodeEnum::DefineStmt(definition))
                 if definition.kind == pb::ObjectType::ObjectType as i32 =>
             {
-                found.types.extend(name(&definition.defnames));
+                found
+                    .types
+                    .extend(name(&definition.defnames).map(|name| canonical(&name)));
             }
             Some(NodeEnum::CompositeTypeStmt(composite)) => {
                 found
@@ -233,6 +271,7 @@ fn definitions(base: &[ParsedStatement]) -> Definitions {
             }
             Some(NodeEnum::CreateOpClassStmt(class)) => {
                 if let Some(name) = name(&class.opclassname) {
+                    let name = canonical(&name);
                     // Without a FAMILY clause, Postgres creates a family of the same name.
                     if class.opfamilyname.is_empty() {
                         found.families.push((class.amname.clone(), name.clone()));
@@ -242,7 +281,9 @@ fn definitions(base: &[ParsedStatement]) -> Definitions {
             }
             Some(NodeEnum::CreateOpFamilyStmt(family)) => {
                 if let Some(name) = name(&family.opfamilyname) {
-                    found.families.push((family.amname.clone(), name));
+                    found
+                        .families
+                        .push((family.amname.clone(), canonical(&name)));
                 }
             }
             _ => {}
@@ -252,102 +293,114 @@ fn definitions(base: &[ParsedStatement]) -> Definitions {
 }
 
 impl Moves {
-    pub fn new(base: &[ParsedStatement], fragments: &[String]) -> Result<Self, String> {
+    pub fn new(base: &[ParsedStatement], fragments: &[(String, String)]) -> Result<Self, String> {
         use pb::ObjectType as O;
+        let mut moves = Moves::default();
         let mut alters = Vec::new();
-        for fragment in fragments {
-            for statement in crate::sql::parse(fragment)? {
-                if let Some(NodeEnum::AlterObjectSchemaStmt(alter)) = statement.node.node {
-                    alters.push(*alter);
+        for (path, fragment) in fragments {
+            match crate::sql::parse(fragment) {
+                Ok(statements) => {
+                    for statement in statements {
+                        if let Some(NodeEnum::AlterObjectSchemaStmt(alter)) = statement.node.node {
+                            alters.push((*alter, statement.source));
+                        }
+                    }
                 }
+                // The fragment check reports the error when the diff needs this fragment.
+                Err(error) => moves
+                    .notes
+                    .push(format!("{path}: no moves applied: {error}")),
             }
         }
-        let mut moves = Moves::default();
         if alters.is_empty() {
             return Ok(moves);
         }
         let found = definitions(base);
+        let unmatched =
+            |source: &str| format!("this move matches no object of the base schema: {source}");
 
-        // A move that matches no base object, such as one from an earlier release
-        // cycle, changes nothing. The diff then reports the object as usual.
-        for alter in &alters {
+        let mut routine_alters = Vec::new();
+        for (alter, source) in &alters {
             let schema = &alter.newschema;
-            let kind = O::try_from(alter.object_type).unwrap_or(O::Undefined);
-            match kind {
+            let matched = match O::try_from(alter.object_type).unwrap_or(O::Undefined) {
                 O::ObjectType | O::ObjectDomain => {
-                    let Some(alter_name) = object_names(alter.object.as_deref()) else {
-                        continue;
-                    };
-                    for defined in found.types.iter().filter(|d| names_match(&alter_name, d)) {
-                        for form in [defined, &alter_name] {
-                            moves.relations.insert(form.clone(), schema.clone());
+                    let target = object_names(alter.object.as_deref()).map(|name| canonical(&name));
+                    match target.filter(|target| found.types.contains(target)) {
+                        Some(target) => {
+                            moves.relations.insert(target, schema.clone());
+                            true
                         }
+                        None => false,
                     }
                 }
-                O::ObjectTable | O::ObjectView | O::ObjectSequence | O::ObjectMatview => {
-                    let Some(alter_name) = alter.relation.as_ref().map(relation_name) else {
-                        continue;
-                    };
-                    for (defined, sequences) in found
+                O::ObjectTable | O::ObjectView | O::ObjectSequence => {
+                    let target = alter.relation.as_ref().map(relation_name);
+                    match found
                         .relations
                         .iter()
-                        .filter(|(defined, _)| names_match(&alter_name, defined))
+                        .find(|(defined, _)| Some(defined) == target.as_ref())
                     {
-                        for form in [defined, &alter_name] {
-                            moves.relations.insert(form.clone(), schema.clone());
-                        }
-                        for sequence in sequences {
-                            let mut qualified = alter_name.clone();
-                            qualified
-                                .last_mut()
-                                .unwrap()
-                                .clone_from(sequence.last().unwrap());
-                            for form in [sequence, &qualified] {
-                                moves.relations.insert(form.clone(), schema.clone());
+                        Some((defined, sequences)) => {
+                            for name in std::iter::once(defined).chain(sequences) {
+                                moves.relations.insert(name.clone(), schema.clone());
                             }
+                            true
                         }
+                        None => false,
                     }
                 }
-                O::ObjectOpclass | O::ObjectOpfamily => {
-                    let Some(object) = object_names(alter.object.as_deref()) else {
-                        continue;
-                    };
-                    let Some((method, alter_name)) = object.split_first() else {
-                        continue;
-                    };
-                    let alter_name = alter_name.to_vec();
-                    let (defined, target) = if kind == O::ObjectOpclass {
+                kind @ (O::ObjectOpclass | O::ObjectOpfamily) => {
+                    let target = object_names(alter.object.as_deref()).and_then(|object| {
+                        let (method, name) = object.split_first()?;
+                        Some((method.clone(), canonical(name)))
+                    });
+                    let (defined, map) = if kind == O::ObjectOpclass {
                         (&found.classes, &mut moves.classes)
                     } else {
                         (&found.families, &mut moves.families)
                     };
-                    for (_, defined) in defined
-                        .iter()
-                        .filter(|(am, defined)| am == method && names_match(&alter_name, defined))
-                    {
-                        for form in [defined, &alter_name] {
-                            target.insert((method.clone(), form.clone()), schema.clone());
+                    match target.filter(|target| defined.contains(target)) {
+                        Some(target) => {
+                            map.insert(target, schema.clone());
+                            true
                         }
+                        None => false,
                     }
                 }
-                _ => {}
+                O::ObjectFunction | O::ObjectProcedure | O::ObjectRoutine => {
+                    routine_alters.push((alter, source));
+                    continue;
+                }
+                _ => {
+                    moves
+                        .notes
+                        .push(format!("SchemaBot does not apply this move: {source}"));
+                    continue;
+                }
+            };
+            if !matched {
+                moves.notes.push(unmatched(source));
             }
         }
 
-        // Routine signatures are compared after the type moves above.
-        let keys: Vec<_> = found
-            .routines
-            .iter()
-            .map(|routine| moves.keys(&routine.arguments))
-            .collect();
-        // Each base routine's new schema and every name that moves it.
-        let mut routine_moves: Vec<Option<(String, Vec<Name>)>> = vec![None; found.routines.len()];
-        for alter in &alters {
+        // Routine identities compare argument types after the type moves above.
+        let mut routines: Vec<(Name, Vec<String>, bool)> = Vec::new();
+        for routine in &found.routines {
+            let identity = (
+                routine.name.clone(),
+                moves.keys(&routine.arguments),
+                routine.procedure,
+            );
+            if !routines.contains(&identity) {
+                routines.push(identity);
+            }
+        }
+        let mut schemas: Vec<Option<String>> = vec![None; routines.len()];
+        for (alter, source) in routine_alters {
             let procedure = match O::try_from(alter.object_type) {
                 Ok(O::ObjectFunction) => Some(false),
                 Ok(O::ObjectProcedure) => Some(true),
-                Ok(O::ObjectRoutine) => None,
-                _ => continue,
+                _ => None,
             };
             let Some(NodeEnum::ObjectWithArgs(object)) = alter
                 .object
@@ -356,62 +409,107 @@ impl Moves {
             else {
                 continue;
             };
-            let Some(alter_name) = name(&object.objname) else {
+            let Some(target) = name(&object.objname).map(|name| canonical(&name)) else {
                 continue;
             };
-            let alter_keys = moves.keys(&type_arguments(&object.objargs));
-            let matches: Vec<_> = (0..found.routines.len())
+            let arguments = moves.keys(&type_arguments(&object.objargs));
+            let matches: Vec<usize> = (0..routines.len())
                 .filter(|index| {
-                    let routine = &found.routines[*index];
-                    procedure.is_none_or(|procedure| procedure == routine.procedure)
-                        && names_match(&alter_name, &routine.name)
-                        && (object.args_unspecified || keys[*index] == alter_keys)
+                    let (name, keys, is_procedure) = &routines[*index];
+                    procedure.is_none_or(|procedure| procedure == *is_procedure)
+                        && *name == target
+                        && (object.args_unspecified || *keys == arguments)
                 })
                 .collect();
-            // Postgres rejects a name without arguments that matches several routines.
-            if object.args_unspecified && matches.len() > 1 {
-                continue;
-            }
-            for index in matches {
-                let routine = &found.routines[index];
-                let (schema, forms) = routine_moves[index].get_or_insert_default();
-                schema.clone_from(&alter.newschema);
-                forms.extend([routine.name.clone(), alter_name.clone()]);
-                for form in [&routine.name, &alter_name] {
-                    moves
-                        .signatures
-                        .insert((form.clone(), keys[index].clone()), alter.newschema.clone());
+            match matches.as_slice() {
+                [] => moves.notes.push(unmatched(source)),
+                // Postgres rejects a name without arguments that matches several routines.
+                [_, _, ..] if object.args_unspecified => moves
+                    .notes
+                    .push(format!("this move matches several routines: {source}")),
+                _ => {
+                    for index in matches {
+                        schemas[index] = Some(alter.newschema.clone());
+                        moves.signatures.insert(
+                            (target.clone(), routines[index].1.clone()),
+                            alter.newschema.clone(),
+                        );
+                    }
                 }
             }
         }
         // A reference by name alone can mean any overload, so it follows the move
         // only when every base routine of that name moves to the same schema.
-        let mut overloads: HashMap<&str, Vec<usize>> = HashMap::new();
-        for (index, routine) in found.routines.iter().enumerate() {
-            if let Some(last) = routine.name.last() {
-                overloads.entry(last).or_default().push(index);
+        let mut overloads: HashMap<&Name, Vec<Option<&String>>> = HashMap::new();
+        for ((name, _, _), schema) in routines.iter().zip(&schemas) {
+            overloads.entry(name).or_default().push(schema.as_ref());
+        }
+        for (name, targets) in overloads {
+            if let Some(Some(first)) = targets.first()
+                && targets.iter().all(|target| *target == Some(*first))
+            {
+                moves.routines.insert(name.clone(), (*first).clone());
             }
         }
-        for indexes in overloads.values() {
-            let schemas: Vec<_> = indexes
-                .iter()
-                .map(|index| routine_moves[*index].as_ref().map(|(schema, _)| schema))
-                .collect();
-            let Some(Some(schema)) = schemas.first().copied() else {
-                continue;
-            };
-            if schemas.iter().all(|other| *other == Some(schema)) {
-                for (_, forms) in indexes
-                    .iter()
-                    .filter_map(|index| routine_moves[*index].as_ref())
-                {
-                    for form in forms {
-                        moves.routines.insert(form.clone(), schema.clone());
-                    }
-                }
-            }
-        }
+        moves.check_collisions(&found, &routines, &schemas)?;
         Ok(moves)
+    }
+
+    // Postgres refuses to move an object onto a name that the schema already has,
+    // unless that object moves away too.
+    fn check_collisions(
+        &self,
+        found: &Definitions,
+        routines: &[(Name, Vec<String>, bool)],
+        schemas: &[Option<String>],
+    ) -> Result<(), String> {
+        let refused = |mover: &Name, target: &Name, detail: &str| {
+            format!(
+                "cannot move `{}` to `{}`: the base schema already has `{}`{detail}",
+                mover.join("."),
+                target.first().map_or("", String::as_str),
+                target.join("."),
+            )
+        };
+        // Types and relations share a namespace, because each relation has a row type.
+        let relations = found
+            .types
+            .iter()
+            .chain(
+                found
+                    .relations
+                    .iter()
+                    .flat_map(|(relation, sequences)| std::iter::once(relation).chain(sequences)),
+            )
+            .map(|name| (name.clone(), relocated(self.relations.get(name), name)));
+        if let Some((mover, target)) = collision(relations) {
+            return Err(refused(&mover, &target, ""));
+        }
+        let routines = routines
+            .iter()
+            .zip(schemas)
+            .map(|((name, keys, _), schema)| {
+                (
+                    (name.clone(), keys.clone()),
+                    (relocated(schema.as_ref(), name), keys.clone()),
+                )
+            });
+        if let Some(((mover, _), (target, _))) = collision(routines) {
+            return Err(refused(&mover, &target, " with the same argument types"));
+        }
+        for (defined, map) in [
+            (&found.classes, &self.classes),
+            (&found.families, &self.families),
+        ] {
+            let objects = defined.iter().map(|key| {
+                let (method, name) = key;
+                (key.clone(), (method.clone(), relocated(map.get(key), name)))
+            });
+            if let Some(((method, mover), (_, target))) = collision(objects) {
+                return Err(refused(&mover, &target, &format!(" for `{method}`")));
+            }
+        }
+        Ok(())
     }
 
     fn keys(&self, arguments: &[pb::TypeName]) -> Vec<String> {
@@ -420,11 +518,11 @@ impl Moves {
             .map(|argument| {
                 let mut argument = argument.clone();
                 self.type_name(&mut argument);
-                // Postgres ignores type modifiers in a routine's identity, and the
-                // parser writes `integer` as `pg_catalog.int4` but `int4` as `int4`.
+                // Postgres ignores type modifiers in a routine's identity. An unqualified
+                // type name can mean `pg_catalog` or `EXTENSION_SCHEMA`, so drop both.
                 argument.typmods.clear();
                 argument.typemod = -1;
-                if matches!(name(&argument.names).as_deref(), Some([schema, _]) if schema == "pg_catalog")
+                if matches!(name(&argument.names).as_deref(), Some([schema, _]) if schema == "pg_catalog" || schema == EXTENSION_SCHEMA)
                 {
                     argument.names.remove(0);
                 }
@@ -441,8 +539,8 @@ impl Moves {
             && self.families.is_empty()
     }
 
-    // Only names in DDL clauses are renamed. A view query or routine body that
-    // names a moved object is a real change, and the fragment recreates it.
+    // Only names in DDL clauses and defaults are renamed. A view query or routine
+    // body that names a moved object is a real change, and the fragment recreates it.
     pub fn apply(&self, statements: &mut [ParsedStatement]) {
         if self.is_empty() {
             return;
@@ -450,6 +548,14 @@ impl Moves {
         for statement in statements {
             if self.statement(&mut statement.node) {
                 statement.comparison = comparison(&statement.node);
+                if let Some(Ok(source)) = statement
+                    .node
+                    .node
+                    .as_ref()
+                    .map(|node| node.deparse(DeparseOptions::default()))
+                {
+                    statement.source = source;
+                }
             }
         }
     }
@@ -458,7 +564,7 @@ impl Moves {
         let Some(current) = name(names) else {
             return false;
         };
-        let Some(schema) = map.get(&current) else {
+        let Some(schema) = map.get(&canonical(&current)) else {
             return false;
         };
         *names = moved(schema, &current);
@@ -498,14 +604,54 @@ impl Moves {
                 Some(NodeEnum::TypeName(type_name)) => self.type_name(type_name),
                 Some(NodeEnum::FunctionParameter(parameter)) => {
                     self.optional_type(&mut parameter.arg_type)
+                        | self.optional_expression(&mut parameter.defexpr)
                 }
-                Some(NodeEnum::ColumnDef(column)) => self.optional_type(&mut column.type_name),
+                Some(NodeEnum::ColumnDef(column)) => {
+                    self.optional_type(&mut column.type_name)
+                        | self.optional_expression(&mut column.raw_default)
+                        | self.nodes(&mut column.constraints)
+                }
+                Some(NodeEnum::Constraint(constraint)) => {
+                    self.optional_expression(&mut constraint.raw_expr)
+                }
                 Some(NodeEnum::List(list)) => self.nodes(&mut list.items),
                 Some(NodeEnum::DefElem(option)) => self.option(option),
                 _ => false,
             };
         }
         changed
+    }
+
+    // Postgres stores a default by OID, so the names in it follow the move.
+    fn expression(&self, node: &mut Node) -> bool {
+        match &mut node.node {
+            Some(NodeEnum::TypeCast(cast)) => {
+                self.optional_type(&mut cast.type_name) | self.optional_expression(&mut cast.arg)
+            }
+            Some(NodeEnum::FuncCall(call)) => {
+                Self::rename(&self.routines, &mut call.funcname) | self.expressions(&mut call.args)
+            }
+            Some(NodeEnum::AArrayExpr(array)) => self.expressions(&mut array.elements),
+            Some(NodeEnum::AExpr(expression)) => {
+                self.optional_expression(&mut expression.lexpr)
+                    | self.optional_expression(&mut expression.rexpr)
+            }
+            Some(NodeEnum::BoolExpr(expression)) => self.expressions(&mut expression.args),
+            Some(NodeEnum::RowExpr(row)) => self.expressions(&mut row.args),
+            Some(NodeEnum::List(list)) => self.expressions(&mut list.items),
+            _ => false,
+        }
+    }
+
+    fn expressions(&self, nodes: &mut [Node]) -> bool {
+        nodes
+            .iter_mut()
+            .fold(false, |changed, node| self.expression(node) | changed)
+    }
+
+    fn optional_expression(&self, node: &mut Option<Box<Node>>) -> bool {
+        node.as_deref_mut()
+            .is_some_and(|node| self.expression(node))
     }
 
     fn option(&self, option: &mut pb::DefElem) -> bool {
@@ -525,15 +671,14 @@ impl Moves {
         let Some(current) = name(&routine.objname) else {
             return changed;
         };
+        let target = canonical(&current);
         let schema = if routine.args_unspecified {
             None
         } else {
-            self.signatures.get(&(
-                current.clone(),
-                self.keys(&type_arguments(&routine.objargs)),
-            ))
+            self.signatures
+                .get(&(target.clone(), self.keys(&type_arguments(&routine.objargs))))
         };
-        match schema.or_else(|| self.routines.get(&current)) {
+        match schema.or_else(|| self.routines.get(&target)) {
             Some(schema) => {
                 routine.objname = moved(schema, &current);
                 true
@@ -572,11 +717,71 @@ impl Moves {
         let Some(current) = name(names) else {
             return false;
         };
-        let Some(schema) = map.get(&(method.to_owned(), current.clone())) else {
+        let Some(schema) = map.get(&(method.to_owned(), canonical(&current))) else {
             return false;
         };
         *names = moved(schema, &current);
         true
+    }
+
+    // Without a FAMILY clause, Postgres uses a family of the same name and schema.
+    // If only one of the two moves, name the family, so a head without FAMILY differs.
+    fn implicit_family(&self, class: &mut pb::CreateOpClassStmt) -> bool {
+        let Some(current) = name(&class.opclassname) else {
+            return false;
+        };
+        let key = (class.amname.clone(), canonical(&current));
+        let family = self.families.get(&key);
+        if self.classes.get(&key) == family {
+            return false;
+        }
+        class.opfamilyname = match family {
+            Some(schema) => moved(schema, &current),
+            None => class.opclassname.clone(),
+        };
+        true
+    }
+
+    fn comment(&self, comment: &mut pb::CommentStmt) -> bool {
+        use pb::ObjectType as O;
+        let kind = O::try_from(comment.objtype).unwrap_or(O::Undefined);
+        let list = match comment
+            .object
+            .as_deref_mut()
+            .and_then(|object| object.node.as_mut())
+        {
+            Some(NodeEnum::ObjectWithArgs(routine)) => return self.routine(routine),
+            Some(NodeEnum::TypeName(type_name)) => return self.type_name(type_name),
+            Some(NodeEnum::List(list)) => list,
+            _ => return false,
+        };
+        match kind {
+            O::ObjectTable | O::ObjectView | O::ObjectSequence => {
+                Self::rename(&self.relations, &mut list.items)
+            }
+            O::ObjectColumn => {
+                let column = list.items.pop();
+                let changed = Self::rename(&self.relations, &mut list.items);
+                list.items.extend(column);
+                changed
+            }
+            O::ObjectOpclass | O::ObjectOpfamily => {
+                let map = if kind == O::ObjectOpclass {
+                    &self.classes
+                } else {
+                    &self.families
+                };
+                let method = match list.items.first().and_then(|method| method.node.as_ref()) {
+                    Some(NodeEnum::String(method)) => method.sval.clone(),
+                    _ => return false,
+                };
+                let mut names = list.items.split_off(1);
+                let changed = Self::operator_class(map, &method, &mut names);
+                list.items.extend(names);
+                changed
+            }
+            _ => self.nodes(&mut list.items),
+        }
     }
 
     fn statement(&self, node: &mut Node) -> bool {
@@ -589,7 +794,7 @@ impl Moves {
                 if let Some(current) = name(&function.funcname)
                     && let Some(schema) = self
                         .signatures
-                        .get(&(current.clone(), self.keys(&routine_arguments(function))))
+                        .get(&(canonical(&current), self.keys(&routine_arguments(function))))
                 {
                     function.funcname = moved(schema, &current);
                     changed = true;
@@ -614,8 +819,13 @@ impl Moves {
                     | self.optional_routine(&mut cast.func)
             }
             Some(NodeEnum::CreateOpClassStmt(class)) => {
-                Self::operator_class(&self.classes, &class.amname, &mut class.opclassname)
-                    | Self::operator_class(&self.families, &class.amname, &mut class.opfamilyname)
+                let family = if class.opfamilyname.is_empty() {
+                    self.implicit_family(class)
+                } else {
+                    Self::operator_class(&self.families, &class.amname, &mut class.opfamilyname)
+                };
+                family
+                    | Self::operator_class(&self.classes, &class.amname, &mut class.opclassname)
                     | self.optional_type(&mut class.datatype)
                     | self.operator_items(&mut class.items)
             }
@@ -633,6 +843,7 @@ impl Moves {
                     O::ObjectRoutine as i32,
                 ]
                 .contains(&grant.objtype);
+                let types = [O::ObjectType as i32, O::ObjectDomain as i32].contains(&grant.objtype);
                 let mut changed = false;
                 for object in &mut grant.objects {
                     changed |= match &mut object.node {
@@ -640,21 +851,15 @@ impl Moves {
                             self.routine(routine)
                         }
                         Some(NodeEnum::RangeVar(relation)) => self.relation(relation),
-                        Some(NodeEnum::TypeName(type_name)) => self.type_name(type_name),
+                        Some(NodeEnum::List(list)) if types => {
+                            Self::rename(&self.relations, &mut list.items)
+                        }
                         _ => false,
                     };
                 }
                 changed
             }
-            Some(NodeEnum::CommentStmt(comment)) => match comment
-                .object
-                .as_deref_mut()
-                .and_then(|object| object.node.as_mut())
-            {
-                Some(NodeEnum::ObjectWithArgs(routine)) => self.routine(routine),
-                Some(NodeEnum::TypeName(type_name)) => self.type_name(type_name),
-                _ => false,
-            },
+            Some(NodeEnum::CommentStmt(comment)) => self.comment(comment),
             Some(NodeEnum::CreateAmStmt(method)) => {
                 Self::rename(&self.routines, &mut method.handler_name)
             }
@@ -692,11 +897,19 @@ impl Moves {
 mod tests {
     use super::*;
 
+    fn fragments(fragment: &str) -> [(String, String); 1] {
+        [("fragment.sql".to_owned(), fragment.to_owned())]
+    }
+
+    fn moves(base: &str, fragment: &str) -> Result<Moves, String> {
+        Moves::new(&crate::sql::parse(base)?, &fragments(fragment))
+    }
+
     fn check(base: &str, head: &str, fragment: &str) -> Result<(), String> {
-        let fragments = [fragment.to_owned()];
         let mut before = crate::sql::parse(base)?;
-        Moves::new(&before, &fragments)?.apply(&mut before);
+        Moves::new(&before, &fragments(fragment))?.apply(&mut before);
         let diff = crate::schema::diff(&before, &crate::sql::parse(head)?)?;
+        let fragments = [fragment.to_owned()];
         crate::migration::check(&diff.sql, &fragments)?;
         crate::migration::check_manual(&diff.manual_objects, &fragments)
     }
@@ -716,22 +929,12 @@ mod tests {
 
     #[test]
     fn moved_routines_keep_their_operator_and_support() {
-        check(
-            OPERATOR_BASE,
-            OPERATOR_HEAD,
+        for fragment in [
             "ALTER FUNCTION paradedb.f(anyelement, text) SET SCHEMA pdb; ALTER FUNCTION paradedb.f_support(internal) SET SCHEMA pdb;",
-        )
-        .unwrap();
-        // An unqualified move does not say which schema `paradedb.f` is in, so the
-        // fragment repeats the statements that reference it.
-        let unqualified = "ALTER FUNCTION f(anyelement, text) SET SCHEMA pdb; ALTER FUNCTION f_support SET SCHEMA pdb;";
-        assert!(check(OPERATOR_BASE, OPERATOR_HEAD, unqualified).is_err());
-        check(
-            OPERATOR_BASE,
-            OPERATOR_HEAD,
-            &format!("{unqualified} ALTER FUNCTION pdb.f SUPPORT pdb.f_support;"),
-        )
-        .unwrap();
+            "ALTER FUNCTION f(anyelement, text) SET SCHEMA pdb; ALTER FUNCTION f_support SET SCHEMA pdb;",
+        ] {
+            check(OPERATOR_BASE, OPERATOR_HEAD, fragment).unwrap();
+        }
         for fragment in [
             "",
             "ALTER FUNCTION paradedb.f(anyelement, text) SET SCHEMA pdb;",
@@ -744,6 +947,33 @@ mod tests {
                 "{fragment}"
             );
         }
+    }
+
+    #[test]
+    fn an_unqualified_base_name_is_in_the_extension_schema() {
+        let base = r#"
+            CREATE FUNCTION "f"(int) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE OPERATOR pg_catalog.=== (PROCEDURE = f, LEFTARG = int, RIGHTARG = int);
+        "#;
+        let head = r#"
+            CREATE FUNCTION pdb."f"(int) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE OPERATOR pg_catalog.=== (PROCEDURE = pdb.f, LEFTARG = int, RIGHTARG = int);
+        "#;
+        for fragment in [
+            "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;",
+            "ALTER FUNCTION f(integer) SET SCHEMA pdb;",
+        ] {
+            check(base, head, fragment).unwrap();
+        }
+        let elsewhere = "ALTER FUNCTION nosuch.f(int) SET SCHEMA pdb;";
+        assert!(check(base, head, elsewhere).is_err());
+        assert_eq!(
+            moves(base, elsewhere).unwrap().notes,
+            [format!(
+                "this move matches no object of the base schema: {}",
+                elsewhere.trim_end_matches(';')
+            )]
+        );
     }
 
     #[test]
@@ -769,6 +999,27 @@ mod tests {
             "ALTER FUNCTION paradedb.f(int4) SET SCHEMA pdb; ALTER FUNCTION paradedb.f(text) SET SCHEMA pdb;",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn quoted_names_and_name_prefixes_do_not_match() {
+        let base = r#"
+            CREATE FUNCTION "Foo"(int) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'upper';
+            CREATE FUNCTION "foo"(int) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'lower';
+            CREATE FUNCTION "f"(int) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE FUNCTION "f_bar"(int) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f_bar';
+            CREATE OPERATOR pg_catalog.=== (PROCEDURE = "Foo", LEFTARG = int, RIGHTARG = int);
+            CREATE OPERATOR pg_catalog.==== (PROCEDURE = f_bar, LEFTARG = int, RIGHTARG = int);
+        "#;
+        let head = base
+            .replace(r#"FUNCTION "foo""#, r#"FUNCTION pdb."foo""#)
+            .replace(r#"FUNCTION "f"("#, r#"FUNCTION pdb."f"("#);
+        let fragment = "ALTER FUNCTION paradedb.foo(int) SET SCHEMA pdb; ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;";
+        check(base, &head, fragment).unwrap();
+        let wrong = head.replace(r#"PROCEDURE = "Foo""#, r#"PROCEDURE = pdb."Foo""#);
+        assert!(check(base, &wrong, fragment).is_err());
+        let wrong = head.replace("PROCEDURE = f_bar", "PROCEDURE = pdb.f_bar");
+        assert!(check(base, &wrong, fragment).is_err());
     }
 
     #[test]
@@ -842,6 +1093,132 @@ mod tests {
     }
 
     #[test]
+    fn domains_composite_columns_comments_and_grants_follow_the_move() {
+        let base = r#"
+            CREATE DOMAIN d AS text;
+            CREATE TYPE pdb.c AS (x d);
+            CREATE TYPE t AS ENUM ('a');
+            CREATE TABLE paradedb.tab (x t);
+            CREATE FUNCTION "f"("x" t) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            COMMENT ON DOMAIN d IS 'domain';
+            COMMENT ON TYPE t IS 'type';
+            COMMENT ON TABLE tab IS 'table';
+            COMMENT ON COLUMN tab.x IS 'column';
+            COMMENT ON FUNCTION f(t) IS 'function';
+            GRANT USAGE ON DOMAIN d TO PUBLIC;
+            GRANT USAGE ON TYPE t TO PUBLIC;
+        "#;
+        let head = r#"
+            CREATE DOMAIN pdb.d AS text;
+            CREATE TYPE pdb.c AS (x pdb.d);
+            CREATE TYPE pdb.t AS ENUM ('a');
+            CREATE TABLE pdb.tab (x pdb.t);
+            CREATE FUNCTION pdb."f"("x" pdb.t) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            COMMENT ON DOMAIN pdb.d IS 'domain';
+            COMMENT ON TYPE pdb.t IS 'type';
+            COMMENT ON TABLE pdb.tab IS 'table';
+            COMMENT ON COLUMN pdb.tab.x IS 'column';
+            COMMENT ON FUNCTION pdb.f(pdb.t) IS 'function';
+            GRANT USAGE ON DOMAIN pdb.d TO PUBLIC;
+            GRANT USAGE ON TYPE pdb.t TO PUBLIC;
+        "#;
+        let fragment = "ALTER DOMAIN paradedb.d SET SCHEMA pdb; ALTER TYPE paradedb.t SET SCHEMA pdb; ALTER TABLE paradedb.tab SET SCHEMA pdb; ALTER FUNCTION paradedb.f(pdb.t) SET SCHEMA pdb;";
+        check(base, head, fragment).unwrap();
+        assert!(
+            check(
+                base,
+                head,
+                &fragment.replace("ALTER DOMAIN paradedb.d SET SCHEMA pdb;", "")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn defaults_follow_the_move() {
+        let base = r#"
+            CREATE TYPE t AS ENUM ('a');
+            CREATE FUNCTION "g"() RETURNS t LANGUAGE c AS 'MODULE_PATHNAME', 'g';
+            CREATE FUNCTION pdb."h"("x" t[] DEFAULT ARRAY[]::t[]) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'h';
+            CREATE TABLE paradedb.tab (x t DEFAULT g(), y t DEFAULT 'a'::t);
+        "#;
+        let head = r#"
+            CREATE TYPE pdb.t AS ENUM ('a');
+            CREATE FUNCTION pdb."g"() RETURNS pdb.t LANGUAGE c AS 'MODULE_PATHNAME', 'g';
+            CREATE FUNCTION pdb."h"("x" pdb.t[] DEFAULT ARRAY[]::pdb.t[]) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'h';
+            CREATE TABLE paradedb.tab (x pdb.t DEFAULT pdb.g(), y pdb.t DEFAULT 'a'::pdb.t);
+        "#;
+        check(
+            base,
+            head,
+            "ALTER TYPE paradedb.t SET SCHEMA pdb; ALTER FUNCTION paradedb.g() SET SCHEMA pdb;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn access_methods_triggers_and_aggregates_follow_the_move() {
+        let base = r#"
+            CREATE FUNCTION "handler"("internal" internal) RETURNS index_am_handler LANGUAGE c AS 'MODULE_PATHNAME', 'handler';
+            CREATE ACCESS METHOD bm25 TYPE INDEX HANDLER handler;
+            CREATE FUNCTION "audit"() RETURNS trigger LANGUAGE c AS 'MODULE_PATHNAME', 'audit';
+            CREATE TABLE paradedb.tab (x int);
+            CREATE TRIGGER tab_audit AFTER INSERT ON paradedb.tab FOR EACH ROW EXECUTE FUNCTION audit();
+            CREATE TYPE state AS (n int);
+            CREATE FUNCTION "step"("current" state, "value" int) RETURNS state LANGUAGE c AS 'MODULE_PATHNAME', 'step';
+            CREATE AGGREGATE pdb.total(int) (SFUNC = step, STYPE = state);
+        "#;
+        let head = r#"
+            CREATE FUNCTION pdb."handler"("internal" internal) RETURNS index_am_handler LANGUAGE c AS 'MODULE_PATHNAME', 'handler';
+            CREATE ACCESS METHOD bm25 TYPE INDEX HANDLER pdb.handler;
+            CREATE FUNCTION pdb."audit"() RETURNS trigger LANGUAGE c AS 'MODULE_PATHNAME', 'audit';
+            CREATE TABLE paradedb.tab (x int);
+            CREATE TRIGGER tab_audit AFTER INSERT ON paradedb.tab FOR EACH ROW EXECUTE FUNCTION pdb.audit();
+            CREATE TYPE pdb.state AS (n int);
+            CREATE FUNCTION pdb."step"("current" pdb.state, "value" int) RETURNS pdb.state LANGUAGE c AS 'MODULE_PATHNAME', 'step';
+            CREATE AGGREGATE pdb.total(int) (SFUNC = pdb.step, STYPE = pdb.state);
+        "#;
+        let fragment = "ALTER FUNCTION paradedb.handler(internal) SET SCHEMA pdb; ALTER FUNCTION paradedb.audit() SET SCHEMA pdb; ALTER TYPE paradedb.state SET SCHEMA pdb; ALTER FUNCTION paradedb.step(pdb.state, int) SET SCHEMA pdb;";
+        check(base, head, fragment).unwrap();
+        assert!(
+            check(
+                base,
+                head,
+                &fragment.replace("ALTER FUNCTION paradedb.audit() SET SCHEMA pdb;", "")
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn views_and_procedures_follow_the_move() {
+        let base = r#"
+            CREATE VIEW paradedb.v AS SELECT 1 AS x;
+            GRANT SELECT ON paradedb.v TO PUBLIC;
+            CREATE PROCEDURE "p"("x" int) LANGUAGE c AS 'MODULE_PATHNAME', 'p';
+            GRANT EXECUTE ON PROCEDURE p(int) TO PUBLIC;
+        "#;
+        let head = base
+            .replace("paradedb.v", "pdb.v")
+            .replace(r#"PROCEDURE "p""#, r#"PROCEDURE pdb."p""#)
+            .replace("PROCEDURE p(int)", "PROCEDURE pdb.p(int)");
+        check(
+            base,
+            &head,
+            "ALTER VIEW paradedb.v SET SCHEMA pdb; ALTER PROCEDURE paradedb.p(int) SET SCHEMA pdb;",
+        )
+        .unwrap();
+        assert!(
+            check(
+                base,
+                &head,
+                "ALTER VIEW paradedb.v SET SCHEMA pdb; ALTER FUNCTION paradedb.p(int) SET SCHEMA pdb;",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn a_moved_routine_with_a_new_body_needs_its_replacement() {
         let base = r#"
             CREATE FUNCTION paradedb.event() RETURNS event_trigger LANGUAGE plpgsql AS $$BEGIN PERFORM paradedb.attach(); END$$;
@@ -861,17 +1238,19 @@ mod tests {
     fn operator_classes_and_their_families_follow_the_move() {
         let base = "CREATE OPERATOR CLASS anyelement_bm25_ops DEFAULT FOR TYPE anyelement USING bm25 AS OPERATOR 1 pg_catalog.@@@(anyelement, text), STORAGE anyelement;";
         let head = base.replace("CLASS anyelement_bm25_ops", "CLASS pdb.anyelement_bm25_ops");
-        check(
-            base,
-            &head,
-            "ALTER OPERATOR CLASS paradedb.anyelement_bm25_ops USING bm25 SET SCHEMA pdb; ALTER OPERATOR FAMILY paradedb.anyelement_bm25_ops USING bm25 SET SCHEMA pdb;",
-        )
-        .unwrap();
+        let class = "ALTER OPERATOR CLASS paradedb.anyelement_bm25_ops USING bm25 SET SCHEMA pdb;";
+        let family =
+            "ALTER OPERATOR FAMILY paradedb.anyelement_bm25_ops USING bm25 SET SCHEMA pdb;";
+        check(base, &head, &format!("{class} {family}")).unwrap();
+        // The class and its implicit family must move together.
+        assert!(check(base, &head, class).is_err());
+        assert!(check(base, base, family).is_err());
+        assert!(check(base, &head, family).is_err());
         assert!(
             check(
                 base,
                 &head,
-                "ALTER OPERATOR CLASS paradedb.anyelement_bm25_ops USING btree SET SCHEMA pdb;"
+                &format!("{class} {family}").replace("USING bm25", "USING btree")
             )
             .is_err()
         );
@@ -885,14 +1264,109 @@ mod tests {
     }
 
     #[test]
-    fn moves_of_objects_the_base_does_not_define_change_nothing() {
-        let schema = r#"CREATE FUNCTION pdb."f"(int) RETURNS int LANGUAGE sql AS $$SELECT 1$$;"#;
-        check(
-            schema,
-            schema,
+    fn operator_class_operators_and_support_functions_follow_the_move() {
+        let base = r#"
+            CREATE TYPE t AS ENUM ('a');
+            CREATE FUNCTION "f"("left" t, "right" t) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE OPERATOR CLASS pdb.c FOR TYPE t USING btree AS OPERATOR 1 pg_catalog.<(t, t), FUNCTION 1 f(t, t);
+        "#;
+        let head = r#"
+            CREATE TYPE pdb.t AS ENUM ('a');
+            CREATE FUNCTION pdb."f"("left" pdb.t, "right" pdb.t) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE OPERATOR CLASS pdb.c FOR TYPE pdb.t USING btree AS OPERATOR 1 pg_catalog.<(pdb.t, pdb.t), FUNCTION 1 pdb.f(pdb.t, pdb.t);
+        "#;
+        let fragment = "ALTER TYPE paradedb.t SET SCHEMA pdb; ALTER FUNCTION paradedb.f(pdb.t, pdb.t) SET SCHEMA pdb;";
+        check(base, head, fragment).unwrap();
+        assert!(check(base, head, "ALTER TYPE paradedb.t SET SCHEMA pdb;").is_err());
+    }
+
+    #[test]
+    fn a_move_onto_an_existing_object_fails() {
+        let functions = r#"
+            CREATE FUNCTION "f"(int) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE FUNCTION pdb."f"(int4) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'pdb_f';
+            CREATE FUNCTION pdb."f"(text) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'pdb_f_text';
+        "#;
+        let error = moves(functions, "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;")
+            .err()
+            .unwrap();
+        assert!(error.contains("already has `pdb.f`"), "{error}");
+        moves(
+            functions,
+            "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb; ALTER FUNCTION pdb.f(int) SET SCHEMA other;",
+        )
+        .unwrap();
+        let without_int = functions.replace(r#"pdb."f"(int4)"#, r#"pdb."g"(int4)"#);
+        moves(
+            &without_int,
             "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;",
         )
         .unwrap();
-        assert!(check("", schema, "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;").is_err());
+
+        // A table's row type takes the name of a type.
+        let types = "CREATE TYPE t AS ENUM ('a'); CREATE TABLE pdb.t (x int);";
+        assert!(moves(types, "ALTER TYPE paradedb.t SET SCHEMA pdb;").is_err());
+        moves(
+            types,
+            "ALTER TYPE paradedb.t SET SCHEMA pdb; ALTER TABLE pdb.t SET SCHEMA other;",
+        )
+        .unwrap();
+
+        let classes = "CREATE OPERATOR CLASS c FOR TYPE int USING bm25 AS STORAGE int; CREATE OPERATOR CLASS pdb.c FOR TYPE text USING bm25 AS STORAGE text;";
+        assert!(
+            moves(
+                classes,
+                "ALTER OPERATOR CLASS paradedb.c USING bm25 SET SCHEMA pdb;"
+            )
+            .is_err()
+        );
+        assert!(
+            moves(
+                classes,
+                "ALTER OPERATOR FAMILY paradedb.c USING bm25 SET SCHEMA pdb;"
+            )
+            .is_err()
+        );
+        moves(
+            classes,
+            "ALTER OPERATOR CLASS paradedb.c USING btree SET SCHEMA pdb;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn moves_that_change_nothing_print_a_note() {
+        let schema = r#"CREATE FUNCTION pdb."f"(int) RETURNS int LANGUAGE sql AS $$SELECT 1$$;"#;
+        let unmatched = "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;";
+        check(schema, schema, unmatched).unwrap();
+        assert!(check("", schema, unmatched).is_err());
+        assert_eq!(moves(schema, unmatched).unwrap().notes.len(), 1);
+        let unsupported = "CREATE MATERIALIZED VIEW m AS SELECT 1; CREATE AGGREGATE a(int) (SFUNC = int4pl, STYPE = int);";
+        let notes = moves(
+            unsupported,
+            "ALTER MATERIALIZED VIEW m SET SCHEMA pdb; ALTER AGGREGATE a(int) SET SCHEMA pdb;",
+        )
+        .unwrap()
+        .notes;
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .all(|note| note.starts_with("SchemaBot does not apply this move")),
+            "{notes:?}"
+        );
+        let unparsed = Moves::new(&[], &[("broken.sql".into(), "ALTER FUNCTION (".into())])
+            .unwrap()
+            .notes;
+        assert!(unparsed[0].starts_with("broken.sql: "), "{unparsed:?}");
+    }
+
+    #[test]
+    fn applied_moves_rewrite_the_source() {
+        let mut base = crate::sql::parse("CREATE TYPE t AS ENUM ('a');").unwrap();
+        Moves::new(&base, &fragments("ALTER TYPE t SET SCHEMA pdb;"))
+            .unwrap()
+            .apply(&mut base);
+        assert_eq!(base[0].source, "CREATE TYPE pdb.t AS ENUM ('a')");
     }
 }

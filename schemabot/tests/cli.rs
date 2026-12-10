@@ -257,3 +257,33 @@ CREATE OPERATOR pg_catalog.=== (PROCEDURE=pdb."f", LEFTARG=anyelement, RIGHTARG=
     assert_eq!(recreated.status.code(), Some(1));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn check_names_fragments_and_moves_it_does_not_apply() {
+    let dir = std::env::temp_dir().join(format!("schemabot-notes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("base.sql"), "CREATE TABLE t(x int);").unwrap();
+    std::fs::write(dir.join("head.sql"), "CREATE TABLE t(x int);").unwrap();
+    std::fs::write(dir.join("broken.sql"), "SELECT (;").unwrap();
+    std::fs::write(
+        dir.join("unmatched.sql"),
+        "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_schemabot"))
+        .current_dir(&dir)
+        .args([
+            "check",
+            "base.sql",
+            "head.sql",
+            "broken.sql",
+            "unmatched.sql",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("broken.sql: no moves applied"), "{stderr}");
+    assert!(stderr.contains("matches no object"), "{stderr}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

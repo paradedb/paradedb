@@ -309,7 +309,7 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
              FROM pg_class c \
              JOIN pg_index i ON i.indexrelid = c.oid \
              JOIN pg_am am ON am.oid = c.relam \
-             WHERE am.amhandler = 'pdb.bm25_handler'::regproc \
+             WHERE am.amname IN ('paradedb', 'bm25') \
                AND i.indisvalid AND i.indisready AND i.indislive \
              ORDER BY 1",
         )

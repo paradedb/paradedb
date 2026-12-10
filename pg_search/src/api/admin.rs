@@ -23,7 +23,6 @@ use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
 use crate::postgres::access::{IndexAccess, IndexOid};
-use crate::postgres::catalog::lookup_internal_function;
 use crate::postgres::index::{IndexKind, is_partitioned_index, leaf_partition_index_accesses};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -1388,12 +1387,6 @@ GRANT SELECT ON pdb.index_layer_info TO PUBLIC;
     requires = [index_info, combined_layer_sizes]
 );
 
-fn bm25_handler_schema() -> &'static str {
-    lookup_internal_function("bm25_handler(internal)")
-        .expect("the `pdb.bm25_handler(internal)` function should exist")
-        .0
-}
-
 // =============================================================================
 // pdb schema functions for index verification
 // =============================================================================
@@ -2037,8 +2030,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Query pg_index joined with pg_class to find all ParadeDB indexes
-        let query = format!(
-            r#"
+        let query = r#"
         SELECT
             n.nspname::text AS schemaname,
             t.relname::text AS tablename,
@@ -2049,15 +2041,13 @@ pub mod pdb {
         JOIN pg_class t ON idx.indrelid = t.oid
         JOIN pg_namespace n ON i.relnamespace = n.oid
         JOIN pg_am am ON i.relam = am.oid
-        WHERE am.amhandler = '{}.bm25_handler'::regproc
+        WHERE am.amname IN ('paradedb', 'bm25')
         ORDER BY n.nspname, t.relname, i.relname
-    "#,
-            bm25_handler_schema()
-        );
+    "#;
 
         Spi::connect(|client| {
             let args: [DatumWithOid; 0] = [];
-            let result = client.select(&query, None, &args)?;
+            let result = client.select(query, None, &args)?;
 
             for row in result {
                 let schemaname: String = row.get_by_name("schemaname")?.unwrap_or_default();
@@ -2187,7 +2177,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Build query with optional pattern filters
-        let mut query = format!(
+        let mut query = String::from(
             r#"
         SELECT
             n.nspname::text AS schemaname,
@@ -2198,9 +2188,8 @@ pub mod pdb {
         JOIN pg_class t ON idx.indrelid = t.oid
         JOIN pg_namespace n ON i.relnamespace = n.oid
         JOIN pg_am am ON i.relam = am.oid
-        WHERE am.amhandler = '{}.bm25_handler'::regproc
+        WHERE am.amname IN ('paradedb', 'bm25')
     "#,
-            bm25_handler_schema()
         );
 
         if schema_pattern.is_some() {

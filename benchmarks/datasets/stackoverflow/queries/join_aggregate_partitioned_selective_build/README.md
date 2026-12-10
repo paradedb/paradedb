@@ -1,5 +1,7 @@
 # Grouped Count over a Partitioned Join with a Selective Build Side
 
+This is designed to show the effect of a distributed dynamic filter when a lot of work is left on its destination stage. The GUC changes are necessary to force the plan shape. A much larger dataset would be required to see this effect without forcing the plan shape.
+
 - **Join**: users → badges
 - **Description**: Counts the matching badges of each matching user and keeps the 20 users with the most. The users side is small and selective, and the badges side is large. This measures a dynamic filter that crosses MPP stages: the build side of the hash join builds the filter, and the badges scan in another stage applies it before the shuffle.
 - **Variants**:

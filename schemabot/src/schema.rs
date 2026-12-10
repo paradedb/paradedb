@@ -128,11 +128,11 @@ struct Removal {
     order: u8,
 }
 
-fn wrap(node: NodeEnum) -> Node {
+pub(crate) fn wrap(node: NodeEnum) -> Node {
     Node { node: Some(node) }
 }
 
-fn text(value: &str) -> Node {
+pub(crate) fn text(value: &str) -> Node {
     wrap(NodeEnum::String(pb::String {
         sval: value.to_owned(),
     }))

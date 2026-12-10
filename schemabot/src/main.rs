@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 mod migration;
+mod moves;
 mod schema;
 mod sql;
 
@@ -47,7 +48,11 @@ fn run() -> Result<i32, String> {
             }
         }
         [command, before, after, fragments @ ..] if command == "check" => {
-            let before = sql::read(before)?;
+            let fragments = fragments.iter().map(|path| {
+                std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
+            }).collect::<Result<Vec<_>, _>>()?;
+            let mut before = sql::read(before)?;
+            moves::Moves::new(&before, &fragments)?.apply(&mut before);
             let after = sql::read(after)?;
             let diff = schema::diff(&before, &after)?;
             if diff.sql.is_empty() && diff.manual.is_empty() {
@@ -58,9 +63,6 @@ fn run() -> Result<i32, String> {
             if !diff.manual.is_empty() {
                 eprintln!("SchemaBot: {}", diff.manual.join("\n"));
             }
-            let fragments = fragments.iter().map(|path| {
-                std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))
-            }).collect::<Result<Vec<_>, _>>()?;
             migration::check(&diff.sql, &fragments)?;
             migration::check_manual(&diff.manual_objects, &fragments)?;
             Ok(0)

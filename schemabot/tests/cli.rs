@@ -224,3 +224,36 @@ fn check_without_fragments_passes_only_for_unchanged_schemas() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn check_applies_set_schema_moves_to_the_base_schema() {
+    let dir = std::env::temp_dir().join(format!("schemabot-move-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = r#"CREATE FUNCTION "f"(anyelement, text) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f_wrapper';
+CREATE OPERATOR pg_catalog.=== (PROCEDURE="f", LEFTARG=anyelement, RIGHTARG=TEXT);"#;
+    let head = r#"CREATE FUNCTION pdb."f"(anyelement, text) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f_wrapper';
+CREATE OPERATOR pg_catalog.=== (PROCEDURE=pdb."f", LEFTARG=anyelement, RIGHTARG=TEXT);"#;
+    std::fs::write(dir.join("base.sql"), base).unwrap();
+    std::fs::write(dir.join("head.sql"), head).unwrap();
+    let run = |fragment: &str| {
+        std::fs::write(dir.join("fragment.sql"), fragment).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_schemabot"))
+            .current_dir(&dir)
+            .args(["check", "base.sql", "head.sql", "fragment.sql"])
+            .output()
+            .unwrap()
+    };
+    let moved = run("ALTER FUNCTION paradedb.f(anyelement, text) SET SCHEMA pdb;");
+    assert!(moved.status.success());
+    assert!(
+        String::from_utf8(moved.stdout)
+            .unwrap()
+            .contains("No schema difference")
+    );
+    // Recreating the function also changes the operator, which this fragment does not recreate.
+    let recreated = run(
+        "DROP FUNCTION IF EXISTS f(anyelement, text); CREATE FUNCTION pdb.f(anyelement, text) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f_wrapper';",
+    );
+    assert_eq!(recreated.status.code(), Some(1));
+    std::fs::remove_dir_all(dir).unwrap();
+}

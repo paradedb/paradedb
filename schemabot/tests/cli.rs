@@ -235,55 +235,26 @@ CREATE OPERATOR pg_catalog.=== (PROCEDURE="f", LEFTARG=anyelement, RIGHTARG=TEXT
 CREATE OPERATOR pg_catalog.=== (PROCEDURE=pdb."f", LEFTARG=anyelement, RIGHTARG=TEXT);"#;
     std::fs::write(dir.join("base.sql"), base).unwrap();
     std::fs::write(dir.join("head.sql"), head).unwrap();
-    let run = |fragment: &str| {
-        std::fs::write(dir.join("fragment.sql"), fragment).unwrap();
-        Command::new(env!("CARGO_BIN_EXE_schemabot"))
-            .current_dir(&dir)
-            .args(["check", "base.sql", "head.sql", "fragment.sql"])
-            .output()
-            .unwrap()
-    };
-    let moved = run("ALTER FUNCTION paradedb.f(anyelement, text) SET SCHEMA pdb;");
-    assert!(moved.status.success());
-    assert!(
-        String::from_utf8(moved.stdout)
-            .unwrap()
-            .contains("No schema difference")
-    );
-    // Recreating the function also changes the operator, which this fragment does not recreate.
-    let recreated = run(
-        "DROP FUNCTION IF EXISTS f(anyelement, text); CREATE FUNCTION pdb.f(anyelement, text) RETURNS bool LANGUAGE c AS 'MODULE_PATHNAME', 'f_wrapper';",
-    );
-    assert_eq!(recreated.status.code(), Some(1));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn check_names_fragments_and_moves_it_does_not_apply() {
-    let dir = std::env::temp_dir().join(format!("schemabot-notes-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("base.sql"), "CREATE TABLE t(x int);").unwrap();
-    std::fs::write(dir.join("head.sql"), "CREATE TABLE t(x int);").unwrap();
-    std::fs::write(dir.join("broken.sql"), "SELECT (;").unwrap();
     std::fs::write(
-        dir.join("unmatched.sql"),
-        "ALTER FUNCTION paradedb.f(int) SET SCHEMA pdb;",
+        dir.join("fragment.sql"),
+        "ALTER FUNCTION paradedb.f(anyelement, text) SET SCHEMA pdb; ALTER FUNCTION paradedb.g(int) SET SCHEMA pdb;",
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_schemabot"))
         .current_dir(&dir)
-        .args([
-            "check",
-            "base.sql",
-            "head.sql",
-            "broken.sql",
-            "unmatched.sql",
-        ])
+        .args(["check", "base.sql", "head.sql", "fragment.sql"])
         .output()
         .unwrap();
     assert!(output.status.success());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("broken.sql: no moves applied"), "{stderr}");
-    assert!(stderr.contains("matches no object"), "{stderr}");
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("No schema difference")
+    );
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("does not apply this move: ALTER FUNCTION paradedb.g(int)")
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

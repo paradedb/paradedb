@@ -98,7 +98,7 @@ ANALYZE i6834_tags;
 -- =====================================================================
 SET paradedb.enable_join_custom_scan = off;
 
--- Ground truth from PostgreSQL. Expected: 2, 2, 3, 2, 2, 2, 1, 0, 1.
+-- Ground truth from PostgreSQL. Expected: 2, 2, 3, 2, 2, 2, 1, 0, 1, 1.
 SET paradedb.enable_aggregate_custom_scan = off;
 SELECT
     (SELECT count(*) FROM i6834_items i JOIN i6834_scale3 r ON i.amt = r.amt
@@ -118,7 +118,11 @@ SELECT
     (SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
       WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match') AS not_in_bytes,
     (SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
-      WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match') AS not_in_same_scale;
+      WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match') AS not_in_same_scale,
+    (SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
+      WHERE i.amt NOT IN (
+          SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
+      ) AND i.txt @@@ 'match') AS not_in_join_cross_scale;
 
 SET paradedb.enable_aggregate_custom_scan = on;
 
@@ -204,6 +208,21 @@ WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match'
 $$);
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match';
+
+-- 1j. Cross-scale key inside a NOT IN subquery that itself joins two
+-- tables: the inner join's keys are validated against the inner join node,
+-- so AggregateScan declines. Expected: 1 (only 3.30). Comparing raw
+-- integers would make the subquery return only 1.10 (110 = 0.110), giving 2.
+SELECT explain_redact_oid($$
+SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
+WHERE i.amt NOT IN (
+    SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
+) AND i.txt @@@ 'match'
+$$);
+SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
+WHERE i.amt NOT IN (
+    SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
+) AND i.txt @@@ 'match';
 
 -- =====================================================================
 -- Part 2: JoinScan's subquery paths, which share the validation.

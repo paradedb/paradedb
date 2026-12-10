@@ -87,7 +87,7 @@ ANALYZE i6834_tags;
 -- Part 1: AggregateScan (JoinScan off, as in the issue).
 -- =====================================================================
 SET paradedb.enable_join_custom_scan = off;
--- Ground truth from PostgreSQL. Expected: 2, 2, 3, 2, 2, 2, 1, 0, 1.
+-- Ground truth from PostgreSQL. Expected: 2, 2, 3, 2, 2, 2, 1, 0, 1, 1.
 SET paradedb.enable_aggregate_custom_scan = off;
 SELECT
     (SELECT count(*) FROM i6834_items i JOIN i6834_scale3 r ON i.amt = r.amt
@@ -107,10 +107,14 @@ SELECT
     (SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
       WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match') AS not_in_bytes,
     (SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
-      WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match') AS not_in_same_scale;
- cross_scale | same_scale | numeric64_vs_bytes | bytes_vs_bytes | in_cross_scale | in_same_scale | not_in_cross_scale | not_in_bytes | not_in_same_scale 
--------------+------------+--------------------+----------------+----------------+---------------+--------------------+--------------+-------------------
-           2 |          2 |                  3 |              2 |              2 |             2 |                  1 |            0 |                 1
+      WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match') AS not_in_same_scale,
+    (SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
+      WHERE i.amt NOT IN (
+          SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
+      ) AND i.txt @@@ 'match') AS not_in_join_cross_scale;
+ cross_scale | same_scale | numeric64_vs_bytes | bytes_vs_bytes | in_cross_scale | in_same_scale | not_in_cross_scale | not_in_bytes | not_in_same_scale | not_in_join_cross_scale 
+-------------+------------+--------------------+----------------+----------------+---------------+--------------------+--------------+-------------------+-------------------------
+           2 |          2 |                  3 |              2 |              2 |             2 |                  1 |            0 |                 1 |                       1
 (1 row)
 
 SET paradedb.enable_aggregate_custom_scan = on;
@@ -120,7 +124,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_scale3 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -139,7 +143,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use inc
 
 SELECT count(*) FROM i6834_items i JOIN i6834_scale3 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
  count 
 -------
      2
@@ -179,7 +183,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_wide2 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: Join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -198,7 +202,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: Join keys use incompatible repre
 
 SELECT count(*) FROM i6834_items i JOIN i6834_wide2 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: Join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
  count 
 -------
      3
@@ -238,7 +242,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -257,7 +261,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use inc
 
 SELECT count(*) FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
  count 
 -------
      2
@@ -300,7 +304,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -321,7 +325,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use inc
 
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join key numeric columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
  count 
 -------
      1
@@ -333,7 +337,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: Join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -354,7 +358,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: Join keys use incompatible repre
 
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: Join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
  count 
 -------
      0
@@ -390,6 +394,51 @@ WHERE i.amt NOT IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match';
      1
 (1 row)
 
+-- 1j. Cross-scale key inside a NOT IN subquery that itself joins two
+-- tables: the inner join's keys are validated against the inner join node,
+-- so AggregateScan declines. Expected: 1 (only 3.30). Comparing raw
+-- integers would make the subquery return only 1.10 (110 = 0.110), giving 2.
+SELECT explain_redact_oid($$
+SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
+WHERE i.amt NOT IN (
+    SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
+) AND i.txt @@@ 'match'
+$$);
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  JoinScan cannot be used: join key NUMERIC columns use incompatible scales
+                                                                       explain_redact_oid                                                                       
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Hash Join
+         Hash Cond: (t.item_id = i.id)
+         ->  Seq Scan on i6834_tags t
+         ->  Hash
+               ->  Custom Scan (ParadeDB Base Scan) on i6834_items i
+                     Filter: (NOT (ANY (amt = (hashed SubPlan any_1).col1)))
+                     Table: i6834_items
+                     Index: i6834_items_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+                     SubPlan any_1
+                       ->  Nested Loop
+                             Join Filter: (s2.amt = s3.amt)
+                             ->  Seq Scan on i6834_scale2 s2
+                             ->  Materialize
+                                   ->  Seq Scan on i6834_scale3 s3
+(18 rows)
+
+SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
+WHERE i.amt NOT IN (
+    SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
+) AND i.txt @@@ 'match';
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  JoinScan cannot be used: join key NUMERIC columns use incompatible scales
+ count 
+-------
+     1
+(1 row)
+
 -- =====================================================================
 -- Part 2: JoinScan's subquery paths, which share the validation.
 -- =====================================================================
@@ -401,7 +450,7 @@ SELECT i.id FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10
 $$);
-WARNING:  JoinScan not used: join key numeric columns use incompatible scales (tables: i, i6834_scale3)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, i6834_scale3)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -423,7 +472,7 @@ WARNING:  JoinScan not used: join key numeric columns use incompatible scales (t
 SELECT i.id FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10;
-WARNING:  JoinScan not used: join key numeric columns use incompatible scales (tables: i, i6834_scale3)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, i6834_scale3)
  id 
 ----
   1
@@ -471,7 +520,7 @@ SELECT i.id FROM i6834_items i
 WHERE (i.amt IS NULL OR i.amt IN (SELECT amt FROM i6834_scale3)) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10
 $$);
-WARNING:  JoinScan not used: join key numeric columns use incompatible scales (tables: i, i6834_scale3)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, i6834_scale3)
                                                                     explain_redact_oid                                                                    
 ----------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -491,7 +540,7 @@ WARNING:  JoinScan not used: join key numeric columns use incompatible scales (t
 SELECT i.id FROM i6834_items i
 WHERE (i.amt IS NULL OR i.amt IN (SELECT amt FROM i6834_scale3)) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10;
-WARNING:  JoinScan not used: join key numeric columns use incompatible scales (tables: i, i6834_scale3)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, i6834_scale3)
  id 
 ----
   1
@@ -544,7 +593,7 @@ JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10
 $$);
-WARNING:  JoinScan not used: join key numeric columns use incompatible scales (tables: i, t)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, t)
                                                                           explain_redact_oid                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -569,7 +618,7 @@ SELECT i.id, t.tag FROM i6834_items i
 JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10;
-WARNING:  JoinScan not used: join key numeric columns use incompatible scales (tables: i, t)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, t)
  id | tag 
 ----+-----
   3 | c
@@ -583,7 +632,7 @@ JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10
 $$);
-WARNING:  JoinScan not used: Join keys use incompatible representations (tables: i, t)
+WARNING:  JoinScan not used: join keys use incompatible representations (tables: i, t)
                                                                           explain_redact_oid                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -608,7 +657,7 @@ SELECT i.id, t.tag FROM i6834_items i
 JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10;
-WARNING:  JoinScan not used: Join keys use incompatible representations (tables: i, t)
+WARNING:  JoinScan not used: join keys use incompatible representations (tables: i, t)
  id | tag 
 ----+-----
 (0 rows)

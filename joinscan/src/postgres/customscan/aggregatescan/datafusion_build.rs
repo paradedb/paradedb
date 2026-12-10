@@ -69,6 +69,7 @@ use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
 use bigdecimal::BigDecimal;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use pgrx::spi::quote_identifier;
 use pgrx::{PgList, pg_sys};
 use tantivy::columnar::ColumnType;
 
@@ -587,9 +588,8 @@ unsafe fn build_scan_node(
 
     let paradedb_index = source.indexrel().ok_or_else(|| {
         format!(
-            "table at RTI {} ({}) has no ParadeDB index",
-            rti,
-            source.alias.as_deref().unwrap_or("unknown")
+            "table {} has no ParadeDB index",
+            quote_identifier(source.alias.as_deref().unwrap_or(source.heaprel.name()))
         )
     })?;
 

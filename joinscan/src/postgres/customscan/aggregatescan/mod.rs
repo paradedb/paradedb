@@ -130,6 +130,7 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
+use pgrx::spi::quote_identifier;
 use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
@@ -454,11 +455,14 @@ impl AggregateDeclineReason {
         }
     }
 
-    fn emit(&self, alias: String) {
-        let message = format!("Aggregate Scan (DataFusion) not used: {}", self.detail());
+    fn emit(&self, tables: &DeclinedTables) {
+        let (message, contexts) = tables.message_and_contexts(format!(
+            "Aggregate Scan (DataFusion) not used: {}",
+            self.detail()
+        ));
         match self.hint() {
-            Some(hint) => AggregateScan::add_planner_warning_with_hint(message, hint, alias),
-            None => AggregateScan::add_planner_warning(message, alias),
+            Some(hint) => AggregateScan::add_planner_warning_with_hint(message, hint, contexts),
+            None => AggregateScan::add_planner_warning(message, contexts),
         }
     }
 
@@ -487,27 +491,95 @@ impl From<JoinTreeDecline> for AggregateDeclineReason {
     }
 }
 
-/// Resolve the table alias used in planner-warning messages emitted by a
-/// declined `DataFusion` aggregate path. Single-table cases report the actual
-/// relation alias; multi-table joins keep the generic "join" shorthand.
-unsafe fn resolve_decline_alias(args: &CreateUpperPathsHookArgs) -> String {
-    let Some(input_rel) = args.scan_join_rel() else {
-        return "join".to_string();
-    };
-    if input_rel.reloptkind != pg_sys::RelOptKind::RELOPT_BASEREL {
-        return "join".to_string();
+/// The tables of a declined `DataFusion` aggregate path, for its planner warning.
+enum DeclinedTables {
+    /// The alias of one table. It is the warning context, so a plan for the table clears it.
+    Table(String),
+    /// The aliases of a join. They go in the message and are not contexts, because a plan for
+    /// other tables with the same aliases, such as in a CTE, must not clear the warning.
+    Join(Vec<String>),
+}
+
+impl DeclinedTables {
+    unsafe fn of(args: &CreateUpperPathsHookArgs) -> Self {
+        let Some(input_rel) = args.scan_join_rel() else {
+            return Self::Join(Vec::new());
+        };
+        let rte = |rti| {
+            range_table::get_rte(
+                args.root().simple_rel_array_size as usize,
+                args.root().simple_rte_array,
+                rti,
+            )
+        };
+        if input_rel.reloptkind == pg_sys::RelOptKind::RELOPT_BASEREL
+            && let Some(rti) = range_table::bms_exactly_one_member(input_rel.relids)
+        {
+            return Self::Table(
+                rte(rti).map_or_else(|| "unknown".to_string(), |rte| rte_alias_or_unknown(rte)),
+            );
+        }
+        let mut aliases: Vec<String> = range_table::bms_iter(input_rel.relids)
+            .filter_map(rte)
+            .filter(|&rte| (*rte).rtekind != pg_sys::RTEKind::RTE_JOIN)
+            .map(|rte| rte_alias_or_unknown(rte))
+            .collect();
+        aliases.sort();
+        aliases.dedup();
+        Self::Join(aliases)
     }
-    let Some(rti) = range_table::bms_exactly_one_member(input_rel.relids) else {
-        return "join".to_string();
+
+    /// `message` with the aliases of a join, and the contexts of the warning.
+    fn message_and_contexts(&self, message: String) -> (String, Vec<String>) {
+        match self {
+            Self::Table(alias) => (message, vec![alias.clone()]),
+            Self::Join(aliases) if aliases.is_empty() => (message, Vec::new()),
+            Self::Join(aliases) => (
+                format!("{message} (tables: {})", aliases.join(", ")),
+                Vec::new(),
+            ),
+        }
+    }
+}
+
+/// How a warning names a range table entry that the `DataFusion` aggregate path cannot read.
+unsafe fn unsupported_source(rte: *mut pg_sys::RangeTblEntry) -> String {
+    let alias = rte_alias_or_unknown(rte);
+    let kind = match (*rte).rtekind {
+        pg_sys::RTEKind::RTE_RELATION => {
+            let relname = pg_sys::get_rel_name((*rte).relid);
+            let relation = if relname.is_null() {
+                alias.clone()
+            } else {
+                CStr::from_ptr(relname).to_string_lossy().into_owned()
+            };
+            let source = if relation == alias {
+                quote_identifier(&relation)
+            } else {
+                format!(
+                    "{} AS {}",
+                    quote_identifier(&relation),
+                    quote_identifier(&alias)
+                )
+            };
+            let kind = match pg_sys::get_rel_relkind((*rte).relid) as u8 {
+                pg_sys::RELKIND_PARTITIONED_TABLE => "a partitioned table",
+                pg_sys::RELKIND_FOREIGN_TABLE => "a foreign table",
+                _ if (*rte).inh => "a table with inheritance children",
+                _ => "not a plain table",
+            };
+            return format!("{source} is {kind}, which is not supported");
+        }
+        pg_sys::RTEKind::RTE_SUBQUERY => "a subquery",
+        pg_sys::RTEKind::RTE_FUNCTION => "a function call",
+        pg_sys::RTEKind::RTE_VALUES => "a VALUES list",
+        pg_sys::RTEKind::RTE_CTE => "a CTE",
+        _ => "not a table",
     };
-    let Some(rte) = range_table::get_rte(
-        args.root().simple_rel_array_size as usize,
-        args.root().simple_rte_array,
-        rti,
-    ) else {
-        return "unknown".to_string();
-    };
-    rte_alias_or_unknown(rte)
+    format!(
+        "{} is {kind}, which is not supported",
+        quote_identifier(&alias)
+    )
 }
 
 /// A grouping operation, unifying GROUP BY and SELECT DISTINCT
@@ -699,14 +771,13 @@ impl CustomScan for AggregateScan {
             } else if gucs::enable_aggregate_custom_scan()
                 && gucs::planner_warnings() != gucs::PlannerWarnings::Off
             {
-                Self::add_planner_warning(
-                    format!(
+                let (message, contexts) = unsafe { DeclinedTables::of(builder.args()) }
+                    .message_and_contexts(format!(
                         "Aggregate Scan not used: {}. \
                          To disable this warning: SET paradedb.planner_warnings = 'off'",
                         reason.detail()
-                    ),
-                    unsafe { resolve_decline_alias(builder.args()) },
-                );
+                    ));
+                Self::add_planner_warning(message, contexts);
             }
             return Vec::new();
         }
@@ -1806,7 +1877,7 @@ impl AggregateScan {
         shape: GroupingShape,
         pdb_route: Option<PdbAggRoute>,
     ) -> Vec<pg_sys::CustomPath> {
-        let alias = unsafe { resolve_decline_alias(builder.args()) };
+        let tables = unsafe { DeclinedTables::of(builder.args()) };
         let is_join_distinct = shape.is_distinct()
             && unsafe {
                 builder
@@ -1833,7 +1904,7 @@ impl AggregateScan {
                     // Emitting an AggregateScan warning here produces false-alarm warnings
                     // on queries that JoinScan subsequently accepts and plans.
                     if !is_join_distinct {
-                        reason.emit(alias);
+                        reason.emit(&tables);
                     }
                 }
                 Vec::new()
@@ -1916,10 +1987,9 @@ impl AggregateScan {
                             }
                         }
 
-                        return Err(warn(AggregateDeclineReason::Other(format!(
-                            "RTI {} is not a plain relation (rtekind: {:?}), which is not supported",
-                            rti, rtekind
-                        ))));
+                        return Err(warn(AggregateDeclineReason::Other(unsafe {
+                            unsupported_source(rte_ptr)
+                        })));
                     } else {
                         return Err(warn(AggregateDeclineReason::Other(format!(
                             "RTI {} not found in simple_rte_array",

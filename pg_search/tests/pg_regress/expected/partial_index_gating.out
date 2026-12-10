@@ -64,7 +64,7 @@ SELECT plan_uses(
   $$SELECT count(*) FROM pig_left l JOIN pig_right r ON r.left_id = l.id
     WHERE l.category ||| 'a'$$,
   'ParadeDB Aggregate Scan') AS agg_join_when_predicate_missing;
-WARNING:  Aggregate Scan (DataFusion) not used: partial index "pig_left_idx" has only the rows where active, and this query may need other rows (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: partial index "pig_left_idx" has only the rows where active, and this query may need other rows (tables: l, r)
  agg_join_when_predicate_missing 
 ---------------------------------
  f

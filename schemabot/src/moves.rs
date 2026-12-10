@@ -36,7 +36,17 @@ pub struct Moves {
     routines: HashMap<Name, String>,
     classes: HashMap<(String, Name), String>,
     families: HashMap<(String, Name), String>,
+    // Type moves that the base already shows. Only routine identities use them.
+    applied_types: HashMap<Name, String>,
     pub notes: Vec<String>,
+}
+
+struct Alter<'a> {
+    path: &'a str,
+    statement: &'a pb::AlterObjectSchemaStmt,
+    source: &'a str,
+    // The statements after the move in the same fragment.
+    later: &'a [ParsedStatement],
 }
 
 struct Routine {
@@ -130,6 +140,19 @@ fn relocated(schema: Option<&String>, current: &Name) -> Name {
         Some(schema) => vec![schema.clone(), current.last().cloned().unwrap_or_default()],
         None => current.clone(),
     }
+}
+
+// CI checks a merged fragment until the release, so the base may already show its moves. A base
+// shows a move when it has the result and either lacks the source or the fragment recreates it.
+fn already_applied<K: PartialEq>(
+    defined: &[K],
+    source: &K,
+    result: &K,
+    recreated: impl FnOnce() -> Vec<K>,
+) -> bool {
+    source != result
+        && defined.contains(result)
+        && (!defined.contains(source) || recreated().contains(source))
 }
 
 // Returns a moved object and the name it takes from another object.
@@ -296,49 +319,90 @@ impl Moves {
     pub fn new(base: &[ParsedStatement], fragments: &[(String, String)]) -> Result<Self, String> {
         use pb::ObjectType as O;
         let mut moves = Moves::default();
-        let mut alters = Vec::new();
+        let mut parsed = Vec::new();
         for (path, fragment) in fragments {
             match crate::sql::parse(fragment) {
-                Ok(statements) => {
-                    for statement in statements {
-                        if let Some(NodeEnum::AlterObjectSchemaStmt(alter)) = statement.node.node {
-                            alters.push((*alter, statement.source));
-                        }
-                    }
-                }
+                Ok(statements) => parsed.push((path.as_str(), statements)),
                 // The fragment check reports the error when the diff needs this fragment.
                 Err(error) => moves
                     .notes
                     .push(format!("{path}: no moves applied: {error}")),
             }
         }
+        let mut alters = Vec::new();
+        for (path, statements) in &parsed {
+            for (index, statement) in statements.iter().enumerate() {
+                if let Some(NodeEnum::AlterObjectSchemaStmt(alter)) = &statement.node.node {
+                    alters.push(Alter {
+                        path,
+                        statement: alter,
+                        source: &statement.source,
+                        later: &statements[index + 1..],
+                    });
+                }
+            }
+        }
         if alters.is_empty() {
             return Ok(moves);
         }
         let found = definitions(base);
+        let relation_names: Vec<Name> = found
+            .relations
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
         let unmatched =
             |source: &str| format!("this move matches no object of the base schema: {source}");
+        let mut applied: Vec<&str> = Vec::new();
 
         let mut routine_alters = Vec::new();
-        for (alter, source) in &alters {
-            let schema = &alter.newschema;
-            let matched = match O::try_from(alter.object_type).unwrap_or(O::Undefined) {
+        for alter in &alters {
+            let Alter {
+                statement, source, ..
+            } = alter;
+            let schema = &statement.newschema;
+            let matched = match O::try_from(statement.object_type).unwrap_or(O::Undefined) {
                 O::ObjectType | O::ObjectDomain => {
-                    let target = object_names(alter.object.as_deref()).map(|name| canonical(&name));
-                    match target.filter(|target| found.types.contains(target)) {
-                        Some(target) => {
-                            moves.relations.insert(target, schema.clone());
-                            true
-                        }
-                        None => false,
+                    let Some(target) =
+                        object_names(statement.object.as_deref()).map(|name| canonical(&name))
+                    else {
+                        moves.notes.push(unmatched(source));
+                        continue;
+                    };
+                    let result = relocated(Some(schema), &target);
+                    if already_applied(&found.types, &target, &result, || {
+                        definitions(alter.later).types
+                    }) {
+                        moves.applied_types.insert(target, schema.clone());
+                        applied.push(alter.path);
+                        continue;
                     }
+                    let matched = found.types.contains(&target);
+                    if matched {
+                        moves.relations.insert(target, schema.clone());
+                    }
+                    matched
                 }
                 O::ObjectTable | O::ObjectView | O::ObjectSequence => {
-                    let target = alter.relation.as_ref().map(relation_name);
+                    let Some(target) = statement.relation.as_ref().map(relation_name) else {
+                        moves.notes.push(unmatched(source));
+                        continue;
+                    };
+                    let result = relocated(Some(schema), &target);
+                    if already_applied(&relation_names, &target, &result, || {
+                        definitions(alter.later)
+                            .relations
+                            .into_iter()
+                            .map(|(name, _)| name)
+                            .collect()
+                    }) {
+                        applied.push(alter.path);
+                        continue;
+                    }
                     match found
                         .relations
                         .iter()
-                        .find(|(defined, _)| Some(defined) == target.as_ref())
+                        .find(|(defined, _)| *defined == target)
                     {
                         Some((defined, sequences)) => {
                             for name in std::iter::once(defined).chain(sequences) {
@@ -350,25 +414,41 @@ impl Moves {
                     }
                 }
                 kind @ (O::ObjectOpclass | O::ObjectOpfamily) => {
-                    let target = object_names(alter.object.as_deref()).and_then(|object| {
-                        let (method, name) = object.split_first()?;
-                        Some((method.clone(), canonical(name)))
-                    });
-                    let (defined, map) = if kind == O::ObjectOpclass {
+                    let Some(target) =
+                        object_names(statement.object.as_deref()).and_then(|object| {
+                            let (method, name) = object.split_first()?;
+                            Some((method.clone(), canonical(name)))
+                        })
+                    else {
+                        moves.notes.push(unmatched(source));
+                        continue;
+                    };
+                    let classes = kind == O::ObjectOpclass;
+                    let (defined, map) = if classes {
                         (&found.classes, &mut moves.classes)
                     } else {
                         (&found.families, &mut moves.families)
                     };
-                    match target.filter(|target| defined.contains(target)) {
-                        Some(target) => {
-                            map.insert(target, schema.clone());
-                            true
+                    let result = (target.0.clone(), relocated(Some(schema), &target.1));
+                    if already_applied(defined, &target, &result, || {
+                        let later = definitions(alter.later);
+                        if classes {
+                            later.classes
+                        } else {
+                            later.families
                         }
-                        None => false,
+                    }) {
+                        applied.push(alter.path);
+                        continue;
                     }
+                    let matched = defined.contains(&target);
+                    if matched {
+                        map.insert(target, schema.clone());
+                    }
+                    matched
                 }
                 O::ObjectFunction | O::ObjectProcedure | O::ObjectRoutine => {
-                    routine_alters.push((alter, source));
+                    routine_alters.push(alter);
                     continue;
                 }
                 _ => {
@@ -396,13 +476,16 @@ impl Moves {
             }
         }
         let mut schemas: Vec<Option<String>> = vec![None; routines.len()];
-        for (alter, source) in routine_alters {
-            let procedure = match O::try_from(alter.object_type) {
+        for alter in routine_alters {
+            let Alter {
+                statement, source, ..
+            } = alter;
+            let procedure = match O::try_from(statement.object_type) {
                 Ok(O::ObjectFunction) => Some(false),
                 Ok(O::ObjectProcedure) => Some(true),
                 _ => None,
             };
-            let Some(NodeEnum::ObjectWithArgs(object)) = alter
+            let Some(NodeEnum::ObjectWithArgs(object)) = statement
                 .object
                 .as_ref()
                 .and_then(|object| object.node.as_ref())
@@ -413,6 +496,28 @@ impl Moves {
                 continue;
             };
             let arguments = moves.keys(&type_arguments(&object.objargs));
+            // A move without arguments compares names only.
+            let identity = |name: &Name, keys: &Vec<String>| {
+                (
+                    name.clone(),
+                    (!object.args_unspecified).then(|| keys.clone()),
+                )
+            };
+            let defined: Vec<_> = routines
+                .iter()
+                .map(|(name, keys, _)| identity(name, keys))
+                .collect();
+            let result = identity(&relocated(Some(&statement.newschema), &target), &arguments);
+            if already_applied(&defined, &identity(&target, &arguments), &result, || {
+                definitions(alter.later)
+                    .routines
+                    .iter()
+                    .map(|routine| identity(&routine.name, &moves.keys(&routine.arguments)))
+                    .collect()
+            }) {
+                applied.push(alter.path);
+                continue;
+            }
             let matches: Vec<usize> = (0..routines.len())
                 .filter(|index| {
                     let (name, keys, is_procedure) = &routines[*index];
@@ -429,14 +534,26 @@ impl Moves {
                     .push(format!("this move matches several routines: {source}")),
                 _ => {
                     for index in matches {
-                        schemas[index] = Some(alter.newschema.clone());
+                        schemas[index] = Some(statement.newschema.clone());
                         moves.signatures.insert(
                             (target.clone(), routines[index].1.clone()),
-                            alter.newschema.clone(),
+                            statement.newschema.clone(),
                         );
                     }
                 }
             }
+        }
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for path in applied {
+            match counts.iter_mut().find(|(counted, _)| *counted == path) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((path, 1)),
+            }
+        }
+        for (path, count) in counts {
+            moves.notes.push(format!(
+                "{path}: skipped {count} move(s) that the base schema already shows"
+            ));
         }
         // A reference by name alone can mean any overload, so it follows the move
         // only when every base routine of that name moves to the same schema.
@@ -517,7 +634,9 @@ impl Moves {
             .iter()
             .map(|argument| {
                 let mut argument = argument.clone();
-                self.type_name(&mut argument);
+                if !self.type_name(&mut argument) && !argument.pct_type {
+                    Self::rename(&self.applied_types, &mut argument.names);
+                }
                 // Postgres ignores type modifiers in a routine's identity. An unqualified
                 // type name can mean `pg_catalog` or `EXTENSION_SCHEMA`, so drop both.
                 argument.typmods.clear();
@@ -1332,6 +1451,44 @@ mod tests {
             "ALTER OPERATOR CLASS paradedb.c USING btree SET SCHEMA pdb;",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn moves_that_the_base_already_shows_are_skipped() {
+        let base = r#"
+            CREATE TYPE t AS ENUM ('a');
+            CREATE FUNCTION "f"("x" t) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE TABLE paradedb.tab (x int);
+            CREATE OPERATOR CLASS c FOR TYPE int USING bm25 AS STORAGE int;
+        "#;
+        let head = r#"
+            CREATE TYPE pdb.t AS ENUM ('a');
+            CREATE DOMAIN paradedb.t AS pdb.t;
+            CREATE FUNCTION pdb."f"("x" pdb.t) RETURNS int LANGUAGE c AS 'MODULE_PATHNAME', 'f';
+            CREATE TABLE pdb.tab (x int);
+            CREATE OPERATOR CLASS pdb.c FOR TYPE int USING bm25 AS STORAGE int;
+        "#;
+        let fragment = r#"
+            ALTER TYPE paradedb.t SET SCHEMA pdb;
+            CREATE DOMAIN paradedb.t AS pdb.t;
+            ALTER FUNCTION paradedb.f(paradedb.t) SET SCHEMA pdb;
+            ALTER TABLE paradedb.tab SET SCHEMA pdb;
+            ALTER OPERATOR CLASS paradedb.c USING bm25 SET SCHEMA pdb;
+            ALTER OPERATOR FAMILY paradedb.c USING bm25 SET SCHEMA pdb;
+        "#;
+        check(base, head, fragment).unwrap();
+        // CI keeps the fragment until the release, so a later base already has it.
+        check(head, head, fragment).unwrap();
+        assert_eq!(
+            moves(head, fragment).unwrap().notes,
+            ["fragment.sql: skipped 5 move(s) that the base schema already shows"]
+        );
+        // A source that exists before the move is a real collision.
+        let created_first = r#"
+            CREATE DOMAIN paradedb.t AS pdb.t;
+            ALTER TYPE paradedb.t SET SCHEMA pdb;
+        "#;
+        assert!(moves(head, created_first).is_err());
     }
 
     #[test]

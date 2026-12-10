@@ -522,7 +522,7 @@ impl DeclinedTables {
         let mut aliases: Vec<String> = range_table::bms_iter(input_rel.relids)
             .filter_map(rte)
             .filter(|&rte| (*rte).rtekind != pg_sys::RTEKind::RTE_JOIN)
-            .map(|rte| rte_alias_or_unknown(rte))
+            .filter_map(|rte| rte_written_name(rte))
             .collect();
         aliases.sort();
         aliases.dedup();
@@ -544,7 +544,9 @@ impl DeclinedTables {
 
 /// How a warning names a range table entry that the `DataFusion` aggregate path cannot read.
 unsafe fn unsupported_source(rte: *mut pg_sys::RangeTblEntry) -> String {
-    let alias = rte_alias_or_unknown(rte);
+    let Some(alias) = rte_written_name(rte) else {
+        return "the join reads a VALUES list, which is not supported".to_string();
+    };
     let kind = match (*rte).rtekind {
         pg_sys::RTEKind::RTE_RELATION => {
             let relname = pg_sys::get_rel_name((*rte).relid);
@@ -1493,6 +1495,12 @@ unsafe fn rte_alias_or_unknown(rte: *mut pg_sys::RangeTblEntry) -> String {
     } else {
         "unknown".to_string()
     }
+}
+
+/// The name of `rte` as the query wrote it. A VALUES list has none: the alias is on the subquery
+/// that the planner pulled up, and `*VALUES*` is not in the query.
+unsafe fn rte_written_name(rte: *mut pg_sys::RangeTblEntry) -> Option<String> {
+    ((*rte).rtekind != pg_sys::RTEKind::RTE_VALUES).then(|| rte_alias_or_unknown(rte))
 }
 
 impl AggregateScan {

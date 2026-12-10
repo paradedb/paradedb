@@ -220,7 +220,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM ssd_right r JOIN (VALUES (1), (2)) v(x) ON r.left_id = v.x
 WHERE r.id @@@ pdb.all()
 $$, 'COSTS OFF');
-WARNING:  Aggregate Scan (DataFusion) not used: "*VALUES*" is a VALUES list, which is not supported (tables: *VALUES*, r)
+WARNING:  Aggregate Scan (DataFusion) not used: the join reads a VALUES list, which is not supported (tables: r)
                               explain_redact_oid                              
 ------------------------------------------------------------------------------
  Aggregate

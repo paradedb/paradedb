@@ -24,6 +24,10 @@ use pgrx::pg_sys;
 
 use crate::api::HashMap;
 
+/// The last sentence of the `HINT` of a planner warning.
+pub const DISABLE_WARNING_HINT: &str =
+    "To disable this warning: SET paradedb.planner_warnings = 'off'";
+
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 
@@ -31,6 +35,7 @@ pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 pub struct WarningData {
     pub contexts: BTreeSet<String>,
     pub details: BTreeSet<String>,
+    pub hints: BTreeSet<String>,
     pub has_contexts: bool,
 }
 
@@ -125,12 +130,50 @@ pub fn add_detailed_planner_warning<
     contexts: C,
     details: D,
 ) {
-    let ctxs = contexts.to_warning_contexts();
-    let category_str = category.into();
-    let message_str = message.into();
-    let had_contexts = !ctxs.is_empty();
+    record_planner_warning(
+        category.into(),
+        message.into(),
+        contexts.to_warning_contexts(),
+        details.into_iter().collect(),
+        None,
+    );
+}
 
-    let details_vec: Vec<String> = details.into_iter().collect();
+/// Add a warning with a `HINT` that says how to fix its cause.
+///
+/// # Arguments
+/// * `category` - The category of the warning (e.g., Join, Top K)
+/// * `message` - The generic warning message
+/// * `hint` - The action that removes the cause of the warning
+/// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
+pub fn add_planner_warning_with_hint<
+    S1: Into<String>,
+    S2: Into<String>,
+    S3: Into<String>,
+    C: ToWarningContexts,
+>(
+    category: S1,
+    message: S2,
+    hint: S3,
+    contexts: C,
+) {
+    record_planner_warning(
+        category.into(),
+        message.into(),
+        contexts.to_warning_contexts(),
+        Vec::new(),
+        Some(hint.into()),
+    );
+}
+
+fn record_planner_warning(
+    category_str: String,
+    message_str: String,
+    ctxs: Vec<String>,
+    details_vec: Vec<String>,
+    hint: Option<String>,
+) {
+    let had_contexts = !ctxs.is_empty();
 
     PLANNER_STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -154,6 +197,7 @@ pub fn add_detailed_planner_warning<
         }
         entry.contexts.extend(filtered_ctxs);
         entry.details.extend(details_vec);
+        entry.hints.extend(hint);
     });
 }
 
@@ -408,9 +452,7 @@ pub fn emit_planner_warnings() {
                     output = format!("{output} ({details_label}: {details_str})");
                 }
 
-                if warning_data.contexts.is_empty() {
-                    messages.push(output);
-                } else {
+                if !warning_data.contexts.is_empty() {
                     let label = if warning_data.contexts.len() > 1 {
                         "tables"
                     } else {
@@ -423,8 +465,9 @@ pub fn emit_planner_warnings() {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(", ");
-                    messages.push(format!("{output} ({label}: {context_str})"));
+                    output = format!("{output} ({label}: {context_str})");
                 }
+                messages.push((output, warning_data.hints.clone()));
             }
         }
 
@@ -435,18 +478,50 @@ pub fn emit_planner_warnings() {
         messages.sort();
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
-            if messages.len() == 1 {
-                pgrx::error!("{}", messages[0]);
+            let hints = messages
+                .iter()
+                .flat_map(|(_, hints)| hints.iter().cloned())
+                .collect::<BTreeSet<_>>();
+            let message = if messages.len() == 1 {
+                messages.remove(0).0
             } else {
-                let combined = messages.join("\n- ");
-                pgrx::error!("ParadeDB planner scan errors:\n- {combined}");
-            }
+                let combined = messages
+                    .into_iter()
+                    .map(|(message, _)| message)
+                    .collect::<Vec<_>>()
+                    .join("\n- ");
+                format!("ParadeDB planner scan errors:\n- {combined}")
+            };
+            report_planner_warning(
+                pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                message,
+                &hints,
+                pgrx::PgLogLevel::ERROR,
+            );
         } else {
-            for msg in messages {
-                pgrx::warning!("{msg}");
+            for (message, hints) in messages {
+                report_planner_warning(
+                    pgrx::PgSqlErrorCode::ERRCODE_WARNING,
+                    message,
+                    &hints,
+                    pgrx::PgLogLevel::WARNING,
+                );
             }
         }
     });
+}
+
+fn report_planner_warning(
+    code: pgrx::PgSqlErrorCode,
+    message: String,
+    hints: &BTreeSet<String>,
+    level: pgrx::PgLogLevel,
+) {
+    let mut report = pgrx::pg_sys::panic::ErrorReport::new(code, message, pgrx::function_name!());
+    if !hints.is_empty() {
+        report = report.set_hint(hints.iter().cloned().collect::<Vec<_>>().join("\n"));
+    }
+    report.report(level);
 }
 
 //

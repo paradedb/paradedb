@@ -787,9 +787,17 @@ impl JoinScan {
             .iter()
             .any(|agg| agg.agg_def.pdb_agg().is_some());
         if has_pdb_agg && limit_offset.is_none() {
-            return Err(JoinDeclineReason::fixable(
-                "JoinScan not used: pdb.agg(...) window functions require a LIMIT",
-            ));
+            // `LIMIT ALL` is a null constant.
+            let limit_count = parse.limitCount;
+            let has_limit = !limit_count.is_null()
+                && !nodecast!(Const, limit_count).is_some_and(|limit| (*limit).constisnull);
+            return Err(JoinDeclineReason::fixable(if has_limit {
+                "JoinScan not used: pdb.agg(...) window functions require a LIMIT that is a \
+                 constant or a parameter"
+            } else {
+                "JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same \
+                 SELECT, not in an outer query"
+            }));
         }
 
         // The fields of a `pdb.agg()` have to come from a source the join still

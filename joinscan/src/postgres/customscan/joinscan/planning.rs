@@ -813,7 +813,10 @@ unsafe fn collect_join_sources_join_rel(
 
         let mut plan = RelNode::Join(Box::new(join_node));
         if let Err(reason) = rewrite_and_validate_join_keys(&mut plan, root) {
-            crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(reason, ());
+            crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
+                format!("JoinScan cannot be used: {reason}"),
+                (),
+            );
             return None;
         }
 
@@ -1332,7 +1335,7 @@ fn confirm_numeric_pushdown_safe(
             if outer_scale == inner_scale {
                 Ok(())
             } else {
-                Err("join key numeric columns use incompatible scales".to_string())
+                Err("join key NUMERIC columns use incompatible scales".to_string())
             }
         }
         (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
@@ -1346,7 +1349,7 @@ fn confirm_numeric_pushdown_safe(
                 )
             }
         }
-        _ => Err("Join keys use incompatible representations".to_string()),
+        _ => Err("join keys use incompatible representations".to_string()),
     }
 }
 

@@ -18,11 +18,13 @@
 
 use crate::api::{CTID_FIELD_NAME, FieldName, HashMap, HashSet};
 use crate::index::directory::utils::load_index_settings;
-use crate::index::fast_fields_helper::FFType;
+use crate::index::fast_fields_helper::{FFHelper, FFType};
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
+use crate::index::stats::SegmentStats;
 use crate::postgres::access::{IndexAccess, IndexOid};
+use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::index::{IndexKind, is_partitioned_index, leaf_partition_index_accesses};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -33,13 +35,15 @@ use crate::postgres::utils::{item_pointer_to_u64, u64_to_item_pointer};
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb as pdb_query;
 use crate::schema::{FastFieldNormalizerExt, IndexRecordOption, SearchFieldType};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use pgrx::JsonB;
 use pgrx::datum::DatumWithOid;
+use pgrx::itemptr::item_pointer_get_both;
 use pgrx::prelude::*;
+use serde::Serialize;
 use serde_json::Value;
 use std::sync::Arc;
-use tantivy::schema::FieldType;
+use tantivy::schema::{FieldType, Metric, VectorDType};
 use tantivy::vector::diagnostics::VectorStorageFormat;
 
 #[allow(clippy::type_complexity)]
@@ -480,6 +484,112 @@ fn vector_info(
     }
 
     Ok(TableIterator::new(rows))
+}
+
+#[derive(Serialize)]
+struct VectorSnapshotSegment {
+    id: String,
+    mutable: bool,
+    bytes: Option<u64>,
+    centroid: Option<Vec<f32>>,
+    format: Option<&'static str>,
+    cells: usize,
+    points: Vec<VectorSnapshotPoint>,
+}
+
+#[derive(Serialize)]
+struct VectorSnapshotPoint {
+    id: i64,
+    ctid: String,
+    xy: Option<[f32; 2]>,
+    cells: Vec<usize>,
+}
+
+/// Reads live vectors and their segment and IVF assignments for Stressgres.
+#[pg_extern(sql = false)]
+fn stressgres_live_vector_snapshot(index: IndexOid, field: String, key: String) -> Result<JsonB> {
+    ensure!(unsafe { pg_sys::superuser() }, "superuser required");
+    let index = index.read();
+    ensure!(
+        index.is_usable() && !is_partitioned_index(index.oid()),
+        "expected a usable ParadeDB index on one table"
+    );
+    let (reader, field, options) = open_vector_field(&index, &field)?;
+    ensure!(
+        options.dim() == 2 && options.metric() == Metric::L2 && options.dtype() == VectorDType::F32,
+        "expected a two-dimensional L2 vector field"
+    );
+    let heap = index.heap_relation().context("missing heap relation")?;
+    let mut visibility =
+        VisibilityChecker::with_rel_and_snap(&heap, unsafe { pg_sys::GetActiveSnapshot() })
+            .with_ffhelper(Arc::new(FFHelper::for_ctid(&reader)));
+    let entries = reader.segment_meta_entries();
+    let mut snapshot = Vec::new();
+    for (ord, segment) in reader.segment_readers().iter().enumerate() {
+        let id = segment.segment_id();
+        let centroid = SegmentStats::of_reader(segment)?
+            .map(|stats| stats.vector_partition(field))
+            .transpose()?
+            .flatten();
+        let entry = entries.get(&id).context("missing segment entry")?;
+        let mutable = entry.is_mutable();
+        let bytes = (!mutable).then(|| entry.byte_size());
+        let vectors = segment.vector_index(field)?;
+        let info = vectors.info()?;
+        let format = info.as_ref().map(|info| match info.format {
+            VectorStorageFormat::Flat => "flat",
+            VectorStorageFormat::Ivf => "ivf",
+        });
+        let cells = info.and_then(|info| info.num_centroids).unwrap_or_default();
+        let keys = segment.fast_fields().i64(&key)?;
+        let docs: Vec<_> = segment.doc_ids_alive().collect();
+        let mut ctids = Vec::new();
+        visibility.check_segment_docs(u32::try_from(ord)?, &docs, &mut ctids);
+        let mut points = Vec::new();
+        let mut point_by_doc = HashMap::default();
+        for (doc, ctid) in docs.into_iter().zip(ctids) {
+            let Some(ctid) = ctid else { continue };
+            let mut item_pointer = pg_sys::ItemPointerData::default();
+            u64_to_item_pointer(ctid, &mut item_pointer);
+            let (block, offset) = item_pointer_get_both(item_pointer);
+            let ctid = format!("({block},{offset})");
+            let id = keys.first(doc).context("missing bigint key")?;
+            point_by_doc.insert(doc, points.len());
+            let xy = vectors
+                .vector_bytes(doc)?
+                .map(|bytes| -> Result<_> {
+                    let ([x, y], []) = bytes.as_chunks::<{ size_of::<f32>() }>() else {
+                        bail!("invalid 2D vector bytes");
+                    };
+                    Ok([f32::from_le_bytes(*x), f32::from_le_bytes(*y)])
+                })
+                .transpose()?;
+            points.push(VectorSnapshotPoint {
+                id,
+                ctid,
+                xy,
+                cells: Vec::new(),
+            });
+        }
+        for cell in 0..cells {
+            let docs = vectors.cluster_doc_ids(cell)?.context("missing IVF cell")?;
+            for doc in docs {
+                if let Some(&point) = point_by_doc.get(&doc) {
+                    points[point].cells.push(cell);
+                }
+            }
+        }
+        snapshot.push(VectorSnapshotSegment {
+            id: id.uuid_string(),
+            mutable,
+            bytes,
+            centroid,
+            format,
+            cells,
+            points,
+        });
+    }
+    Ok(JsonB(serde_json::to_value(snapshot)?))
 }
 
 /// The field's quantization build target. The format version describes settings serialization.

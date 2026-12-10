@@ -27,7 +27,7 @@ CREATE TABLE score_test (
 INSERT INTO score_test (title, content, author, rating, views, published_date, is_featured)
 SELECT
     'Post ' || i,
-    'This is content for post ' || i || '. It contains some searchable text and keywords like technology, science, research, and development. ' || paradedb.random_words(i + 5),
+    'This is content for post ' || i || '. It contains some searchable text and keywords like technology, science, research, and development. ' || pdb.random_words(i + 5),
     'Author ' || (1 + (i % 5)),
     (1 + (i % 5)),
     (100 * i)::float,  -- Deterministic view counts

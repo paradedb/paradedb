@@ -34,7 +34,7 @@ use crate::api::operator::slop::{SlopType, slop_to_slop};
 use crate::api::tokenizers::{type_can_be_tokenized, type_is_alias, type_is_tokenizer};
 use crate::gucs::per_tuple_cost;
 use crate::nodecast;
-use crate::postgres::catalog::{is_citext_oid, lookup_type_name};
+use crate::postgres::catalog::{is_citext_oid, lookup_internal_function, lookup_type_name};
 use crate::postgres::customscan::opexpr::expr_matches_node;
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::NodeExt;
@@ -791,7 +791,7 @@ pub(crate) unsafe fn build_pdb_query_funcexpr(
     field: FieldName,
     rhs: *mut pg_sys::Node,
     rhs_kind: PdbQueryRhs,
-    outer_sig: &std::ffi::CStr,
+    outer_sig: &str,
 ) -> *mut pg_sys::FuncExpr {
     let coerced_rhs: *mut pg_sys::Node = if let Some(cast_sig) = rhs_kind.cast_sig() {
         let cast_funcid =
@@ -813,9 +813,8 @@ pub(crate) unsafe fn build_pdb_query_funcexpr(
         rhs
     };
 
-    let outer_funcid =
-        direct_function_call::<pg_sys::Oid>(pg_sys::regprocedurein, &[outer_sig.into_datum()])
-            .unwrap_or_else(|| panic!("`{}` should exist", outer_sig.to_str().unwrap()));
+    let (_, outer_funcid) = lookup_internal_function(outer_sig)
+        .unwrap_or_else(|| panic!("`pdb.{outer_sig}` should exist"));
 
     let mut args = PgList::<pg_sys::Node>::new();
     args.push(field.into_const().cast());

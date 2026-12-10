@@ -1481,7 +1481,7 @@ mod backend {
                     1
                 );
                 sizes.push(client.query_one(&format!(
-                "SELECT coalesce(sum(byte_size),0)::bigint FROM paradedb.index_info('{table}_idx') WHERE visible"
+                "SELECT coalesce(sum(byte_size),0)::bigint FROM pdb.index_info('{table}_idx') WHERE visible"
             ), &[]).unwrap().get::<_, i64>(0));
                 client
                     .batch_execute(&format!("DROP TABLE {table}"))

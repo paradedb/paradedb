@@ -8,6 +8,7 @@ USING paradedb (
     post_type_id,
     score,
     post_uuid,
+    owner_user_id,
     embedding vector_cosine_ops
 ) WITH (
     -- Posts join comments on `comments.post_id = id`.
@@ -28,3 +29,6 @@ USING paradedb (
     target_segment_count = 32,
     vector_router_quantization = true
 );
+
+CREATE INDEX users_idx ON users
+USING paradedb (id, (about_me::pdb.unicode_words('columnar=true')));

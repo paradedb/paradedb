@@ -22,7 +22,7 @@ CREATE INDEX idxexpr
                     (lower(t)::pdb.literal)
             );
 
-SELECT * FROM paradedb.schema('idxexpr') ORDER BY name;
+SELECT * FROM pdb.schema('idxexpr') ORDER BY name;
 
 SELECT * FROM expr WHERE lower(t) &&& 'This is a TEST';
 

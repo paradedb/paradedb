@@ -75,9 +75,9 @@ async fn periodic_sweep_discovers_idle_indexes_across_databases(database: Db) ->
             for conn in [&mut conn, &mut other_conn] {
                 let mutable: i64 = sqlx::query_scalar(
                     "SELECT count(*) FROM
-                       (SELECT * FROM paradedb.index_info('sweep_a_idx')
-                        UNION ALL SELECT * FROM paradedb.index_info('sweep_b_idx')
-                        UNION ALL SELECT * FROM paradedb.index_info('sweep_no_background_layers_idx')) i
+                       (SELECT * FROM pdb.index_info('sweep_a_idx')
+                        UNION ALL SELECT * FROM pdb.index_info('sweep_b_idx')
+                        UNION ALL SELECT * FROM pdb.index_info('sweep_no_background_layers_idx')) i
                      WHERE visible AND mutable",
                 )
                 .fetch_one(&mut *conn)
@@ -128,7 +128,7 @@ async fn periodic_sweep_discovers_idle_indexes_across_databases(database: Db) ->
     for conn in [&mut conn, &mut other_conn] {
         // Remove the deliberately aborted heap row before checking every indexed CTID.
         conn.execute("VACUUM (INDEX_CLEANUP ON) sweep_a").await?;
-        let mutable: i64 = sqlx::query_scalar("SELECT count(*) FROM paradedb.index_info('sweep_no_background_layers_idx') WHERE visible AND mutable").fetch_one(&mut *conn).await?;
+        let mutable: i64 = sqlx::query_scalar("SELECT count(*) FROM pdb.index_info('sweep_no_background_layers_idx') WHERE visible AND mutable").fetch_one(&mut *conn).await?;
         assert_eq!(mutable, 0);
         for index in [
             "sweep_a_idx",
@@ -187,7 +187,11 @@ async fn periodic_sweep_skips_a_ddl_locked_index(database: Db) -> Result<()> {
         .await?;
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
-        let mutable: i64 = sqlx::query_scalar("SELECT count(*) FROM paradedb.index_info('sweep_available_idx') WHERE visible AND mutable").fetch_one(&mut conn).await?;
+        let mutable: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pdb.index_info('sweep_available_idx') WHERE visible AND mutable",
+        )
+        .fetch_one(&mut conn)
+        .await?;
         if mutable == 0 {
             break;
         }

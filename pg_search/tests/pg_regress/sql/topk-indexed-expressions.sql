@@ -9,7 +9,7 @@ SET paradedb.enable_columnar_exec = true;
 -- used to build the ParadeDB index, not just for the hardcoded patterns
 -- (pdb.score(), lower(), plain col).
 
-CALL paradedb.create_paradedb_test_table(
+CALL pdb.create_paradedb_test_table(
   schema_name => 'public',
   table_name => 'mock_items'
 );

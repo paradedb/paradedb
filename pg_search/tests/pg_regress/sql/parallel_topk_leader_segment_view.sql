@@ -46,7 +46,7 @@ ANALYZE psv_inner;
 
 -- The fixture is only useful while it holds both segment kinds, so record the composition.
 SELECT count(*) AS segments, count(*) FILTER (WHERE mutable) AS mutable_segments
-FROM paradedb.index_info('psv_inner_idx');
+FROM pdb.index_info('psv_inner_idx');
 
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT COUNT(*) FROM psv_outer

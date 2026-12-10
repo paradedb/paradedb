@@ -24,7 +24,7 @@ SET paradedb.global_mutable_segment_rows TO 10;
 INSERT INTO emptied (name, color, note) VALUES ('alice', 'red', 'the one that goes');
 DELETE FROM emptied WHERE name = 'alice';
 VACUUM emptied;
-SELECT mutable, num_docs, num_deleted FROM paradedb.index_info('emptied_idx') ORDER BY mutable;
+SELECT mutable, num_docs, num_deleted FROM pdb.index_info('emptied_idx') ORDER BY mutable;
  mutable | num_docs | num_deleted 
 ---------+----------+-------------
  f       |        5 |           0
@@ -109,7 +109,7 @@ ALTER INDEX emptied_idx SET (background_layer_sizes = '0', layer_sizes = '0');
 -- Retire an immutable segment after deletions across multiple VACUUMs.
 DELETE FROM emptied WHERE id = 1;
 VACUUM emptied;
-SELECT mutable, num_docs, num_deleted FROM paradedb.index_info('emptied_idx');
+SELECT mutable, num_docs, num_deleted FROM pdb.index_info('emptied_idx');
  mutable | num_docs | num_deleted 
 ---------+----------+-------------
  f       |        4 |           1
@@ -117,7 +117,7 @@ SELECT mutable, num_docs, num_deleted FROM paradedb.index_info('emptied_idx');
 
 DELETE FROM emptied;
 VACUUM emptied;
-SELECT count(*) FROM paradedb.index_info('emptied_idx', true);
+SELECT count(*) FROM pdb.index_info('emptied_idx', true);
  count 
 -------
      0
@@ -138,7 +138,7 @@ UPDATE emptied SET name = 'carol';
 VACUUM emptied;
 UPDATE emptied SET name = 'david';
 VACUUM emptied;
-SELECT mutable, num_docs, num_deleted FROM paradedb.index_info('emptied_idx', true);
+SELECT mutable, num_docs, num_deleted FROM pdb.index_info('emptied_idx', true);
  mutable | num_docs | num_deleted 
 ---------+----------+-------------
  f       |        5 |           0
@@ -169,7 +169,7 @@ WITH (mutable_segment_rows = 2, layer_sizes = '0', background_layer_sizes = '0')
 INSERT INTO vacuum_mutables VALUES (1, 'red fox'), (2, 'blue dog');
 INSERT INTO vacuum_mutables VALUES (3, 'red dog');
 INSERT INTO vacuum_mutables VALUES (4, 'red cat');
-SELECT mutable, num_docs FROM paradedb.index_info('vacuum_mutables_idx') ORDER BY num_docs;
+SELECT mutable, num_docs FROM pdb.index_info('vacuum_mutables_idx') ORDER BY num_docs;
  mutable | num_docs 
 ---------+----------
  t       |        1
@@ -178,7 +178,7 @@ SELECT mutable, num_docs FROM paradedb.index_info('vacuum_mutables_idx') ORDER B
 
 DELETE FROM vacuum_mutables WHERE id = 2;
 VACUUM vacuum_mutables;
-SELECT mutable, num_docs FROM paradedb.index_info('vacuum_mutables_idx', true);
+SELECT mutable, num_docs FROM pdb.index_info('vacuum_mutables_idx', true);
  mutable | num_docs 
 ---------+----------
  f       |        3
@@ -198,7 +198,7 @@ INSERT INTO vacuum_mutables VALUES (3, 'red dog');
 INSERT INTO vacuum_mutables VALUES (4, 'red cat');
 DELETE FROM vacuum_mutables WHERE id <= 3;
 VACUUM vacuum_mutables;
-SELECT mutable, num_docs FROM paradedb.index_info('vacuum_mutables_idx', true);
+SELECT mutable, num_docs FROM pdb.index_info('vacuum_mutables_idx', true);
  mutable | num_docs 
 ---------+----------
  f       |        1
@@ -216,7 +216,7 @@ INSERT INTO vacuum_mutables VALUES (3, 'red dog');
 INSERT INTO vacuum_mutables VALUES (4, 'red cat');
 DELETE FROM vacuum_mutables;
 VACUUM vacuum_mutables;
-SELECT count(*) FROM paradedb.index_info('vacuum_mutables_idx', true);
+SELECT count(*) FROM pdb.index_info('vacuum_mutables_idx', true);
  count 
 -------
      0

@@ -83,7 +83,7 @@ ON issue_6197_json_fast_field_repro USING paradedb (
 VACUUM (ANALYZE) issue_6197_json_fast_field_repro;
 
 SELECT name, field_type, fast
-FROM paradedb.schema('issue_6197_json_path_repro_idx')
+FROM pdb.schema('issue_6197_json_path_repro_idx')
 WHERE name IN ('custom', 'custom.score', 'score')
 ORDER BY name;
 

@@ -187,7 +187,7 @@ CREATE INDEX ml_part_idx ON ml_part USING paradedb (id, body);
 ANALYZE ml_part;
 
 -- the walk reaches leaves under an intermediate parent, which has no storage either
-SELECT name FROM paradedb.schema('ml_part_idx') ORDER BY name;
+SELECT name FROM pdb.schema('ml_part_idx') ORDER BY name;
 
 SELECT count(*) FROM ml_part WHERE body ||| 'red';
 SELECT count(*) FROM ml_part o JOIN ml_part p ON o.id = p.id
@@ -248,8 +248,8 @@ DROP TABLE ml_part CASCADE;
 \echo '=== the schema and queries from the issue ==='
 DROP TABLE IF EXISTS items CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
-CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'items', table_type => 'Items');
-CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'orders', table_type => 'Orders');
+CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'items', table_type => 'Items');
+CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'orders', table_type => 'Orders');
 CREATE INDEX items_idx ON items USING paradedb (id, description);
 CREATE TABLE orders_part (
     LIKE orders,

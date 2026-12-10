@@ -222,7 +222,7 @@ fn vector_to_float4_array(input: PgVectorRef<'_>) -> Vec<f32> {
     input.as_slice().to_vec()
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn vector_dims(input: PgVectorRef<'_>) -> i32 {
     input.as_slice().len() as i32
 }
@@ -660,7 +660,7 @@ type ExactEConeAuditRow = (
 #[pg_extern(
     name = "vector_estimator_info",
     sql = r#"
-CREATE FUNCTION paradedb.vector_estimator_info(
+CREATE FUNCTION pdb.vector_estimator_info(
     index regclass,
     field text,
     queries pdb.vector[] DEFAULT NULL
@@ -1286,7 +1286,7 @@ fn reject_partitioned_index(
             format!(
                 "cannot diagnose a partitioned index parent; child indexes: {children}; run vector_estimator_info for each child index"
             ),
-            "run paradedb.vector_estimator_info for each child index individually".to_string(),
+            "run pdb.vector_estimator_info for each child index individually".to_string(),
         ),
         #[cfg(feature = "pg_test")]
         PartitionedIndexOperation::ErrorAudit => (
@@ -1791,7 +1791,7 @@ mod tests {
         assert_eq!(
             Spi::get_one::<bool>(&format!(
                 "SELECT layers=ARRAY[1] AND bytes_per_row={SINGLE_LAYER_BYTES_PER_ROW} AND settings_version=3
-            FROM paradedb.vector_config('metadata_vectors_idx','vec')"
+            FROM pdb.vector_config('metadata_vectors_idx','vec')"
             ))
             .unwrap(),
             Some(true)
@@ -1799,7 +1799,7 @@ mod tests {
         assert_eq!(
             Spi::get_one::<bool>(&format!(
                 "SELECT bool_and(layers=ARRAY[1,4] AND bytes_per_row={STORED_LAYERS_BYTES_PER_ROW})
-            FROM paradedb.vector_info('metadata_vectors_idx','vec')"
+            FROM pdb.vector_info('metadata_vectors_idx','vec')"
             ))
             .unwrap(),
             Some(true)
@@ -1807,7 +1807,7 @@ mod tests {
         Spi::run(&vector_query()).unwrap();
         assert_eq!(
             Spi::get_one::<i64>(
-                "SELECT count(*) FROM paradedb.vector_estimator_info('metadata_vectors_idx','vec')"
+                "SELECT count(*) FROM pdb.vector_estimator_info('metadata_vectors_idx','vec')"
             )
             .unwrap(),
             Some(2)
@@ -1839,10 +1839,10 @@ mod tests {
                     .unwrap(),
                 Some(VECTOR_METADATA_ROWS)
             );
-            Spi::run("SELECT * FROM paradedb.vector_config('metadata_vectors_idx','vec')").unwrap();
+            Spi::run("SELECT * FROM pdb.vector_config('metadata_vectors_idx','vec')").unwrap();
             if version != 5 {
                 expect_reindex(&vector_query());
-                expect_reindex("SELECT * FROM paradedb.vector_info('metadata_vectors_idx','vec')");
+                expect_reindex("SELECT * FROM pdb.vector_info('metadata_vectors_idx','vec')");
             }
         }
     }

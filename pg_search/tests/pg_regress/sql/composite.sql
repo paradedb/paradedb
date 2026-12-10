@@ -644,8 +644,8 @@ ON verify_table
 USING paradedb (id, (ROW(first_field, second_field)::verify_composite));
 
 -- Verify the composite fields exist in the index schema
-SELECT EXISTS (SELECT 1 FROM paradedb.schema('verify_idx') WHERE name = 'first_field') AS first_field_exists;
-SELECT EXISTS (SELECT 1 FROM paradedb.schema('verify_idx') WHERE name = 'second_field') AS second_field_exists;
+SELECT EXISTS (SELECT 1 FROM pdb.schema('verify_idx') WHERE name = 'first_field') AS first_field_exists;
+SELECT EXISTS (SELECT 1 FROM pdb.schema('verify_idx') WHERE name = 'second_field') AS second_field_exists;
 
 -- Verify they work by indexing and searching
 INSERT INTO verify_table (first_field, second_field) VALUES ('hello', 'world');
@@ -681,12 +681,12 @@ USING paradedb (id, (ROW(product_name, product_desc, product_price)::product_sch
 
 -- Query the index schema to verify composite fields exist
 SELECT EXISTS (
-    SELECT 1 FROM paradedb.schema('idx_products_schema')
+    SELECT 1 FROM pdb.schema('idx_products_schema')
     WHERE name IN ('product_name', 'product_desc', 'product_price')
 ) AS fields_exist;
 
 -- Verify all three fields are present
-SELECT COUNT(*) AS field_count FROM paradedb.schema('idx_products_schema')
+SELECT COUNT(*) AS field_count FROM pdb.schema('idx_products_schema')
 WHERE name IN ('product_name', 'product_desc', 'product_price');
 
 -- Insert data and verify it's searchable on each field
@@ -721,7 +721,7 @@ CREATE INDEX idx_tokenized ON tokenized_test USING paradedb (
 );
 
 -- Validate that pdb.simple tokenizer was applied (should show 'default' tokenizer for title_simple)
-SELECT * FROM paradedb.schema('idx_tokenized') ORDER BY name;
+SELECT * FROM pdb.schema('idx_tokenized') ORDER BY name;
 
 INSERT INTO tokenized_test (title) VALUES ('Running and Jumping');
 
@@ -755,7 +755,7 @@ CREATE INDEX idx_ngram ON ngram_test USING paradedb (
 );
 
 -- Validate that ngram tokenizer was applied (should show 'ngram_mingram:2_maxgram:4...' for content_ngram)
-SELECT * FROM paradedb.schema('idx_ngram') ORDER BY name;
+SELECT * FROM pdb.schema('idx_ngram') ORDER BY name;
 
 INSERT INTO ngram_test (content) VALUES ('PostgreSQL database');
 
@@ -789,7 +789,7 @@ CREATE INDEX idx_stemmer ON stemmer_test USING paradedb (
 );
 
 -- Validate that stemmer tokenizer was applied (should show 'default[stemmer=English]' for content_stemmed)
-SELECT * FROM paradedb.schema('idx_stemmer') ORDER BY name;
+SELECT * FROM pdb.schema('idx_stemmer') ORDER BY name;
 
 INSERT INTO stemmer_test (content) VALUES
     ('running quickly'),
@@ -1355,7 +1355,7 @@ CREATE INDEX idx_json_composite ON json_test USING paradedb (
 );
 
 -- Validate schema shows JSON field
-SELECT * FROM paradedb.schema('idx_json_composite') ORDER BY name;
+SELECT * FROM pdb.schema('idx_json_composite') ORDER BY name;
 
 INSERT INTO json_test (metadata, tags) VALUES
     ('{"title": "PostgreSQL Guide", "author": "John", "year": 2024}', ARRAY['database', 'tutorial']),
@@ -1415,7 +1415,7 @@ CREATE INDEX idx_multi_tokenizer ON multi_tokenizer_test USING paradedb (
 );
 
 -- Validate schema shows both fields with different tokenizers
-SELECT * FROM paradedb.schema('idx_multi_tokenizer') ORDER BY name;
+SELECT * FROM pdb.schema('idx_multi_tokenizer') ORDER BY name;
 
 INSERT INTO multi_tokenizer_test (description) VALUES
     ('PostgreSQL is a powerful database'),
@@ -1462,7 +1462,7 @@ CREATE INDEX idx_numeric_expr ON numeric_expr_test USING paradedb (
 );
 
 -- Validate schema
-SELECT * FROM paradedb.schema('idx_numeric_expr') ORDER BY name;
+SELECT * FROM pdb.schema('idx_numeric_expr') ORDER BY name;
 
 INSERT INTO numeric_expr_test (price) VALUES (100.00), (200.00), (50.00);
 

@@ -50,9 +50,11 @@ use crate::query::proximity::ProximityClause;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::*;
 
+// The operator modules write `CREATE OPERATOR` by hand. pgrx creates an operator in the schema
+// of its function, and the operators stay in `pg_catalog` while their functions are in `pdb`.
 macro_rules! operator_support {
     ($vis:vis fn $name:ident, $operator:ident) => {
-        #[pgrx::pg_extern(immutable, parallel_safe)]
+        #[pgrx::pg_extern(schema = "pdb", immutable, parallel_safe)]
         $vis fn $name(arg: pgrx::Internal) -> ReturnedNodePointer {
             use crate::api::operator::ReturnedNodePointerSupport;
             unsafe {
@@ -874,7 +876,7 @@ CREATE OPERATOR CLASS anyelement_bm25_ops DEFAULT FOR TYPE anyelement USING bm25
     name = "bm25_ops_anyelement_operator",
     requires = [
         // for using plain text on the rhs
-        atatat::search_with_parse,
+        "atatat_support_fn",
         // for using SearchQueryInput on the rhs
         sequentialscan::search_with_query_input,
         sequentialscan::search_with_query_input_ctid,

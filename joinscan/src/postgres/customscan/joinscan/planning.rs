@@ -27,7 +27,8 @@
 use super::JoinDeclineReason;
 use super::build::{
     self as build, FilterNode, FunctionRti, InputVarInfo, JoinCSClause, JoinKeyPair, JoinLevelExpr,
-    JoinNode, JoinSource, JoinSourceCandidate, JoinType, RelNode, RelationAlias, UnnestNode,
+    JoinNode, JoinSource, JoinSourceCandidate, JoinType, PlannerRootId, RelNode, RelationAlias,
+    UnnestNode,
 };
 use super::predicate::{all_vars_are_fast_fields_recursive, resolve_join_conditions};
 use super::privdat::{OutputColumnInfo, PrivateData};
@@ -1458,8 +1459,10 @@ unsafe fn extract_equi_keys_from_subplan(
                         },
                     );
 
-                    if let (Some((outer_rti, outer_attno)), Some((inner_rti, inner_attno))) =
-                        (outer_source, inner_source)
+                    if let (
+                        Some((outer_rti, outer_attno, outer_root_id)),
+                        Some((inner_rti, inner_attno, inner_root_id)),
+                    ) = (outer_source, inner_source)
                     {
                         let type_oid = (*var_node).vartype;
                         let (typlen, typbyval) = get_type_info(type_oid);
@@ -1469,8 +1472,10 @@ unsafe fn extract_equi_keys_from_subplan(
                         equi_keys.push(JoinKeyPair {
                             outer_rti,
                             outer_attno,
+                            outer_root_id,
                             inner_rti,
                             inner_attno,
+                            inner_root_id,
                             same_type_oid,
                             typlen,
                             typbyval,
@@ -1571,7 +1576,7 @@ unsafe fn extract_join_conditions_from_list(
 
         let mut is_equi_join = false;
         let equi_pair = if (*clause).type_ == pg_sys::NodeTag::T_OpExpr {
-            build::try_extract_equi_key(clause.cast(), &valid_rtis)
+            build::try_extract_equi_key(clause.cast(), &valid_rtis, PlannerRootId::from(root))
         } else {
             None
         };
@@ -1596,10 +1601,10 @@ fn find_source_for_var(
     sources: &[&JoinSource],
     varno: pg_sys::Index,
     attno: pg_sys::AttrNumber,
-) -> Option<(pg_sys::Index, pg_sys::AttrNumber)> {
+) -> Option<(pg_sys::Index, pg_sys::AttrNumber, PlannerRootId)> {
     for source in sources {
         if let Some(mapped_attno) = source.map_var(varno, attno) {
-            return Some((varno, mapped_attno));
+            return Some((varno, mapped_attno, source.root_id()));
         }
     }
     None

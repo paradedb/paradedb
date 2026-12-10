@@ -27,12 +27,64 @@ permissions:
   id-token: write
 
 jobs:
-  build-and-upload-postgresapp:
-    name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
-    runs-on: macos-26
+  check-release:
+    name: Check for Latest Release
+    runs-on: ubuntu-latest
     if: ${{ !contains(github.ref, '-rc.') }}
+    permissions:
+      contents: read
     outputs:
       tag_version: ${{ steps.version.outputs.tag_version }}
+      is_latest: ${{ steps.latest.outputs.is_latest }}
+    steps:
+      - name: Retrieve GitHub Tag Version
+        id: version
+        env:
+          INPUTS_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          # If no workflow_dispatch version is provided, we use workflow tag trigger version
+          if [ -z "${INPUTS_VERSION}" ]; then
+            if [[ $GITHUB_REF == refs/tags/v* ]]; then
+              VERSION=${GITHUB_REF#refs/tags/v}
+            else
+              # If there is no tag and no provided version, it's a test run and we set a default version
+              VERSION="0.0.0"
+            fi
+          else
+            VERSION="${INPUTS_VERSION}"
+          fi
+          echo "GitHub Tag Version: $VERSION"
+          echo "tag_version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Check GitHub Release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.tag_version }}
+        run: |
+          # The tag push can trigger this workflow before the release is created.
+          for attempt in {1..12}; do
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null; then
+              break
+            fi
+            if [[ "$attempt" == 12 ]]; then
+              exit 1
+            fi
+            sleep 10
+          done
+
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+          if [[ "$TAG" == "$latest" ]]; then
+            echo "is_latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Postgres.app packages for $TAG. GitHub marks $latest as latest."
+          fi
+
+  build-and-upload-postgresapp:
+    name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
+    needs: check-release
+    if: needs.check-release.outputs.is_latest == 'true'
+    runs-on: macos-26
     strategy:
       matrix:
         # Keep this list in sync with the Postgres.app update loop below.
@@ -64,25 +116,9 @@ jobs:
           brew reinstall gh
           gh --version
 
-      - name: Retrieve GitHub Tag Version
-        id: version
-        env:
-          INPUTS_VERSION: ${{ github.event.inputs.version }}
-        run: |
-          # If no workflow_dispatch version is provided, we use workflow tag trigger version
-          if [ -z "${INPUTS_VERSION}" ]; then
-            if [[ $GITHUB_REF == refs/tags/v* ]]; then
-              VERSION=${GITHUB_REF#refs/tags/v}
-            else
-              # If there is no tag and no provided version, it's a test run and we set a default version
-              VERSION="0.0.0"
-            fi
-          else
-            VERSION="${INPUTS_VERSION}"
-          fi
-          echo "GitHub Tag Version: $VERSION"
-          echo "tag_version=$VERSION" >> $GITHUB_OUTPUT
-          echo "commit_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
+      - name: Retrieve Checkout Commit
+        id: checkout-commit
+        run: echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # Postgres.app ships its own PostgreSQL build. We install it into /Applications
       # so that we can build pg_search against its pg_config and link against the
@@ -144,8 +180,8 @@ jobs:
         working-directory: pg_search/
         env:
           CLANG_NO_DEFAULT_CONFIG: "1"
-          COMMIT_SHA: ${{ steps.version.outputs.commit_sha }}
-          PARADEDB_VERSION: ${{ steps.version.outputs.tag_version }}
+          COMMIT_SHA: ${{ steps.checkout-commit.outputs.commit_sha }}
+          PARADEDB_VERSION: ${{ needs.check-release.outputs.tag_version }}
         run: |
           PG_CONFIG=/Applications/Postgres.app/Contents/Versions/${{ matrix.pg_version }}/bin/pg_config
           # Workaround for inttypes.h not being found under the default sysroot
@@ -192,7 +228,7 @@ jobs:
       - name: Build Postgres.app Installer Package
         id: pkg
         env:
-          STEP_VERSION_TAG_VERSION: ${{ steps.version.outputs.tag_version }}
+          STEP_VERSION_TAG_VERSION: ${{ needs.check-release.outputs.tag_version }}
         run: |
           set -euo pipefail
           EXTENSION_NAME=pg_search
@@ -297,7 +333,7 @@ jobs:
         id: upload_url
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STEP_VERSION_TAG_VERSION: ${{ steps.version.outputs.tag_version }}
+          STEP_VERSION_TAG_VERSION: ${{ needs.check-release.outputs.tag_version }}
         run: |
           RESPONSE=$(gh api \
             -H "Authorization: token $GH_TOKEN" \
@@ -326,14 +362,14 @@ jobs:
 
   update-upstream-postgreapp:
     name: Open Postgres.app Release PR
-    needs: build-and-upload-postgresapp
+    needs: [check-release, build-and-upload-postgresapp]
     runs-on: ubuntu-latest
     permissions:
       contents: read
     concurrency:
       group: postgresapp-release-pr
     env:
-      TAG_VERSION: ${{ needs.build-and-upload-postgresapp.outputs.tag_version }}
+      TAG_VERSION: ${{ needs.check-release.outputs.tag_version }}
       UPSTREAM: PostgresApp/PostgresApp
       FORK: paradedb/PostgresApp
 
@@ -428,10 +464,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}
           APP_TOKEN: ${{ steps.postgresapp-app-token.outputs.token }}
+          RELEASE_TOKEN: ${{ github.token }}
           BRANCH: ${{ steps.postgresapp-update.outputs.branch }}
           BASE: ${{ steps.postgresapp-update.outputs.base }}
         run: |
           set -euo pipefail
+
+          # A newer release can become latest while the packages are building.
+          latest=$(GH_TOKEN="$RELEASE_TOKEN" gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+          if [[ "v$TAG_VERSION" != "$latest" ]]; then
+            echo "Skipping Postgres.app PR for v$TAG_VERSION. GitHub marks $latest as latest."
+            exit 0
+          fi
 
           # Reuse the branch and open PR when retrying the same release.
           git -c credential.helper= \
@@ -462,7 +506,7 @@ jobs:
 
   notify-failure:
     name: Notify Slack on Failure
-    needs: [build-and-upload-postgresapp, update-upstream-postgreapp]
+    needs: [check-release, build-and-upload-postgresapp, update-upstream-postgreapp]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

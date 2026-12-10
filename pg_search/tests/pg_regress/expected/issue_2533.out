@@ -141,7 +141,6 @@ SELECT (SELECT COUNT(*)
            OR ((users.color ||| 'blue') AND (users.name ||| 'bob')) AND (products.color ||| 'blue')
            OR (NOT (products.name ||| 'bob')));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
     13 |    13
@@ -166,7 +165,6 @@ SELECT (SELECT COUNT(*)
            OR ((users.color ||| 'blue') OR (NOT (users.name ||| 'bob'))) AND
               NOT ((orders.name ||| 'bob') OR (orders.age ||| '20')) AND (orders.name ||| 'bob'));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
      0 |     0
@@ -191,7 +189,6 @@ SELECT (SELECT COUNT(*)
            OR ((users.name ||| 'bob') OR (NOT (users.color ||| 'blue'))) AND NOT (products.color ||| 'blue') AND
               ((products.color ||| 'blue') OR (products.color ||| 'blue')));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
      2 |     2
@@ -216,7 +213,6 @@ SELECT (SELECT COUNT(*)
            OR ((users.age ||| '20') OR (NOT (users.color ||| 'blue'))) AND NOT (products.age ||| '20') AND
               (NOT (NOT (products.name ||| 'bob'))));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
      3 |     3
@@ -241,7 +237,6 @@ SELECT (SELECT COUNT(*)
            OR ((NOT (users.color ||| 'blue')) OR (users.color ||| 'blue')) AND NOT (products.age ||| '20') AND
               ((products.color ||| 'blue') AND (products.name ||| 'bob')));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
      2 |     2
@@ -264,7 +259,6 @@ SELECT (SELECT COUNT(*)
               NOT NOT (NOT ((NOT (orders.name ||| 'bob')) OR (orders.name ||| 'bob'))) AND NOT (users.age ||| '20')
            OR ((users.age ||| '20') AND (NOT (users.color ||| 'blue'))));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
     13 |    13
@@ -287,7 +281,6 @@ SELECT (SELECT COUNT(*)
               NOT NOT ((NOT (orders.color ||| 'blue')) OR (NOT (orders.color ||| 'blue'))) AND NOT (users.age ||| '20')
            OR ((NOT (users.color ||| 'blue')) AND (users.color ||| 'blue')));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
     13 |    13
@@ -312,7 +305,6 @@ SELECT (SELECT COUNT(*)
            OR (orders.color ||| 'blue') AND NOT (users.age ||| '20')
            OR ((users.name ||| 'bob') AND (NOT (users.color ||| 'blue'))));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
     14 |    14
@@ -334,7 +326,6 @@ SELECT (SELECT COUNT(*)
         WHERE (NOT (products.id = 3))
            OR ((products.name ||| 'bob') AND (orders.id = 3)));
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count | count 
 -------+-------
     19 |    19

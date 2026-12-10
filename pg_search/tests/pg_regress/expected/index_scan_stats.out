@@ -179,8 +179,7 @@ SELECT * FROM scan_nodes($$SELECT id FROM scan_stats WHERE description @@@ 'shoe
 (2 rows)
 
 SELECT id FROM scan_stats WHERE description @@@ 'shoes' ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  id 
 ----
   1
@@ -209,8 +208,7 @@ SELECT * FROM scan_nodes($$SELECT id FROM scan_stats WHERE description @@@ 'shoe
 (1 row)
 
 SELECT id FROM scan_stats WHERE description @@@ 'shoes' ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
  id 
 ----
   1

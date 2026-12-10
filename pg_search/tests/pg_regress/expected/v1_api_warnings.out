@@ -133,8 +133,8 @@ BEGIN
     ASSERT ids = ARRAY[1, 2], 'the replayed filter must match both rows';
 END;
 $$;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+HINT:  Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
 -- Legacy indexes remain usable in error mode.
 SET paradedb.planner_warnings = 'off';
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');

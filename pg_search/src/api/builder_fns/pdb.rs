@@ -41,24 +41,52 @@ mod pdb {
 
     #[pg_extern(immutable, parallel_safe, name = "boolean")]
     pub fn pdb_boolean(
-        must: default!(Array<pdb::Query>, "ARRAY[]::pdb.query[]"),
-        should: default!(Array<pdb::Query>, "ARRAY[]::pdb.query[]"),
-        must_not: default!(Array<pdb::Query>, "ARRAY[]::pdb.query[]"),
+        must: default!(Option<Array<pdb::Query>>, "ARRAY[]::pdb.query[]"),
+        should: default!(Option<Array<pdb::Query>>, "ARRAY[]::pdb.query[]"),
+        must_not: default!(Option<Array<pdb::Query>>, "ARRAY[]::pdb.query[]"),
         minimum_should_match: default!(Option<i32>, "NULL"),
     ) -> pdb::Query {
-        if minimum_should_match.is_some_and(|n| n < 0) {
-            pgrx::ereport!(
-                ERROR,
-                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-                "minimum_should_match must be non-negative"
-            );
-        }
+        let minimum_should_match = match minimum_should_match.map(u32::try_from) {
+            Some(Err(_)) => {
+                pgrx::ereport!(
+                    ERROR,
+                    pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                    "minimum_should_match must be non-negative"
+                );
+            }
+            Some(Ok(n)) => Some(n),
+            None => None,
+        };
         pdb::Query::Boolean {
-            must: must.iter_deny_null().collect(),
-            should: should.iter_deny_null().collect(),
-            must_not: must_not.iter_deny_null().collect(),
+            must: query_array("must", must),
+            should: query_array("should", should),
+            must_not: query_array("must_not", must_not),
             minimum_should_match,
         }
+    }
+
+    // `pdb.boolean` isn't strict, since `minimum_should_match` can be NULL, so a NULL array
+    // reaches it.
+    fn query_array(name: &str, queries: Option<Array<pdb::Query>>) -> Vec<pdb::Query> {
+        let Some(queries) = queries else {
+            pgrx::ereport!(
+                ERROR,
+                pgrx::PgSqlErrorCode::ERRCODE_NULL_VALUE_NOT_ALLOWED,
+                format!("the {name} array cannot be NULL")
+            );
+        };
+        let mut out = Vec::with_capacity(queries.len());
+        for query in queries.iter() {
+            let Some(query) = query else {
+                pgrx::ereport!(
+                    ERROR,
+                    pgrx::PgSqlErrorCode::ERRCODE_NULL_VALUE_NOT_ALLOWED,
+                    format!("the {name} array cannot contain NULL")
+                );
+            };
+            out.push(query);
+        }
+        out
     }
 
     #[pg_extern(immutable, parallel_safe, name = "empty")]

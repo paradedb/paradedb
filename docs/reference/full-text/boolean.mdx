@@ -71,7 +71,32 @@ LIMIT 5;
   The number of `should` clauses that a row must match.
 </ParamField>
 
-Each argument is an array of `pdb.query` values. Add `::pdb.query[]` to an array of text values.
+Each argument is an array of `pdb.query` values. Add `::pdb.query[]` to an array of text values, or to an array that mixes
+`pdb.boost` and `pdb.const` values.
+
+## Excluding Rows
+
+A boolean query with only `must_not` clauses matches no rows. To exclude rows from all rows, add `pdb.all()` to `must`:
+
+```sql
+SELECT id, description
+FROM mock_items
+WHERE description @@@ pdb.boolean(
+  must => ARRAY[pdb.all()],
+  must_not => ARRAY['shoes']::pdb.query[]
+)
+ORDER BY id
+LIMIT 3;
+```
+
+```ini Expected Response
+ id |       description
+----+--------------------------
+  1 | Ergonomic metal keyboard
+  2 | Plastic Keyboard
+  6 | Compact digital camera
+(3 rows)
+```
 
 ## Boosting
 

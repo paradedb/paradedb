@@ -9,9 +9,9 @@ CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'bool
 CREATE INDEX boolean_items_idx ON boolean_items
 USING paradedb (id, description, category, rating);
 SELECT pdb.boolean(must => ARRAY['shoes']::pdb.query[], should => ARRAY['running']::pdb.query[]);
-                                                                               boolean                                                                               
----------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"boolean":{"must":[{"unclassified_string":{"string":"shoes"}}],"should":[{"unclassified_string":{"string":"running"}}],"must_not":[],"minimum_should_match":null}}
+                                                                                 boolean                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"pdb_boolean":{"must":[{"unclassified_string":{"string":"shoes"}}],"should":[{"unclassified_string":{"string":"running"}}],"must_not":[],"minimum_should_match":null}}
 (1 row)
 
 -- One field: the clauses search the column on the left-hand side. A should clause next to a
@@ -20,8 +20,8 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM boolean_items
 WHERE description @@@ pdb.boolean(must => ARRAY[pdb.match('shoes')], should => ARRAY[pdb.match('running')])
 ORDER BY id;
-                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                       
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                         
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on boolean_items
@@ -30,7 +30,7 @@ ORDER BY id;
          Exec Method: ColumnarExecState
          Columnar: id
          Scores: true
-         Tantivy Query: {"with_index":{"query":{"boolean":{"field":"description","must":[{"match":{"value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"should":[{"match":{"value":"running","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"must_not":[],"minimum_should_match":null}}}}
+         Tantivy Query: {"with_index":{"query":{"pdb_boolean":{"field":"description","must":[{"match":{"value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"should":[{"match":{"value":"running","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"must_not":[],"minimum_should_match":null}}}}
 (9 rows)
 
 SELECT id, description, pdb.score(id) FROM boolean_items
@@ -270,8 +270,8 @@ WHERE description @@@ pdb.boolean(must => ARRAY['shoes']::pdb.query[], should =>
   AND rating >= 4
 ORDER BY pdb.score(id) DESC, id
 LIMIT 2;
-                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                             
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Base Scan) on boolean_items
          Table: boolean_items
@@ -280,7 +280,7 @@ LIMIT 2;
          Scores: true
             TopK Order By: pdb.score() desc, id asc
             TopK Limit: 2
-         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"boolean":{"field":"description","must":[{"parse_with_field":{"query_string":"shoes","lenient":null,"conjunction_mode":null}}],"should":[{"parse_with_field":{"query_string":"running","lenient":null,"conjunction_mode":null}}],"must_not":[],"minimum_should_match":null}}}},{"range":{"field":"rating","lower_bound":{"included":4},"upper_bound":null}}]}}
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"pdb_boolean":{"field":"description","must":[{"parse_with_field":{"query_string":"shoes","lenient":null,"conjunction_mode":null}}],"should":[{"parse_with_field":{"query_string":"running","lenient":null,"conjunction_mode":null}}],"must_not":[],"minimum_should_match":null}}}},{"range":{"field":"rating","lower_bound":{"included":4},"upper_bound":null}}]}}
 (9 rows)
 
 SELECT id, pdb.score(id) FROM boolean_items
@@ -308,6 +308,143 @@ ORDER BY id;
   3 |  5.817111
 (3 rows)
 
+-- A fielded boolean whose clauses could also read as V1 queries keeps its field. It scores like
+-- the clause alone, in a custom plan and in a generic plan.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id, pdb.score(id) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+                                                                          QUERY PLAN                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on boolean_items
+         Table: boolean_items
+         Index: boolean_items_idx
+         Exec Method: TopKScanExecState
+         Scores: true
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"pdb_boolean":{"field":"description","must":[],"should":["all"],"must_not":[],"minimum_should_match":null}}}}
+(9 rows)
+
+SELECT id, pdb.score(id) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+ id | score 
+----+-------
+  1 |     1
+  2 |     1
+  3 |     1
+(3 rows)
+
+SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ pdb.all() ORDER BY id LIMIT 3;
+ id | score 
+----+-------
+  1 |     1
+  2 |     1
+  3 |     1
+(3 rows)
+
+PREPARE boolean_all(pdb.query) AS
+SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ $1 ORDER BY id LIMIT 3;
+SET plan_cache_mode = force_generic_plan;
+EXECUTE boolean_all(pdb.boolean(should => ARRAY[pdb.all()]));
+ id | score 
+----+-------
+  1 |     1
+  2 |     1
+  3 |     1
+(3 rows)
+
+RESET plan_cache_mode;
+DEALLOCATE boolean_all;
+-- Without an index scan, each row is matched on its own, with every field that a clause names.
+SELECT count(*) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+ count 
+-------
+     6
+(1 row)
+
+WITH c AS MATERIALIZED (SELECT * FROM boolean_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.boolean(should => ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+ count 
+-------
+     6
+(1 row)
+
+WITH c AS MATERIALIZED (SELECT * FROM boolean_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.boolean(should => ARRAY[pdb.parse('category:footwear')::pdb.boost(2)]);
+ count 
+-------
+     6
+(1 row)
+
+-- With only must_not clauses, a boolean query matches no rows, as in V1. Add pdb.all() to must
+-- to exclude rows from all rows.
+SET paradedb.planner_warnings = 'off';
+SELECT count(*) FROM boolean_items
+WHERE id @@@ paradedb.boolean(must_not => ARRAY[paradedb.match('description', 'shoes')]);
+ count 
+-------
+     0
+(1 row)
+
+RESET paradedb.planner_warnings;
+SELECT count(*) FROM boolean_items
+WHERE description @@@ pdb.boolean(must_not => ARRAY['shoes']::pdb.query[]);
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM boolean_items
+WHERE boolean_items @@@ pdb.boolean(must => ARRAY[pdb.all()], must_not => ARRAY['description:shoes']::pdb.query[]);
+ count 
+-------
+    38
+(1 row)
+
+SELECT count(*) FROM boolean_items WHERE NOT (description ||| 'shoes');
+ count 
+-------
+    38
+(1 row)
+
+-- Without clauses, a boolean query matches no rows, as in V1.
+SET paradedb.planner_warnings = 'off';
+SELECT count(*) FROM boolean_items WHERE id @@@ paradedb.boolean(should => ARRAY[]::paradedb.searchqueryinput[]);
+ count 
+-------
+     0
+(1 row)
+
+RESET paradedb.planner_warnings;
+SELECT count(*) FROM boolean_items WHERE description @@@ pdb.boolean();
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM boolean_items WHERE boolean_items @@@ pdb.boolean(should => ARRAY[]::pdb.query[]);
+ count 
+-------
+     0
+(1 row)
+
+-- A boosted clause and a constant-score clause need a cast to pdb.query.
+SELECT id, pdb.score(id) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY['shoes'::pdb.boost(2), 'running'::pdb.const(1)]::pdb.query[])
+ORDER BY id;
+ id |   score   
+----+-----------
+  3 | 5.9698133
+  4 | 4.9698133
+  5 | 5.7545204
+(3 rows)
+
 -- A generic plan classifies the query at execution time.
 PREPARE boolean_param(pdb.query) AS
 SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ $1 ORDER BY id;
@@ -322,7 +459,7 @@ EXECUTE boolean_param(pdb.boolean(must => ARRAY['shoes']::pdb.query[], should =>
 
 RESET plan_cache_mode;
 DEALLOCATE boolean_param;
--- NOT drops a row whose field is NULL, like other predicates on the field.
+-- On a columnar field, NOT drops a row whose field is NULL, like other predicates on the field.
 CREATE TABLE boolean_nulls (id serial PRIMARY KEY, category text);
 INSERT INTO boolean_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
 CREATE INDEX boolean_nulls_idx ON boolean_nulls USING paradedb (id, (category::pdb.literal));
@@ -343,7 +480,13 @@ DROP TABLE boolean_nulls;
 SELECT pdb.boolean(must => ARRAY['shoes']::pdb.query[], minimum_should_match => -1);
 ERROR:  minimum_should_match must be non-negative
 SELECT pdb.boolean(must => ARRAY['shoes', NULL]::pdb.query[]);
-ERROR:  array contains NULL
+ERROR:  the must array cannot contain NULL
+SELECT pdb.boolean(must => NULL);
+ERROR:  the must array cannot be NULL
+SELECT pdb.boolean(should => ARRAY['shoes']::pdb.query[], must_not => NULL);
+ERROR:  the must_not array cannot be NULL
+SELECT pdb.boolean(should => ARRAY['shoes'::pdb.boost(2), 'running'::pdb.const(1)]);
+ERROR:  ARRAY could not convert type pdb.const to pdb.boost at character 59
 SELECT id FROM boolean_items
 WHERE boolean_items @@@ pdb.boolean(must => ARRAY[pdb.term('shoes')]);
 ERROR:  a field-specific search query requires an indexed field on the left-hand side, not a whole-row reference

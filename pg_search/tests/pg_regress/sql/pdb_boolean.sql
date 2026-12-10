@@ -173,6 +173,57 @@ WHERE description @@@ pdb.boolean(should => ARRAY[
 ])
 ORDER BY id;
 
+-- A fielded boolean whose clauses could also read as V1 queries keeps its field. It scores like
+-- the clause alone, in a custom plan and in a generic plan.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id, pdb.score(id) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+SELECT id, pdb.score(id) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ pdb.all() ORDER BY id LIMIT 3;
+PREPARE boolean_all(pdb.query) AS
+SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ $1 ORDER BY id LIMIT 3;
+SET plan_cache_mode = force_generic_plan;
+EXECUTE boolean_all(pdb.boolean(should => ARRAY[pdb.all()]));
+RESET plan_cache_mode;
+DEALLOCATE boolean_all;
+
+-- Without an index scan, each row is matched on its own, with every field that a clause names.
+SELECT count(*) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+WITH c AS MATERIALIZED (SELECT * FROM boolean_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.boolean(should => ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+WITH c AS MATERIALIZED (SELECT * FROM boolean_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.boolean(should => ARRAY[pdb.parse('category:footwear')::pdb.boost(2)]);
+
+-- With only must_not clauses, a boolean query matches no rows, as in V1. Add pdb.all() to must
+-- to exclude rows from all rows.
+SET paradedb.planner_warnings = 'off';
+SELECT count(*) FROM boolean_items
+WHERE id @@@ paradedb.boolean(must_not => ARRAY[paradedb.match('description', 'shoes')]);
+RESET paradedb.planner_warnings;
+SELECT count(*) FROM boolean_items
+WHERE description @@@ pdb.boolean(must_not => ARRAY['shoes']::pdb.query[]);
+SELECT count(*) FROM boolean_items
+WHERE boolean_items @@@ pdb.boolean(must => ARRAY[pdb.all()], must_not => ARRAY['description:shoes']::pdb.query[]);
+SELECT count(*) FROM boolean_items WHERE NOT (description ||| 'shoes');
+
+-- Without clauses, a boolean query matches no rows, as in V1.
+SET paradedb.planner_warnings = 'off';
+SELECT count(*) FROM boolean_items WHERE id @@@ paradedb.boolean(should => ARRAY[]::paradedb.searchqueryinput[]);
+RESET paradedb.planner_warnings;
+SELECT count(*) FROM boolean_items WHERE description @@@ pdb.boolean();
+SELECT count(*) FROM boolean_items WHERE boolean_items @@@ pdb.boolean(should => ARRAY[]::pdb.query[]);
+
+-- A boosted clause and a constant-score clause need a cast to pdb.query.
+SELECT id, pdb.score(id) FROM boolean_items
+WHERE description @@@ pdb.boolean(should => ARRAY['shoes'::pdb.boost(2), 'running'::pdb.const(1)]::pdb.query[])
+ORDER BY id;
+
 -- A generic plan classifies the query at execution time.
 PREPARE boolean_param(pdb.query) AS
 SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ $1 ORDER BY id;
@@ -181,7 +232,7 @@ EXECUTE boolean_param(pdb.boolean(must => ARRAY['shoes']::pdb.query[], should =>
 RESET plan_cache_mode;
 DEALLOCATE boolean_param;
 
--- NOT drops a row whose field is NULL, like other predicates on the field.
+-- On a columnar field, NOT drops a row whose field is NULL, like other predicates on the field.
 CREATE TABLE boolean_nulls (id serial PRIMARY KEY, category text);
 INSERT INTO boolean_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
 CREATE INDEX boolean_nulls_idx ON boolean_nulls USING paradedb (id, (category::pdb.literal));
@@ -192,6 +243,9 @@ DROP TABLE boolean_nulls;
 -- Errors.
 SELECT pdb.boolean(must => ARRAY['shoes']::pdb.query[], minimum_should_match => -1);
 SELECT pdb.boolean(must => ARRAY['shoes', NULL]::pdb.query[]);
+SELECT pdb.boolean(must => NULL);
+SELECT pdb.boolean(should => ARRAY['shoes']::pdb.query[], must_not => NULL);
+SELECT pdb.boolean(should => ARRAY['shoes'::pdb.boost(2), 'running'::pdb.const(1)]);
 SELECT id FROM boolean_items
 WHERE boolean_items @@@ pdb.boolean(must => ARRAY[pdb.term('shoes')]);
 SELECT id FROM boolean_items

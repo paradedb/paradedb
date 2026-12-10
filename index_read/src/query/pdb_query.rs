@@ -216,11 +216,14 @@ pub mod pdb {
     pub enum Query {
         All,
         Empty,
+        // Not `boolean`: a fielded `boolean` whose children all read as `SearchQueryInput` would
+        // deserialize as `SearchQueryInput::Boolean` and lose its field.
+        #[serde(rename = "pdb_boolean")]
         Boolean {
             must: Vec<Query>,
             should: Vec<Query>,
             must_not: Vec<Query>,
-            minimum_should_match: Option<i32>,
+            minimum_should_match: Option<u32>,
         },
         MoreLikeThis {
             key_value: PdbOwnedValue,
@@ -945,6 +948,19 @@ impl pdb::Query {
                 Some(ScoreAdjustStyle::Const(c)) => (*c as f64).max(0.0),
                 None => query.estimate_max_score(),
             },
+            pdb::Query::Boolean { must, should, .. } => {
+                let must_sum: f64 = must
+                    .iter()
+                    .filter(|q| !q.is_constant_score())
+                    .map(Self::estimate_max_score)
+                    .sum();
+                let should_max = should
+                    .iter()
+                    .filter(|q| !q.is_constant_score())
+                    .map(Self::estimate_max_score)
+                    .fold(0.0_f64, f64::max);
+                (must_sum + should_max).max(1.0)
+            }
             _ => 1.0,
         }
     }
@@ -3716,6 +3732,52 @@ mod tests {
             let bytes = serde_cbor::to_vec(&query).unwrap();
             assert_eq!(serde_cbor::from_slice::<pdb::Query>(&bytes).unwrap(), query);
         }
+    }
+
+    /// A fielded compound whose children all read as a `SearchQueryInput` keeps its field after
+    /// the JSON round trip of a Base Scan plan and the CBOR round trip of a generic plan.
+    #[pg_test]
+    fn fielded_boolean_round_trips() {
+        let parse = pdb::Query::Parse {
+            query_string: "category:footwear".into(),
+            lenient: None,
+            conjunction_mode: None,
+        };
+        let boolean = |should: Vec<pdb::Query>, minimum_should_match| pdb::Query::Boolean {
+            must: vec![],
+            should,
+            must_not: vec![],
+            minimum_should_match,
+        };
+        for query in [
+            boolean(vec![], None),
+            boolean(vec![pdb::Query::All], None),
+            boolean(vec![pdb::Query::Empty, parse.clone()], Some(1)),
+            boolean(vec![boolean(vec![pdb::Query::All], None), parse], None),
+        ] {
+            let fielded = SearchQueryInput::FieldedQuery {
+                field: "description".into(),
+                query,
+            };
+            let json = serde_json::to_value(&fielded).unwrap();
+            assert_eq!(
+                serde_json::from_value::<SearchQueryInput>(json).unwrap(),
+                fielded
+            );
+            let bytes = serde_cbor::to_vec(&fielded).unwrap();
+            assert_eq!(
+                serde_cbor::from_slice::<SearchQueryInput>(&bytes).unwrap(),
+                fielded
+            );
+        }
+    }
+
+    #[pg_test]
+    fn boolean_rejects_a_negative_minimum_should_match() {
+        let json = json!({
+            "pdb_boolean": {"must": [], "should": [], "must_not": [], "minimum_should_match": -1}
+        });
+        assert!(serde_json::from_value::<pdb::Query>(json).is_err());
     }
 
     #[pg_test]

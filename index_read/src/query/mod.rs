@@ -361,8 +361,8 @@ impl SearchQueryInput {
     /// Whole-row searches accept queries that do not require an implicit field.
     /// Keep these variants aligned with the field-independent arms of
     /// [`pdb::Query::into_tantivy_query`]: `All`, `Empty`, `Parse`, and
-    /// `MoreLikeThisDocument`, plus `ScoreAdjusted` when its inner query is also
-    /// field-independent.
+    /// `MoreLikeThisDocument`, plus `ScoreAdjusted` and `Boolean` when their inner queries are
+    /// also field-independent.
     /// Unclassified strings without modifiers are parsed across the index.
     pub fn from_unfielded(query: pdb::Query) -> Self {
         match query {
@@ -1092,6 +1092,30 @@ impl SearchQueryInput {
                         None
                     }
                     pdb::Query::All | pdb::Query::Empty => None,
+                    // A child can name other fields, such as `pdb.parse('category:footwear')`.
+                    pdb::Query::Boolean {
+                        must,
+                        should,
+                        must_not,
+                        ..
+                    } => {
+                        for child in must.iter().chain(should).chain(must_not) {
+                            complete &= Self::FieldedQuery {
+                                field: field.clone(),
+                                query: child.clone(),
+                            }
+                            .extract_field_names(schema, field_names);
+                        }
+                        None
+                    }
+                    pdb::Query::ScoreAdjusted { query, .. } => {
+                        complete &= Self::FieldedQuery {
+                            field: field.clone(),
+                            query: (**query).clone(),
+                        }
+                        .extract_field_names(schema, field_names);
+                        None
+                    }
                     _ => {
                         field_names.insert(field.root());
                         None

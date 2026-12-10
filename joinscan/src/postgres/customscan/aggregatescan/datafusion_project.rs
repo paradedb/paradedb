@@ -31,6 +31,7 @@ use crate::postgres::customscan::datafusion::numeric_agg::decode_avg_blob;
 use crate::postgres::types_arrow::decimal_bytes_to_anynumeric;
 use crate::schema::SearchFieldType;
 use arrow_array::cast::AsArray;
+use arrow_array::types::Float32Type;
 use arrow_array::{Array, RecordBatch};
 use pgrx::{AnyNumeric, IntoDatum, JsonB, pg_sys};
 
@@ -129,6 +130,20 @@ pub unsafe fn project_aggregate_row_to_slot(
         }
 
         let col = batch.column(df_col_idx);
+        if let AggKind::VectorDistance(metric) = agg.agg_kind {
+            let datum = (!col.is_null(row_idx))
+                .then(|| {
+                    let score = col
+                        .as_primitive_opt::<Float32Type>()
+                        .expect("the vector score column is f32")
+                        .value(row_idx);
+                    metric.distance_from_score(score).into_datum()
+                })
+                .flatten();
+            write_slot_datum(datums, isnull, pg_idx, datum);
+            df_col_idx += 1;
+            continue;
+        }
         let datum = datafusion_agg_to_datum(
             matches!(agg.agg_kind, AggKind::Avg),
             agg.numeric.as_ref(),

@@ -1478,7 +1478,7 @@ mod tests {
 mod segment_info_tests {
     use super::{SEGMENT_INFO_BYTES_PER_SEGMENT, copy_segment_info};
     use serde_json::{Map, Value};
-    use tantivy::vector::{ProbeSummary, ProbeValue};
+    use tantivy::vector::{ProbeField, ProbeSummary, ProbeValue};
 
     fn insert_counter(fields: &mut Map<String, Value>, name: impl Into<String>) {
         fields.insert(name.into(), u64::MAX.into());
@@ -1614,10 +1614,45 @@ mod segment_info_tests {
             );
         }
 
+        // A distinct search adds its counters to both.
+        for counter in [
+            "distinct_groups",
+            "distinct_key_reads",
+            "distinct_term_decodes",
+            "distinct_new",
+            "distinct_dup",
+            "distinct_rounds",
+        ] {
+            insert_counter(&mut fields, counter.to_string());
+        }
+        fields.insert("distinct_extra_work".to_string(), Value::from(f64::MAX));
+
         // A worker's slot carries the segment's JSON and its three-layer summary.
         let mut summary = ProbeSummary::default();
         summary.ensure_layers(3);
-        let summary = ProbeSummary::from_fields(summary.fields().into_iter().map(|mut field| {
+        let distinct = [
+            "groups",
+            "new",
+            "dup",
+            "rounds",
+            "key_reads",
+            "term_decodes",
+        ]
+        .map(|name| ProbeField {
+            group: "Distinct",
+            name: name.to_string(),
+            value: ProbeValue::Count(0),
+            detail: false,
+        })
+        .into_iter()
+        .chain([ProbeField {
+            group: "Distinct",
+            name: "extra_work".to_string(),
+            value: ProbeValue::Work(0.0),
+            detail: true,
+        }]);
+        let fields_of = summary.fields().into_iter().chain(distinct);
+        let summary = ProbeSummary::from_fields(fields_of.map(|mut field| {
             field.value = match field.value {
                 ProbeValue::Count(_) => ProbeValue::Count(u64::MAX),
                 ProbeValue::Work(_) => ProbeValue::Work(f64::MAX),

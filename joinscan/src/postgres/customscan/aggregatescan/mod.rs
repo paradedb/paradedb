@@ -27,6 +27,7 @@ pub mod join_targetlist;
 pub mod pdb_agg;
 pub mod privdat;
 pub mod scan_state;
+mod vector_distinct;
 
 use crate::api::MvccVisibilityExt;
 use crate::gucs::WorkMem;
@@ -66,6 +67,7 @@ use crate::PARAMETERIZED_SELECTIVITY;
 use crate::api::{MvccVisibility, SortDirection, agg_funcoid};
 use crate::gucs;
 use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode};
+use crate::postgres::customscan::joinscan::vector_explain;
 
 use crate::aggregate::{AggregateRequest, NULL_SENTINEL_MAX, NULL_SENTINEL_MIN, execute_aggregate};
 use crate::customscan::aggregatescan::build::AggregateCSClause;
@@ -110,6 +112,7 @@ use crate::postgres::customscan::exec::{
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
 use crate::postgres::customscan::joinscan::scan_state::{
     build_physical_plan, build_task_context, clone_task_context_with_config,
+    create_serial_execution_context,
 };
 use crate::postgres::customscan::projections::{
     PlaceholderColumns, create_placeholder_targetlist, placeholder_procid,
@@ -1617,6 +1620,9 @@ impl AggregateScan {
             }
         };
 
+        if explainer.is_analyze() {
+            vector_explain::explain_vector_tables(&plan, explainer);
+        }
         explain_physical_plan(&plan, explainer);
     }
 
@@ -2040,6 +2046,16 @@ impl AggregateScan {
             }
         };
 
+        vector_distinct::attach_distinct_key(
+            &mut plan,
+            &extracted_target,
+            topk.as_ref(),
+            having_filter.is_some(),
+            !multi_table_clauses.is_empty(),
+        )
+        .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+        let is_vector_distinct = extracted_target.vector_order_by().is_some();
+
         // MPP launches its own background workers from `exec_custom_scan` through the builder, so the
         // path stays serial to PG. Marking it parallel-aware would make PG plan a Gather over it and
         // spawn a redundant second worker set whose serial aggregates duplicate the result.
@@ -2062,13 +2078,15 @@ impl AggregateScan {
                 .iter()
                 .map(|&e| e.cast::<pg_sys::Node>()),
         );
-        let parallel_mode_ok = unsafe {
-            sources_and_exprs_allow_parallel(
-                root,
-                plan.sources().into_iter().map(|s| s.scan_info.heaprelid),
-                hazard_exprs,
-            )
-        };
+        // The distinct vector scan pages through keys in one ordered stream.
+        let parallel_mode_ok = !is_vector_distinct
+            && unsafe {
+                sources_and_exprs_allow_parallel(
+                    root,
+                    plan.sources().into_iter().map(|s| s.scan_info.heaprelid),
+                    hazard_exprs,
+                )
+            };
 
         // Build the custom path with DataFusion private data
         let multi_table_clause_count = multi_table_clauses.len();
@@ -2295,6 +2313,7 @@ impl AggregateScan {
             // entering `PgTokioRuntime::block_on` (#7593): `block_on` holds `HeldInterrupts`
             // (breaking parallel InitPlan DSM allocation) and installs a Tokio runtime context
             // (panicking if an InitPlan itself calls `block_on`).
+            let estate = state.csstate.ss.ps.state;
             let df_state = state
                 .custom_state_mut()
                 .datafusion_state
@@ -2302,6 +2321,15 @@ impl AggregateScan {
                 .expect("DataFusion state must be initialized");
             let runtime_context = df_state.runtime_context;
             df_state.prepare_query_for_execution(ps, runtime_context);
+            let mut vector_ordered = false;
+            for source in df_state.plan.sources_mut() {
+                if let Some(order_by) = &mut source.scan_info.vector_order_by {
+                    vector_ordered = true;
+                    // SAFETY: `estate` and `ps` are this scan's live executor state, and the
+                    // query vector's `Param` or expression was planned against them.
+                    unsafe { order_by.resolve_query_vector(estate, ps) };
+                }
+            }
 
             let runtime = PgTokioRuntime::new()
                 .unwrap_or_else(|e| pgrx::error!("Failed to create tokio runtime: {}", e));
@@ -2309,7 +2337,6 @@ impl AggregateScan {
             // Evaluate MPP eligibility once here on first tuple pull (`ExecutePlan` has now set
             // `estate->es_use_parallel_mode`, which is still `false` during `ExecutorStart` and
             // remains `false` for partial portal fetches, cursors, and PL/pgSQL `FOR` loops).
-            let estate = state.csstate.ss.ps.state;
             let mpp_budget = {
                 let df_state = state
                     .custom_state()
@@ -2326,10 +2353,12 @@ impl AggregateScan {
             // are committed.
             let is_mpp = mpp_budget.is_some();
             let mpp_metrics = MppMetricsCollection::from_instrument(state.csstate.ss.ps.instrument);
+            // EXPLAIN ANALYZE of a vector-ordered source reports its scan's vector search counters.
+            let collect_vector_metrics = vector_ordered && mpp_metrics.is_enabled();
             let plan_ctx = if let Some(budget) = mpp_budget {
                 Self::build_mpp_plan_context(budget, mpp_metrics)
             } else {
-                create_aggregate_session_context()
+                create_serial_execution_context(collect_vector_metrics)
             };
 
             // Lock before pinning the manifests.
@@ -2407,7 +2436,7 @@ impl AggregateScan {
                     }
                     None => {
                         df_state.mpp = MppLifecycle::Disabled;
-                        let serial_ctx = create_aggregate_session_context();
+                        let serial_ctx = create_serial_execution_context(collect_vector_metrics);
                         let plan = Self::build_agg_physical_plan(
                             df_state,
                             &runtime,

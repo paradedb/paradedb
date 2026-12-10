@@ -29,17 +29,21 @@ use super::datafusion_build::{
 };
 use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
 use super::privdat::FilterExpr;
-use crate::api::{SortDirection, pdb_agg_spec};
+use crate::api::{OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
 use crate::nodecast;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
-use crate::postgres::customscan::joinscan::build::{JoinLevelSearchPredicate, RelationAlias};
+use crate::postgres::customscan::joinscan::build::{
+    JoinLevelSearchPredicate, RelationAlias, VectorScoreColumn,
+};
 pub use crate::postgres::customscan::joinscan::window_func::SupportedWindowAggType;
+use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::utils::strip_relabel;
 use crate::postgres::var::{VarContext, find_one_fieldname, find_one_var};
 use crate::schema::SearchFieldType;
+use crate::vector::metric::VectorMetric;
 use pgrx::PgList;
 use pgrx::pg_sys;
 use pgrx::pg_sys::{
@@ -90,6 +94,9 @@ pub enum AggKind {
     StringAgg(String),
     /// `pdb.agg(jsonb)`, lowered to grouping sets and metric expressions.
     PdbAgg(Box<PdbAggRequest>),
+    /// `MIN(vec <op> query)` under the distinct vector pushdown. Planned as `MAX` of the source's
+    /// vector score, which picks the same row, and mapped to the distance on output.
+    VectorDistance(VectorMetric),
 }
 
 impl std::fmt::Display for AggKind {
@@ -111,6 +118,7 @@ impl std::fmt::Display for AggKind {
             AggKind::ArrayAgg => write!(f, "ARRAY_AGG"),
             AggKind::StringAgg(_) => write!(f, "STRING_AGG"),
             AggKind::PdbAgg(request) => write!(f, "pdb.agg({})", request.agg_json),
+            AggKind::VectorDistance(metric) => write!(f, "MIN({} distance)", metric.operator()),
         }
     }
 }
@@ -317,6 +325,8 @@ pub struct JoinAggregateTargetList {
 /// the raw tuple's `TargetEntry`s for PostgreSQL's setrefs pass.
 pub struct ExtractedDataFusionTarget {
     runtime: JoinAggregateTargetList,
+    /// The vector ordering a `MIN(vec <op> query)` aggregate asks of its source.
+    vector_order_by: Option<SourceVectorOrdering>,
     group_exprs: Vec<*mut pg_sys::Node>,
     aggrefs: Vec<*mut pg_sys::Aggref>,
     window_funcs: Vec<*mut pg_sys::WindowFunc>,
@@ -325,6 +335,11 @@ pub struct ExtractedDataFusionTarget {
 impl ExtractedDataFusionTarget {
     pub fn targetlist(&self) -> &JoinAggregateTargetList {
         &self.runtime
+    }
+
+    /// The vector ordering a `MIN(vec <op> query)` aggregate asks of its source.
+    pub fn vector_order_by(&self) -> Option<&SourceVectorOrdering> {
+        self.vector_order_by.as_ref()
     }
 
     pub fn filter_predicates(&self) -> Vec<(usize, JoinLevelSearchPredicate)> {
@@ -730,7 +745,13 @@ pub unsafe fn extract_aggregate_targetlist(
         group_columns.push(extract_raw_group_column(&context, *expr, origin)?);
     }
     let mut aggregates = Vec::with_capacity(aggrefs.len());
+    let mut vector_order_by = None;
     for aggref in &aggrefs {
+        if let Some((entry, order_by)) = extract_vector_distance_aggregate(&context, *aggref)? {
+            aggregates.push(entry);
+            vector_order_by = Some(order_by);
+            continue;
+        }
         let pdb_request = pdb_route
             .as_mut()
             .and_then(|route| route.take_request(*aggref));
@@ -776,10 +797,98 @@ pub unsafe fn extract_aggregate_targetlist(
             window_aggregates,
             has_group_by,
         },
+        vector_order_by,
         group_exprs,
         aggrefs,
         window_funcs,
     })
+}
+
+/// The vector ordering a source is asked for, before a distinct key is attached.
+#[derive(Debug, Clone)]
+pub struct SourceVectorOrdering {
+    pub plan_position: usize,
+    pub order_by: OrderByInfo,
+}
+
+/// `MIN(vec <op> query)` over an indexed vector column, when the distinct vector pushdown is on.
+/// Returns the aggregate entry, reading the source's vector score, and the vector ordering the
+/// source is asked for. `None` leaves the aggregate to the general extraction.
+unsafe fn extract_vector_distance_aggregate(
+    context: &RawColumnContext<'_>,
+    aggref: *mut pg_sys::Aggref,
+) -> Result<Option<(JoinAggregateEntry, SourceVectorOrdering)>, String> {
+    if !crate::gucs::enable_vector_distinct_pushdown()
+        || (*aggref).aggfnoid.to_u32() != F_MIN_FLOAT8
+        || !(*aggref).aggdistinct.is_null()
+        || !(*aggref).aggorder.is_null()
+        || !(*aggref).aggfilter.is_null()
+    {
+        return Ok(None);
+    }
+    let args = PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args);
+    let [arg] = args.iter_ptr().collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let expr = (*arg).expr.cast::<pg_sys::Node>();
+    for source in context.sources {
+        let Some((
+            var,
+            SortExpressionType::VectorDistance {
+                query_vector,
+                metric,
+            },
+        )) = extract_vector_distance(expr, VarContext::from_planner(context.root), source)
+        else {
+            continue;
+        };
+        if (*var).varno as pg_sys::Index != source.heap_rti {
+            continue;
+        }
+        let Some(name) = source.get_attname((*var).varattno) else {
+            continue;
+        };
+        let plan_position = context
+            .plan
+            .plan_position(context.outer_root_id, source.heap_rti, (*var).varattno)
+            .ok_or("vector distance column does not resolve to a unique source in the plan tree")?;
+        let score = VectorScoreColumn::new(
+            RelationAlias::new(source.alias.as_deref()).display(plan_position),
+        );
+        let entry = JoinAggregateEntry {
+            func_oid: (*aggref).aggfnoid.to_u32(),
+            agg_kind: AggKind::VectorDistance(metric),
+            field_refs: vec![JoinAggColRef {
+                plan_position,
+                attno: (*var).varattno,
+                field_name: score.to_string(),
+                numeric: None,
+            }],
+            result_type_oid: (*aggref).aggtype,
+            distinct: false,
+            order_by: Vec::new(),
+            filter: None,
+            numeric: None,
+        };
+        let order_by = OrderByInfo {
+            feature: OrderByFeature::VectorDistance {
+                name,
+                rti: source.heap_rti,
+                query_vector,
+                metric,
+                distinct_by: None,
+            },
+            direction: SortDirection::AscNullsLast,
+        };
+        return Ok(Some((
+            entry,
+            SourceVectorOrdering {
+                plan_position,
+                order_by,
+            },
+        )));
+    }
+    Ok(None)
 }
 
 /// Where a raw group column came from, which decides how a decline names it.

@@ -487,6 +487,9 @@ pub enum OrderByFeature {
         rti: u32,
         query_vector: QueryVector,
         metric: VectorMetric,
+        /// A fast field the search keeps one hit per value of: each value's nearest document.
+        /// `LIMIT` and `OFFSET` then count values.
+        distinct_by: Option<FieldName>,
     },
 }
 
@@ -513,8 +516,17 @@ impl std::fmt::Display for OrderByFeature {
                 };
                 write!(f, "{inner} {test}")
             }
-            Self::VectorDistance { name, metric, .. } => {
-                write!(f, "{name} {} vector", metric.operator())
+            Self::VectorDistance {
+                name,
+                metric,
+                distinct_by,
+                ..
+            } => {
+                write!(f, "{name} {} vector", metric.operator())?;
+                match distinct_by {
+                    Some(key) => write!(f, " distinct by {key}"),
+                    None => Ok(()),
+                }
             }
         }
     }

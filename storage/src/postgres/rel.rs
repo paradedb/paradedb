@@ -627,6 +627,31 @@ impl PgSearchRelation {
         if self.index_type() != IndexType::Search {
             return;
         }
+
+        // Plain CREATE INDEX takes ShareLock, so competing builds can both reach this check.
+        // Serialize their checks until commit or abort makes the previous build's outcome visible.
+        // PostgreSQL's SQL advisory lock functions use field4 values 1 and 2.
+        const CREATE_INDEX_LOCK_NAMESPACE: u16 = 3;
+        unsafe {
+            let tag = pg_sys::LOCKTAG {
+                locktag_field1: pg_sys::MyDatabaseId.into(),
+                locktag_field2: 0,
+                locktag_field3: heap.oid().into(),
+                locktag_field4: CREATE_INDEX_LOCK_NAMESPACE,
+                locktag_type: pg_sys::LockTagType::LOCKTAG_ADVISORY as u8,
+                locktag_lockmethodid: pg_sys::USER_LOCKMETHOD as u8,
+            };
+            pg_sys::LockAcquire(
+                &tag,
+                pg_sys::ExclusiveLock as pg_sys::LOCKMODE,
+                false,
+                false,
+            );
+            // LockAcquire does not process invalidations. Refresh the cached index list and
+            // catalog snapshot before looking for an index that committed while we waited.
+            pg_sys::AcceptInvalidationMessages();
+        }
+
         for existing_index in heap.indices(pg_sys::AccessShareLock as _) {
             if existing_index.oid() == self.oid() {
                 // the index we're about to build already exists on the table.

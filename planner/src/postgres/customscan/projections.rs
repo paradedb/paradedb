@@ -227,7 +227,7 @@ pub fn create_placeholder_targetlist(
 
 // Anchored in `_SUBCRATE_PGRX_ANCHORS` in `pg_search/src/lib.rs` so the `cdylib` linker retains
 // this C-ABI symbol.
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub unsafe fn placeholder_support(arg: Internal) -> ReturnedNodePointer {
     // We "simplify" calls to `pdb.score(<anyelement>)` by wrapping (a copy of) its `FuncExpr`
     // node in a `PlaceHolderVar`. This ensures that Postgres won't lose the scores when they're

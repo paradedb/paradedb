@@ -1314,7 +1314,7 @@ from (select relname,
       from (with indexes as (select c.oid::regclass as relname
                              from pg_class c
                                       join pg_index i on i.indexrelid = c.oid
-                             where c.relam IN (select oid from pg_am where amhandler = 'paradedb.bm25_handler'::regproc)
+                             where c.relam IN (select oid from pg_am where amhandler = 'pdb.bm25_handler'::regproc)
                                and i.indisvalid
                                and i.indisready
                                and i.indislive),
@@ -1362,7 +1362,7 @@ from (select relname,
       from (with indexes as (select c.oid::regclass as relname
                              from pg_class c
                                       join pg_index i on i.indexrelid = c.oid
-                             where c.relam IN (select oid from pg_am where amhandler = 'paradedb.bm25_handler'::regproc)
+                             where c.relam IN (select oid from pg_am where amhandler = 'pdb.bm25_handler'::regproc)
                                and i.indisvalid
                                and i.indisready
                                and i.indislive),
@@ -2030,6 +2030,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Query pg_index joined with pg_class to find all ParadeDB indexes
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let query = r#"
         SELECT
             n.nspname::text AS schemaname,
@@ -2041,7 +2042,7 @@ pub mod pdb {
         JOIN pg_class t ON idx.indrelid = t.oid
         JOIN pg_namespace n ON i.relnamespace = n.oid
         JOIN pg_am am ON i.relam = am.oid
-        WHERE am.amhandler = 'paradedb.bm25_handler'::regproc
+        WHERE am.amname IN ('paradedb', 'bm25')
         ORDER BY n.nspname, t.relname, i.relname
     "#;
 
@@ -2177,6 +2178,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Build query with optional pattern filters
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let mut query = String::from(
             r#"
         SELECT
@@ -2188,7 +2190,7 @@ pub mod pdb {
         JOIN pg_class t ON idx.indrelid = t.oid
         JOIN pg_namespace n ON i.relnamespace = n.oid
         JOIN pg_am am ON i.relam = am.oid
-        WHERE am.amhandler = 'paradedb.bm25_handler'::regproc
+        WHERE am.amname IN ('paradedb', 'bm25')
     "#,
         );
 

@@ -16,16 +16,11 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 //! The proximity operators `##` and `##>`.
-//!
-//! The `#[opname]` attributes below spell them `# #` and `# #>`. Edition 2024 reserves `##` as a
-//! token sequence, so the hashes have to be separated in the macro input; pgrx strips the
-//! whitespace out of the `opname` token stream, so the operators Postgres sees are unchanged.
 
 use crate::query::proximity::{ProximityClause, ProximityDistance};
-use pgrx::{opname, pg_operator};
+use pgrx::{extension_sql, pg_extern};
 
-#[pg_operator(immutable, parallel_safe)]
-#[opname(pg_catalog.# #)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn lhs_prox(left: ProximityClause, distance: i32) -> ProximityClause {
     ProximityClause::Proximity {
         left: Box::new(left),
@@ -38,8 +33,7 @@ fn lhs_prox(left: ProximityClause, distance: i32) -> ProximityClause {
     }
 }
 
-#[pg_operator(immutable, parallel_safe)]
-#[opname(pg_catalog.# #)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn rhs_prox(left: ProximityClause, right: ProximityClause) -> ProximityClause {
     match left {
         ProximityClause::Proximity {
@@ -59,8 +53,7 @@ fn rhs_prox(left: ProximityClause, right: ProximityClause) -> ProximityClause {
     }
 }
 
-#[pg_operator(immutable, parallel_safe)]
-#[opname(pg_catalog.# #>)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn lhs_prox_in_order(left: ProximityClause, distance: i32) -> ProximityClause {
     ProximityClause::Proximity {
         left: Box::new(left),
@@ -73,8 +66,7 @@ fn lhs_prox_in_order(left: ProximityClause, distance: i32) -> ProximityClause {
     }
 }
 
-#[pg_operator(immutable, parallel_safe)]
-#[opname(pg_catalog.# #>)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn rhs_prox_in_order(left: ProximityClause, right: ProximityClause) -> ProximityClause {
     match left {
         ProximityClause::Proximity {
@@ -93,3 +85,14 @@ fn rhs_prox_in_order(left: ProximityClause, right: ProximityClause) -> Proximity
         ),
     }
 }
+
+extension_sql!(
+    r#"
+        CREATE OPERATOR pg_catalog.## (PROCEDURE = pdb.lhs_prox, LEFTARG = pdb.proximityclause, RIGHTARG = integer);
+        CREATE OPERATOR pg_catalog.## (PROCEDURE = pdb.rhs_prox, LEFTARG = pdb.proximityclause, RIGHTARG = pdb.proximityclause);
+        CREATE OPERATOR pg_catalog.##> (PROCEDURE = pdb.lhs_prox_in_order, LEFTARG = pdb.proximityclause, RIGHTARG = integer);
+        CREATE OPERATOR pg_catalog.##> (PROCEDURE = pdb.rhs_prox_in_order, LEFTARG = pdb.proximityclause, RIGHTARG = pdb.proximityclause);
+    "#,
+    name = "proximity_operators",
+    requires = [lhs_prox, rhs_prox, lhs_prox_in_order, rhs_prox_in_order]
+);

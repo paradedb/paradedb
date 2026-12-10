@@ -20,7 +20,7 @@ use crate::api::operator::f16_typmod::deserialize_i32_to_f32;
 use crate::query::pdb_query::pdb;
 use crate::query::pdb_query::pdb::ScoreAdjustStyle;
 use crate::query::proximity::ProximityClause;
-use pgrx::{extension_sql, pg_cast, pg_extern};
+use pgrx::{extension_sql, pg_extern};
 
 /// [`BoostType`] is a user-facing type used in SQL queries to indicate that should boost a query
 /// predicate's score.  The "boost" value is a multiplier so users should watch out for zero (`0`).
@@ -136,7 +136,7 @@ mod typedef {
         name = "BoostType_shell"
     );
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn boost_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> BoostType {
         let query =
             pdb::Query::unclassified_string(input.to_str().expect("input must not be NULL"));
@@ -148,7 +148,7 @@ mod typedef {
         })
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn boost_out(input: BoostType) -> CString {
         query_out(input.0)
     }
@@ -159,7 +159,7 @@ mod typedef {
     ///
     /// We clamp the user-provided value to `[-2048.0..2048.0]` to avoid confusion around precision
     /// loss of larger integers, due to the nature of 16 bit floats.
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn boost_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
         assert!(typmod_parts.len() == 1);
         let boost_str = typmod_parts
@@ -173,7 +173,7 @@ mod typedef {
         serialize_f32_to_i32(boost)
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn boost_typmod_out(typmod: i32) -> CString {
         let boost = deserialize_i32_to_f32(typmod);
         CString::from_str(&boost.to_string()).unwrap()
@@ -182,12 +182,12 @@ mod typedef {
     extension_sql!(
         r#"
             CREATE TYPE pdb.boost (
-                INPUT = boost_in,
-                OUTPUT = boost_out,
+                INPUT = pdb.boost_in,
+                OUTPUT = pdb.boost_out,
                 INTERNALLENGTH = VARIABLE,
                 LIKE = text,
-                TYPMOD_IN = boost_typmod_in,
-                TYPMOD_OUT = boost_typmod_out
+                TYPMOD_IN = pdb.boost_typmod_in,
+                TYPMOD_OUT = pdb.boost_typmod_out
             );
         "#,
         name = "BoostType_final",
@@ -202,7 +202,7 @@ mod typedef {
     );
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn query_to_boost(input: pdb::Query, typmod: i32, _is_explicit: bool) -> BoostType {
     let boost = deserialize_i32_to_f32(typmod);
     let mut query = input;
@@ -217,7 +217,7 @@ pub fn query_to_boost(input: pdb::Query, typmod: i32, _is_explicit: bool) -> Boo
     }
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub(crate) fn text_array_to_boost(
     array: Vec<String>,
     typmod: i32,
@@ -235,7 +235,7 @@ pub(crate) fn text_array_to_boost(
     })
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn prox_to_boost(input: ProximityClause, typmod: i32, _is_explicit: bool) -> BoostType {
     let boost = deserialize_i32_to_f32(typmod);
 
@@ -247,7 +247,7 @@ fn prox_to_boost(input: ProximityClause, typmod: i32, _is_explicit: bool) -> Boo
     })
 }
 
-#[pg_cast(implicit, immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn boost_to_query(input: BoostType) -> pdb::Query {
     input.0
 }
@@ -266,7 +266,7 @@ fn boost_to_query(input: BoostType) -> pdb::Query {
 /// Will first go through the `boost_in` function with a `-1` typmod, and then Postgres will call
 /// the `typmod_in`/`typmod_out` functions defined for [`BoostType`], then pass that output value
 /// to this function so that we can apply it.  Fun!
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn boost_to_boost(input: BoostType, typmod: i32, _is_explicit: bool) -> BoostType {
     let new_boost = deserialize_i32_to_f32(typmod);
     let mut query = input.0;
@@ -283,13 +283,15 @@ pub fn boost_to_boost(input: BoostType, typmod: i32, _is_explicit: bool) -> Boos
 
 extension_sql!(
     r#"
-        CREATE CAST (text[] AS pdb.boost) WITH FUNCTION text_array_to_boost(text[], integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.query AS pdb.boost) WITH FUNCTION query_to_boost(pdb.query, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.proximityclause AS pdb.boost) WITH FUNCTION prox_to_boost(pdb.proximityclause, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.boost AS pdb.boost) WITH FUNCTION boost_to_boost(pdb.boost, integer, boolean) AS IMPLICIT;
+        CREATE CAST (text[] AS pdb.boost) WITH FUNCTION pdb.text_array_to_boost(text[], integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.query AS pdb.boost) WITH FUNCTION pdb.query_to_boost(pdb.query, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.proximityclause AS pdb.boost) WITH FUNCTION pdb.prox_to_boost(pdb.proximityclause, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.boost AS pdb.boost) WITH FUNCTION pdb.boost_to_boost(pdb.boost, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.boost AS pdb.query) WITH FUNCTION pdb.boost_to_query AS IMPLICIT;
     "#,
     name = "cast_to_boost",
     requires = [
+        boost_to_query,
         query_to_boost,
         prox_to_boost,
         boost_to_boost,

@@ -36,9 +36,9 @@ SELECT '[3e38,0]'::pdb.vector <=> '[3e38,0]' AS large_cosine,
        '[0,0]'::pdb.vector <=> '[0,0]' AS zero_cosine;
 
 -- Binary output and text round trips
-SELECT encode(paradedb.vector_send('[1,2]'::pdb.vector), 'hex') AS binary;
+SELECT encode(pdb.vector_send('[1,2]'::pdb.vector), 'hex') AS binary;
 SELECT proisstrict AS receive_is_strict
-FROM pg_proc WHERE oid = 'paradedb.vector_recv(internal,oid,integer)'::regprocedure;
+FROM pg_proc WHERE oid = 'pdb.vector_recv(internal,oid,integer)'::regprocedure;
 SELECT '[1.2345678,1e-40,3.4028235e38]'::pdb.vector::text::pdb.vector
        = '[1.2345678,1e-40,3.4028235e38]'::pdb.vector AS text_roundtrip;
 
@@ -49,7 +49,7 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id FROM scalar_vectors ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 SELECT id, pdb.vector_dims(vec) AS dimensions,
        vec <-> vec AS l2, vec <#> vec AS negative_inner_product,
-       vec <=> vec AS cosine, paradedb.vector_cmp(vec, vec) AS comparison
+       vec <=> vec AS cosine, pdb.vector_cmp(vec, vec) AS comparison
 FROM scalar_vectors ORDER BY id;
 DROP TABLE scalar_vectors;
 
@@ -233,7 +233,7 @@ INSERT INTO relocated_native_vectors SELECT * FROM relocated_vectors;
 CREATE INDEX relocated_native_vectors_idx ON relocated_native_vectors
 USING paradedb (id, embedding pdb.vector_cosine_ops);
 SELECT vector_ext.vector_send('[1.2345678,1e-40,3.4028235e38]'::vector_ext.vector)
-       = paradedb.vector_send('[1.2345678,1e-40,3.4028235e38]'::pdb.vector) AS binary_compatible;
+       = pdb.vector_send('[1.2345678,1e-40,3.4028235e38]'::pdb.vector) AS binary_compatible;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id FROM relocated_vectors WHERE id @@@ pdb.all()
 ORDER BY embedding::pdb.vector <=> '[1,0,0]'::pdb.vector LIMIT 2;

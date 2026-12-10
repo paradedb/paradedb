@@ -29,8 +29,8 @@ CREATE INDEX sp_users_idx ON sp_users USING paradedb (id, (display_name::pdb.lit
 CREATE INDEX sp_posts_idx ON sp_posts USING paradedb (id, owner_user_id, title) WITH (partition_by = 'owner_user_id', target_segment_count = 6);
 
 SELECT relname, count(*) AS segments
-FROM (SELECT 'sp_users_idx' AS relname FROM paradedb.index_info('sp_users_idx')
-      UNION ALL SELECT 'sp_posts_idx' FROM paradedb.index_info('sp_posts_idx')) s
+FROM (SELECT 'sp_users_idx' AS relname FROM pdb.index_info('sp_users_idx')
+      UNION ALL SELECT 'sp_posts_idx' FROM pdb.index_info('sp_posts_idx')) s
 GROUP BY relname ORDER BY relname;
 
 -- =====================================================================
@@ -179,8 +179,8 @@ VALUES (25001, 25001, 'error after cached plan', repeat('b', 900));
 RESET paradedb.global_mutable_segment_rows;
 
 SELECT relname, count(*) AS segments
-FROM (SELECT 'sp_users_idx' AS relname FROM paradedb.index_info('sp_users_idx')
-      UNION ALL SELECT 'sp_posts_idx' FROM paradedb.index_info('sp_posts_idx')) s
+FROM (SELECT 'sp_users_idx' AS relname FROM pdb.index_info('sp_users_idx')
+      UNION ALL SELECT 'sp_posts_idx' FROM pdb.index_info('sp_posts_idx')) s
 GROUP BY relname ORDER BY relname;
 
 EXECUTE sp_cached_range_join;

@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use crate::query::proximity::ProximityClause;
-use pgrx::pg_cast;
+use pgrx::{extension_sql, pg_extern};
 
 pub use pdb::*;
 
@@ -162,12 +162,21 @@ pub mod pdb {
     }
 }
 
-#[pg_cast(implicit, immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn text_to_prox_clause(t: String) -> ProximityClause {
     ProximityClause::Term(t)
 }
 
-#[pg_cast(implicit, immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn text_array_to_prox_clause(t: Vec<String>) -> ProximityClause {
     ProximityClause::Clauses(t.into_iter().map(text_to_prox_clause).collect())
 }
+
+extension_sql!(
+    r#"
+        CREATE CAST (text AS pdb.proximityclause) WITH FUNCTION pdb.text_to_prox_clause AS IMPLICIT;
+        CREATE CAST (text[] AS pdb.proximityclause) WITH FUNCTION pdb.text_array_to_prox_clause AS IMPLICIT;
+    "#,
+    name = "proximity_clause_casts",
+    requires = [text_to_prox_clause, text_array_to_prox_clause]
+);

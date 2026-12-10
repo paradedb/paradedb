@@ -6,7 +6,7 @@ INSERT INTO range_tokenizers VALUES (2, '[200,300)', '[2026-02-01,2026-03-01)');
 DO $$
 BEGIN
     ASSERT EXISTS (
-        SELECT 1 FROM paradedb.index_info('range_tokenizers_idx') WHERE mutable
+        SELECT 1 FROM pdb.index_info('range_tokenizers_idx') WHERE mutable
     ), 'the upgraded index must have a mutable segment';
     ASSERT (
         SELECT array_agg(id ORDER BY id) FROM range_tokenizers WHERE id @@@ pdb.all()
@@ -31,7 +31,7 @@ BEGIN
         SELECT array_agg(id ORDER BY id) FROM range_tokenizers WHERE id @@@ pdb.all()
     ) = ARRAY[1, 2, 3], 'immutable writes must also work with the legacy range schema';
     ASSERT NOT EXISTS (
-        SELECT 1 FROM paradedb.schema('range_tokenizers_idx') current
+        SELECT 1 FROM pdb.schema('range_tokenizers_idx') current
         FULL JOIN range_schema_before_upgrade old USING (name)
         WHERE current.tokenizer IS DISTINCT FROM old.tokenizer
     ), 'the existing range schema must remain unchanged without REINDEX';

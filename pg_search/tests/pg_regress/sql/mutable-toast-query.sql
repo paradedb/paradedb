@@ -29,7 +29,7 @@ INSERT INTO data_docstore_query (doc_text)
 SELECT repeat('BigData_ ', 1000) FROM generate_series(1, 6);
 SELECT pg_relation_size(reltoastrelid) > 0 AS toasted FROM pg_class WHERE relname = 'data_docstore_query';
 
-SELECT mutable FROM paradedb.index_info('data_docstore_query_idx') ORDER BY mutable;
+SELECT mutable FROM pdb.index_info('data_docstore_query_idx') ORDER BY mutable;
 
 -- All six rows are visible and searchable.
 SELECT id FROM data_docstore_query WHERE doc_text ||| 'BigData_' ORDER BY id;
@@ -60,12 +60,12 @@ INSERT INTO mutable_many_terms
 SELECT doc, string_agg('term' || ((doc - 1) * 1000 + term), ' ')
 FROM generate_series(1, 100) doc, generate_series(1, 1000) term
 GROUP BY doc;
-SELECT mutable, num_docs FROM paradedb.index_info('mutable_many_terms_idx');
+SELECT mutable, num_docs FROM pdb.index_info('mutable_many_terms_idx');
 SELECT id FROM mutable_many_terms
 WHERE message ||| 'term1 term50000 term100000' ORDER BY id;
 DELETE FROM mutable_many_terms WHERE id % 2 = 0;
 VACUUM mutable_many_terms;
-SELECT mutable, num_docs FROM paradedb.index_info('mutable_many_terms_idx', true);
+SELECT mutable, num_docs FROM pdb.index_info('mutable_many_terms_idx', true);
 SELECT id FROM mutable_many_terms
 WHERE message ||| 'term1 term49000 term50000 term99000 term100000' ORDER BY id;
 DROP TABLE mutable_many_terms;

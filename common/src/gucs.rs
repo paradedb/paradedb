@@ -90,7 +90,7 @@ static ENABLE_VISIBILITY_MAP_SHORTCUTS: GucSetting<bool> = GucSetting::<bool>::n
 /// Allows pruning segments via `.stats` and `.fast` field bounds before estimation and execution.
 static ENABLE_SEGMENT_PRUNING: GucSetting<bool> = GucSetting::<bool>::new(true);
 
-/// Controls the behavior of ParadeDB planner warnings when an optimized scan cannot be used
+/// Controls ParadeDB planner, execution, and V1 API diagnostics.
 static PLANNER_WARNINGS: GucSetting<PlannerWarnings> =
     GucSetting::<PlannerWarnings>::new(PlannerWarnings::Warning);
 
@@ -586,10 +586,10 @@ pub fn init() {
         GucRegistry::define_enum_guc_with_hooks(
             c"paradedb.planner_warnings",
             c"Controls ParadeDB planning and execution diagnostics",
-            c"When set to 'warning' (default), logs warnings about performance pitfalls. \
-              When set to 'error', raises an error instead, except during EXPLAIN without \
-              ANALYZE. When set to 'off', suppresses these diagnostics. Changing this setting \
-              invalidates cached plans.",
+            c"When set to 'warning' (default), logs warnings about performance pitfalls and \
+              deprecated SQL syntax. When set to 'error', raises an error instead, except during \
+              EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
+              Changing this setting invalidates cached plans.",
             &PLANNER_WARNINGS,
             GucContext::Userset,
             GucFlags::default(),

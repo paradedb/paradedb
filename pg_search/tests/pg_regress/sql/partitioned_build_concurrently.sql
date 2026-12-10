@@ -28,8 +28,8 @@ CREATE INDEX CONCURRENTLY cic_users_idx ON cic_users USING paradedb (id, (displa
 CREATE INDEX CONCURRENTLY cic_posts_idx ON cic_posts USING paradedb (id, owner_user_id, title) WITH (partition_by = 'owner_user_id', target_segment_count = 4);
 
 SELECT relname, count(*) AS segments
-FROM (SELECT 'cic_users_idx' AS relname FROM paradedb.index_info('cic_users_idx')
-      UNION ALL SELECT 'cic_posts_idx' FROM paradedb.index_info('cic_posts_idx')) s
+FROM (SELECT 'cic_users_idx' AS relname FROM pdb.index_info('cic_users_idx')
+      UNION ALL SELECT 'cic_posts_idx' FROM pdb.index_info('cic_posts_idx')) s
 GROUP BY relname ORDER BY relname;
 
 -- =====================================================================

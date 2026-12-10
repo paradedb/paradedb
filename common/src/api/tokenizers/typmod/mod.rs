@@ -18,6 +18,7 @@
 mod definitions;
 mod validation;
 
+use crate::postgres::catalog::lookup_internal_function;
 use crate::postgres::utils::ActiveSnapshotGuard;
 use parking_lot::Mutex;
 use pgrx::datum::DatumWithOid;
@@ -46,12 +47,12 @@ use tokenizers::SearchNormalizer;
 
 // Anchored in `_SUBCRATE_PGRX_ANCHORS` in `pg_search/src/lib.rs` so the `cdylib` linker retains
 // these C-ABI symbols.
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
     save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_out(typmod: i32) -> CString {
     let parsed = load_typmod(typmod).unwrap_or_else(|e| e.report());
 
@@ -692,11 +693,10 @@ mod tests {
 
     #[pg_test]
     fn load_typmod_without_snapshot_or_portal() {
-        let id = Spi::get_one::<i32>(
-            "SELECT paradedb._save_typmod(ARRAY['alias=replication_snapshot'])",
-        )
-        .unwrap()
-        .unwrap();
+        let id =
+            Spi::get_one::<i32>("SELECT pdb._save_typmod(ARRAY['alias=replication_snapshot'])")
+                .unwrap()
+                .unwrap();
         LOAD_CACHE.get_or_init(Default::default).lock().remove(&id);
 
         // Reproduce the apply worker's pre-commit context. Register the test
@@ -733,10 +733,9 @@ mod tests {
 
     #[pg_test]
     fn load_typmod_preserves_existing_snapshot() {
-        let id =
-            Spi::get_one::<i32>("SELECT paradedb._save_typmod(ARRAY['alias=existing_snapshot'])")
-                .unwrap()
-                .unwrap();
+        let id = Spi::get_one::<i32>("SELECT pdb._save_typmod(ARRAY['alias=existing_snapshot'])")
+            .unwrap()
+            .unwrap();
         LOAD_CACHE.get_or_init(Default::default).lock().remove(&id);
         let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
         assert_eq!(load_typmod(id).unwrap().len(), 1);
@@ -784,8 +783,12 @@ pub fn save_typmod<'a>(typmod: impl Iterator<Item = Option<&'a CStr>>) -> Result
 
     let id = match id {
         Some(id) => id,
-        None => Spi::get_one_with_args::<i32>("SELECT paradedb._save_typmod($1)", &datum)?
-            .ok_or(Error::NullTypmodEntry)?,
+        None => {
+            let (schema, _) = lookup_internal_function("_save_typmod(text[])")
+                .expect("the `pdb._save_typmod(text[])` function should exist");
+            Spi::get_one_with_args::<i32>(&format!("SELECT {schema}._save_typmod($1)"), &datum)?
+                .ok_or(Error::NullTypmodEntry)?
+        }
     };
     remember_added(AddedEntry::Save(as_text.clone()));
     cache.lock().insert(as_text, id);
@@ -801,7 +804,7 @@ SELECT pg_catalog.pg_extension_config_dump('paradedb._typmod_cache_id_seq', '');
 -- The typmod cache is shared extension state that every user's ParadeDB indexes
 -- resolve their tokenizer configuration through. Ordinary roles only ever read
 -- it (via SPI in load_typmod) and insert into it through the SECURITY DEFINER
--- function paradedb._save_typmod below, so grant no more than SELECT to PUBLIC.
+-- function pdb._save_typmod below, so grant no more than SELECT to PUBLIC.
 -- Writes (INSERT/UPDATE/DELETE/TRUNCATE) stay with the table owner; letting
 -- PUBLIC mutate rows would let any role silently repoint or orphan the typmod
 -- IDs that other users' indexes depend on.
@@ -816,7 +819,7 @@ GRANT SELECT ON SEQUENCE paradedb._typmod_cache_id_seq TO PUBLIC;
 -- search_path is pinned so this SECURITY DEFINER function's name resolution
 -- can't be redirected by a caller-controlled search_path. The body only touches
 -- the schema-qualified paradedb._typmod_cache plus pg_catalog operators.
-CREATE OR REPLACE FUNCTION paradedb._save_typmod(typmod_in text[])
+CREATE OR REPLACE FUNCTION pdb._save_typmod(typmod_in text[])
 RETURNS integer SECURITY DEFINER STRICT VOLATILE PARALLEL UNSAFE
 SET search_path = pg_catalog, pg_temp
 LANGUAGE plpgsql AS $$

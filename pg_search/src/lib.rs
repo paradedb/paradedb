@@ -68,8 +68,8 @@ static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 22] = [
     AnchorPtr(common::api::fieldname_out as *const ()),
     AnchorPtr(common::api::tokenizers::typmod::generic_typmod_in as *const ()),
     AnchorPtr(common::api::tokenizers::typmod::generic_typmod_out as *const ()),
-    AnchorPtr(common::postgres::types::tantivyvalue_in as *const ()),
-    AnchorPtr(common::postgres::types::tantivyvalue_out as *const ()),
+    AnchorPtr(common::postgres::types::pdb::tantivyvalue_in as *const ()),
+    AnchorPtr(common::postgres::types::pdb::tantivyvalue_out as *const ()),
     AnchorPtr(index_read::query::searchqueryinput_in as *const ()),
     AnchorPtr(index_read::query::searchqueryinput_out as *const ()),
     AnchorPtr(index_read::query::pdb_query::pdb::query_in as *const ()),
@@ -207,6 +207,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
 
     // Register hook for tracking explain statements (so planner warnings don't error under EXPLAIN)
     postgres::planner_warnings::register_explain_hook();
+    api::v1::register_utility_hook();
 
     // Register global planner hook for window function support and planner warning lifecycle
     customscan::register_planner_hook();
@@ -215,7 +216,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     customscan::aggregatescan::filterquery::init_filter_query_builder();
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn random_words(num_words: i32) -> String {
     use rand::RngExt;
 

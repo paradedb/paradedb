@@ -19,7 +19,7 @@
 use crate::api::operator::boost::{BoostType, query_to_boost};
 use crate::api::operator::const_score::{ConstType, query_to_const};
 use crate::query::pdb_query::pdb;
-use pgrx::{extension_sql, pg_cast, pg_extern};
+use pgrx::{extension_sql, pg_extern};
 
 /// [`SlopType`] is a user-facing type used in SQL queries to indicate that certain query predicates
 /// can have a "slop" value applied to them.  This is limited to "phrase queries"
@@ -126,7 +126,7 @@ mod typedef {
         name = "SlopType_shell"
     );
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn slop_in(input: &CStr, _typoid: pg_sys::Oid, typmod: i32) -> SlopType {
         let mut query =
             pdb::Query::unclassified_string(input.to_str().expect("input must not be NULL"));
@@ -134,14 +134,14 @@ mod typedef {
         SlopType(query)
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn slop_out(input: SlopType) -> CString {
         query_out(input.0)
     }
 
     /// Parse the user-specified "typmod" value string and encode it into an i32 following the
     /// `impl From<SlopData> for i32` implementation over on [`crate::query::pdb_query::pdb::SlopData`]
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn slop_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
         let slop_str = typmod_parts
             .get(0)
@@ -154,7 +154,7 @@ mod typedef {
         SlopData { slop }.into()
     }
 
-    #[pg_extern(immutable, parallel_safe)]
+    #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn slop_typmod_out(typmod: i32) -> CString {
         let slop_data: SlopData = typmod.into();
         CString::from_str(&slop_data.to_string()).unwrap()
@@ -163,12 +163,12 @@ mod typedef {
     extension_sql!(
         r#"
             CREATE TYPE pdb.slop (
-                INPUT = slop_in,
-                OUTPUT = slop_out,
+                INPUT = pdb.slop_in,
+                OUTPUT = pdb.slop_out,
                 INTERNALLENGTH = VARIABLE,
                 LIKE = text,
-                TYPMOD_IN = slop_typmod_in,
-                TYPMOD_OUT = slop_typmod_out
+                TYPMOD_IN = pdb.slop_typmod_in,
+                TYPMOD_OUT = pdb.slop_typmod_out
             );
         "#,
         name = "SlopType_final",
@@ -183,13 +183,13 @@ mod typedef {
     );
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn query_to_slop(mut input: pdb::Query, typmod: i32, _is_explicit: bool) -> SlopType {
     input.apply_slop_data((typmod != -1).then(|| typmod.into()));
     SlopType(input)
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub(crate) fn text_array_to_slop(array: Vec<String>, typmod: i32, _is_explicit: bool) -> SlopType {
     let mut query = pdb::Query::UnclassifiedArray {
         array,
@@ -200,17 +200,17 @@ pub(crate) fn text_array_to_slop(array: Vec<String>, typmod: i32, _is_explicit: 
     SlopType(query)
 }
 
-#[pg_cast(implicit, immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn slop_to_query(input: SlopType) -> pdb::Query {
     input.0
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn slop_to_boost(input: SlopType, typmod: i32, is_explicit: bool) -> BoostType {
     query_to_boost(input.0, typmod, is_explicit)
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn slop_to_const(input: SlopType, typmod: i32, is_explicit: bool) -> ConstType {
     query_to_const(input.0, typmod, is_explicit)
 }
@@ -229,21 +229,23 @@ fn slop_to_const(input: SlopType, typmod: i32, is_explicit: bool) -> ConstType {
 /// Will first go through the `slop_in` function with a `-1` typmod, and then Postgres will call
 /// the `typmod_in`/`typmod_out` functions defined for [`SlopType`], then pass that output value
 /// to this function so that we can apply it.  Fun!
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn slop_to_slop(input: SlopType, typmod: i32, is_explicit: bool) -> SlopType {
     query_to_slop(input.0, typmod, is_explicit)
 }
 
 extension_sql!(
     r#"
-        CREATE CAST (text[] AS pdb.slop) WITH FUNCTION text_array_to_slop(text[], integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.query AS pdb.slop) WITH FUNCTION query_to_slop(pdb.query, integer, boolean) AS ASSIGNMENT;
-        CREATE CAST (pdb.slop AS pdb.boost) WITH FUNCTION slop_to_boost(pdb.slop, integer, boolean) AS IMPLICIT;
-        CREATE CAST (pdb.slop AS pdb.const) WITH FUNCTION slop_to_const(pdb.slop, integer, boolean) AS IMPLICIT;
-        CREATE CAST (pdb.slop AS pdb.slop) WITH FUNCTION slop_to_slop(pdb.slop, integer, boolean) AS IMPLICIT;
+        CREATE CAST (text[] AS pdb.slop) WITH FUNCTION pdb.text_array_to_slop(text[], integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.query AS pdb.slop) WITH FUNCTION pdb.query_to_slop(pdb.query, integer, boolean) AS ASSIGNMENT;
+        CREATE CAST (pdb.slop AS pdb.boost) WITH FUNCTION pdb.slop_to_boost(pdb.slop, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.slop AS pdb.const) WITH FUNCTION pdb.slop_to_const(pdb.slop, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.slop AS pdb.slop) WITH FUNCTION pdb.slop_to_slop(pdb.slop, integer, boolean) AS IMPLICIT;
+        CREATE CAST (pdb.slop AS pdb.query) WITH FUNCTION pdb.slop_to_query AS IMPLICIT;
     "#,
     name = "cast_to_slop",
     requires = [
+        slop_to_query,
         query_to_slop,
         slop_to_boost,
         slop_to_const,

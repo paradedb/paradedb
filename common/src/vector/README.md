@@ -4,12 +4,12 @@ Quantization stores compact codes beside full-precision vectors. During a scan, 
 
 ## Inspect the Index
 
-Use `paradedb.vector_info` to inspect configured quantization policy and actual storage per segment:
+Use `pdb.vector_info` to inspect configured quantization policy and actual storage per segment:
 
 ```sql
 SELECT segno, vector_field, vector_format, quantized_storage,
        configured_quantized, configured_layers, configured_bytes_per_row, configured_format
-FROM paradedb.vector_info('search_idx', 'embedding');
+FROM pdb.vector_info('search_idx', 'embedding');
 ```
 
 `configured_layers` lists the bit width of each quantization layer in scoring order. Vector fields with at least 64 dimensions use `[1, 1]` quantization by default; lower-dimensional fields remain unquantized. Set the index option `quantization = 0` to disable quantization for all vector fields, or use `quantization = '[1,4]'` to set a shared layer schedule. A field with no configured quantization reports `configured_quantized = false` and `NULL` for `configured_layers`, `configured_bytes_per_row`, and `configured_format`.
@@ -22,7 +22,7 @@ No query sample is needed for the first check:
 
 ```sql
 SELECT *
-FROM paradedb.vector_estimator_info('search_idx', 'embedding');
+FROM pdb.vector_estimator_info('search_idx', 'embedding');
 ```
 
 Example output:
@@ -38,7 +38,7 @@ With no query argument, the function samples stored vectors as pseudo-queries an
 
 ```sql
 SELECT *
-FROM paradedb.vector_estimator_info(
+FROM pdb.vector_estimator_info(
     'search_idx',
     'embedding',
     ARRAY(

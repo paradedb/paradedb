@@ -8,4 +8,4 @@ CREATE TABLE public.key_field_text_raw
 );
 
 CREATE INDEX idx_key_field_raw on public.key_field_text_raw USING paradedb ((id::pdb.literal), data);
-SELECT * FROM paradedb.schema('idx_key_field_raw') ORDER BY name;
+SELECT * FROM pdb.schema('idx_key_field_raw') ORDER BY name;

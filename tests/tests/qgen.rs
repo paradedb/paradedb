@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use tests::fixtures::fault_grace::QgenConnectionPool;
 use tests::fixtures::querygen::distinctgen::arb_distinct_mode;
 use tests::fixtures::querygen::groupbygen::{SelectItem, arb_group_by};
 use tests::fixtures::querygen::joingen::{
@@ -39,8 +40,6 @@ use tests::fixtures::querygen::{
 
 use tests::fixtures::*;
 
-use futures::executor::block_on;
-use lockfree_object_pool::MutexObjectPool;
 use num_traits::ToPrimitive;
 use proptest::prelude::*;
 use rstest::*;
@@ -316,10 +315,7 @@ impl GeneratedSubquery {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_joins_small(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 10), ("products", 10), ("orders", 10)];
     let tables = tables_and_sizes
@@ -565,10 +561,7 @@ async fn generated_joins_small(database: Db, #[case] churn_on: bool) {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_single_relation(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     let tables_and_sizes = [(table_name, 10)];
@@ -607,10 +600,7 @@ async fn generated_single_relation(database: Db, #[case] churn_on: bool) {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_group_by_aggregates(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     let tables_and_sizes = [(table_name, 50)];
@@ -772,10 +762,7 @@ async fn generated_group_by_aggregates(database: Db, #[case] churn_on: bool) {
 #[rstest]
 #[tokio::test]
 async fn generated_paging_small(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     let setup_sql = generated_queries_setup(&pool, &[(table_name, 1000)], COLUMNS);
@@ -804,10 +791,7 @@ async fn generated_paging_small(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_paging_large(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     // The queries read only `name` and `uuid`. The setup sorts the index by `age` and picks
@@ -838,10 +822,7 @@ async fn generated_paging_large(database: Db) {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_subquery(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let outer_table_name = "products";
     let inner_table_name = "orders";
@@ -950,10 +931,7 @@ fn float_aggregate_comparison() {
 #[case::churn(true)]
 #[tokio::test]
 async fn generated_aggregate_join(database: Db, #[case] churn_on: bool) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     // Three tables for 2-way and 3-way join testing
     let tables_and_sizes = [("users", 50), ("products", 50), ("orders", 50)];
@@ -1144,10 +1122,7 @@ async fn generated_aggregate_join(database: Db, #[case] churn_on: bool) {
 #[rstest]
 #[tokio::test]
 async fn generated_numeric_pushdown(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
     // Use more rows to get better coverage of value ranges
@@ -1219,10 +1194,7 @@ async fn generated_numeric_pushdown(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_join_semi_like(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     // Use varied table sizes to test both when the left side is the largest source
     // and when the right side is the largest source (which now forces the partition
@@ -1359,10 +1331,7 @@ async fn generated_join_semi_like(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_numeric_precision(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "precision_test";
 
@@ -1430,10 +1399,7 @@ async fn generated_numeric_precision(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_numeric_range_precision(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let table_name = "range_precision_test";
 
@@ -1495,10 +1461,7 @@ async fn generated_numeric_range_precision(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_pdb_agg_join(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 50), ("products", 50), ("orders", 50)];
     let all_tables: Vec<String> = tables_and_sizes
@@ -1602,10 +1565,7 @@ async fn generated_pdb_agg_join(database: Db) {
 #[rstest]
 #[tokio::test]
 async fn generated_pdb_agg_single_table(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let setup_sql = generated_queries_setup(&pool, &[("users", 50)], COLUMNS);
     let text_columns = columns_named(vec!["name"]);
@@ -1711,10 +1671,7 @@ enum RankJoinOrderKind {
 #[rstest]
 #[tokio::test]
 async fn generated_rank_join(database: Db) {
-    let pool = MutexObjectPool::<PgConnection>::new(
-        move || block_on(async { database.connection().await }),
-        |_| {},
-    );
+    let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 40), ("products", 40), ("orders", 40)];
     let all_tables: Vec<String> = tables_and_sizes
@@ -1974,22 +1931,42 @@ async fn generated_rank_join(database: Db) {
             Some(base_w) if base_where_is_pushdown_filter => base_w.is_pushdown_filter_shape(),
             Some(base_w) => !use_disjunctive && base_w.is_positive_indexed_search(),
         };
-        // Gate 2 (`SCORE_BALANCE_THRESHOLD = 0.20`) requires comparable score contributions across
-        // joined inputs. Keeping every table's effective BM25 `must_sum <= 2` guarantees
-        // `min / max >= 1 / 4 = 0.25 >= 0.20` for 2-way and 3-way additive score joins under any
-        // PostgreSQL join order.
-        let scores_balanced = n_scored < 2
-            || use_disjunctive
-            || table_wheres.iter().enumerate().all(|(i, w)| {
-                let extra = if i == 0 && !base_where_is_pushdown_filter {
-                    extra_base_where
-                        .as_ref()
-                        .map_or(0, WhereExpr::positive_score_clauses)
-                } else {
-                    0
-                };
-                w.positive_score_clauses() + extra <= 2
-            });
+        // At any join level a scored leaf can face a subtree containing the other
+        // scored tables. Include pushed scalar filters, which can increase a leaf's
+        // score estimate, and bound the largest such subtree for any join order.
+        let scores_balanced = n_scored < 2 || use_disjunctive || {
+            let extra = extra_base_where
+                .as_ref()
+                .map_or(0, WhereExpr::rank_join_score_bound);
+            // An `=` filter on a join key is copied to the joined tables, and each copy is
+            // pushed into that table's index query too.
+            let copied_filters: Vec<&str> = match &extra_base_where {
+                Some(base_w) if base_where_is_pushdown_filter => base_w
+                    .required_indexed_atoms()
+                    .into_iter()
+                    .filter_map(|atom| atom.strip_prefix(&format!("{first_table}.")))
+                    .flat_map(|col| join.equi_joined_on(first_table, col))
+                    .collect(),
+                _ => vec![],
+            };
+            let (total, smallest) = table_wheres
+                .iter()
+                .take(n_scored)
+                .enumerate()
+                .map(|(i, w)| {
+                    let copies = copied_filters
+                        .iter()
+                        .filter(|table| **table == visible_tables[i])
+                        .count();
+                    w.rank_join_score_bound() + if i == 0 { extra } else { 0 } + copies
+                })
+                .fold((0, usize::MAX), |(total, smallest), bound| {
+                    (total + bound, smallest.min(bound))
+                });
+            // Each scored input contributes at least 1. A subtree bounded by 5
+            // therefore meets the planner's 0.20 balance threshold.
+            total - smallest <= 5
+        };
 
         // When the filter makes the leading `quantity` a constant, the `ORDER BY` starts with its
         // next key. That key can be one that a rank join does not accept as its first key.

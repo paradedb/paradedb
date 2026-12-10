@@ -2,7 +2,7 @@
 
 SET paradedb.enable_aggregate_custom_scan TO on;
 
-CALL paradedb.create_paradedb_test_table(
+CALL pdb.create_paradedb_test_table(
     schema_name => 'public',
     table_name => 'mock_items'
 );
@@ -10,7 +10,7 @@ CALL paradedb.create_paradedb_test_table(
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.simple('columnar=true')));
 
-SELECT * FROM paradedb.schema('search_idx');
+SELECT * FROM pdb.schema('search_idx');
 
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id, description FROM mock_items
@@ -70,7 +70,7 @@ DROP INDEX search_idx;
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (metadata::pdb.simple('columnar=true')));
 
-SELECT * FROM paradedb.schema('search_idx');
+SELECT * FROM pdb.schema('search_idx');
 
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT metadata->>'color', COUNT(*) FROM mock_items

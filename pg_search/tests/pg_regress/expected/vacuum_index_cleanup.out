@@ -57,7 +57,7 @@ SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vi
  f
 (1 row)
 
-SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_bypass_idx');
+SELECT sum(num_deleted) AS deleted_docs FROM pdb.index_info('vic_bypass_idx');
  deleted_docs 
 --------------
             0
@@ -92,7 +92,7 @@ SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vi
  t
 (1 row)
 
-SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_cleanup_idx');
+SELECT sum(num_deleted) AS deleted_docs FROM pdb.index_info('vic_cleanup_idx');
  deleted_docs 
 --------------
             1
@@ -101,6 +101,7 @@ SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_cleanup_id
 -- An explicit value is the user's choice, also under the `bm25` name of the access method.
 CREATE TABLE vic_explicit (id int, body text) WITH (vacuum_index_cleanup = auto);
 CREATE INDEX vic_explicit_idx ON vic_explicit USING bm25 (id, body);
+WARNING:  USING bm25 uses the deprecated ParadeDB V1 API
 SELECT reloptions FROM pg_class WHERE relname = 'vic_explicit';
          reloptions          
 -----------------------------

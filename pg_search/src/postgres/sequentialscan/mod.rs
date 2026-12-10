@@ -212,12 +212,12 @@ pub fn search_with_query_input_ctid_or_row(
 }
 
 #[allow(unused_variables)]
-#[pg_extern(immutable, strict, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, strict, parallel_safe)]
 pub fn ctid_is_valid(ctid: FakeCtid, fcinfo: pg_sys::FunctionCallInfo) -> bool {
     unsafe { Ctid::from_fcinfo(fcinfo, 0) }.is_some_and(Ctid::is_valid)
 }
 
-#[pg_extern(stable, strict, parallel_safe)]
+#[pg_extern(schema = "pdb", stable, strict, parallel_safe)]
 pub fn xmin_is_visible(
     xmin: pg_sys::TransactionId,
     tableoid: pg_sys::Oid,

@@ -181,6 +181,14 @@ EXECUTE boolean_param(pdb.boolean(must => ARRAY['shoes']::pdb.query[], should =>
 RESET plan_cache_mode;
 DEALLOCATE boolean_param;
 
+-- NOT drops a row whose field is NULL, like other predicates on the field.
+CREATE TABLE boolean_nulls (id serial PRIMARY KEY, category text);
+INSERT INTO boolean_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
+CREATE INDEX boolean_nulls_idx ON boolean_nulls USING paradedb (id, (category::pdb.literal));
+SELECT id FROM boolean_nulls WHERE NOT (category @@@ 'shoes OR socks') ORDER BY id;
+SELECT id FROM boolean_nulls WHERE NOT (category @@@ pdb.boolean(should => ARRAY['shoes', 'socks']::pdb.query[])) ORDER BY id;
+DROP TABLE boolean_nulls;
+
 -- Errors.
 SELECT pdb.boolean(must => ARRAY['shoes']::pdb.query[], minimum_should_match => -1);
 SELECT pdb.boolean(must => ARRAY['shoes', NULL]::pdb.query[]);

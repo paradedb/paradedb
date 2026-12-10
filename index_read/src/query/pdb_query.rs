@@ -76,25 +76,6 @@ pub fn to_search_query_input(field: FieldName, query: pdb::Query) -> SearchQuery
         pdb::Query::ScoreAdjusted { query, score } => {
             SearchQueryInput::score_adjusted(to_search_query_input(field, *query), score)
         }
-        pdb::Query::Boolean {
-            must,
-            should,
-            must_not,
-            minimum_should_match,
-        } => {
-            let lower = |queries: Vec<pdb::Query>| {
-                queries
-                    .into_iter()
-                    .map(|query| to_search_query_input(field.clone(), query))
-                    .collect()
-            };
-            SearchQueryInput::Boolean {
-                must: lower(must),
-                should: lower(should),
-                must_not: lower(must_not),
-                minimum_should_match: minimum_should_match.map(i64::from),
-            }
-        }
         query => SearchQueryInput::FieldedQuery { field, query },
     }
 }

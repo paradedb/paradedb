@@ -114,6 +114,10 @@ runs:
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION IF NOT EXISTS vector;'
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -c 'CREATE EXTENSION pg_search;'
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/setup.sql"
+          if [ -f "$case_dir/restore.sql" ]; then
+            "/usr/lib/postgresql/${INPUTS_PG_VERSION}/bin/pg_dump" -h localhost -p "288${INPUTS_PG_VERSION}" \
+              --file "$case_dir/dump.sql" "$db"
+          fi
         done
 
     - name: Stop Postgres via pgrx
@@ -182,6 +186,36 @@ runs:
         INPUTS_PG_VERSION: ${{ inputs.pg_version }}
       run: RUST_BACKTRACE=1 cargo pgrx start "pg${INPUTS_PG_VERSION}"
 
+    # The new library runs against the prior catalog until `ALTER EXTENSION ... UPDATE`. These
+    # statements reach functions that the library looks up by name.
+    - name: Query the Prior Catalog With the New Library
+      shell: bash
+      env:
+        INPUTS_PG_VERSION: ${{ inputs.pg_version }}
+      run: |
+        psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" postgres <<'SQL'
+        BEGIN;
+
+        CREATE TABLE before_update (id integer PRIMARY KEY, body text NOT NULL);
+        INSERT INTO before_update VALUES (1, 'running shoes'), (2, 'winter coat');
+        -- A new alias adds an entry to the typmod cache.
+        CREATE INDEX before_update_idx ON before_update
+        USING paradedb (id, body, (body::pdb.simple('alias=before_update_simple')));
+
+        SELECT count(*) FROM pdb.indexes();
+
+        SET LOCAL plan_cache_mode = force_generic_plan;
+        PREPARE before_update_fuzzy(pdb.fuzzy) AS
+        SELECT id FROM before_update WHERE body ||| $1 ORDER BY id;
+        EXECUTE before_update_fuzzy('shoes');
+
+        -- DROP SCHEMA fires the pgvector compatibility event trigger.
+        CREATE SCHEMA before_update_schema;
+        DROP SCHEMA before_update_schema;
+
+        ROLLBACK;
+        SQL
+
     - name: Alter pg_search extension to the latest version
       working-directory: pg_search/
       shell: bash
@@ -241,6 +275,23 @@ runs:
           db="$(basename "$case_dir")"
           echo "Running queries against $db"
           psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/queries.sql"
+        done
+
+    # A dump of the prior version names objects in their old schemas.
+    - name: Restore Dumps Taken Before the Upgrade
+      working-directory: pg_search/
+      shell: bash
+      env:
+        INPUTS_PG_VERSION: ${{ inputs.pg_version }}
+      run: |
+        set -euo pipefail
+        for case_dir in "$UPGRADE_SQL_DIR"/*; do
+          [ -f "$case_dir/dump.sql" ] || continue
+          db="$(basename "$case_dir")_restored"
+          echo "Restoring $db"
+          createdb -h localhost -p "288${INPUTS_PG_VERSION}" "$db"
+          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/dump.sql"
+          psql -v ON_ERROR_STOP=1 -h localhost -p "288${INPUTS_PG_VERSION}" "$db" -f "$case_dir/restore.sql"
         done
 
     # TODO: Expand post-upgrade tests to cover the entire ParadeDB SQL API.

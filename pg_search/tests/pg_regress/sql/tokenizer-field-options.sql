@@ -10,6 +10,7 @@ SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
 -- Without frequencies, both rows score the same. Without positions, a phrase query fails.
 SELECT id, pdb.score(id) FROM record_items WHERE body ||| 'running' ORDER BY id;
 SELECT id FROM record_items WHERE body ### 'running shoes' ORDER BY id;
+SELECT id FROM record_items WHERE body @@@ ('running' ##>1##> 'shoes') ORDER BY id;
 DROP INDEX record_idx;
 
 CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.simple('record=freq')));
@@ -18,7 +19,10 @@ SELECT id, pdb.score(id) FROM record_items WHERE body ||| 'running' ORDER BY id;
 SELECT id FROM record_items WHERE body ### 'running shoes' ORDER BY id;
 DROP INDEX record_idx;
 
--- literal_normalized defaults to basic.
+-- literal_normalized defaults to basic. The value is case-insensitive.
+CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.literal_normalized));
+SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
+DROP INDEX record_idx;
 CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.literal_normalized('record=Position')));
 SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
 DROP INDEX record_idx;
@@ -35,6 +39,7 @@ DROP INDEX record_idx;
 RESET paradedb.planner_warnings;
 
 SELECT 'a'::pdb.simple('record=offsets')::text[];
+SELECT 'a'::pdb.simple('record=basic', 'record=freq')::text[];
 DROP TABLE record_items;
 
 -- expand_dots

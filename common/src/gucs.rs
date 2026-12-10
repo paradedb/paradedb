@@ -588,7 +588,8 @@ pub fn init() {
             c"Controls ParadeDB planning and execution diagnostics",
             c"When set to 'warning' (default), logs warnings about performance pitfalls and \
               deprecated SQL syntax. When set to 'error', raises an error instead, except during \
-              EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
+              EXPLAIN without ANALYZE. 'error' acts as 'warning' while check_function_bodies is \
+              off and during pg_upgrade. When set to 'off', suppresses these diagnostics. \
               Changing this setting invalidates cached plans.",
             &PLANNER_WARNINGS,
             GucContext::Userset,

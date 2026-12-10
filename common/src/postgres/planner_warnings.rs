@@ -23,6 +23,7 @@ use std::thread::LocalKey;
 use pgrx::pg_sys;
 
 use crate::api::HashMap;
+use crate::gucs::PlannerWarnings;
 
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
@@ -255,6 +256,16 @@ pub fn explain_mode() -> ExplainMode {
     EXPLAIN_MODE.with(|cell| cell.get())
 }
 
+/// `pg_dump` output turns off `check_function_bodies`, and `pg_upgrade` restores in binary upgrade
+/// mode. `error` acts as `warning` in both, so that an existing index or view can be restored.
+pub fn effective_planner_warnings() -> PlannerWarnings {
+    let restoring = unsafe { pg_sys::IsBinaryUpgrade || !pg_sys::check_function_bodies };
+    match crate::gucs::planner_warnings() {
+        PlannerWarnings::Error if restoring => PlannerWarnings::Warning,
+        mode => mode,
+    }
+}
+
 // EXPLAIN EXECUTE bypasses ExplainOneQuery_hook. Cover utility statements too,
 // and invalidate plans built while errors were downgraded before they can execute.
 static mut PREV_PROCESS_UTILITY_HOOK: pg_sys::ProcessUtility_hook_type = None;
@@ -377,8 +388,8 @@ pub unsafe fn register_explain_hook() {
 }
 
 pub fn emit_planner_warnings() {
-    let mode = crate::gucs::planner_warnings();
-    if mode == crate::gucs::PlannerWarnings::Off {
+    let mode = effective_planner_warnings();
+    if mode == PlannerWarnings::Off {
         return;
     }
 
@@ -434,7 +445,7 @@ pub fn emit_planner_warnings() {
 
         messages.sort();
 
-        if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
+        if mode == PlannerWarnings::Error && !in_plan_only_explain {
             if messages.len() == 1 {
                 pgrx::error!("{}", messages[0]);
             } else {
@@ -476,12 +487,12 @@ fn current_statement_id() -> StatementId {
 }
 
 fn warn_once_per_statement(warned_at: &'static LocalKey<Cell<StatementId>>, message: &str) {
-    match crate::gucs::planner_warnings() {
-        crate::gucs::PlannerWarnings::Off => return,
+    match effective_planner_warnings() {
+        PlannerWarnings::Off => return,
         // Do not deduplicate errors: catching one in a subtransaction must not allow a
         // subsequent attempt in the same statement to bypass the diagnostic.
-        crate::gucs::PlannerWarnings::Error => pgrx::error!("{message}"),
-        crate::gucs::PlannerWarnings::Warning => {}
+        PlannerWarnings::Error => pgrx::error!("{message}"),
+        PlannerWarnings::Warning => {}
     }
     let stmt_id = current_statement_id();
     if warned_at.with(|last| last.replace(stmt_id)) != stmt_id {
@@ -514,9 +525,7 @@ fn superseded_by_scan_warning() -> bool {
 /// Warn (once per statement) that a search-operator predicate is being applied as a per-row filter
 /// over a sequential scan rather than via the index.
 pub fn warn_sequential_scan() {
-    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
-        && superseded_by_scan_warning()
-    {
+    if effective_planner_warnings() == PlannerWarnings::Warning && superseded_by_scan_warning() {
         return;
     }
     warn_once_per_statement(
@@ -529,9 +538,7 @@ pub fn warn_sequential_scan() {
 /// Warn (once per statement) that the materialized filter match set exceeded `work_mem` and
 /// spilled to a temporary file.
 pub fn warn_filter_spilled() {
-    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
-        && superseded_by_scan_warning()
-    {
+    if effective_planner_warnings() == PlannerWarnings::Warning && superseded_by_scan_warning() {
         return;
     }
     warn_once_per_statement(
@@ -544,12 +551,11 @@ pub fn warn_filter_spilled() {
 /// out of date, degrading visibility-map shortcuts. Errors must also be raised by workers,
 /// since the leader need not participate in the scan.
 pub fn warn_stale_visibility_map(table_name: &str) {
-    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off {
+    let mode = effective_planner_warnings();
+    if mode == PlannerWarnings::Off {
         return;
     }
-    if unsafe { pg_sys::ParallelWorkerNumber } != -1
-        && crate::gucs::planner_warnings() != crate::gucs::PlannerWarnings::Error
-    {
+    if unsafe { pg_sys::ParallelWorkerNumber } != -1 && mode != PlannerWarnings::Error {
         return;
     }
     let message = format!(

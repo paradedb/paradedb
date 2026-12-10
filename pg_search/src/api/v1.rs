@@ -17,10 +17,10 @@
 
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use crate::gucs::{PlannerWarnings, planner_warnings};
+use crate::gucs::PlannerWarnings;
 use crate::nodecast;
 use crate::postgres::catalog::lookup_namespace;
-use crate::postgres::planner_warnings::{ExplainMode, explain_mode};
+use crate::postgres::planner_warnings::{ExplainMode, effective_planner_warnings, explain_mode};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, pg_guard, pg_sys};
 use std::cell::RefCell;
@@ -393,7 +393,7 @@ unsafe fn walk_node(root: *mut pg_sys::Node, calls: &mut QueryCalls) {
 ///
 /// The planner inlines some SQL functions after this check, so their bodies are not checked.
 pub(crate) unsafe fn warn_query(query: *mut pg_sys::Query, extension: pg_sys::Oid) {
-    let mode = planner_warnings();
+    let mode = effective_planner_warnings();
     if mode == PlannerWarnings::Off {
         return;
     }
@@ -495,7 +495,7 @@ unsafe fn alter_index_am(relation: *mut pg_sys::RangeVar) -> pg_sys::Oid {
 }
 
 unsafe fn warn_utility(node: *mut pg_sys::Node) {
-    let mode = planner_warnings();
+    let mode = effective_planner_warnings();
     if mode == PlannerWarnings::Off || node.is_null() || pg_sys::creating_extension {
         return;
     }

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- With `paradedb.planner_warnings = 'error'`, a `pg_dump` restore or `pg_upgrade` no longer stops at a `USING bm25` index or a materialized view that ParadeDB warns about. `error` acts as `warning` while `check_function_bodies` is `off` and during `pg_upgrade`. `pg_dump` files turn `check_function_bodies` off.

@@ -180,3 +180,65 @@ fn test_pg_dump_restore(mut conn: PgConnection) -> Result<()> {
 
     Ok(())
 }
+
+#[rstest]
+fn test_pg_restore_v1_objects_in_error_mode(mut conn: PgConnection) -> Result<()> {
+    let Some(pg_bin) = pg_bin_path() else {
+        eprintln!("Skipping test_pg_restore_v1_objects_in_error_mode: PG_CONFIG not set");
+        return Ok(());
+    };
+    let (dbname, port, user) =
+        "SELECT current_database()::text, current_setting('port'), current_user::text"
+            .fetch_one::<(String, String, String)>(&mut conn);
+
+    r#"
+    SET paradedb.planner_warnings = 'off';
+    CREATE TABLE v1_restore_items (id integer PRIMARY KEY, body text);
+    INSERT INTO v1_restore_items VALUES (1, 'running shoes'), (2, 'walking boots');
+    CREATE INDEX v1_restore_idx ON v1_restore_items USING bm25 (id, body) WITH (key_field = 'id');
+    CREATE MATERIALIZED VIEW v1_restore_mv AS
+    SELECT id FROM v1_restore_items WHERE id @@@ paradedb.term('body', 'shoes');
+    "#
+    .execute(&mut conn);
+
+    let dump_file = NamedTempFile::new()?;
+    let pg_dump_output = Command::new(pg_bin.join("pg_dump"))
+        .args(["-Fc", "-h", "localhost", "-p", &port, "-U", &user])
+        .args(["-t", "v1_restore_*", "-f"])
+        .arg(dump_file.path())
+        .arg(&dbname)
+        .output()?;
+    assert!(
+        pg_dump_output.status.success(),
+        "pg_dump failed: {}",
+        String::from_utf8_lossy(&pg_dump_output.stderr)
+    );
+
+    let pg_restore_output = Command::new(pg_bin.join("pg_restore"))
+        .env("PGOPTIONS", "-c paradedb.planner_warnings=error")
+        .args([
+            "--clean",
+            "--if-exists",
+            "--exit-on-error",
+            "--verbose",
+            "-j",
+            "2",
+        ])
+        .args(["-h", "localhost", "-p", &port, "-U", &user, "-d", &dbname])
+        .arg(dump_file.path())
+        .output()?;
+    let pg_restore_stderr = String::from_utf8_lossy(&pg_restore_output.stderr);
+    assert!(
+        pg_restore_output.status.success(),
+        "pg_restore failed: {pg_restore_stderr}"
+    );
+    assert!(
+        pg_restore_stderr.contains("deprecated ParadeDB V1 API"),
+        "pg_restore did not warn: {pg_restore_stderr}"
+    );
+
+    let ids: Vec<(i32,)> = "SELECT id FROM v1_restore_mv ORDER BY id".fetch(&mut conn);
+    assert_eq!(ids, vec![(1,)]);
+
+    Ok(())
+}

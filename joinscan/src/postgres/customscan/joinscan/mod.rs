@@ -2583,7 +2583,7 @@ impl JoinScan {
         };
 
         // Extract join tree from parse
-        let (mut plan, multi_table_clauses) =
+        let (plan, multi_table_clauses) =
             datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
                 .map_err(|e| warn(JoinDeclineReason::new(format!("JoinScan not used: {e}"))))?;
 
@@ -2611,17 +2611,11 @@ impl JoinScan {
             ));
         }
 
-        if !plan.rewrite_pruned_join_keys(root) {
-            return Err(warn(JoinDeclineReason::new(
-                "JoinScan not used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found",
-            )));
-        }
-        plan.prune_redundant_transitive_equi_keys();
-
         let has_distinct = !(*parse).distinctClause.is_null();
 
-        let (join_clause, limit_offset) =
+        let (mut join_clause, limit_offset) =
             Self::validate_and_build_clause(root, plan, has_distinct).map_err(warn)?;
+        join_clause.plan.prune_redundant_transitive_equi_keys();
 
         let path = Self::finalize_clause_into_path(
             root,

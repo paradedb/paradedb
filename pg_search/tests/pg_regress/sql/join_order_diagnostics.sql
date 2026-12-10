@@ -94,6 +94,18 @@ JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name LIMIT 10;
 
+-- A partition of a partitioned table: the warning names the partitioned index, as the HINT does.
+CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);
+CREATE TABLE jod_part_1 PARTITION OF jod_part FOR VALUES FROM (0) TO (1000);
+INSERT INTO jod_part VALUES (201, 'Wireless Mouse', 151), (202, 'Wireless Pad', 152);
+CREATE INDEX jod_part_idx ON jod_part USING paradedb (id, name, supplier_id);
+EXPLAIN (COSTS OFF)
+SELECT p.id, s.name FROM jod_part_1 p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.name ||| 'wireless'
+ORDER BY p.name LIMIT 10;
+DROP TABLE jod_part;
+
 DROP TABLE jod_products, jod_suppliers, "Jod Plain";
 RESET paradedb.enable_join_custom_scan;
 RESET enable_indexscan;

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- When the join scan cannot sort by an `ORDER BY` column, the warning now names the column as the query wrote it, for example `s.name`, and the index. It says if the column is not in the index, if the join scan cannot sort by its type, such as `jsonb`, an array or a range, or if the column is not columnar. A column that is not in the index gets a `HINT` to add it, with `'columnar=true'` for a text column. A column that is not columnar gets the columnar `HINT`.

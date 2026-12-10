@@ -53,6 +53,7 @@ use crate::postgres::customscan::qual_inspect::{
 };
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
+use crate::postgres::index::root_index_name;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
@@ -2474,7 +2475,7 @@ fn order_by_column_decline(
     if !sortable_type(typid) {
         return unsortable_type();
     }
-    let index_name = index.name();
+    let index_name = root_index_name(index);
     let Some(hf) = source.resolve_heap_field(ResTarget::Attno(varattno)) else {
         return JoinDeclineReason::new(format!(
             "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\""

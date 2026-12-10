@@ -36,8 +36,8 @@ on:
         description: "pg_search commit/ref to benchmark (defaults to the triggering ref)"
         default: ""
       pdbench_ref:
-        description: "pdbench ref"
-        default: "9372a7d18d8f24046808c512231b0ac9173047a4"
+        description: "pdbench ref (empty uses the pinned revision)"
+        default: ""
       benchmarker_ref:
         description: "benchmarker ref"
         default: "ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3"
@@ -78,7 +78,11 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       HN_SIZE: 28m
-      PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
+      PDBENCH_REF: >-
+        ${{ inputs.pdbench_ref
+        || (inputs.postgres_version == '19' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || (github.event_name == 'workflow_dispatch' && '9372a7d18d8f24046808c512231b0ac9173047a4')
+        || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
       BENCHMARK_ENGINE: ${{ matrix.engine }}

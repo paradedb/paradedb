@@ -25,6 +25,7 @@ use crate::postgres::access::IndexOid;
 #[cfg(feature = "pg_test")]
 use crate::postgres::catalog::OidExt;
 use crate::postgres::catalog::is_vector_oid;
+use crate::postgres::catalog::lookup_internal_function;
 #[cfg(feature = "pg_test")]
 use crate::postgres::rel::PgSearchRelation;
 use crate::vector::{MAX_VECTOR_DIMENSIONS, PgVector, PgVectorRef, distance, invalid_vector};
@@ -353,11 +354,17 @@ CREATE OPERATOR CLASS pdb.vector_ip_ops FOR TYPE pdb.vector USING paradedb AS ST
     requires = ["pdb_vector_type", "bm25_ops_anyelement_operator"]
 );
 
+fn pgvector_compatibility_schema() -> &'static str {
+    lookup_internal_function("_pgvector_compatibility(boolean, text[])")
+        .expect("the `pdb._pgvector_compatibility(boolean, text[])` function should exist")
+        .0
+}
+
 #[pg_extern(sql = "
-CREATE FUNCTION paradedb._pgvector_extension_event() RETURNS event_trigger
+CREATE FUNCTION pdb._pgvector_extension_event() RETURNS event_trigger
 LANGUAGE c SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
-REVOKE ALL ON FUNCTION paradedb._pgvector_extension_event() FROM PUBLIC;
+REVOKE ALL ON FUNCTION pdb._pgvector_extension_event() FROM PUBLIC;
 ")]
 unsafe fn pgvector_extension_event(fcinfo: pg_sys::FunctionCallInfo) {
     let context = (*fcinfo).context;
@@ -401,7 +408,10 @@ unsafe fn pgvector_extension_event(fcinfo: pg_sys::FunctionCallInfo) {
                         .map(|name| CStr::from_ptr((*name).sval).to_string_lossy().into_owned())
                         .collect::<Vec<_>>();
                     Spi::run_with_args(
-                        "SELECT paradedb._pgvector_compatibility(false, $1)",
+                        &format!(
+                            "SELECT {}._pgvector_compatibility(false, $1)",
+                            pgvector_compatibility_schema()
+                        ),
                         &[schemas.into()],
                     )
                     .expect("could not detach pgvector compatibility from dropped schemas");
@@ -444,17 +454,16 @@ unsafe fn pgvector_extension_event(fcinfo: pg_sys::FunctionCallInfo) {
     };
     // Extension membership keeps these objects out of dumps. Detach before dropping
     // pgvector so its optional objects cannot cascade to the native extension.
-    Spi::run(if attach {
-        "SELECT paradedb._pgvector_compatibility(true)"
-    } else {
-        "SELECT paradedb._pgvector_compatibility(false)"
-    })
+    Spi::run(&format!(
+        "SELECT {}._pgvector_compatibility({attach})",
+        pgvector_compatibility_schema()
+    ))
     .expect("could not update pgvector compatibility");
 }
 
 extension_sql!(
     r#"
-CREATE FUNCTION paradedb._pgvector_compatibility(attach boolean, detach_schemas text[] DEFAULT NULL) RETURNS void
+CREATE FUNCTION pdb._pgvector_compatibility(attach boolean, detach_schemas text[] DEFAULT NULL) RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $compat$
 DECLARE
     vector_schema text;
@@ -564,15 +573,15 @@ BEGIN
     END LOOP;
 END;
 $compat$;
-REVOKE ALL ON FUNCTION paradedb._pgvector_compatibility(boolean, text[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION pdb._pgvector_compatibility(boolean, text[]) FROM PUBLIC;
 
 CREATE EVENT TRIGGER pdb_pgvector_install
     ON ddl_command_end WHEN TAG IN ('CREATE EXTENSION', 'ALTER EXTENSION')
-    EXECUTE FUNCTION paradedb._pgvector_extension_event();
+    EXECUTE FUNCTION pdb._pgvector_extension_event();
 CREATE EVENT TRIGGER pdb_pgvector_drop
     ON ddl_command_start WHEN TAG IN ('DROP EXTENSION', 'DROP SCHEMA', 'DROP OWNED')
-    EXECUTE FUNCTION paradedb._pgvector_extension_event();
-DO $compat$ BEGIN PERFORM paradedb._pgvector_compatibility(true); END $compat$;
+    EXECUTE FUNCTION pdb._pgvector_extension_event();
+DO $compat$ BEGIN PERFORM pdb._pgvector_compatibility(true); END $compat$;
 "#,
     name = "pdb_vector_pgvector_compat",
     requires = [

@@ -273,6 +273,10 @@ pub mod pdb {
             query: Box<Query>,
             score: Option<ScoreAdjustStyle>,
         },
+        // Not `disjunction_max`: a fielded `disjunction_max` whose children all read as
+        // `SearchQueryInput` would deserialize as `SearchQueryInput::DisjunctionMax` and lose its
+        // field.
+        #[serde(rename = "pdb_disjunction_max")]
         DisjunctionMax {
             disjuncts: Vec<Query>,
             tie_breaker: Option<f32>,
@@ -926,6 +930,11 @@ impl pdb::Query {
                 Some(ScoreAdjustStyle::Const(c)) => (*c as f64).max(0.0),
                 None => query.estimate_max_score(),
             },
+            pdb::Query::DisjunctionMax { disjuncts, .. } => disjuncts
+                .iter()
+                .map(Self::estimate_max_score)
+                .fold(0.0_f64, f64::max)
+                .max(1.0),
             _ => 1.0,
         }
     }
@@ -3682,6 +3691,42 @@ mod tests {
         for query in [not(None, None), not(Some(2), None), not(None, Some(0))] {
             let bytes = serde_cbor::to_vec(&query).unwrap();
             assert_eq!(serde_cbor::from_slice::<pdb::Query>(&bytes).unwrap(), query);
+        }
+    }
+
+    /// A fielded compound whose children all read as a `SearchQueryInput` keeps its field after
+    /// the JSON round trip of a Base Scan plan and the CBOR round trip of a generic plan.
+    #[pg_test]
+    fn fielded_disjunction_max_round_trips() {
+        let parse = pdb::Query::Parse {
+            query_string: "category:footwear".into(),
+            lenient: None,
+            conjunction_mode: None,
+        };
+        let dismax = |disjuncts: Vec<pdb::Query>, tie_breaker| pdb::Query::DisjunctionMax {
+            disjuncts,
+            tie_breaker,
+        };
+        for query in [
+            dismax(vec![], None),
+            dismax(vec![pdb::Query::All], None),
+            dismax(vec![pdb::Query::Empty, parse.clone()], Some(0.5)),
+            dismax(vec![dismax(vec![pdb::Query::All], None), parse], None),
+        ] {
+            let fielded = SearchQueryInput::FieldedQuery {
+                field: "description".into(),
+                query,
+            };
+            let json = serde_json::to_value(&fielded).unwrap();
+            assert_eq!(
+                serde_json::from_value::<SearchQueryInput>(json).unwrap(),
+                fielded
+            );
+            let bytes = serde_cbor::to_vec(&fielded).unwrap();
+            assert_eq!(
+                serde_cbor::from_slice::<SearchQueryInput>(&bytes).unwrap(),
+                fielded
+            );
         }
     }
 

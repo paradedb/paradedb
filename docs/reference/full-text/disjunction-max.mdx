@@ -1,6 +1,6 @@
 ---
 title: Disjunction Max
-description: Score a row by its best matching query
+description: Score a row by its best matching query (DisMax)
 canonical: https://www.paradedb.com/docs/reference/full-text/disjunction-max
 ---
 
@@ -16,7 +16,7 @@ WHERE mock_items @@@ pdb.disjunction_max(
   ARRAY['description:shoes', 'category:footwear']::pdb.query[],
   tie_breaker => 0.3
 )
-ORDER BY score DESC
+ORDER BY score DESC, id
 LIMIT 5;
 ```
 
@@ -42,7 +42,7 @@ FROM mock_items
 WHERE description @@@ pdb.disjunction_max(
   ARRAY[pdb.match('running shoes'), pdb.phrase('running shoes')::pdb.boost(2)]
 )
-ORDER BY score DESC
+ORDER BY score DESC, id
 LIMIT 5;
 ```
 
@@ -61,10 +61,10 @@ LIMIT 5;
   An array of `pdb.query` values. Add `::pdb.query[]` to an array of text
   values.
 </ParamField>
-<ParamField body="tie_breaker" default={0}>
+<ParamField body="tie_breaker" default="NULL">
   The fraction of the other matching queries' scores that is added to the
-  highest score. `0` keeps only the highest score, and `1` adds all scores like
-  `OR`.
+  highest score, between `0` and `1`. `NULL` and `0` keep only the highest
+  score, and `1` adds all scores like `OR`.
 </ParamField>
 
 ## Boosting
@@ -77,6 +77,6 @@ FROM mock_items
 WHERE mock_items @@@ pdb.disjunction_max(
   ARRAY['description:shoes', 'category:footwear']::pdb.query[]
 )::pdb.boost(2)
-ORDER BY score DESC
+ORDER BY score DESC, id
 LIMIT 5;
 ```

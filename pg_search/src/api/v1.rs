@@ -105,7 +105,7 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
         "regex" => "Use field @@@ pdb.regex(pattern).".into(),
         "regex_phrase" => "Use field @@@ pdb.regex_phrase(regexes, slop, max_expansions).".into(),
         "term" => "Use field === value for an indexed text token. For other column types, use field = value.".into(),
-        "term_set" => "For a single field, use field === tokens for indexed text tokens, where tokens is a text array, or field IN (...) for other column types. For terms on different fields, use table_alias @@@ pdb.disjunction_max(ARRAY['field: IN [value ...]', ...]::pdb.query[])::pdb.const(1).".into(),
+        "term_set" => "For a single field, use field === tokens for indexed text tokens, where tokens is a text array, or field IN (...) for other column types. For terms on different fields, use table_alias @@@ 'field: IN [value ...] OR other_field: IN [value ...]'::pdb.const(1).".into(),
         "term_with_operator" => "Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.".into(),
         "terms_with_operator" => "Use SQL comparisons with ANY(array) or ALL(array) for column values. To match any indexed token in a text array, use field === tokens.".into(),
         "to_search_query_input" => "Use field @@@ query for a pdb.query value. Use the table alias for an unfielded query.".into(),

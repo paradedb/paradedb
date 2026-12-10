@@ -84,7 +84,11 @@ SELECT id, pdb.score(id) FROM dismax_items
 WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.match('shoes')::pdb.boost(2), pdb.match('running')])
 ORDER BY id;
 
--- A term set across fields scores every match 1, like a constant DisMax query.
+-- A term set across fields scores every match 1, like a constant DisMax query or a constant
+-- query string.
+SELECT count(*) FROM dismax_items
+WHERE id @@@ paradedb.term_set(ARRAY[
+    paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')]);
 SELECT count(*) AS mismatches FROM (
     (SELECT id, pdb.score(id) FROM dismax_items
      WHERE id @@@ paradedb.term_set(ARRAY[
@@ -97,6 +101,21 @@ SELECT count(*) AS mismatches FROM (
     (SELECT id, pdb.score(id) FROM dismax_items
      WHERE dismax_items @@@ pdb.disjunction_max(
          ARRAY['rating: IN [4]', 'category: IN [footwear toys]']::pdb.query[])::pdb.const(1)
+     EXCEPT
+     SELECT id, pdb.score(id) FROM dismax_items
+     WHERE id @@@ paradedb.term_set(ARRAY[
+         paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')]))
+) AS diff;
+SELECT count(*) AS mismatches FROM (
+    (SELECT id, pdb.score(id) FROM dismax_items
+     WHERE id @@@ paradedb.term_set(ARRAY[
+         paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')])
+     EXCEPT
+     SELECT id, pdb.score(id) FROM dismax_items
+     WHERE dismax_items @@@ 'rating: IN [4] OR category: IN [footwear toys]'::pdb.const(1))
+    UNION ALL
+    (SELECT id, pdb.score(id) FROM dismax_items
+     WHERE dismax_items @@@ 'rating: IN [4] OR category: IN [footwear toys]'::pdb.const(1)
      EXCEPT
      SELECT id, pdb.score(id) FROM dismax_items
      WHERE id @@@ paradedb.term_set(ARRAY[
@@ -135,6 +154,33 @@ WHERE description @@@ pdb.disjunction_max(ARRAY[
 ])
 ORDER BY id;
 
+-- A fielded DisMax query whose disjuncts could also read as V1 queries keeps its field. It scores
+-- like the disjunct alone, in a custom plan and in a generic plan.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ pdb.all() ORDER BY id LIMIT 3;
+PREPARE dismax_all(pdb.query) AS
+SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ $1 ORDER BY id LIMIT 3;
+SET plan_cache_mode = force_generic_plan;
+EXECUTE dismax_all(pdb.disjunction_max(ARRAY[pdb.all()]));
+RESET plan_cache_mode;
+DEALLOCATE dismax_all;
+
+-- Without an index scan, each row is matched on its own, with every field that a disjunct names.
+SELECT count(*) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+WITH c AS MATERIALIZED (SELECT * FROM dismax_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+WITH c AS MATERIALIZED (SELECT * FROM dismax_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear')::pdb.boost(2)]);
+
 -- A generic plan classifies the query at execution time.
 PREPARE dismax_param(pdb.query) AS
 SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ $1 ORDER BY id;
@@ -143,12 +189,16 @@ EXECUTE dismax_param(pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[],
 RESET plan_cache_mode;
 DEALLOCATE dismax_param;
 
--- No disjuncts match no rows.
-SELECT id FROM dismax_items
-WHERE description @@@ pdb.disjunction_max(ARRAY[]::pdb.query[])
-ORDER BY id;
+-- No disjuncts match no rows, as in V1.
+SET paradedb.planner_warnings = 'off';
+SELECT count(*) FROM dismax_items WHERE id @@@ paradedb.disjunction_max(ARRAY[]::paradedb.searchqueryinput[]);
+RESET paradedb.planner_warnings;
+SELECT count(*) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[]::pdb.query[]);
+SELECT count(*) FROM dismax_items
+WHERE dismax_items @@@ pdb.disjunction_max(ARRAY[]::pdb.query[]);
 
--- NOT drops a row whose field is NULL, like other predicates on the field.
+-- On a columnar field, NOT drops a row whose field is NULL, like other predicates on the field.
 CREATE TABLE dismax_nulls (id serial PRIMARY KEY, category text);
 INSERT INTO dismax_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
 CREATE INDEX dismax_nulls_idx ON dismax_nulls USING paradedb (id, (category::pdb.literal));
@@ -158,6 +208,13 @@ DROP TABLE dismax_nulls;
 
 -- Errors.
 SELECT pdb.disjunction_max(ARRAY['shoes', NULL]::pdb.query[]);
+SELECT pdb.disjunction_max(NULL);
+SELECT pdb.disjunction_max(NULL, 0.5);
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], -0.5);
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 1.5);
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 'NaN');
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 'Infinity');
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 1);
 SELECT id FROM dismax_items
 WHERE dismax_items @@@ pdb.disjunction_max(ARRAY[pdb.term('shoes')]);
 SELECT id FROM dismax_items

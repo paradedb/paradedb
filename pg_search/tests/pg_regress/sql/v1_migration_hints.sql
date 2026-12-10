@@ -92,7 +92,7 @@ SELECT id FROM v1_hints WHERE body === ARRAY['shoes', 'boots'] ORDER BY id;
 SELECT id FROM v1_hints WHERE body ||| 'running walking' AND rating IN (3, 4) ORDER BY id;
 -- paradedb.term_set() across fields scores every match 1.
 SELECT id, pdb.score(id) FROM v1_hints
-WHERE v1_hints @@@ pdb.disjunction_max(ARRAY['rating: IN [5]', 'category: IN [apparel]']::pdb.query[])::pdb.const(1)
+WHERE v1_hints @@@ 'rating: IN [5] OR category: IN [apparel]'::pdb.const(1)
 ORDER BY id;
 SELECT id FROM v1_hints WHERE body === 'socks' OR category === 'footwear' ORDER BY id;
 

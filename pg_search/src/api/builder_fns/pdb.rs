@@ -39,13 +39,39 @@ mod pdb {
         pdb::Query::All
     }
 
+    // Not strict, since `tie_breaker` can be NULL, so a NULL `disjuncts` array reaches it.
     #[pg_extern(immutable, parallel_safe, name = "disjunction_max")]
     pub fn pdb_disjunction_max(
-        disjuncts: Array<pdb::Query>,
+        disjuncts: Option<Array<pdb::Query>>,
         tie_breaker: default!(Option<f32>, "NULL"),
     ) -> pdb::Query {
+        if tie_breaker.is_some_and(|t| !(0.0..=1.0).contains(&t)) {
+            pgrx::ereport!(
+                ERROR,
+                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                "tie_breaker must be between 0 and 1"
+            );
+        }
+        let Some(disjuncts) = disjuncts else {
+            pgrx::ereport!(
+                ERROR,
+                pgrx::PgSqlErrorCode::ERRCODE_NULL_VALUE_NOT_ALLOWED,
+                "the disjuncts array cannot be NULL"
+            );
+        };
+        let mut queries = Vec::with_capacity(disjuncts.len());
+        for query in disjuncts.iter() {
+            let Some(query) = query else {
+                pgrx::ereport!(
+                    ERROR,
+                    pgrx::PgSqlErrorCode::ERRCODE_NULL_VALUE_NOT_ALLOWED,
+                    "the disjuncts array cannot contain NULL"
+                );
+            };
+            queries.push(query);
+        }
         pdb::Query::DisjunctionMax {
-            disjuncts: disjuncts.iter_deny_null().collect(),
+            disjuncts: queries,
             tie_breaker,
         }
     }

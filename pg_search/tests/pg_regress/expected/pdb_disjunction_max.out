@@ -9,9 +9,9 @@ CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'dism
 CREATE INDEX dismax_items_idx ON dismax_items
 USING paradedb (id, description, category, rating);
 SELECT pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5);
-                                                                disjunction_max                                                                
------------------------------------------------------------------------------------------------------------------------------------------------
- {"disjunction_max":{"disjuncts":[{"unclassified_string":{"string":"shoes"}},{"unclassified_string":{"string":"running"}}],"tie_breaker":0.5}}
+                                                                  disjunction_max                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------
+ {"pdb_disjunction_max":{"disjuncts":[{"unclassified_string":{"string":"shoes"}},{"unclassified_string":{"string":"running"}}],"tie_breaker":0.5}}
 (1 row)
 
 -- One field: the disjuncts search the column on the left-hand side.
@@ -19,8 +19,8 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM dismax_items
 WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.match('shoes'), pdb.match('running')], 0.5)
 ORDER BY id;
-                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                            
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on dismax_items
@@ -29,7 +29,7 @@ ORDER BY id;
          Exec Method: ColumnarExecState
          Columnar: id
          Scores: true
-         Tantivy Query: {"with_index":{"query":{"disjunction_max":{"field":"description","disjuncts":[{"match":{"value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}},{"match":{"value":"running","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"tie_breaker":0.5}}}}
+         Tantivy Query: {"with_index":{"query":{"pdb_disjunction_max":{"field":"description","disjuncts":[{"match":{"value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}},{"match":{"value":"running","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":null}}],"tie_breaker":0.5}}}}
 (9 rows)
 
 SELECT id, description, pdb.score(id) FROM dismax_items
@@ -157,7 +157,16 @@ ORDER BY id;
   5 | 5.7545204
 (3 rows)
 
--- A term set across fields scores every match 1, like a constant DisMax query.
+-- A term set across fields scores every match 1, like a constant DisMax query or a constant
+-- query string.
+SELECT count(*) FROM dismax_items
+WHERE id @@@ paradedb.term_set(ARRAY[
+    paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')]);
+ count 
+-------
+    22
+(1 row)
+
 SELECT count(*) AS mismatches FROM (
     (SELECT id, pdb.score(id) FROM dismax_items
      WHERE id @@@ paradedb.term_set(ARRAY[
@@ -180,14 +189,34 @@ SELECT count(*) AS mismatches FROM (
           0
 (1 row)
 
+SELECT count(*) AS mismatches FROM (
+    (SELECT id, pdb.score(id) FROM dismax_items
+     WHERE id @@@ paradedb.term_set(ARRAY[
+         paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')])
+     EXCEPT
+     SELECT id, pdb.score(id) FROM dismax_items
+     WHERE dismax_items @@@ 'rating: IN [4] OR category: IN [footwear toys]'::pdb.const(1))
+    UNION ALL
+    (SELECT id, pdb.score(id) FROM dismax_items
+     WHERE dismax_items @@@ 'rating: IN [4] OR category: IN [footwear toys]'::pdb.const(1)
+     EXCEPT
+     SELECT id, pdb.score(id) FROM dismax_items
+     WHERE id @@@ paradedb.term_set(ARRAY[
+         paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')]))
+) AS diff;
+ mismatches 
+------------
+          0
+(1 row)
+
 RESET paradedb.planner_warnings;
 -- A DisMax query casts to pdb.boost and pdb.const like any pdb.query.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM dismax_items
 WHERE description @@@ pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5)::pdb.boost(2)
 ORDER BY id;
-                                                                                                                                                                QUERY PLAN                                                                                                                                                                
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                  QUERY PLAN                                                                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on dismax_items
@@ -196,7 +225,7 @@ ORDER BY id;
          Exec Method: ColumnarExecState
          Columnar: id
          Scores: true
-         Tantivy Query: {"with_index":{"query":{"boost":{"query":{"disjunction_max":{"field":"description","disjuncts":[{"parse_with_field":{"query_string":"shoes","lenient":null,"conjunction_mode":null}},{"parse_with_field":{"query_string":"running","lenient":null,"conjunction_mode":null}}],"tie_breaker":0.5}},"factor":2.0}}}}
+         Tantivy Query: {"with_index":{"query":{"boost":{"query":{"pdb_disjunction_max":{"field":"description","disjuncts":[{"parse_with_field":{"query_string":"shoes","lenient":null,"conjunction_mode":null}},{"parse_with_field":{"query_string":"running","lenient":null,"conjunction_mode":null}}],"tie_breaker":0.5}},"factor":2.0}}}}
 (9 rows)
 
 SELECT id, pdb.score(id) FROM dismax_items
@@ -265,6 +294,80 @@ ORDER BY id;
   5 | 2.8772602
 (5 rows)
 
+-- A fielded DisMax query whose disjuncts could also read as V1 queries keeps its field. It scores
+-- like the disjunct alone, in a custom plan and in a generic plan.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on dismax_items
+         Table: dismax_items
+         Index: dismax_items_idx
+         Exec Method: TopKScanExecState
+         Scores: true
+            TopK Order By: id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"pdb_disjunction_max":{"field":"description","disjuncts":["all"],"tie_breaker":null}}}}
+(9 rows)
+
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.all()])
+ORDER BY id LIMIT 3;
+ id | score 
+----+-------
+  1 |     1
+  2 |     1
+  3 |     1
+(3 rows)
+
+SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ pdb.all() ORDER BY id LIMIT 3;
+ id | score 
+----+-------
+  1 |     1
+  2 |     1
+  3 |     1
+(3 rows)
+
+PREPARE dismax_all(pdb.query) AS
+SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ $1 ORDER BY id LIMIT 3;
+SET plan_cache_mode = force_generic_plan;
+EXECUTE dismax_all(pdb.disjunction_max(ARRAY[pdb.all()]));
+ id | score 
+----+-------
+  1 |     1
+  2 |     1
+  3 |     1
+(3 rows)
+
+RESET plan_cache_mode;
+DEALLOCATE dismax_all;
+-- Without an index scan, each row is matched on its own, with every field that a disjunct names.
+SELECT count(*) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+ count 
+-------
+     6
+(1 row)
+
+WITH c AS MATERIALIZED (SELECT * FROM dismax_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear'), pdb.match('zzzz')]);
+ count 
+-------
+     6
+(1 row)
+
+WITH c AS MATERIALIZED (SELECT * FROM dismax_items)
+SELECT count(*) FROM c
+WHERE c.description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear')::pdb.boost(2)]);
+ count 
+-------
+     6
+(1 row)
+
 -- A generic plan classifies the query at execution time.
 PREPARE dismax_param(pdb.query) AS
 SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ $1 ORDER BY id;
@@ -279,15 +382,30 @@ EXECUTE dismax_param(pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[],
 
 RESET plan_cache_mode;
 DEALLOCATE dismax_param;
--- No disjuncts match no rows.
-SELECT id FROM dismax_items
-WHERE description @@@ pdb.disjunction_max(ARRAY[]::pdb.query[])
-ORDER BY id;
- id 
-----
-(0 rows)
+-- No disjuncts match no rows, as in V1.
+SET paradedb.planner_warnings = 'off';
+SELECT count(*) FROM dismax_items WHERE id @@@ paradedb.disjunction_max(ARRAY[]::paradedb.searchqueryinput[]);
+ count 
+-------
+     0
+(1 row)
 
--- NOT drops a row whose field is NULL, like other predicates on the field.
+RESET paradedb.planner_warnings;
+SELECT count(*) FROM dismax_items
+WHERE description @@@ pdb.disjunction_max(ARRAY[]::pdb.query[]);
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM dismax_items
+WHERE dismax_items @@@ pdb.disjunction_max(ARRAY[]::pdb.query[]);
+ count 
+-------
+     0
+(1 row)
+
+-- On a columnar field, NOT drops a row whose field is NULL, like other predicates on the field.
 CREATE TABLE dismax_nulls (id serial PRIMARY KEY, category text);
 INSERT INTO dismax_nulls (category) VALUES ('shoes'), ('boots'), (NULL);
 CREATE INDEX dismax_nulls_idx ON dismax_nulls USING paradedb (id, (category::pdb.literal));
@@ -306,7 +424,25 @@ SELECT id FROM dismax_nulls WHERE NOT (category @@@ pdb.disjunction_max(ARRAY['s
 DROP TABLE dismax_nulls;
 -- Errors.
 SELECT pdb.disjunction_max(ARRAY['shoes', NULL]::pdb.query[]);
-ERROR:  array contains NULL
+ERROR:  the disjuncts array cannot contain NULL
+SELECT pdb.disjunction_max(NULL);
+ERROR:  the disjuncts array cannot be NULL
+SELECT pdb.disjunction_max(NULL, 0.5);
+ERROR:  the disjuncts array cannot be NULL
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], -0.5);
+ERROR:  tie_breaker must be between 0 and 1
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 1.5);
+ERROR:  tie_breaker must be between 0 and 1
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 'NaN');
+ERROR:  tie_breaker must be between 0 and 1
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 'Infinity');
+ERROR:  tie_breaker must be between 0 and 1
+SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 1);
+                                           disjunction_max                                            
+------------------------------------------------------------------------------------------------------
+ {"pdb_disjunction_max":{"disjuncts":[{"unclassified_string":{"string":"shoes"}}],"tie_breaker":1.0}}
+(1 row)
+
 SELECT id FROM dismax_items
 WHERE dismax_items @@@ pdb.disjunction_max(ARRAY[pdb.term('shoes')]);
 ERROR:  a field-specific search query requires an indexed field on the left-hand side, not a whole-row reference

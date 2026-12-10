@@ -335,6 +335,7 @@
                   {
                     "group": "v0.27",
                     "pages": [
+                      "project/changelog/0.27.2",
                       "project/changelog/0.27.1",
                       "project/changelog/0.27.0"
                     ],

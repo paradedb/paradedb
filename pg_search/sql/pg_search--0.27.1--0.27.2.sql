@@ -1,3 +1,8 @@
+\echo Use "ALTER EXTENSION pg_search UPDATE TO '0.27.2'" to load this file. \quit
+
+-- ============================================================================
+-- Fragment: 7648.pdb_vector.sql
+-- ============================================================================
 -- Add the native vector type while preserving existing pgvector index objects.
 
 ALTER EXTENSION pg_search DROP OPERATOR CLASS public.vector_l2_ops USING bm25;

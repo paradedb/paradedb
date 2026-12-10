@@ -1,9 +1,10 @@
 -- depends-on: 7868
--- A schema move keeps the OID, so the operators, casts, types, triggers and access methods
--- that use these functions stay valid.
+-- A schema move doesn't change the OID, so the operators, casts, types, triggers and access
+-- methods that use these functions are still valid.
 ALTER FUNCTION paradedb._pgvector_compatibility(boolean, text[]) SET SCHEMA pdb;
 ALTER FUNCTION paradedb._pgvector_extension_event() SET SCHEMA pdb;
--- SchemaBot requires this statement because its text changed. It changes nothing after the move.
+-- SchemaBot asks for this statement because the install script calls it from `pdb`.
+-- It changes nothing after the move.
 DO $compat$ BEGIN PERFORM pdb._pgvector_compatibility(true); END $compat$;
 
 ALTER FUNCTION paradedb.atatat_support(internal) SET SCHEMA pdb;

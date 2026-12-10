@@ -391,8 +391,7 @@ ORDER BY 1;
  version_info               | t
 (26 rows)
 
--- The operator classes and types behind the SQL API are in pdb. paradedb.rangerelation is a
--- domain over pdb.rangerelation. pdb.range_term accepts it, and a comparison needs the enum.
+-- Operator classes and types in pdb
 SELECT opcname, opcnamespace::regnamespace FROM pg_opclass WHERE opcname LIKE 'anyelement_%' ORDER BY 1;
          opcname         | opcnamespace 
 -------------------------+--------------
@@ -406,6 +405,8 @@ SELECT 'Contains'::pdb.rangerelation, 'Orders'::pdb.testtable;
  Contains      | Orders
 (1 row)
 
+-- paradedb.rangerelation is a domain for older dumps. A domain over an enum can't use the enum
+-- operators, so a comparison needs pdb.rangerelation.
 SELECT typtype, typbasetype::regtype FROM pg_type WHERE oid = 'paradedb.rangerelation'::regtype;
  typtype |    typbasetype    
 ---------+-------------------

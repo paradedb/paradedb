@@ -143,10 +143,11 @@ JOIN pg_proc p ON p.proname = v.proname AND p.prosrc = v.prosrc
 WHERE v.pronamespace = 'paradedb'::regnamespace AND p.pronamespace = 'pdb'::regnamespace
 ORDER BY 1;
 
--- The operator classes and types behind the SQL API are in pdb. paradedb.rangerelation is a
--- domain over pdb.rangerelation. pdb.range_term accepts it, and a comparison needs the enum.
+-- Operator classes and types in pdb
 SELECT opcname, opcnamespace::regnamespace FROM pg_opclass WHERE opcname LIKE 'anyelement_%' ORDER BY 1;
 SELECT 'Contains'::pdb.rangerelation, 'Orders'::pdb.testtable;
+-- paradedb.rangerelation is a domain for older dumps. A domain over an enum can't use the enum
+-- operators, so a comparison needs pdb.rangerelation.
 SELECT typtype, typbasetype::regtype FROM pg_type WHERE oid = 'paradedb.rangerelation'::regtype;
 SELECT id FROM v1_hints
 WHERE span @@@ pdb.range_term('[6,8)'::int4range, 'Intersects'::paradedb.rangerelation)

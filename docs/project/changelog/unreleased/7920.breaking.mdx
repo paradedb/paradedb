@@ -2,4 +2,4 @@
 header: breaking
 ---
 
-- The internal functions, types and operator classes behind the SQL API moved from `paradedb` to `pdb`, for example `pdb.bm25_handler`. Existing indexes and queries keep working. SQL that names one of these objects with `paradedb.` must use `pdb.`, except `paradedb.rangerelation`, which stays as a domain that `pdb.range_term` accepts. Restart Postgres before you run `ALTER EXTENSION pg_search UPDATE`.
+- The internal functions, types and operator classes behind the SQL API moved from `paradedb` to `pdb`, for example `pdb.bm25_handler`. Existing indexes and queries still work. In SQL that refers to one of these objects, change `paradedb.` to `pdb.`. `paradedb.rangerelation` still works as a domain that `pdb.range_term` accepts. Restart Postgres before you run `ALTER EXTENSION pg_search UPDATE`.

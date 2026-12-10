@@ -542,7 +542,7 @@ mod pdb {
         }
     }
 
-    // Older `pg_dump` files and SQL function bodies name `paradedb.rangerelation`.
+    // Older `pg_dump` files and SQL function bodies use `paradedb.rangerelation`.
     // TODO(#7934): Remove this domain.
     extension_sql!(
         r#"

@@ -2030,6 +2030,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Query pg_index joined with pg_class to find all ParadeDB indexes
+        // TODO(<https://github.com/paradedb/paradedb/issues/4391>): Remove `'bm25'` (V1).
         let query = r#"
         SELECT
             n.nspname::text AS schemaname,
@@ -2177,6 +2178,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Build query with optional pattern filters
+        // TODO(<https://github.com/paradedb/paradedb/issues/4391>): Remove `'bm25'` (V1).
         let mut query = String::from(
             r#"
         SELECT

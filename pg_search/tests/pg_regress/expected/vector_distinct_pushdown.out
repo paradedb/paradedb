@@ -122,6 +122,31 @@ SELECT * FROM vdp_vector_search(:'q');
  Windows: 1
 (11 rows)
 
+-- The closest NULL key can be skipped by the collector when the query excludes it.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+EXPLAIN (COSTS OFF) :q;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: vdp_idx (vdp)
+         Group By: doc_id
+         Aggregates: MIN(<-> distance)(pdb.vector_score(vdp))
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdp_0.pdb.vector_score(vdp)) as agg_0]
+           :     DistinctKeyLimitExec: key=doc_id@0, keys=5
+           :       CooperativeExec
+           :         PgSearchScan: table=vdp, segments=1, lazy_sort=10, distinct_by=doc_id, distinct_skip_nulls=true, visibility=eager, query="all"
+(12 rows)
+
+SELECT * FROM vdp_compare(:'q');
+                        pushed                         |                       reference                       | same 
+-------------------------------------------------------+-------------------------------------------------------+------
+ 1:0.00000, 2:0.07071, 6:0.50990, 4:0.76158, 3:1.13137 | 1:0.00000, 2:0.07071, 6:0.50990, 4:0.76158, 3:1.13137 | t
+(1 row)
+
 -- OFFSET, a search predicate, and the distance as the only sort key.
 \set q 'SELECT doc_id, MIN(vec <-> ''[0,0,1]'') AS d FROM vdp WHERE id @@@ pdb.all() GROUP BY doc_id ORDER BY d LIMIT 3 OFFSET 1'
 EXPLAIN (COSTS OFF) :q;

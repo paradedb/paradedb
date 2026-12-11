@@ -94,6 +94,11 @@ EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
 
+-- The closest NULL key can be skipped by the collector when the query excludes it.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
 -- OFFSET, a search predicate, and the distance as the only sort key.
 \set q 'SELECT doc_id, MIN(vec <-> ''[0,0,1]'') AS d FROM vdp WHERE id @@@ pdb.all() GROUP BY doc_id ORDER BY d LIMIT 3 OFFSET 1'
 EXPLAIN (COSTS OFF) :q;

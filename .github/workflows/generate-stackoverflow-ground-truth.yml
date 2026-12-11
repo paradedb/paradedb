@@ -1,8 +1,6 @@
 name: Generate Stack Overflow Ground Truth
 
 on:
-  pull_request:
-    types: [synchronize]
   workflow_dispatch:
     inputs:
       size:
@@ -16,15 +14,8 @@ permissions:
 
 jobs:
   generate:
-    if: >-
-      github.ref == 'refs/heads/main' ||
-      (github.event_name == 'pull_request' && github.event.pull_request.number == 7961 &&
-       github.event.pull_request.head.repo.full_name == github.repository)
-    name: Generate Stack Overflow Ground Truth (${{ matrix.size }})
-    strategy:
-      fail-fast: false
-      matrix:
-        size: ${{ fromJSON(github.event_name == 'pull_request' && '["20m"]' || format('["{0}"]', inputs.size)) }}
+    if: github.ref == 'refs/heads/main'
+    name: Generate Stack Overflow Ground Truth (${{ inputs.size }})
     timeout-minutes: 360
     permissions:
       contents: read
@@ -37,7 +28,7 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync
     env:
       DATASET: stackoverflow
-      SIZE: ${{ matrix.size }}
+      SIZE: ${{ inputs.size }}
       PG_VERSION: "19"
       INDEX: vector_unpartitioned
       PDBENCH_REF: 4698ed1074d207890cf0a704d254c37f5dd85a6d # pdbench #73
@@ -46,7 +37,6 @@ jobs:
       - name: Checkout ParadeDB
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'pull_request' && '52122d3654339c3bd0a091cd25143602ba699e44' || github.sha }}
           persist-credentials: false
 
       - name: Configure RunsOn Caching
@@ -75,19 +65,6 @@ jobs:
         uses: ./.github/actions/setup-benchmark-cluster
         with:
           pg_version: ${{ env.PG_VERSION }}
-
-      - name: Log Exact Query Plans for the PR Run
-        if: github.event_name == 'pull_request'
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          source = Path('pdbench/crates/pdbench/src/ground_truth.rs')
-          text = source.read_text()
-          guard = '        if plan.contains("Custom Scan")'
-          assert text.count(guard) == 1
-          source.write_text(text.replace(guard, '        println!("{stem} exact plan:\\n{plan}");\n' + guard))
-          PY
 
       - name: Build pdbench
         uses: ./.github/actions/build-pdbench
@@ -146,18 +123,9 @@ jobs:
           "$python" benchmarks/stackoverflow/ground_truth.py --url "$PDBENCH_URL" \
             --snapshot-state "$RUNNER_TEMP/stackoverflow-restore.json" \
             --work "$RUNNER_TEMP/stackoverflow-gt-work" --output "$RUNNER_TEMP/stackoverflow-gt" \
-            --paradedb-ref "$(git rev-parse HEAD)" --pdbench-ref "$PDBENCH_REF"
-
-      - name: Upload PR Ground Truth
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: stackoverflow-ground-truth-${{ env.SIZE }}
-          path: ${{ runner.temp }}/stackoverflow-gt
-          if-no-files-found: error
+            --paradedb-ref "$GITHUB_SHA" --pdbench-ref "$PDBENCH_REF"
 
       - name: Configure AWS Write Credentials
-        if: github.ref == 'refs/heads/main'
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
         with:
           role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-write
@@ -167,7 +135,6 @@ jobs:
           aws-region: us-east-1
 
       - name: Publish Ground Truth
-        if: github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           fixtures="$RUNNER_TEMP/stackoverflow-gt"

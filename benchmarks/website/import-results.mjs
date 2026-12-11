@@ -120,7 +120,7 @@ function sourceVersions(parade, postgres, elasticsearch, expected) {
   return { paradeVersion, postgresVersion, elasticsearchVersion };
 }
 
-function refreshWebsiteBenchmarks(runPath, outRoot) {
+function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
   const root = resolve(runPath);
   const settings = settingsFromFile(join(root, "settings.txt"));
   const warmupSeconds = Number(settings.warmup);
@@ -273,14 +273,56 @@ function refreshWebsiteBenchmarks(runPath, outRoot) {
       JSON.stringify(data, null, spaces) + "\n",
     );
   }
+  if (summaryPath) {
+    const format = (value) => (value == null ? "—" : value.toFixed(1));
+    const table = [
+      "| Single-client p95 (ms) | ParadeDB | PostgreSQL | Elasticsearch |",
+      "| --- | ---: | ---: | ---: |",
+    ];
+    for (const [label, workload, es] of [
+      ["Text", workloads.text, esP95.text],
+      ["Filters", workloads.filters, esP95.filters],
+      ["Facets", workloads.aggregates, esP95.aggregates],
+      ["Joins", "joins"],
+    ]) {
+      const expected = dimensions(workload);
+      const value = (backend) =>
+        cells.find(
+          (cell) =>
+            cell.backend === backend &&
+            cell.load === 1 &&
+            cell.workload === expected.workload &&
+            cell.field === expected.field &&
+            cell.limit === expected.limit &&
+            cell.terms === expected.terms,
+        )?.p95;
+      table.push(
+        `| ${label} | ${format(value("paradedb"))} | ${format(value("fts"))} | ${format(es)} |`,
+      );
+    }
+    table.push(
+      `| Filtered vector (${(recall.recall * 100).toFixed(1)}% recall) | ${format(vectorData.paradedb.p95Ms)} | — | — |`,
+    );
+    writeFileSync(
+      summaryPath,
+      [
+        `${paradedb} · ${postgres} · Elasticsearch ${elasticsearchVersion}`,
+        "",
+        ...table,
+        "",
+        "The comparison patch includes the 1-, 4-, and 8-client results.",
+        "",
+      ].join("\n"),
+    );
+  }
   console.log(
     `Refreshed ${cells.length} comparison cells and homepage measurements for ${paradedb}`,
   );
 }
 
 const args = process.argv.slice(2);
-if (args.length !== 2)
+if (args.length < 2 || args.length > 3)
   throw new Error(
-    "Usage: import-results.mjs <run-directory> <website-checkout>",
+    "Usage: import-results.mjs <run-directory> <website-checkout> [summary.md]",
   );
-refreshWebsiteBenchmarks(args[0], resolve(args[1]));
+refreshWebsiteBenchmarks(args[0], resolve(args[1]), args[2]);

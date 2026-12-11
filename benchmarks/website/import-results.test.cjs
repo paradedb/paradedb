@@ -114,8 +114,13 @@ void test("imports each client count from a shared workload export", (t) => {
     recallFile,
     JSON.stringify({ probe: 124, recall: 0.951, queries: 100, neighbors: 10 }),
   );
-  const args = [path.join(__dirname, "import-results.mjs"), run, root];
+  const summary = path.join(root, "results.md");
+  const args = [path.join(__dirname, "import-results.mjs"), run, root, summary];
   execFileSync(process.execPath, args);
+  assert.match(
+    fs.readFileSync(summary, "utf8"),
+    /Filtered vector \(95\.1% recall\) \| 1\.0/,
+  );
   const ftsFile = path.join(root, "public/benchmarks/pdb-vs-fts.json");
   const comparison = JSON.parse(fs.readFileSync(ftsFile, "utf8"));
   const { run: metadata, cells } = comparison;

@@ -20,8 +20,9 @@ SQL assets for vector suites live under `assets/<dataset>/`, with engine-specifi
 
 RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before the PR benchmark trigger label, or select `runner_type=on-demand` in **Run workflow** (CLI: `-f runner_type=on-demand`). Scheduled runs remain on Spot.
 
-The [website benchmark suite](website/README.md) runs on a dedicated runner
-to refresh data for the homepage and PostgreSQL comparison page.
+Apply `benchmark-website` to produce a PR comparison and a data patch
+for the homepage and PostgreSQL comparison page. The
+[website benchmark suite](website/README.md) can also run after a release.
 
 ## Benchmarking a PR
 

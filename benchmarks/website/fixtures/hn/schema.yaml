@@ -1,0 +1,22 @@
+columns:
+  id: bigint
+  deleted: boolean
+  type: text
+  by: text
+  time: timestamptz
+  text: text
+  dead: boolean
+  parent: bigint
+  poll: bigint
+  kids: bigint[]
+  url: text
+  score: integer
+  title: text
+  parts: bigint[]
+  descendants: integer
+#  title_embedding: vector(384)
+
+primaryKey: id
+table: hn_items
+index: hn_items
+collection: hn_items

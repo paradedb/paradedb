@@ -10,4 +10,3 @@ self-hosted-runner:
     - volume=*
     - spot=false
     - retry=when-interrupted
-    - website-benchmarks

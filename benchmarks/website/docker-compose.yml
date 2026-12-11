@@ -1,0 +1,113 @@
+name: homepage-hn
+
+# CI builds ParadeDB at the selected ref and loads these containers before k6.
+x-resources: &resources
+  cpus: 4
+  mem_limit: 8g
+
+x-postgres: &postgres
+  <<: *resources
+  environment:
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: postgres
+    POSTGRES_DB: benchmark
+  shm_size: 1g
+  healthcheck:
+    test:
+      [
+        "CMD",
+        "pg_isready",
+        "-h",
+        "127.0.0.1",
+        "-U",
+        "postgres",
+        "-d",
+        "benchmark",
+      ]
+    interval: 5s
+    timeout: 5s
+    retries: 30
+
+services:
+  paradedb:
+    <<: *postgres
+    image: ${PARADEDB_IMAGE:?Set PARADEDB_IMAGE to the benchmark build}
+    container_name: ${PARADEDB_CONTAINER:-paradedb-hn}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - paradedb_data:/var/lib/postgresql
+    shm_size: 8g
+    command: >-
+      postgres
+      -c shared_preload_libraries=pg_search,pg_cron
+      -c shared_buffers=2GB
+      -c effective_cache_size=4GB
+      -c work_mem=256MB
+      -c maintenance_work_mem=1GB
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=256MB
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c max_parallel_workers_per_gather=0
+      -c max_parallel_workers=2
+      -c max_worker_processes=16
+      -c jit=off
+
+  postgres:
+    <<: *postgres
+    image: ${POSTGRES_IMAGE:-postgres:18.1-trixie}
+    container_name: ${POSTGRES_CONTAINER:-postgres-hn}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    command: >-
+      postgres
+      -c shared_buffers=2GB
+      -c effective_cache_size=4GB
+      -c work_mem=256MB
+      -c maintenance_work_mem=1GB
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=256MB
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
+      -c max_parallel_workers_per_gather=2
+      -c max_parallel_workers=2
+      -c max_worker_processes=16
+      -c jit=off
+
+  elasticsearch:
+    <<: *resources
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    container_name: ${ELASTICSEARCH_CONTAINER:-elasticsearch-hn}
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      bootstrap.memory_lock: "true"
+      ES_JAVA_OPTS: "-Xms2g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=50"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "--fail",
+          "--silent",
+          "http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=3s",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  paradedb_data:
+  postgres_data:
+  elasticsearch_data:

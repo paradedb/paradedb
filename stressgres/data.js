@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796958899670,
+  "lastUpdate": 1796958929139,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -433587,6 +433587,125 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16245230999-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796958926297,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 672.5538976979999,
+            "unit": "median tps",
+            "extra": "avg tps: 669.3624494802574, max tps: 675.3333507583775, count: 57192"
+          },
+          {
+            "name": "Columnar Base Scan - Primary - tps",
+            "value": 546.6765577596686,
+            "unit": "median tps",
+            "extra": "avg tps: 546.0342514148939, max tps: 554.6448265493899, count: 57192"
+          },
+          {
+            "name": "Delete values - Primary - tps",
+            "value": 3073.1027722326635,
+            "unit": "median tps",
+            "extra": "avg tps: 3066.6366465933834, max tps: 3084.0829228029556, count: 57192"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Primary - tps",
+            "value": 668.7362019549068,
+            "unit": "median tps",
+            "extra": "avg tps: 664.9860352173704, max tps: 671.4983608920999, count: 57192"
+          },
+          {
+            "name": "Insert value A - Primary - tps",
+            "value": 3199.507368685938,
+            "unit": "median tps",
+            "extra": "avg tps: 3187.8614743812614, max tps: 3315.68408510184, count: 57192"
+          },
+          {
+            "name": "Insert value B - Primary - tps",
+            "value": 3183.160163779598,
+            "unit": "median tps",
+            "extra": "avg tps: 3173.124681265734, max tps: 3190.678937007773, count: 57192"
+          },
+          {
+            "name": "JoinScan - Primary - tps",
+            "value": 214.2284086168754,
+            "unit": "median tps",
+            "extra": "avg tps: 213.99481542969167, max tps: 214.6489851668248, count: 57192"
+          },
+          {
+            "name": "Normal Base Scan - Primary - tps",
+            "value": 482.4380004682373,
+            "unit": "median tps",
+            "extra": "avg tps: 482.09025786533203, max tps: 485.3255113480586, count: 57192"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Primary - tps",
+            "value": 934.9073866205737,
+            "unit": "median tps",
+            "extra": "avg tps: 934.8788121407918, max tps: 960.8789795182946, count: 57192"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Primary - tps",
+            "value": 1210.455231905672,
+            "unit": "median tps",
+            "extra": "avg tps: 1209.4276206212835, max tps: 1233.4419734072699, count: 57192"
+          },
+          {
+            "name": "Rotate join keys - Primary - tps",
+            "value": 1292.5179315678279,
+            "unit": "median tps",
+            "extra": "avg tps: 1291.0598194170589, max tps: 1295.490481534065, count: 57192"
+          },
+          {
+            "name": "Score-ordered Top K Base Scan - Primary - tps",
+            "value": 661.4111738438921,
+            "unit": "median tps",
+            "extra": "avg tps: 657.7770066338281, max tps: 664.9203790160551, count: 57192"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - tps",
+            "value": 796.3526290575915,
+            "unit": "median tps",
+            "extra": "avg tps: 796.0976160041155, max tps: 848.7821802167396, count: 57192"
+          },
+          {
+            "name": "Update joined rows - Primary - tps",
+            "value": 2075.6043660544424,
+            "unit": "median tps",
+            "extra": "avg tps: 2070.31391428117, max tps: 2078.851688408141, count: 57192"
+          },
+          {
+            "name": "Update random values - Primary - tps",
+            "value": 1600.5973352608696,
+            "unit": "median tps",
+            "extra": "avg tps: 1598.6518786198694, max tps: 1877.236693244612, count: 57192"
+          },
+          {
+            "name": "Vacuum - Primary - tps",
+            "value": 58.29219365613721,
+            "unit": "median tps",
+            "extra": "avg tps: 78.49046656564968, max tps: 263.6316401635182, count: 57192"
+          }
+        ],
+        "publication_id": "16483116381-tps"
       }
     ],
     "pg_search single-node-planner-paths.toml Performance - Other Metrics": [
@@ -472898,6 +473017,233 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16245230999-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796958929031,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 4.567079,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.836288325593085, max cpu: 13.953489, count: 57192"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 54.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 54.29765335405301, max mem: 54.3203125, count: 57192"
+          },
+          {
+            "name": "Columnar Base Scan - Primary - cpu",
+            "value": 4.569253,
+            "unit": "median cpu",
+            "extra": "avg cpu: 5.057603944287856, max cpu: 18.224964, count: 57192"
+          },
+          {
+            "name": "Columnar Base Scan - Primary - mem",
+            "value": 60.84375,
+            "unit": "median mem",
+            "extra": "avg mem: 60.81396218002518, max mem: 60.84375, count: 57192"
+          },
+          {
+            "name": "Delete values - Primary - cpu",
+            "value": 4.569253,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.588892726145394, max cpu: 9.142857, count: 57192"
+          },
+          {
+            "name": "Delete values - Primary - mem",
+            "value": 33.83984375,
+            "unit": "median mem",
+            "extra": "avg mem: 33.82860918321181, max mem: 33.83984375, count: 57192"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Primary - cpu",
+            "value": 4.567079,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.819540421508542, max cpu: 13.694721, count: 57192"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Primary - mem",
+            "value": 51.2890625,
+            "unit": "median mem",
+            "extra": "avg mem: 51.26211359597933, max mem: 51.2890625, count: 57192"
+          },
+          {
+            "name": "Insert value A - Primary - cpu",
+            "value": 4.562738,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.580980449904785, max cpu: 9.108159, count: 57192"
+          },
+          {
+            "name": "Insert value A - Primary - mem",
+            "value": 37.734375,
+            "unit": "median mem",
+            "extra": "avg mem: 37.72645759022241, max mem: 37.734375, count: 57192"
+          },
+          {
+            "name": "Insert value B - Primary - cpu",
+            "value": 4.567079,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.59129703570302, max cpu: 9.138506, count: 57192"
+          },
+          {
+            "name": "Insert value B - Primary - mem",
+            "value": 37.734375,
+            "unit": "median mem",
+            "extra": "avg mem: 37.73357533614841, max mem: 37.734375, count: 57192"
+          },
+          {
+            "name": "JoinScan - Primary - cpu",
+            "value": 9.134158,
+            "unit": "median cpu",
+            "extra": "avg cpu: 9.256160232914002, max cpu: 23.334953, count: 57192"
+          },
+          {
+            "name": "JoinScan - Primary - mem",
+            "value": 86.5390625,
+            "unit": "median mem",
+            "extra": "avg mem: 86.53740682427176, max mem: 86.5390625, count: 57192"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 688,
+            "unit": "median block_count",
+            "extra": "avg block_count: 682.0011714925164, max block_count: 700.0, count: 57192"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 5,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 5.036088963491397, max segment_count: 13.0, count: 57192"
+          },
+          {
+            "name": "Normal Base Scan - Primary - cpu",
+            "value": 4.5714283,
+            "unit": "median cpu",
+            "extra": "avg cpu: 5.444776922606698, max cpu: 13.953489, count: 57192"
+          },
+          {
+            "name": "Normal Base Scan - Primary - mem",
+            "value": 48.62890625,
+            "unit": "median mem",
+            "extra": "avg mem: 48.62639565520527, max mem: 48.62890625, count: 57192"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Primary - cpu",
+            "value": 4.5411544,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.110655356964284, max cpu: 4.599904, count: 57192"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Primary - mem",
+            "value": 44.48046875,
+            "unit": "median mem",
+            "extra": "avg mem: 44.38137320068803, max mem: 44.484375, count: 57192"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Primary - cpu",
+            "value": 4.5649076,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.708281947183601, max cpu: 9.352168, count: 57192"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Primary - mem",
+            "value": 44.54296875,
+            "unit": "median mem",
+            "extra": "avg mem: 44.5421199779908, max mem: 44.54296875, count: 57192"
+          },
+          {
+            "name": "Rotate join keys - Primary - cpu",
+            "value": 4.5649076,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.513965618833861, max cpu: 4.6176047, count: 57192"
+          },
+          {
+            "name": "Rotate join keys - Primary - mem",
+            "value": 39.2421875,
+            "unit": "median mem",
+            "extra": "avg mem: 38.88676273560988, max mem: 39.2421875, count: 57192"
+          },
+          {
+            "name": "Score-ordered Top K Base Scan - Primary - cpu",
+            "value": 4.567079,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.807421983349337, max cpu: 13.980582, count: 57192"
+          },
+          {
+            "name": "Score-ordered Top K Base Scan - Primary - mem",
+            "value": 62.64453125,
+            "unit": "median mem",
+            "extra": "avg mem: 62.6043928783746, max mem: 62.64453125, count: 57192"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - cpu",
+            "value": 4.569253,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.938933883878961, max cpu: 9.329447, count: 57192"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - mem",
+            "value": 59.71875,
+            "unit": "median mem",
+            "extra": "avg mem: 59.86409464227952, max mem: 61.71875, count: 57192"
+          },
+          {
+            "name": "Update joined rows - Primary - cpu",
+            "value": 4.549763,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.4354130936277745, max cpu: 4.6021094, count: 57192"
+          },
+          {
+            "name": "Update joined rows - Primary - mem",
+            "value": 40.1875,
+            "unit": "median mem",
+            "extra": "avg mem: 40.15570687333893, max mem: 40.1875, count: 57192"
+          },
+          {
+            "name": "Update random values - Primary - cpu",
+            "value": 4.556241,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.531933821111021, max cpu: 4.6624575, count: 57192"
+          },
+          {
+            "name": "Update random values - Primary - mem",
+            "value": 39.5546875,
+            "unit": "median mem",
+            "extra": "avg mem: 39.36449413270213, max mem: 39.5546875, count: 57192"
+          },
+          {
+            "name": "Vacuum - Primary - cpu",
+            "value": 4.567079,
+            "unit": "median cpu",
+            "extra": "avg cpu: 2.83533006855932, max cpu: 4.6087375, count: 57192"
+          },
+          {
+            "name": "Vacuum - Primary - mem",
+            "value": 43.71484375,
+            "unit": "median mem",
+            "extra": "avg mem: 43.005231965353545, max mem: 43.73046875, count: 57192"
+          }
+        ],
+        "publication_id": "16483116381-other"
       }
     ],
     "pg_search logical-replication-mixed-workload.toml Performance - TPS": [

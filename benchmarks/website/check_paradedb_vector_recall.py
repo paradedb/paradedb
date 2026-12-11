@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 def read_hits(output):
-    """Group psql rows by the query markers emitted before each search."""
+    """Read neighbor IDs grouped by psql query markers."""
     hits = {}
     query_id = None
     for row in csv.reader(io.StringIO(output)):
@@ -27,7 +27,7 @@ def read_hits(output):
 
 
 def load_fixtures(fixtures):
-    """Read the 100 vectors and their exact filtered neighbors."""
+    """Load the query vectors and exact neighbors."""
     vectors_file = fixtures / "query_vectors.json"
     truth_file = fixtures / "ground_truth_top10_1pct_10m.json"
     vectors = json.loads(vectors_file.read_text(encoding="utf-8"))[:100]
@@ -50,7 +50,7 @@ def load_fixtures(fixtures):
 
 
 def measure_recall(container, probe, vectors, truth):
-    """Execute the website query at one probe with the measurement settings."""
+    """Measure recall against the exact neighbors at a fixed probe."""
     query = (
         Path(__file__)
         .with_name("cohere-paradedb.sql")
@@ -116,7 +116,7 @@ def measure_recall(container, probe, vectors, truth):
 
 
 def select_probe(probe, measure):
-    """Find a measured 95% point near the initial probe."""
+    """Find a probe that reaches 95% recall."""
     lower = 0
     recall = measure(probe)
     while recall < 0.95 and probe < 100_000:
@@ -136,7 +136,7 @@ def select_probe(probe, measure):
 
 
 def main():
-    """Run the held-out queries and report their recall."""
+    """Verify recall and write the report."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--container", required=True)
     parser.add_argument("--probe", type=int, required=True)

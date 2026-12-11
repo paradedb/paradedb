@@ -117,7 +117,7 @@ jobs:
         uses: ./.github/actions/build-paradedb-image
         with:
           ref: ${{ env.BENCHMARK_REF }}
-          # Keep PG18 and pgvector available for comparisons with the v0.27 benchmark.
+          # This PG18 image still bundles pgvector.
           base_image: paradedb/paradedb:v0.27.0-pg18
           image_tag: ${{ env.PARADEDB_IMAGE }}
 

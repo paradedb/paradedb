@@ -20,13 +20,22 @@ ELASTICSEARCH_ENV_FILE defaults to ~/.env. It is loaded only for Serverless Vect
 EOF
 }
 
-die() { printf '%s\n' "$*" >&2; exit 1; }
+die() {
+  printf '%s\n' "$*" >&2
+  exit 1
+}
 
 mode=${1:-}
 case "$mode" in
-  -h|--help) usage; exit 0 ;;
-  website-home|website-vs) shift ;;
-  *) usage >&2; exit 2 ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  website-home | website-vs) shift ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
 esac
 
 engines=(paradedb elasticsearch postgres)
@@ -37,7 +46,7 @@ for arg; do
   case "$arg" in
     --plan) plan=1 ;;
     --timed-warmup) timed_warmup=1 ;;
-    paradedb|elasticsearch|postgres)
+    paradedb | elasticsearch | postgres)
       [[ -z "$selected" ]] || die "Select at most one engine."
       selected=$arg
       ;;
@@ -73,7 +82,7 @@ script_dir() {
   fi
   local dataset
   case "$1" in
-    homepage-two-term|website-vs) dataset=hn ;;
+    homepage-two-term | website-vs) dataset=hn ;;
     homepage-joins) dataset=stackoverflow-homepage-1m ;;
     homepage-vector) dataset=cohere-10m ;;
   esac
@@ -111,13 +120,12 @@ default_measurement=30
 grouped=0
 if [[ "$mode" == website-vs ]]; then
   default_measurement=120
-  if (( ! timed_warmup )); then
+  if ((! timed_warmup)); then
     grouped=1
     default_warmup=300
   fi
 fi
 
-# Older checkpoints encode timing defaults per engine and workload.
 legacy_timing=0
 legacy_postgres_warmup=300
 if [[ -n "${WEBSITE_RUN_DIR:-}" && -f "$WEBSITE_RUN_DIR/settings.txt" ]]; then
@@ -146,13 +154,14 @@ measurement=${WEBSITE_MEASURE_SECONDS-$default_measurement}
 for value in "$warmup" "$measurement" "$probe" "$candidates"; do
   [[ "$value" =~ ^[1-9][0-9]*$ ]] || die "Durations and Vector settings must be positive integers."
 done
-(( candidates >= 10 && candidates <= 10000 )) || die "ES_VECTOR_CANDIDATES must be from 10 to 10000."
+((candidates >= 10 && candidates <= 10000)) || die "ES_VECTOR_CANDIDATES must be from 10 to 10000."
 matrix_cases=()
 case_clients=(1)
 comparison_clients=
 es_cases=()
 if [[ "$mode" == website-vs ]]; then
-  matrix=$(python3 - "$dir/website-vs-matrix.json" "$grouped" <<'PY'
+  matrix=$(
+    python3 - "$dir/website-vs-matrix.json" "$grouped" <<'PY'
 import json
 import sys
 with open(sys.argv[1]) as source:
@@ -166,15 +175,19 @@ else:
             print(f"{case}_c{clients}")
 PY
   )
-  read -r -a case_clients <<< "${matrix%%$'\n'*}"
-  while IFS= read -r item; do matrix_cases+=("$item"); done <<< "${matrix#*$'\n'}"
-  if (( grouped )); then comparison_clients=$(IFS=,; printf '%s' "${case_clients[*]}"); fi
+  read -r -a case_clients <<<"${matrix%%$'\n'*}"
+  while IFS= read -r item; do matrix_cases+=("$item"); done <<<"${matrix#*$'\n'}"
+  if ((grouped)); then comparison_clients=$(
+    IFS=,
+    printf '%s' "${case_clients[*]}"
+  ); fi
 fi
 
 if [[ "$es_homepage_only" == 1 ]]; then
-  (( grouped )) || die "WEBSITE_ES_HOMEPAGE_ONLY requires one-pass website-vs."
+  ((grouped)) || die "WEBSITE_ES_HOMEPAGE_ONLY requires one-pass website-vs."
   skip_es_vector=1
-  es_matrix=$(python3 - "$dir/website-vs-matrix.json" <<'PY_MATRIX'
+  es_matrix=$(
+    python3 - "$dir/website-vs-matrix.json" <<'PY_MATRIX'
 import json
 import sys
 with open(sys.argv[1]) as source:
@@ -182,36 +195,36 @@ with open(sys.argv[1]) as source:
 print(*matrix["homepageElasticsearch"].values())
 PY_MATRIX
   )
-  read -r -a es_cases <<< "$es_matrix"
+  read -r -a es_cases <<<"$es_matrix"
 fi
 
-if (( plan )); then
+if ((plan)); then
   printf '%s, engines: %s\n' "$mode" "${engines[*]}"
-  if (( legacy_timing )); then
+  if ((legacy_timing)); then
     printf 'Resuming with the checkpoint timing settings.\n'
-  elif (( grouped )); then
+  elif ((grouped)); then
     printf 'Each workload: one term pass capped at %ss, then %ss measured at %s clients\n' \
       "$warmup" "$measurement" "${case_clients[*]}"
   else
     printf 'Each case: %ss warmup, %ss measured\n' "$warmup" "$measurement"
   fi
-  if [[ "$mode" == website-vs && ( "$suite" == all || "$suite" == hn ) ]]; then
-    if (( grouped )); then
+  if [[ "$mode" == website-vs && ("$suite" == all || "$suite" == hn) ]]; then
+    if ((grouped)); then
       printf '%s HN workload groups per engine\n' "${#matrix_cases[@]}"
     else
       printf '%s HN cases per engine\n' "${#matrix_cases[@]}"
     fi
     printf '  %s\n' "${matrix_cases[@]}"
-    if [[ "$es_homepage_only" == 1 && ( -z "$selected" || "$selected" == elasticsearch ) ]]; then
+    if [[ "$es_homepage_only" == 1 && (-z "$selected" || "$selected" == elasticsearch) ]]; then
       printf 'Elasticsearch runs only these homepage cases at 1 client: %s\n' "${es_cases[*]}"
     fi
   elif [[ "$mode" == website-home ]]; then
     printf 'HN Text, Filters, and Facets\n'
   fi
-  if [[ ( "$suite" == all || "$suite" == joins ) && "$selected" != elasticsearch ]]; then
+  if [[ ("$suite" == all || "$suite" == joins) && "$selected" != elasticsearch ]]; then
     printf 'Stack Overflow Joins (ParadeDB and Postgres), clients: %s\n' "${case_clients[*]}"
   fi
-  if [[ ( "$suite" == all || "$suite" == vector ) && "$selected" != elasticsearch && "$selected" != postgres ]]; then
+  if [[ ("$suite" == all || "$suite" == vector) && "$selected" != elasticsearch && "$selected" != postgres ]]; then
     printf 'ParadeDB Vector: probe %s, clients: %s\n' "$probe" "${case_clients[*]}"
   fi
   if [[ "$skip_es_vector" == 0 && "$selected" != paradedb && "$selected" != postgres ]]; then
@@ -225,7 +238,6 @@ load_cloud_env() {
   [[ -r "$env_file" ]] || die "Cannot read the Elasticsearch environment file at $env_file"
   set +x
   set -a
-  # The host's shell environment file contains the Serverless credentials.
   # shellcheck source=/dev/null
   source "$env_file" || die "Could not load the Elasticsearch environment file."
   set +a
@@ -240,7 +252,7 @@ for script in "${scripts[@]}"; do
   path="$(script_dir "$script")/$script.js"
   [[ -r "$path" ]] || die "Missing $path"
 done
-if (( grouped )); then
+if ((grouped)); then
   "$k6_bin" inspect - >/dev/null <<'JS' || die 'One-pass warmup requires a k6 build with benchmarker warmupOnce support.'
 import db from "k6/x/database";
 if (typeof db.backends({ backends: [] }).warmupOnce !== "function")
@@ -273,7 +285,7 @@ fi
 manifest="$run_dir/settings.txt"
 recorded_warmup=$warmup
 recorded_measurement=$measurement
-if (( legacy_timing )); then
+if ((legacy_timing)); then
   recorded_warmup=${WEBSITE_WARMUP_SECONDS-default}
   recorded_measurement=${WEBSITE_MEASURE_SECONDS-default}
 fi
@@ -281,9 +293,9 @@ settings=$(printf '%s\n' \
   "mode=$mode" "warmup=$recorded_warmup" "measurement=$recorded_measurement" \
   "probe=$probe" "es_candidates=$candidates" \
   "db_cpus=$db_cpus" "client_cpus=$client_cpus")
-if (( grouped )); then
+if ((grouped)); then
   settings+=$'\n''timing=one-pass'
-elif (( ! legacy_timing )); then
+elif ((! legacy_timing)); then
   settings+=$'\n''timing=uniform'
 elif [[ "$mode" == website-home && "$legacy_postgres_warmup" == 60 ]]; then
   settings+=$'\n''postgres_warmup=60'
@@ -303,7 +315,7 @@ fi
 if [[ -f "$manifest" ]]; then
   [[ "$(cat "$manifest")" == "$settings" ]] || die "Run settings differ from $manifest"
 else
-  printf '%s\n' "$settings" > "$manifest"
+  printf '%s\n' "$settings" >"$manifest"
 fi
 printf 'Website benchmark results: %s\n' "$run_dir"
 
@@ -323,7 +335,7 @@ wait_for_health() {
   for ((attempt = 0; attempt < 90; attempt++)); do
     state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container")
     case "$state" in
-      'running healthy'|'running none') return 0 ;;
+      'running healthy' | 'running none') return 0 ;;
       'running starting') sleep 2 ;;
       *) break ;;
     esac
@@ -338,11 +350,14 @@ run_case() {
   local case_warmup=$warmup case_measurement=$measurement
   local grouped_clients=$comparison_clients
   if [[ "$engine" == elasticsearch && "$es_homepage_only" == 1 ]]; then grouped_clients=1; fi
-  if (( legacy_timing )); then
+  if ((legacy_timing)); then
     local legacy_warmup=30 legacy_measurement=30
     case "$mode:$engine:$script" in
-      *:elasticsearch:homepage-vector) legacy_warmup=10; legacy_measurement=50 ;;
-      website-vs:*:website-vs|website-vs:*:homepage-joins) legacy_measurement=300 ;;
+      *:elasticsearch:homepage-vector)
+        legacy_warmup=10
+        legacy_measurement=50
+        ;;
+      website-vs:*:website-vs | website-vs:*:homepage-joins) legacy_measurement=300 ;;
       website-home:postgres:*) legacy_warmup=$legacy_postgres_warmup ;;
     esac
     case_warmup=${WEBSITE_WARMUP_SECONDS-$legacy_warmup}
@@ -381,7 +396,7 @@ run_case() {
 
 run_join_or_vector() {
   local engine=$1 workload=$2 backend=$3 clients name
-  if (( grouped )); then
+  if ((grouped)); then
     run_case "$engine" "$workload" "homepage-$workload" "$backend"
     return
   fi
@@ -428,7 +443,7 @@ for engine in "${engines[@]}"; do
       cases=("${es_cases[@]}")
     fi
     for name in "${cases[@]}"; do
-      if (( grouped )); then
+      if ((grouped)); then
         run_case "$engine" "$name" website-vs "$matrix_backend"
       else
         run_case "$engine" "$name" website-vs "$matrix_backend" "${name##*_c}"
@@ -436,10 +451,10 @@ for engine in "${engines[@]}"; do
     done
   fi
 
-  if [[ ( "$suite" == all || "$suite" == joins ) && "$engine" != elasticsearch ]]; then
+  if [[ ("$suite" == all || "$suite" == joins) && "$engine" != elasticsearch ]]; then
     run_join_or_vector "$engine" joins "$backend"
   fi
-  if [[ ( "$suite" == all || "$suite" == vector ) && "$engine" == paradedb ]]; then
+  if [[ ("$suite" == all || "$suite" == vector) && "$engine" == paradedb ]]; then
     run_join_or_vector "$engine" vector "$backend"
     if [[ -n "$expected_paradedb_version" ]]; then
       python3 "$(script_dir homepage-vector)/check_paradedb_vector_recall.py" \

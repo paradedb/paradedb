@@ -31,7 +31,7 @@ export function comparisonWorkload({
   const measurement = positiveInteger("WEBSITE_MEASURE_SECONDS", 120);
   backends.setTimeout(30);
 
-  // The warmup API takes strings. Indices also support pools of query vectors.
+  // warmupOnce takes strings, including when the inputs are vectors.
   const entries = db.terms(inputs.map((_, index) => String(index)));
   const scenarios = {};
   const counters = {};

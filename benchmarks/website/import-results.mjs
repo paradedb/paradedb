@@ -92,8 +92,7 @@ function readGroup(root, engine, alias, workload) {
       const attempts = counter(metrics, `website_timed_attempts_c${clients}`);
       const timeouts = counter(metrics, `website_timed_timeouts_c${clients}`);
       const completed = counter(metrics, `website_timed_queries_c${clients}`);
-      // A VU can emit its successful database sample just before the window
-      // ends and be cancelled before JavaScript increments the success counter.
+      // k6 can record a sample before its success counter when the window closes.
       if (
         !attempts ||
         latencies.length < completed ||
@@ -187,9 +186,8 @@ function readDiskBbqBaseline(outRoot, targetRecall) {
   const cells = baseline.cells.filter(
     (cell) => cell.backend === "es" && cell.workload === "vector",
   );
-  // The first source is the local text refresh. The remaining sources document
-  // the independently measured Serverless DiskBBQ comparison.
-  const sources = baseline.sources.slice(1);
+  // Each CI refresh replaces the first entry, which identifies the local run.
+  const [, ...sources] = baseline.sources;
   if (
     !sources.length ||
     !Number.isFinite(vectorVisitPercentage) ||

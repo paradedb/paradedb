@@ -80,9 +80,51 @@ $$;
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp
     USING paradedb (id, doc_id, (doc_name::pdb.literal), doc_uuid, tags, vec vector_l2_ops);
--- An integer key. Key 1's nearest chunk is the query vector: its distance is 0, not NaN. The
--- NULL keys are one group.
+-- The nullable key can form a NULL group, so this query uses the ordinary aggregate.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+EXPLAIN (COSTS OFF) :q;
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
+                          QUERY PLAN                          
+--------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (min((vec <-> '[1,0,0]'::vector))), doc_id
+         ->  HashAggregate
+               Group Key: doc_id
+               ->  Seq Scan on vdp
+(6 rows)
+
+SELECT * FROM vdp_compare(:'q');
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
+                          pushed                          |                        reference                         | same 
+----------------------------------------------------------+----------------------------------------------------------+------
+ 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | t
+(1 row)
+
+-- An optional IS NOT NULL also permits a NULL group.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL OR id = 10 GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+EXPLAIN (COSTS OFF) :q;
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
+                           QUERY PLAN                            
+-----------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (min((vec <-> '[1,0,0]'::vector))), doc_id
+         ->  HashAggregate
+               Group Key: doc_id
+               ->  Seq Scan on vdp
+                     Filter: ((doc_id IS NOT NULL) OR (id = 10))
+(7 rows)
+
+SELECT * FROM vdp_compare(:'q');
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
+                          pushed                          |                        reference                         | same 
+----------------------------------------------------------+----------------------------------------------------------+------
+ 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | t
+(1 row)
+
+-- The closest NULL key can be skipped by the collector when the query excludes it.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
@@ -101,9 +143,9 @@ EXPLAIN (COSTS OFF) :q;
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-                          pushed                          |                        reference                         | same 
-----------------------------------------------------------+----------------------------------------------------------+------
- 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | t
+                        pushed                         |                       reference                       | same 
+-------------------------------------------------------+-------------------------------------------------------+------
+ 1:0.00000, 2:0.07071, 6:0.50990, 4:0.76158, 3:1.13137 | 1:0.00000, 2:0.07071, 6:0.50990, 4:0.76158, 3:1.13137 | t
 (1 row)
 
 SELECT * FROM vdp_vector_search(:'q');
@@ -118,37 +160,50 @@ SELECT * FROM vdp_vector_search(:'q');
  Rows Visited: total=0 filter=0 deleted=0
  Access: routed=0 located=0
  Work: charged=0.0 budget=0.0
- Distinct: groups=7 key_reads=13 term_decodes=0
+ Distinct: groups=6 key_reads=13 term_decodes=0
  Windows: 1
 (11 rows)
 
--- The closest NULL key can be skipped by the collector when the query excludes it.
-\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
-EXPLAIN (COSTS OFF) :q;
-                                                                     QUERY PLAN                                                                     
-----------------------------------------------------------------------------------------------------------------------------------------------------
+-- A NOT NULL constraint also permits pushdown.
+EXPLAIN (COSTS OFF)
+SELECT id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY id ORDER BY d, id LIMIT 5;
+                                                       QUERY PLAN                                                        
+-------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
          Indexes: vdp_idx (vdp)
-         Group By: doc_id
+         Group By: id
          Aggregates: MIN(<-> distance)(pdb.vector_score(vdp))
          DataFusion Physical Plan: 
-           : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
-           :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdp_0.pdb.vector_score(vdp)) as agg_0]
-           :     DistinctKeyLimitExec: key=doc_id@0, keys=5
+           : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC NULLS LAST, id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[id@0 as id], aggr=[max(vdp_0.pdb.vector_score(vdp)) as agg_0]
+           :     DistinctKeyLimitExec: key=id@0, keys=5
            :       CooperativeExec
-           :         PgSearchScan: table=vdp, segments=1, lazy_sort=10, distinct_by=doc_id, distinct_skip_nulls=true, visibility=eager, query="all"
+           :         PgSearchScan: table=vdp, segments=1, lazy_sort=10, distinct_by=id, visibility=eager, query="all"
 (12 rows)
 
-SELECT * FROM vdp_compare(:'q');
-                        pushed                         |                       reference                       | same 
--------------------------------------------------------+-------------------------------------------------------+------
- 1:0.00000, 2:0.07071, 6:0.50990, 4:0.76158, 3:1.13137 | 1:0.00000, 2:0.07071, 6:0.50990, 4:0.76158, 3:1.13137 | t
-(1 row)
-
+-- An unvalidated NOT NULL constraint still allows old rows to form a NULL group.
+DO $$
+BEGIN
+    IF current_setting('server_version_num')::int >= 180000 THEN
+        PERFORM set_config('paradedb.planner_warnings', 'off', true);
+        EXECUTE 'ALTER TABLE vdp ADD CONSTRAINT vdp_doc_id_nn NOT NULL doc_id NOT VALID';
+        IF NOT EXISTS (
+            SELECT FROM (
+                SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d
+                FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5
+            ) AS nearest
+            WHERE doc_id IS NULL
+        ) THEN
+            RAISE EXCEPTION 'the unvalidated NOT NULL constraint hid the NULL group';
+        END IF;
+        ALTER TABLE vdp DROP CONSTRAINT vdp_doc_id_nn;
+    END IF;
+END
+$$;
 -- OFFSET, a search predicate, and the distance as the only sort key.
-\set q 'SELECT doc_id, MIN(vec <-> ''[0,0,1]'') AS d FROM vdp WHERE id @@@ pdb.all() GROUP BY doc_id ORDER BY d LIMIT 3 OFFSET 1'
+\set q 'SELECT doc_id, MIN(vec <-> ''[0,0,1]'') AS d FROM vdp WHERE id @@@ pdb.all() AND doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3 OFFSET 1'
 EXPLAIN (COSTS OFF) :q;
                                                                             QUERY PLAN                                                                             
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -167,14 +222,14 @@ EXPLAIN (COSTS OFF) :q;
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-               pushed               |             reference              | same 
-------------------------------------+------------------------------------+------
- 6:0.84853, 1:1.22474, NULL:1.27279 | 6:0.84853, 1:1.22474, NULL:1.27279 | t
+             pushed              |            reference            | same 
+---------------------------------+---------------------------------+------
+ 6:0.84853, 1:1.22474, 2:1.34907 | 6:0.84853, 1:1.22474, 2:1.34907 | t
 (1 row)
 
 -- A query vector bound as a parameter.
 PREPARE vdp_prep(vector) AS
-SELECT doc_id, MIN(vec <-> $1) AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 4;
+SELECT doc_id, MIN(vec <-> $1) AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4;
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE vdp_prep('[0,1,0]');
                                                          QUERY PLAN                                                          
@@ -198,21 +253,21 @@ RESET plan_cache_mode;
 DEALLOCATE vdp_prep;
 SELECT string_agg(format('%s:%s', coalesce(doc_id::text, 'NULL'), round(d::numeric, 5)), ', ') AS prepared
 FROM vdp_prepared;
-                   prepared                    
------------------------------------------------
- 1:0.00000, NULL:0.14142, 4:0.76158, 6:1.12250
+                  prepared                  
+--------------------------------------------
+ 1:0.00000, 4:0.76158, 6:1.12250, 2:1.27279
 (1 row)
 
-\set q 'SELECT doc_id, MIN(vec <-> ''[0,1,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
+\set q 'SELECT doc_id, MIN(vec <-> ''[0,1,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 SELECT * FROM vdp_compare(:'q');
-                    pushed                     |                   reference                   | same 
------------------------------------------------+-----------------------------------------------+------
- 1:0.00000, NULL:0.14142, 4:0.76158, 6:1.12250 | 1:0.00000, NULL:0.14142, 4:0.76158, 6:1.12250 | t
+                   pushed                   |                 reference                  | same 
+--------------------------------------------+--------------------------------------------+------
+ 1:0.00000, 4:0.76158, 6:1.12250, 2:1.27279 | 1:0.00000, 4:0.76158, 6:1.12250, 2:1.27279 | t
 (1 row)
 
 DROP TABLE vdp_prepared;
 -- A text key.
-\set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
+\set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_name IS NOT NULL GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
@@ -231,9 +286,9 @@ EXPLAIN (COSTS OFF) :q;
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-                                  pushed                                  |                                reference                                 | same 
---------------------------------------------------------------------------+--------------------------------------------------------------------------+------
- doc-1:0.00000, NULL:0.01414, doc-2:0.07071, doc-6:0.50990, doc-4:0.76158 | doc-1:0.00000, NULL:0.01414, doc-2:0.07071, doc-6:0.50990, doc-4:0.76158 | t
+                                  pushed                                   |                                 reference                                 | same 
+---------------------------------------------------------------------------+---------------------------------------------------------------------------+------
+ doc-1:0.00000, doc-2:0.07071, doc-6:0.50990, doc-4:0.76158, doc-3:1.13137 | doc-1:0.00000, doc-2:0.07071, doc-6:0.50990, doc-4:0.76158, doc-3:1.13137 | t
 (1 row)
 
 SELECT * FROM vdp_vector_search(:'q');
@@ -248,12 +303,12 @@ SELECT * FROM vdp_vector_search(:'q');
  Rows Visited: total=0 filter=0 deleted=0
  Access: routed=0 located=0
  Work: charged=0.0 budget=0.0
- Distinct: groups=7 key_reads=13 term_decodes=6
+ Distinct: groups=6 key_reads=13 term_decodes=6
  Windows: 1
 (11 rows)
 
 -- A uuid key.
-\set q 'SELECT doc_uuid, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_uuid ORDER BY d, doc_uuid LIMIT 5'
+\set q 'SELECT doc_uuid, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_uuid IS NOT NULL GROUP BY doc_uuid ORDER BY d, doc_uuid LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
@@ -272,9 +327,9 @@ EXPLAIN (COSTS OFF) :q;
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-                                                                                                pushed                                                                                                |                                                                                              reference                                                                                               | same 
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------
- 00000000-0000-0000-0000-000000000001:0.00000, NULL:0.01414, 00000000-0000-0000-0000-000000000002:0.07071, 00000000-0000-0000-0000-000000000006:0.50990, 00000000-0000-0000-0000-000000000004:0.76158 | 00000000-0000-0000-0000-000000000001:0.00000, NULL:0.01414, 00000000-0000-0000-0000-000000000002:0.07071, 00000000-0000-0000-0000-000000000006:0.50990, 00000000-0000-0000-0000-000000000004:0.76158 | t
+                                                                                                                pushed                                                                                                                |                                                                                                              reference                                                                                                               | same 
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------
+ 00000000-0000-0000-0000-000000000001:0.00000, 00000000-0000-0000-0000-000000000002:0.07071, 00000000-0000-0000-0000-000000000006:0.50990, 00000000-0000-0000-0000-000000000004:0.76158, 00000000-0000-0000-0000-000000000003:1.13137 | 00000000-0000-0000-0000-000000000001:0.00000, 00000000-0000-0000-0000-000000000002:0.07071, 00000000-0000-0000-0000-000000000006:0.50990, 00000000-0000-0000-0000-000000000004:0.76158, 00000000-0000-0000-0000-000000000003:1.13137 | t
 (1 row)
 
 SELECT * FROM vdp_vector_search(:'q');
@@ -289,7 +344,7 @@ SELECT * FROM vdp_vector_search(:'q');
  Rows Visited: total=0 filter=0 deleted=0
  Access: routed=0 located=0
  Work: charged=0.0 budget=0.0
- Distinct: groups=7 key_reads=13 term_decodes=6
+ Distinct: groups=6 key_reads=13 term_decodes=6
  Windows: 1
 (11 rows)
 
@@ -413,7 +468,7 @@ RESET paradedb.hash_join_filter_pushdown;
 -- ============================================================
 -- A second aggregate.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d, count(*) FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d, count(*) FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                       QUERY PLAN                      
 ------------------------------------------------------
@@ -423,11 +478,12 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- Two group columns.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id, id ORDER BY d LIMIT 3;
+SELECT doc_id, id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id, id ORDER BY d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                       QUERY PLAN                      
 ------------------------------------------------------
@@ -437,11 +493,12 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- HAVING.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id HAVING MIN(vec <-> '[1,0,0]') < 1
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id HAVING MIN(vec <-> '[1,0,0]') < 1
 ORDER BY d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                                     QUERY PLAN                                    
@@ -453,11 +510,12 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
                Group Key: doc_id
                Filter: (min((vec <-> '[1,0,0]'::vector)) < '1'::double precision)
                ->  Seq Scan on vdp
-(7 rows)
+                     Filter: (doc_id IS NOT NULL)
+(8 rows)
 
 -- A FILTER clause.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') FILTER (WHERE id > 1) AS d FROM vdp GROUP BY doc_id
+SELECT doc_id, MIN(vec <-> '[1,0,0]') FILTER (WHERE id > 1) AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id
 ORDER BY d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                                   QUERY PLAN                                  
@@ -468,11 +526,12 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- Descending distance.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d DESC LIMIT 3;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d DESC LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                         QUERY PLAN                         
 -----------------------------------------------------------
@@ -482,11 +541,12 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- The key before the distance.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY doc_id, d LIMIT 3;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY doc_id, d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                           QUERY PLAN                          
 --------------------------------------------------------------
@@ -496,11 +556,12 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- No LIMIT.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d;
 WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vdp)
                    QUERY PLAN                   
 ------------------------------------------------
@@ -509,11 +570,12 @@ WARNING:  Aggregate Scan not used: argument to aggregate function is neither a d
    ->  HashAggregate
          Group Key: doc_id
          ->  Seq Scan on vdp
-(5 rows)
+               Filter: (doc_id IS NOT NULL)
+(6 rows)
 
 -- A LIMIT bound as a parameter.
 PREPARE vdp_limit(int) AS
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT $1;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT $1;
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE vdp_limit(3);
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
@@ -525,13 +587,14 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 RESET plan_cache_mode;
 DEALLOCATE vdp_limit;
 -- MAX of the distance.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MAX(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
+SELECT doc_id, MAX(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                       QUERY PLAN                      
 ------------------------------------------------------
@@ -541,7 +604,8 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- Grouped by a column of the other table.
 EXPLAIN (COSTS OFF)
@@ -610,7 +674,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array
 
 -- An operator that is not the index's metric.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <=> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
+SELECT doc_id, MIN(vec <=> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                       QUERY PLAN                      
 ------------------------------------------------------
@@ -620,12 +684,13 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 -- The setting off.
 SET paradedb.enable_vector_distinct_pushdown = off;
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                           QUERY PLAN                          
 --------------------------------------------------------------
@@ -635,7 +700,8 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
          ->  HashAggregate
                Group Key: doc_id
                ->  Seq Scan on vdp
-(6 rows)
+                     Filter: (doc_id IS NOT NULL)
+(7 rows)
 
 RESET paradedb.enable_vector_distinct_pushdown;
 RESET paradedb.enable_join_custom_scan;
@@ -647,7 +713,7 @@ DROP INDEX vdp_idx;
 -- away from it, distance near 2.
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp USING paradedb (id, doc_id, vec vector_cosine_ops);
-\set q 'SELECT doc_id, MIN(vec <=> ''[-1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 7'
+\set q 'SELECT doc_id, MIN(vec <=> ''[-1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 7'
 EXPLAIN (COSTS OFF) :q;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
@@ -666,9 +732,9 @@ EXPLAIN (COSTS OFF) :q;
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-                                     pushed                                     |                                   reference                                    | same 
---------------------------------------------------------------------------------+--------------------------------------------------------------------------------+------
- 5:0.00000, 1:1.00000, 3:1.00000, NULL:1.00000, 4:1.70711, 6:1.83205, 2:1.99388 | 5:0.00000, 1:1.00000, 3:1.00000, NULL:1.00000, 4:1.70711, 6:1.83205, 2:1.99388 | t
+                              pushed                              |                            reference                             | same 
+------------------------------------------------------------------+------------------------------------------------------------------+------
+ 5:0.00000, 1:1.00000, 3:1.00000, 4:1.70711, 6:1.83205, 2:1.99388 | 5:0.00000, 1:1.00000, 3:1.00000, 4:1.70711, 6:1.83205, 2:1.99388 | t
 (1 row)
 
 DROP INDEX vdp_idx;
@@ -676,7 +742,7 @@ DROP INDEX vdp_idx;
 -- vector_ip_ops: distances are negated inner products.
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp USING paradedb (id, doc_id, vec vector_ip_ops);
-\set q 'SELECT doc_id, MIN(vec <#> ''[1,0.5,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
+\set q 'SELECT doc_id, MIN(vec <#> ''[1,0.5,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
@@ -695,9 +761,9 @@ EXPLAIN (COSTS OFF) :q;
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-                      pushed                       |                     reference                     | same 
----------------------------------------------------+---------------------------------------------------+------
- 4:-1.05000, 1:-1.00000, NULL:-0.99000, 2:-0.97500 | 4:-1.05000, 1:-1.00000, NULL:-0.99000, 2:-0.97500 | t
+                     pushed                     |                   reference                    | same 
+------------------------------------------------+------------------------------------------------+------
+ 4:-1.05000, 1:-1.00000, 2:-0.97500, 6:-0.65000 | 4:-1.05000, 1:-1.00000, 2:-0.97500, 6:-0.65000 | t
 (1 row)
 
 DROP INDEX vdp_idx;
@@ -721,7 +787,7 @@ BEGIN
     END LOOP;
 END
 $$;
-\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 SELECT * FROM vdp_plan(:'q');
                                                           vdp_plan                                                           
 -----------------------------------------------------------------------------------------------------------------------------
@@ -740,9 +806,9 @@ SELECT * FROM vdp_plan(:'q');
 (12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-                          pushed                          |                        reference                         | same 
-----------------------------------------------------------+----------------------------------------------------------+------
- NULL:0.01414, 2:0.14142, 6:0.50990, 1:0.70711, 4:0.76158 | NULL:0.01414, 2:0.14142, 6:0.50990, 1:0.70711, 4:0.76158 | t
+                        pushed                         |                       reference                       | same 
+-------------------------------------------------------+-------------------------------------------------------+------
+ 2:0.14142, 6:0.50990, 1:0.70711, 4:0.76158, 3:1.13137 | 2:0.14142, 6:0.50990, 1:0.70711, 4:0.76158, 3:1.13137 | t
 (1 row)
 
 DROP FUNCTION vdp_plan;

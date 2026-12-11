@@ -87,26 +87,54 @@ $$;
 CREATE INDEX vdp_idx ON vdp
     USING paradedb (id, doc_id, (doc_name::pdb.literal), doc_uuid, tags, vec vector_l2_ops);
 
--- An integer key. Key 1's nearest chunk is the query vector: its distance is 0, not NaN. The
--- NULL keys are one group.
+-- The nullable key can form a NULL group, so this query uses the ordinary aggregate.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
-SELECT * FROM vdp_vector_search(:'q');
+
+-- An optional IS NOT NULL also permits a NULL group.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL OR id = 10 GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
 
 -- The closest NULL key can be skipped by the collector when the query excludes it.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
+SELECT * FROM vdp_vector_search(:'q');
+
+-- A NOT NULL constraint also permits pushdown.
+EXPLAIN (COSTS OFF)
+SELECT id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY id ORDER BY d, id LIMIT 5;
+
+-- An unvalidated NOT NULL constraint still allows old rows to form a NULL group.
+DO $$
+BEGIN
+    IF current_setting('server_version_num')::int >= 180000 THEN
+        PERFORM set_config('paradedb.planner_warnings', 'off', true);
+        EXECUTE 'ALTER TABLE vdp ADD CONSTRAINT vdp_doc_id_nn NOT NULL doc_id NOT VALID';
+        IF NOT EXISTS (
+            SELECT FROM (
+                SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d
+                FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5
+            ) AS nearest
+            WHERE doc_id IS NULL
+        ) THEN
+            RAISE EXCEPTION 'the unvalidated NOT NULL constraint hid the NULL group';
+        END IF;
+        ALTER TABLE vdp DROP CONSTRAINT vdp_doc_id_nn;
+    END IF;
+END
+$$;
 
 -- OFFSET, a search predicate, and the distance as the only sort key.
-\set q 'SELECT doc_id, MIN(vec <-> ''[0,0,1]'') AS d FROM vdp WHERE id @@@ pdb.all() GROUP BY doc_id ORDER BY d LIMIT 3 OFFSET 1'
+\set q 'SELECT doc_id, MIN(vec <-> ''[0,0,1]'') AS d FROM vdp WHERE id @@@ pdb.all() AND doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3 OFFSET 1'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 
 -- A query vector bound as a parameter.
 PREPARE vdp_prep(vector) AS
-SELECT doc_id, MIN(vec <-> $1) AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 4;
+SELECT doc_id, MIN(vec <-> $1) AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4;
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE vdp_prep('[0,1,0]');
 CREATE TEMP TABLE vdp_prepared AS EXECUTE vdp_prep('[0,1,0]');
@@ -114,18 +142,18 @@ RESET plan_cache_mode;
 DEALLOCATE vdp_prep;
 SELECT string_agg(format('%s:%s', coalesce(doc_id::text, 'NULL'), round(d::numeric, 5)), ', ') AS prepared
 FROM vdp_prepared;
-\set q 'SELECT doc_id, MIN(vec <-> ''[0,1,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
+\set q 'SELECT doc_id, MIN(vec <-> ''[0,1,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 SELECT * FROM vdp_compare(:'q');
 DROP TABLE vdp_prepared;
 
 -- A text key.
-\set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
+\set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_name IS NOT NULL GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
 
 -- A uuid key.
-\set q 'SELECT doc_uuid, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_uuid ORDER BY d, doc_uuid LIMIT 5'
+\set q 'SELECT doc_uuid, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_uuid IS NOT NULL GROUP BY doc_uuid ORDER BY d, doc_uuid LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
@@ -176,37 +204,37 @@ RESET paradedb.hash_join_filter_pushdown;
 -- ============================================================
 -- A second aggregate.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d, count(*) FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d, count(*) FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3;
 
 -- Two group columns.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id, id ORDER BY d LIMIT 3;
+SELECT doc_id, id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id, id ORDER BY d LIMIT 3;
 
 -- HAVING.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id HAVING MIN(vec <-> '[1,0,0]') < 1
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id HAVING MIN(vec <-> '[1,0,0]') < 1
 ORDER BY d LIMIT 3;
 
 -- A FILTER clause.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') FILTER (WHERE id > 1) AS d FROM vdp GROUP BY doc_id
+SELECT doc_id, MIN(vec <-> '[1,0,0]') FILTER (WHERE id > 1) AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id
 ORDER BY d LIMIT 3;
 
 -- Descending distance.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d DESC LIMIT 3;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d DESC LIMIT 3;
 
 -- The key before the distance.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY doc_id, d LIMIT 3;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY doc_id, d LIMIT 3;
 
 -- No LIMIT.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d;
 
 -- A LIMIT bound as a parameter.
 PREPARE vdp_limit(int) AS
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT $1;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT $1;
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE vdp_limit(3);
 RESET plan_cache_mode;
@@ -214,7 +242,7 @@ DEALLOCATE vdp_limit;
 
 -- MAX of the distance.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MAX(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
+SELECT doc_id, MAX(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3;
 
 -- Grouped by a column of the other table.
 EXPLAIN (COSTS OFF)
@@ -232,12 +260,12 @@ SELECT tags, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY tags ORDER BY d, tags
 
 -- An operator that is not the index's metric.
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <=> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
+SELECT doc_id, MIN(vec <=> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d LIMIT 3;
 
 -- The setting off.
 SET paradedb.enable_vector_distinct_pushdown = off;
 EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5;
+SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5;
 RESET paradedb.enable_vector_distinct_pushdown;
 
 RESET paradedb.enable_join_custom_scan;
@@ -251,7 +279,7 @@ DROP INDEX vdp_idx;
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp USING paradedb (id, doc_id, vec vector_cosine_ops);
 
-\set q 'SELECT doc_id, MIN(vec <=> ''[-1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 7'
+\set q 'SELECT doc_id, MIN(vec <=> ''[-1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 7'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 
@@ -262,7 +290,7 @@ DROP INDEX vdp_idx;
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp USING paradedb (id, doc_id, vec vector_ip_ops);
 
-\set q 'SELECT doc_id, MIN(vec <#> ''[1,0.5,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
+\set q 'SELECT doc_id, MIN(vec <#> ''[1,0.5,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 
@@ -290,7 +318,7 @@ BEGIN
 END
 $$;
 
-\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 SELECT * FROM vdp_plan(:'q');
 SELECT * FROM vdp_compare(:'q');
 

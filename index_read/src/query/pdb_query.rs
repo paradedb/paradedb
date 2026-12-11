@@ -58,8 +58,8 @@ use std::ffi::CStr;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
-    Query as TantivyQuery, Query, QueryParser, RangeQuery, RegexPhraseQuery, RegexQuery,
-    SynonymQuery, TermQuery, TermSetQuery,
+    Query as TantivyQuery, Query, QueryParser, QueryParserError, RangeQuery, RegexPhraseQuery,
+    RegexQuery, SynonymQuery, TermQuery, TermSetQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
 use tantivy::schema::{Field, FieldType, Type};
@@ -3176,9 +3176,17 @@ pub(super) fn parse_tantivy_query(
         let mut ast = query_grammar::parse_query(query_string)
             .map_err(|_| QueryError::GrammarParseError(query_string.to_string()))?;
         rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
-        let parsed_query = parser
-            .build_query_from_user_input_ast(ast)
-            .map_err(|err| QueryError::ParseError(err, query_string.to_string()))?;
+        let parsed_query =
+            parser
+                .build_query_from_user_input_ast(ast)
+                .map_err(|err| match err {
+                    QueryParserError::FieldDoesNotHavePositionsIndexed(field) => {
+                        QueryError::PositionsRequired {
+                            field: field.into(),
+                        }
+                    }
+                    err => QueryError::ParseError(err, query_string.to_string()),
+                })?;
         Ok(parsed_query)
     }
 }

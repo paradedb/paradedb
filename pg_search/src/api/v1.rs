@@ -439,7 +439,10 @@ unsafe fn legacy_options(options: *mut pg_sys::List) -> Vec<(&'static str, Migra
                 ),
                 b"json_fields" => (
                     "json_fields",
-                    "Index the JSON column directly or use a tokenizer cast. For expand_dots=false, add it to the cast, such as metadata::pdb.unicode_words('expand_dots=false').".into(),
+                    MigrationHint {
+                        text: "Index the JSON column directly or use a tokenizer cast, such as metadata::pdb.unicode_words('expand_dots=false'). Tokenizer casts take the alias, columnar, record and expand_dots options, but not custom stopword lists.",
+                        link: FeatureRequestLink::Include,
+                    },
                 ),
                 b"numeric_fields" => ("numeric_fields", SCALAR_OPTIONS_HINT),
                 b"boolean_fields" => ("boolean_fields", SCALAR_OPTIONS_HINT),

@@ -539,10 +539,13 @@ pub fn search_field_config_from_type(
             b,
         })
     } else {
-        assert!(
-            expand_dots.is_none(),
-            "expand_dots is only supported for JSON fields"
-        );
+        if expand_dots.is_some() {
+            pgrx::ereport!(
+                ERROR,
+                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                "expand_dots is only supported for JSON fields"
+            );
+        }
         Some(SearchFieldConfig::Text {
             indexed: true,
             fast,

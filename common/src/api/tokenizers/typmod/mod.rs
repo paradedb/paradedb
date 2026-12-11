@@ -55,7 +55,7 @@ pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
 
 /// Keys that are an error when given twice. Otherwise the first value wins and the second is
 /// silently ignored.
-const SINGLE_USE_KEYS: &[&str] = &["record"];
+const SINGLE_USE_KEYS: &[&str] = &["record", "expand_dots"];
 
 // Checked here and not in `TypmodSchema::validate`, which also runs when an existing index
 // loads and so must accept what older versions stored.

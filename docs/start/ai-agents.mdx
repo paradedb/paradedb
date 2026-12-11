@@ -29,10 +29,21 @@ Install the [official ParadeDB plugin](https://cursor.com/marketplace/parade-db)
 
 ## Agent Skill
 
-Install the ParadeDB agent skill to help your coding agent write queries and build applications with ParadeDB.
+Use the ParadeDB agent skill when you need to create a ParadeDB index, write
+search queries, or troubleshoot query behavior. From your project directory,
+run:
 
 ```bash
 npx skills add paradedb/agent-skills
 ```
 
-This installs `paradedb-skill` into your agent's skills directory and works with all major coding assistants. For manual and tool-specific setup instructions, see the [agent-skills repository](https://github.com/paradedb/agent-skills).
+This installs `paradedb-skill` into your coding agent's skills directory. Ask
+your agent to use the ParadeDB skill to create an index for one of your tables.
+
+The skill runs in your coding agent and includes a helper that fetches public
+documentation. Any SQL your agent executes runs against the Postgres database
+you connect it to. The hosted MCP server searches public documentation and
+website content independently of the skill.
+
+For manual and tool-specific installation, see the
+[agent-skills repository](https://github.com/paradedb/agent-skills).

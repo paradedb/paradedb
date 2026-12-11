@@ -15,6 +15,7 @@ CORPUS = "comments"
 VECTOR_COLUMN = "embedding"
 QUERY_ID = 0
 RECALL = re.compile(r"^[ \t]*--[ \t]*@recall\b(.*)$", re.MULTILINE)
+RECALL_VALUE = re.compile(r"([1-9][0-9]*)(?:\s+(ground_truth/[a-z0-9_]+\.sql))?")
 VECTOR = re.compile(r"\bbench_query_vector\(\s*'([a-z][a-z0-9_]*)'\s*\)")
 SETTING = re.compile(
     r"^SET\s+([a-z_][a-z0-9_.]*)\s*(?:TO\b|=)\s*"
@@ -27,14 +28,54 @@ class RecallQuery(NamedTuple):
     """Source query and the inputs pdbench needs to generate its fixture."""
 
     source: Path
+    exact_source: Path
     k: int
     vector_name: str
     settings: dict[str, str]
     sql: str
 
 
+def sql_body(content):
+    """Strip standalone SQL comments and surrounding whitespace."""
+    return "\n".join(
+        line for line in content.splitlines() if not line.lstrip().startswith("--")
+    ).strip()
+
+
+def render_recall_query(path, content, k, reference):
+    """Use the benchmark's query vector and settings with its exact SQL."""
+    sql = sql_body(content)
+    settings = {}
+    while match := SETTING.match(sql):
+        name, value = match.groups()
+        settings[name.lower()] = value.removeprefix("'").removesuffix("'")
+        sql = sql[match.end() :]
+    vectors = set(VECTOR.findall(sql))
+    if len(vectors) != 1:
+        raise ValueError(f"{path}: expected one named bench_query_vector")
+    exact_source = DATASET / reference if reference else path
+    if reference:
+        sql = sql_body(exact_source.read_text(encoding="utf-8"))
+        if set(VECTOR.findall(sql)) != vectors:
+            raise ValueError(
+                f"{exact_source}: expected the query vector used by {path}"
+            )
+    sql = sql.removesuffix(";").rstrip()
+    if ";" in sql or not re.match(r"(?:SELECT|WITH)\b", sql, re.IGNORECASE):
+        raise ValueError(f"{exact_source}: expected one SELECT statement")
+    sql = VECTOR.sub("current_setting('stackoverflow.qvec')::vector", sql)
+    return RecallQuery(
+        path,
+        exact_source,
+        k,
+        vectors.pop(),
+        settings | {"paradedb.enable_join_custom_scan": "off"},
+        f"SELECT result.recall_id::text AS _id\nFROM (\n{sql}\n) AS result(recall_id);\n",
+    )
+
+
 def recall_queries():
-    """Read opted-in queries and render a single statement for pdbench."""
+    """Read opted-in queries and look up their exact SQL."""
     root = DATASET / "queries"
     queries = {}
     for path in sorted(root.glob("*.sql")) + sorted(root.glob("*/*.sql")):
@@ -42,34 +83,16 @@ def recall_queries():
         tags = RECALL.findall(content)
         if not tags:
             continue
-        if len(tags) != 1 or not re.fullmatch(r"[1-9][0-9]*", tags[0].strip()):
-            raise ValueError(f"{path}: expected one -- @recall <positive integer> tag")
+        tag = RECALL_VALUE.fullmatch(tags[0].strip()) if len(tags) == 1 else None
+        if tag is None:
+            raise ValueError(
+                f"{path}: expected one -- @recall <k> [ground_truth/<name>.sql] tag"
+            )
         parts = path.relative_to(root).with_suffix("").parts
         stem = parts[0] if len(parts) == 1 or parts[1] == "default" else "_".join(parts)
         if not re.fullmatch(r"[a-z0-9_]+", stem) or stem in queries:
             raise ValueError(f"{path}: invalid or duplicate fixture name {stem}")
-        sql = "\n".join(
-            line for line in content.splitlines() if not line.lstrip().startswith("--")
-        ).strip()
-        settings = {}
-        while match := SETTING.match(sql):
-            name, value = match.groups()
-            settings[name.lower()] = value.removeprefix("'").removesuffix("'")
-            sql = sql[match.end() :]
-        sql = sql.removesuffix(";").rstrip()
-        if ";" in sql or not re.match(r"(?:SELECT|WITH)\b", sql, re.IGNORECASE):
-            raise ValueError(f"{path}: expected leading SETs and one SELECT statement")
-        vectors = set(VECTOR.findall(sql))
-        if len(vectors) != 1:
-            raise ValueError(f"{path}: expected one named bench_query_vector")
-        sql = VECTOR.sub("current_setting('stackoverflow.qvec')::vector", sql)
-        queries[stem] = RecallQuery(
-            path,
-            int(tags[0]),
-            vectors.pop(),
-            settings | {"paradedb.enable_join_custom_scan": "off"},
-            f"SELECT result.recall_id::text AS _id\nFROM (\n{sql}\n) AS result(recall_id);\n",
-        )
+        queries[stem] = render_recall_query(path, content, int(tag[1]), tag[2])
     if not queries:
         raise ValueError("No Stack Overflow queries have an @recall tag")
     return queries
@@ -181,6 +204,7 @@ def export_workload(args, manifest, stem, query, vector):
         db.execute("COPY gt TO ? (FORMAT PARQUET)", [str(gt_path)])
     return {
         "sql": fixture_file(query.source, DATASET),
+        "exact_sql": fixture_file(query.exact_source, DATASET),
         "k": query.k,
         "vector": query.vector_name,
         "query_vectors": fixture_file(vectors_path, args.output),

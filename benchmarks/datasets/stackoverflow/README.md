@@ -40,8 +40,13 @@ See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the 
 
 A `-- @recall <k>` line opts a query into exact ground-truth generation. Set `k` to
 the outer result limit, put the result ID in the first output column, and use one
-named `bench_query_vector(...)` per query. The grouped queries generate post IDs
-after exactly ranking their comment candidates.
+named `bench_query_vector(...)` per query. Add `ground_truth/<name>.sql` after `k`
+when the workload has separate exact SQL. Both files must use the same named vector.
+
+The grouped references compute the minimum cosine distance for every eligible post,
+then sort by distance and post ID and take the top 100. Comparing benchmark results
+against these fixtures captures misses from both the 400-comment overfetch limit
+and approximate vector search.
 
 Run **Generate Stack Overflow Ground Truth** on `main` for one heap size:
 

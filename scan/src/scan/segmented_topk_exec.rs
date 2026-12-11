@@ -744,7 +744,9 @@ mod tests {
     use arrow_array::Array;
     use std::collections::BTreeSet;
 
-    use crate::index::fast_fields_helper::{CanonicalColumn, FieldCardinality, WhichFastField};
+    use crate::index::fast_fields_helper::{
+        CanonicalColumn, FieldCardinality, TermKind, WhichFastField,
+    };
     use crate::index::mvcc::MvccSatisfies;
     use crate::index::reader::index::SearchIndexReader;
     use crate::postgres::rel::PgSearchRelation;
@@ -907,7 +909,7 @@ mod tests {
                 col_idx: 0,
                 target: DecodeTarget::Column,
                 display_name: "sort_col".to_string(),
-                is_bytes: false,
+                terms: TermKind::Str,
                 cardinality: FieldCardinality::Scalar,
                 canonical: CanonicalColumn {
                     indexrelid: index_oid.to_u32(),

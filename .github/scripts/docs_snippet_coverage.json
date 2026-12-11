@@ -115,6 +115,7 @@
       "reason": "Requires page-local tables/types, non-executable fragments, or demonstrates a deliberate unsupported query; shared fixtures cannot run this independently.",
       "fences": [
         ["reference/configuration.mdx::fence-002", "6f7eb067b00187df539ff5ec9eaa79c4246e229c0e7bec5cc213b41a9268eaf0"],
+        ["reference/configuration.mdx::fence-003", "197c5d83b3e3dd540271730e5c88ebfc3d0033f6bf027cf22279085b62b6fda1"],
         ["reference/full-text/match.mdx::fence-015", "4bf45207ccc14db6c92d7907b1d0aee1c83ee4b011cd5ca2a1fc71d4b4bbed23"],
         ["reference/full-text/phrase.mdx::fence-001", "8d7db0ba81964840f29ec21781a090d662d531b080c6ac77d5628a12d083f745"],
         ["reference/full-text/score.mdx::fence-013", "9efe4d0c66105d9491890fc5308a533e602f6cf0b202e3cec55599159966086c"],

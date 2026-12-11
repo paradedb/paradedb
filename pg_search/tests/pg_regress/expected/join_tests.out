@@ -605,7 +605,7 @@ FROM authors a
 JOIN books b ON a.id = b.author_id
 WHERE (a.bio ||| 'author' OR b.content ||| 'story')
   AND (a.is_active = true OR b.is_published = true);
-WARNING:  Aggregate Scan (DataFusion) not used: join predicates must reference columnar indexed fields (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join predicates must reference columnar indexed fields (tables: a, b)
 WARNING:  Query on table "authors" has predicate not covered by the index: is_active. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
 WARNING:  Query on table "books" has predicate not covered by the index: is_published. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  total_results |  avg_author_score  |   avg_book_score   

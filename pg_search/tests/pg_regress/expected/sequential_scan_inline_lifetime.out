@@ -29,7 +29,7 @@ SELECT count(*) FILTER (
 FROM inline_matcher_lifetime;
 BEGIN;
 EXECUTE inline_lifetime_lookup('allowed_suffix');
-WARNING:  Aggregate Scan not used: query does not imply the partial index predicate. To disable this warning: SET paradedb.planner_warnings = 'off' (table: inline_matcher_lifetime)
+WARNING:  Aggregate Scan not used: partial index "inline_matcher_lifetime_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "inline_matcher_lifetime_idx" without its WHERE clause. To disable this warning: SET paradedb.planner_warnings = 'off' (table: inline_matcher_lifetime)
  mismatches 
 ------------
           0
@@ -59,7 +59,7 @@ EXECUTE inline_lifetime_lookup('allowed_suffix');
 
 DISCARD PLANS;
 EXECUTE inline_lifetime_lookup('denied_suffix');
-WARNING:  Aggregate Scan not used: query does not imply the partial index predicate. To disable this warning: SET paradedb.planner_warnings = 'off' (table: inline_matcher_lifetime)
+WARNING:  Aggregate Scan not used: partial index "inline_matcher_lifetime_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "inline_matcher_lifetime_idx" without its WHERE clause. To disable this warning: SET paradedb.planner_warnings = 'off' (table: inline_matcher_lifetime)
  mismatches 
 ------------
           0

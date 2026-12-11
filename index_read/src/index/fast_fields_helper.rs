@@ -29,8 +29,8 @@ use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH, is_columnar_json_path, uuid_term_to_bytes};
 
 use arrow_array::builder::{
-    BooleanBuilder, Float64Builder, GenericByteViewBuilder, Int64Builder,
-    TimestampMicrosecondBuilder, UInt64Builder,
+    BooleanBuilder, FixedSizeBinaryBuilder, Float64Builder, GenericByteViewBuilder, Int64Builder,
+    ListBuilder, TimestampMicrosecondBuilder, UInt64Builder,
 };
 use arrow_array::types::{BinaryViewType, ByteViewType, StringViewType};
 use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, UInt64Array};
@@ -38,7 +38,9 @@ use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer};
 use arrow_schema::ArrowError;
 use serde::{Deserialize, Serialize};
 use tantivy::SegmentOrdinal;
-use tantivy::columnar::{BytesColumn, Dictionary, StrColumn};
+use tantivy::columnar::{
+    BytesColumn, ColumnType, Dictionary, DynamicColumn, PlainStrColumn, PlainValueReader, StrColumn,
+};
 use tantivy::fastfield::{Column, FastFieldReaders};
 use tantivy::termdict::TermOrdinal;
 use tantivy::{DocAddress, DocId, IndexSortByField, Searcher, SegmentReader};
@@ -338,6 +340,8 @@ pub enum FFType {
     /// wants only the second meaning has to check the [`WhichFastField`] first.
     Junk,
     Text(StrColumn),
+    /// A `Str` column with the plain codec, which has no term ordinals.
+    PlainText(PlainStrColumn),
     Bytes(BytesColumn),
     I64(Column<i64>),
     F64(Column<f64>),
@@ -372,6 +376,8 @@ impl FFType {
             Some(Self::I64(ff))
         } else if let Ok(Some(ff)) = ffr.str(field_name) {
             Some(Self::Text(ff))
+        } else if let Some(ff) = open_plain_str_column(ffr, field_name) {
+            Some(Self::PlainText(ff))
         } else if let Ok(Some(ff)) = ffr.bytes(field_name) {
             Some(Self::Bytes(ff))
         } else if let Ok(ff) = ffr.u64(field_name) {
@@ -399,6 +405,18 @@ impl FFType {
                 let mut s = String::new();
                 ff.ord_to_str(ord, &mut s)
                     .expect("string should be retrievable for term ord");
+                TantivyValue(s.into())
+            }
+            FFType::PlainText(ff) => {
+                let mut value = Vec::new();
+                let has_value = ff
+                    .reader()
+                    .append_first_value(doc, &mut value)
+                    .expect("a plain column value should be readable");
+                if !has_value {
+                    return TantivyValue(PdbOwnedValue::Null);
+                }
+                let s = String::from_utf8(value).expect("a plain str column holds UTF-8 values");
                 TantivyValue(s.into())
             }
             FFType::Bytes(ff) => {
@@ -480,6 +498,10 @@ impl FFType {
     ) -> ArrayRef {
         match self {
             FFType::Text(col) => fetch_term_ords!(col.ords(), ids),
+            FFType::PlainText(col) => {
+                plain_uuids_to_arrow(col, ids, TermKind::of(&search_field_type))
+                    .expect("a plain uuid column should decode")
+            }
             FFType::Bytes(col) => fetch_term_ords!(col.ords(), ids),
             FFType::Junk => Arc::new(arrow_array::new_null_array(
                 &arrow_schema::DataType::Null,
@@ -533,6 +555,10 @@ impl FFType {
                 |doc| col.term_ords(doc),
                 |b, v| b.append_value(v),
             ),
+            FFType::PlainText(col) => {
+                plain_uuid_lists_to_arrow(col, ids, TermKind::of(&search_field_type))
+                    .expect("a plain uuid column should decode")
+            }
             FFType::Bytes(col) => fetch_list_array(
                 ids,
                 arrow_array::builder::ListBuilder::new(arrow_array::builder::UInt64Builder::new()),
@@ -1214,6 +1240,94 @@ pub fn ords_to_bytes_array(
     unsafe { decode_ords_to_byte_view_array::<BinaryViewType>(bytes_ff.dictionary(), term_ords) }
 }
 
+/// `FastFieldReaders::str` returns an error for a plain column, so it opens through its handle.
+fn open_plain_str_column(ffr: &FastFieldReaders, field_name: &str) -> Option<PlainStrColumn> {
+    let handle = ffr
+        .dynamic_column_handle(field_name, ColumnType::Str)
+        .ok()??;
+    match handle.open().ok()? {
+        DynamicColumn::PlainStr(column) => Some(column),
+        _ => None,
+    }
+}
+
+/// Only `uuid` fields are written with the plain codec.
+fn require_uuid_kind(kind: TermKind) -> Result<(), ArrowError> {
+    match kind {
+        TermKind::Uuid => Ok(()),
+        _ => Err(ArrowError::InvalidArgumentError(format!(
+            "a plain columnar column holds uuid values, not {kind:?}"
+        ))),
+    }
+}
+
+fn uuid_bytes(term: &[u8]) -> Result<[u8; UUID_BYTE_WIDTH as usize], ArrowError> {
+    uuid_term_to_bytes(term).ok_or_else(|| {
+        ArrowError::InvalidArgumentError(format!(
+            "uuid column holds the term {:?}, which is not a uuid",
+            String::from_utf8_lossy(term)
+        ))
+    })
+}
+
+fn plain_read_error(error: std::io::Error) -> ArrowError {
+    ArrowError::ExternalError(Box::new(error))
+}
+
+/// The first `uuid` of each doc in `ids`, in input order. A doc without one reads as NULL.
+fn plain_uuids_to_arrow(
+    column: &PlainStrColumn,
+    ids: &[DocId],
+    kind: TermKind,
+) -> Result<ArrayRef, ArrowError> {
+    require_uuid_kind(kind)?;
+    let mut reader = column.reader();
+    let mut value = Vec::new();
+    let mut builder = FixedSizeBinaryBuilder::with_capacity(ids.len(), UUID_BYTE_WIDTH);
+    for &doc in ids {
+        value.clear();
+        if reader
+            .append_first_value(doc, &mut value)
+            .map_err(plain_read_error)?
+        {
+            builder.append_value(uuid_bytes(&value)?)?;
+        } else {
+            builder.append_null();
+        }
+    }
+    Ok(Arc::new(builder.finish()))
+}
+
+/// Every `uuid` of each doc in `ids`, as one list per doc. A doc without one reads as NULL.
+fn plain_uuid_lists_to_arrow(
+    column: &PlainStrColumn,
+    ids: &[DocId],
+    kind: TermKind,
+) -> Result<ArrayRef, ArrowError> {
+    require_uuid_kind(kind)?;
+    let mut reader: PlainValueReader = column.reader();
+    let mut builder = ListBuilder::new(FixedSizeBinaryBuilder::new(UUID_BYTE_WIDTH))
+        .with_field(list_item_field(TermKind::Uuid.data_type()));
+    let mut doc_uuids = Vec::new();
+    for &doc in ids {
+        doc_uuids.clear();
+        let mut parse_result = Ok(());
+        reader
+            .for_each_value(doc, |term| {
+                if parse_result.is_ok() {
+                    parse_result = uuid_bytes(term).map(|bytes| doc_uuids.push(bytes));
+                }
+            })
+            .map_err(plain_read_error)?;
+        parse_result?;
+        for bytes in &doc_uuids {
+            builder.values().append_value(bytes)?;
+        }
+        builder.append(!doc_uuids.is_empty());
+    }
+    Ok(Arc::new(builder.finish()))
+}
+
 /// `NULL_TERM_ORDINAL` represents NULL.
 pub fn ords_to_uuid_array(
     str_ff: StrColumn,
@@ -1229,12 +1343,7 @@ pub fn ords_to_uuid_array(
         let bytes = match previous {
             Some((previous_ord, bytes)) if previous_ord == ord => bytes,
             _ => {
-                let bytes = uuid_term_to_bytes(term).ok_or_else(|| {
-                    ArrowError::InvalidArgumentError(format!(
-                        "uuid column holds the term {:?}, which is not a uuid",
-                        String::from_utf8_lossy(term)
-                    ))
-                })?;
+                let bytes = uuid_bytes(term)?;
                 previous = Some((ord, bytes));
                 bytes
             }

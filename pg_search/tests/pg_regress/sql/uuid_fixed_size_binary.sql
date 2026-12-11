@@ -38,7 +38,8 @@ SELECT CASE WHEN i % 17 = 0 THEN NULL ELSE md5('p' || (i % 200 + 1))::uuid END,
 FROM generate_series(1, 2000) i;
 
 CREATE INDEX fsb_parent_idx ON fsb_parent USING paradedb (id, name, tags);
-CREATE INDEX fsb_child_idx ON fsb_child USING paradedb (id, parent_id, body, n);
+-- `::pdb.literal` keeps the term dictionary that the late-materialized reads below use.
+CREATE INDEX fsb_child_idx ON fsb_child USING paradedb (id, (parent_id::pdb.literal), body, n);
 
 -- Columnar scan output, with NULLs.
 EXPLAIN (COSTS OFF, TIMING OFF)

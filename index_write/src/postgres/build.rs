@@ -17,7 +17,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::api::version::VersionInfo;
-use crate::api::{CTID_FIELD_NAME, FieldName};
+use crate::api::{CTID_FIELD_NAME, FieldName, HashSet};
 use crate::index::index_settings;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::synonym_index::rule_field_options;
@@ -39,6 +39,7 @@ use std::ptr::null_mut;
 use tantivy::Index;
 use tantivy::schema::Schema;
 use tantivy::schema::VectorOptions;
+use tantivy::schema::{StrColumnCodec, TextOptions};
 
 /// The steps of an index build. A variant's number is its `pg_stat_progress_create_index`
 /// subphase, so variants are added only at the end.
@@ -415,6 +416,13 @@ fn create_index(index_relation: &PgSearchRelation) -> Result<()> {
 fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
     let options = index_relation.options();
     let mut builder = Schema::builder();
+    // Sorted merges and range partitioning read a term dictionary, which a plain column lacks.
+    let ordered_fields: HashSet<FieldName> = options
+        .sort_by()
+        .into_iter()
+        .map(|field| field.field_name)
+        .chain(options.partition_by())
+        .collect();
 
     for (
         name,
@@ -442,7 +450,13 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
                 builder.add_json_field(name.as_ref(), config.clone())
             }
             SearchFieldType::Tokenized(..) => builder.add_text_field(name.as_ref(), config.clone()),
-            SearchFieldType::Uuid(_) => builder.add_text_field(name.as_ref(), config.clone()),
+            SearchFieldType::Uuid(_) => {
+                let mut text_options = TextOptions::from(config.clone());
+                if text_options.is_fast() && !ordered_fields.contains(&name) {
+                    text_options = text_options.set_fast_codec(StrColumnCodec::Plain);
+                }
+                builder.add_text_field(name.as_ref(), text_options)
+            }
             SearchFieldType::Ltree(_) => builder.add_facet_field(name.as_ref(), config.clone()),
             SearchFieldType::Inet(_) => builder.add_ip_addr_field(name.as_ref(), config.clone()),
             SearchFieldType::I64(_) => builder.add_i64_field(name.as_ref(), config.clone()),

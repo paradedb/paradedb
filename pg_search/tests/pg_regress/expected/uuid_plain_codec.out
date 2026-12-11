@@ -1,0 +1,302 @@
+-- A `uuid` column is stored in the columnar index without a term dictionary,
+-- unless it is a `sort_by` or `partition_by` field. Each query below reads it
+-- through a path that would otherwise use term ordinals.
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan TO OFF;
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET paradedb.enable_join_custom_scan = on;
+SET paradedb.enable_aggregate_custom_scan = on;
+DROP TABLE IF EXISTS plain_uuid CASCADE;
+DROP TABLE IF EXISTS plain_uuid_parent CASCADE;
+DROP TABLE IF EXISTS sorted_uuid CASCADE;
+CREATE TABLE plain_uuid (
+    id   serial PRIMARY KEY,
+    u    uuid,
+    tags uuid[],
+    body text
+);
+INSERT INTO plain_uuid (u, tags, body)
+SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('u' || (i % 40))::uuid END,
+       CASE WHEN i % 11 = 0 THEN NULL
+            ELSE ARRAY[md5('t' || (i % 3))::uuid, md5('t' || (i % 7))::uuid] END,
+       'body ' || (i % 5)
+FROM generate_series(1, 500) i;
+CREATE INDEX plain_uuid_idx ON plain_uuid USING paradedb (id, u, tags, body);
+CREATE TABLE plain_uuid_parent (u uuid PRIMARY KEY, name text);
+INSERT INTO plain_uuid_parent SELECT md5('u' || i)::uuid, 'name ' || i FROM generate_series(0, 39) i;
+CREATE INDEX plain_uuid_parent_idx ON plain_uuid_parent USING paradedb (u, name);
+-- Columnar output of a scalar and a list column.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u, tags FROM plain_uuid WHERE body @@@ 'body' AND id <= 13 ORDER BY id;
+                                                                                                                     QUERY PLAN                                                                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on plain_uuid
+         Table: plain_uuid
+         Index: plain_uuid_idx
+         Exec Method: NormalScanExecState
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":13}}}]}}
+(8 rows)
+
+SELECT id, u, tags FROM plain_uuid WHERE body @@@ 'body' AND id <= 13 ORDER BY id;
+ id |                  u                   |                                    tags                                     
+----+--------------------------------------+-----------------------------------------------------------------------------
+  1 | e4774cdd-a079-3f86-414e-8b9140bb6db4 | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7}
+  2 | 270c1b08-4f3f-146e-b578-7075158d9c53 | {0f826a89-cf68-c399-c5f4-cf320c1a5842,0f826a89-cf68-c399-c5f4-cf320c1a5842}
+  3 | 532a7b8e-0328-a8d0-5a8e-6258b28b9a36 | {809d4580-aaed-4156-5abc-38d58f77f840,0b8854ad-38f0-a6c6-5807-928d28195609}
+  4 | 7b8d62fd-2f0f-5b2e-3ba5-437e5b983128 | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,10515276-38b9-da6f-e99e-4242795a10ea}
+  5 | 4d0a87b6-3b72-90cd-6440-4e2d8098dee1 | {0f826a89-cf68-c399-c5f4-cf320c1a5842,df2184f4-b46d-e3dd-f02f-74fb03810020}
+  6 | a6a03a32-1dfc-9ab8-5c18-6fe4b38338a2 | {809d4580-aaed-4156-5abc-38d58f77f840,a77cca9b-d375-665b-36f4-239eeda0c996}
+  7 | 6bce05df-9831-da77-99a5-edc4f7abfbec | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,809d4580-aaed-4156-5abc-38d58f77f840}
+  8 | 07739385-2be2-0e37-026d-6281827662f2 | {0f826a89-cf68-c399-c5f4-cf320c1a5842,83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7}
+  9 | 5486259f-9c01-e219-9ac7-cddcae3b383d | {809d4580-aaed-4156-5abc-38d58f77f840,0f826a89-cf68-c399-c5f4-cf320c1a5842}
+ 10 | cb8232dd-ad50-acab-196b-20a2c9366463 | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,0b8854ad-38f0-a6c6-5807-928d28195609}
+ 11 | a4cb5cf0-c26c-1301-89bc-9536bd787515 | 
+ 12 | e2dba064-904f-7c6d-8d29-84bc722ebc9b | {809d4580-aaed-4156-5abc-38d58f77f840,df2184f4-b46d-e3dd-f02f-74fb03810020}
+ 13 |                                      | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,a77cca9b-d375-665b-36f4-239eeda0c996}
+(13 rows)
+
+-- Equality, IN, ANY and ranges are answered by the postings.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
+                                                                                                                QUERY PLAN                                                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on plain_uuid
+   Index: plain_uuid_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term":{"field":"u","value":"6bce05df-9831-da77-99a5-edc4f7abfbec"}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
+ count 
+-------
+    12
+(1 row)
+
+SELECT count(*) FROM plain_uuid
+WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('u8')::uuid, md5('u99')::uuid);
+ count 
+-------
+    24
+(1 row)
+
+SELECT count(*) FROM plain_uuid
+WHERE body @@@ 'body' AND u = ANY(ARRAY[md5('u7')::uuid, md5('u8')::uuid]);
+ count 
+-------
+    24
+(1 row)
+
+SELECT count(*) FROM plain_uuid WHERE u @@@ pdb.term_set(ARRAY[md5('u7')::uuid, md5('u8')::uuid]);
+ count 
+-------
+    24
+(1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM plain_uuid
+WHERE body @@@ 'body' AND u >= '80000000-0000-0000-0000-000000000000';
+                                                                                                                                    QUERY PLAN                                                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on plain_uuid
+   Index: plain_uuid_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"u","lower_bound":{"included":"80000000-0000-0000-0000-000000000000"},"upper_bound":null}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT count(*) FROM plain_uuid
+WHERE body @@@ 'body' AND u >= '80000000-0000-0000-0000-000000000000';
+ count 
+-------
+   186
+(1 row)
+
+SELECT count(*) FROM plain_uuid
+WHERE body @@@ 'body'
+  AND u BETWEEN '40000000-0000-0000-0000-000000000000' AND 'c0000000-0000-0000-0000-000000000000';
+ count 
+-------
+   219
+(1 row)
+
+SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND u IS NULL;
+ count 
+-------
+    38
+(1 row)
+
+SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND u <> md5('u7')::uuid;
+ count 
+-------
+   450
+(1 row)
+
+-- Top K by the column sorts in Postgres, since there are no term ordinals to sort by.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM plain_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Columnar instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: plain_uuid)
+                                                                        QUERY PLAN                                                                        
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: u DESC NULLS LAST, id
+         ->  Custom Scan (ParadeDB Base Scan) on plain_uuid
+               Table: plain_uuid
+               Index: plain_uuid_idx
+               Exec Method: ColumnarExecState
+               Columnar: id, u
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(10 rows)
+
+SELECT id, u FROM plain_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Columnar instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: plain_uuid)
+ id  |                  u                   
+-----+--------------------------------------
+  35 | edb8602c-5cea-5301-0666-ee663aaeadc6
+  75 | edb8602c-5cea-5301-0666-ee663aaeadc6
+ 115 | edb8602c-5cea-5301-0666-ee663aaeadc6
+ 155 | edb8602c-5cea-5301-0666-ee663aaeadc6
+ 235 | edb8602c-5cea-5301-0666-ee663aaeadc6
+(5 rows)
+
+-- Aggregates that read the column run on the DataFusion backend, since Tantivy
+-- aggregations read term ordinals.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+                                                                                                              QUERY PLAN                                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: plain_uuid_idx (plain_uuid)
+         Group By: u
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=3), expr=[u@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[u@0 as u], aggr=[count(1) as agg_0]
+           :     CooperativeExec
+           :       PgSearchScan: table=plain_uuid, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
+
+SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+                  u                   | count 
+--------------------------------------+-------
+ 07739385-2be2-0e37-026d-6281827662f2 |    12
+ 0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
+ 105f6040-608a-f9a4-5223-776467560ad5 |    11
+(3 rows)
+
+SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body'
+GROUP BY u ORDER BY count(*) DESC, u LIMIT 3;
+                  u                   | count 
+--------------------------------------+-------
+                                      |    38
+ 07739385-2be2-0e37-026d-6281827662f2 |    12
+ 0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
+(3 rows)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(u), count(DISTINCT u), count(*) FROM plain_uuid WHERE body @@@ 'body';
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: plain_uuid_idx (plain_uuid)
+   Aggregates: COUNT(u), COUNT(DISTINCT)(u), COUNT(*)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(plain_uuid_0.u) as agg_0, count(DISTINCT plain_uuid_0.u) as agg_1, count(1) as agg_2]
+     :   CooperativeExec
+     :     PgSearchScan: table=plain_uuid, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(8 rows)
+
+SELECT count(u), count(DISTINCT u), count(*) FROM plain_uuid WHERE body @@@ 'body';
+ count | count | count 
+-------+-------+-------
+   462 |    40 |   500
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "u", "size": 2, "order": {"_key": "asc"}}}'),
+       pdb.agg('{"cardinality": {"field": "u"}}')
+FROM plain_uuid WHERE body @@@ 'body';
+                                                                                      agg                                                                                      |       agg       
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-----------------
+ {"buckets": [{"key": "07739385-2be2-0e37-026d-6281827662f2", "doc_count": 12}, {"key": "0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b", "doc_count": 12}], "sum_other_doc_count": 476} | {"value": 40.0}
+(1 row)
+
+-- A window aggregate runs in Tantivy, which cannot read the column.
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
+FROM plain_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ERROR:  Aggregation references uuid field 'u', which this aggregate cannot read from the index. Index the column as `u::pdb.literal` instead.
+-- Join keys, with a join filter on the column.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT c.id, p.name
+FROM plain_uuid c JOIN plain_uuid_parent p ON c.u = p.u
+WHERE c.body @@@ 'body' AND p.name @@@ 'name' AND p.u IN (md5('u3')::uuid, md5('u4')::uuid)
+ORDER BY c.id LIMIT 6;
+                                                                                                                                                         QUERY PLAN                                                                                                                                                         
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: c INNER p
+   Join Cond: c.u = p.u
+   Limit: 6
+   Order By: c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     :   SortExec: TopK(fetch=6), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[c, p]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(u@1, u@1)], projection=[ctid_0@2, id@4, ctid_1@0]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"name","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"u":["532a7b8e-0328-a8d0-5a8e-6258b28b9a36","7b8d62fd-2f0f-5b2e-3ba5-437e5b983128"]}}}]}}
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(14 rows)
+
+SELECT c.id, p.name
+FROM plain_uuid c JOIN plain_uuid_parent p ON c.u = p.u
+WHERE c.body @@@ 'body' AND p.name @@@ 'name' AND p.u IN (md5('u3')::uuid, md5('u4')::uuid)
+ORDER BY c.id LIMIT 6;
+ id |  name  
+----+--------
+  3 | name 3
+  4 | name 4
+ 43 | name 3
+ 44 | name 4
+ 83 | name 3
+ 84 | name 4
+(6 rows)
+
+-- A `sort_by` field keeps its term dictionary, so Top K by it stays in the index.
+CREATE TABLE sorted_uuid (id serial PRIMARY KEY, u uuid, body text);
+INSERT INTO sorted_uuid (u, body)
+SELECT md5('s' || i)::uuid, 'body' FROM generate_series(1, 100) i;
+CREATE INDEX sorted_uuid_idx ON sorted_uuid USING paradedb (id, u, body)
+    WITH (sort_by = 'u ASC NULLS FIRST');
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM sorted_uuid WHERE body @@@ 'body' ORDER BY u LIMIT 3;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on sorted_uuid
+         Table: sorted_uuid
+         Index: sorted_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: u asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
+SELECT id, u FROM sorted_uuid WHERE body @@@ 'body' ORDER BY u LIMIT 3;
+ id |                  u                   
+----+--------------------------------------
+ 53 | 019af902-730a-88c4-9a0d-b208094fb8c2
+ 27 | 033c0286-7cc5-a8b0-1b06-83692e033139
+  9 | 03e04301-b15a-7969-eae9-d94821cc8222
+(3 rows)
+
+DROP TABLE plain_uuid, plain_uuid_parent, sorted_uuid CASCADE;

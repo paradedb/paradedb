@@ -126,6 +126,11 @@ await dbContext
   queries).
 </Note>
 
+<Note>
+  A facet that reads a `uuid` column, such as `terms` or `cardinality`, needs
+  the column indexed as `uuid_column::pdb.literal`.
+</Note>
+
 ## Facets with `GROUP BY`
 
 The grouped facet below uses `value_count` because `pdb.combine_agg` runs on the aggregation path that does not support `filter` JSON aggregates. Since `id` is a non-null scalar field, its value count equals the row count, at the cost of reading its columnar data.

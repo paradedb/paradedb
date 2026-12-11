@@ -93,8 +93,8 @@ pub use crate::scan::lazy_sort::{
 };
 use crate::scan::pre_filter::{
     DynamicFilterPushdownEligibility, DynamicFilterPushdownOutcome, DynamicFilterStrategySinks,
-    InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown, collect_filters,
-    try_dynamic_filter_pushdown,
+    DynamicSegmentPruner, InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown,
+    collect_filters, try_dynamic_filter_pushdown,
 };
 use crate::scan::range_partitioning::{
     RangePartitioning, RangeSplitPoints, RangeSplitPointsDataFusionExt,
@@ -2370,9 +2370,10 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
     let mut score_column_schema_idx: Option<usize> = None;
 
     async_stream::try_stream! {
-        let mut filter_metrics =
+        let (mut filter_metrics, mut segment_pruner) =
             crate::postgres::customscan::mpp::try_run_on_main_thread(|token| -> Result<_> {
                 let ss = scan_state.get_mut(token);
+                let segment_pruner = DynamicSegmentPruner::new(&dynamic_filters);
                 let filter_metrics = FilterStepMetrics::init(
                     &mut ss.reader,
                     &schema,
@@ -2436,8 +2437,9 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                     new_scanner.fetch_ordinals_in_scan(&scan_fetched_fields);
                 }
                 *scanner.get_mut(token) = Some(new_scanner);
-                Ok(filter_metrics)
+                Ok((filter_metrics, segment_pruner))
             })?;
+        let mut segments_pruned_dynamic = None;
 
         // Rebuild `PreFilter`s only on the first batch or when an incomplete dynamic filter
         // publishes a new expression. Reusing `pre_filters` across batches while filters are
@@ -2508,8 +2510,25 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                         &ss.ffhelper,
                         &mut ss.visibility,
                         pre_filters_wrapper.as_ref(),
+                        |segment| {
+                            segment_pruner
+                                .as_mut()
+                                .is_none_or(|pruner| pruner.can_match(&ss.reader, segment, &schema))
+                        },
                     )?;
                     timer.done();
+                    // Publish before yielding, so a parent LIMIT cannot hide skips.
+                    if let Some(pruner) = segment_pruner.as_mut() {
+                        let skipped = pruner.take_skipped();
+                        if skipped > 0 {
+                            segments_pruned_dynamic
+                                .get_or_insert_with(|| {
+                                    MetricBuilder::new(&plan_metrics)
+                                        .counter("segments_pruned_dynamic", target_partition)
+                                })
+                                .add(skipped);
+                        }
+                    }
                     check_for_cancel()?;
 
                     let exhausted = next_batch.is_none();

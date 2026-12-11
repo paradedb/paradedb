@@ -430,13 +430,19 @@ impl Scanner {
         self.score_threshold = threshold;
     }
 
-    fn try_get_batch_ids(&mut self) -> Option<(SegmentOrdinal, Vec<Score>, Vec<DocId>)> {
+    fn try_get_batch_ids(
+        &mut self,
+        mut can_match: impl FnMut(SegmentOrdinal) -> bool,
+    ) -> Option<(SegmentOrdinal, Vec<Score>, Vec<DocId>)> {
         debug_assert!(self.batch_size > 0);
         let can_pushdown = self.can_pushdown_score_threshold();
-        // Collect a batch of ids for a single segment.
         loop {
+            let segment_ord = self.search_results.current_segment()?.segment_ord();
+            if !can_match(segment_ord) {
+                self.search_results.current_segment_pop();
+                continue;
+            }
             let scorer_iter = self.search_results.current_segment()?;
-            let segment_ord = scorer_iter.segment_ord();
             if can_pushdown && let Some(threshold) = self.score_threshold {
                 scorer_iter.set_threshold(threshold);
                 self.score_threshold_pushed = true;
@@ -523,16 +529,20 @@ impl Scanner {
     /// materialization, allowing string-column filters (including dynamically
     /// generated lexicographical thresholds) to operate natively on cheap
     /// term ordinals rather than requiring expensive dictionary lookups.
+    ///
+    /// A segment for which `can_match` returns false is dropped before its next batch, and
+    /// before its scorer opens if it has not been read yet.
     pub fn next(
         &mut self,
         ffhelper: &Arc<FFHelper>,
         visibility: &mut VisibilityChecker,
         pre_filters: Option<&crate::scan::pre_filter::PreFilters<'_>>,
+        can_match: impl FnMut(SegmentOrdinal) -> bool,
     ) -> datafusion::common::Result<Option<Batch>> {
         if crate::postgres::customscan::mpp::check_for_interrupts_or_cancel() {
             return Err(crate::postgres::customscan::mpp::interrupted());
         }
-        let Some((segment_ord, scores, ids)) = self.try_get_batch_ids() else {
+        let Some((segment_ord, scores, ids)) = self.try_get_batch_ids(can_match) else {
             return Ok(None);
         };
         Ok(Some(self.materialize_segment_batch(

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- Query errors now name their cause. A phrase query on a field without token positions shows the tokenizer to use in its `HINT`. A `pdb.parse()` error names the parser's cause, such as an unknown field or a term without a field that searches a field that is not indexed. A `histogram` or `date_histogram` aggregation with an interval of `0` reports an invalid parameter instead of an internal error.
+- Query errors now name their cause. The error of a phrase query on a field without token positions shows the tokenizer to use. A `pdb.parse()` error names the parser's cause, such as an unknown field or a term without a field that searches a field that is not indexed. A `histogram` or `date_histogram` aggregation with an interval of `0` reports an invalid parameter instead of an internal error.

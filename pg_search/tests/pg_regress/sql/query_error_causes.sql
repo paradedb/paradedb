@@ -1,5 +1,4 @@
 \i common/common_setup.sql
-\set VERBOSITY default
 
 -- A phrase query on a field indexed without token positions.
 CREATE TABLE qeh_positions (id serial8 PRIMARY KEY, t text);
@@ -18,7 +17,7 @@ SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
 -- A field that is not text.
 SELECT * FROM qeh_positions WHERE id @@@ pdb.phrase('1');
 
--- The hint of the fixed-size ngram makes the query work.
+-- The remedy of the fixed-size ngram makes the query work.
 DROP INDEX qeh_positions_idx;
 CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3,'positions=true')));
 SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa') ORDER BY id;
@@ -31,14 +30,14 @@ CREATE INDEX qeh_parse_idx ON qeh_parse USING paradedb (id, fixed_precision, tit
 SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('missing:123 OR alpha') ORDER BY id;
 SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('alpha AND (') ORDER BY id;
 SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('title:"alpha"*') ORDER BY id;
--- The one-word prefix that the hint suggests.
+-- The one-word prefix that the error suggests.
 SELECT id FROM qeh_parse WHERE title @@@ pdb.phrase_prefix(ARRAY['alpha']) ORDER BY id;
 
 -- A histogram interval of zero is an invalid parameter, not an internal error.
 SELECT pdb.agg('{"histogram": {"field": "id", "interval": 0}}') FROM qeh_parse WHERE id @@@ pdb.all();
 \set VERBOSITY sqlstate
 SELECT pdb.agg('{"histogram": {"field": "id", "interval": 0}}') FROM qeh_parse WHERE id @@@ pdb.all();
-\set VERBOSITY default
+\set VERBOSITY terse
 SELECT pdb.agg('{"histogram": {"field": "id", "interval": 1}}') FROM qeh_parse WHERE id @@@ pdb.all();
 SELECT pdb.agg('{"date_histogram": {"field": "created", "fixed_interval": "0d"}}') FROM qeh_parse WHERE id @@@ pdb.all();
 DROP TABLE qeh_parse;
@@ -51,7 +50,7 @@ WITH (numeric_fields = '{"amount":{"indexed":false,"fast":true}}');
 SELECT id FROM qeh_unindexed WHERE id @@@ pdb.parse('1.234') ORDER BY id;
 DROP TABLE qeh_unindexed;
 
--- The hint lists the first 20 fields of a wide index.
+-- The error lists the first 20 fields of a wide index.
 DO $$
 BEGIN
     EXECUTE format('CREATE TABLE qeh_wide (id int PRIMARY KEY, %s)',
@@ -63,5 +62,4 @@ $$;
 SELECT id FROM qeh_wide WHERE id @@@ pdb.parse('missing:x');
 DROP TABLE qeh_wide;
 
-\set VERBOSITY terse
 \i common/common_cleanup.sql

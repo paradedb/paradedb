@@ -49,10 +49,10 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::KeySet;
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
 use crate::postgres::types::TantivyValue;
+use crate::query::SearchQueryInput;
 use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
 use crate::query::estimate_tree::QueryWithEstimates;
 use crate::query::segment_pruning::SegmentPruner;
-use crate::query::{QueryError, SearchQueryInput};
 use crate::scan::info::RowEstimate;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 
@@ -115,36 +115,14 @@ fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
     {
         pgrx::pg_sys::panic::ErrorReport::new(
             pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-            "histogram interval must be greater than zero",
+            "histogram interval must be greater than zero. Set \"interval\" of each \"histogram\" \
+             aggregation and \"fixed_interval\" of each \"date_histogram\" aggregation to a \
+             positive value, such as 10 or \"1d\"",
             pgrx::function_name!(),
-        )
-        .set_hint(
-            "Set \"interval\" of each \"histogram\" aggregation and \"fixed_interval\" of each \
-             \"date_histogram\" aggregation to a positive value, such as 10 or \"1d\".",
         )
         .report(pgrx::PgLogLevel::ERROR);
     }
     panic!("should be able to collect in segment: {error:?}");
-}
-
-/// Reports a query that could not be built. A user error keeps its message and gets the hint
-/// that says how to fix the query.
-#[cold]
-#[track_caller]
-fn report_query_error(error: anyhow::Error) -> ! {
-    if let Some(hint) = error
-        .downcast_ref::<QueryError>()
-        .and_then(QueryError::hint)
-    {
-        pgrx::pg_sys::panic::ErrorReport::new(
-            pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
-            error.to_string(),
-            pgrx::function_name!(),
-        )
-        .set_hint(hint)
-        .report(pgrx::PgLogLevel::ERROR);
-    }
-    panic!("{error}");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1455,7 +1433,7 @@ impl SearchIndexReader {
                 expr_context,
                 planstate,
             )
-            .unwrap_or_else(|e| report_query_error(e));
+            .unwrap_or_else(|e| panic!("{e}"));
 
         let candidate_segments = (0..searcher.segment_readers().len())
             .map(|_| OnceLock::new())
@@ -1700,7 +1678,7 @@ impl SearchIndexReader {
                 expr_context,
                 None, // no planstate
             )
-            .unwrap_or_else(|e| report_query_error(e))
+            .unwrap_or_else(|e| panic!("{e}"))
     }
 
     pub fn index_created_by_version(&self) -> Option<Version> {

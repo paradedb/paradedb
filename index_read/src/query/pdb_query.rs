@@ -3171,7 +3171,7 @@ pub(super) fn parse_tantivy_query(
     }
 }
 
-/// Keeps the hint for a wide index short.
+/// Keeps the message for a wide index short.
 const MAX_LISTED_FIELDS: usize = 20;
 
 const WRITE_THE_FIELD: &str = "Write the field before each term, as in field:term.";
@@ -3246,12 +3246,12 @@ fn parse_error(
     schema: &SearchIndexSchema,
     written: &WrittenFields,
 ) -> QueryError {
-    let value_hint = || {
+    let value_remedy = || {
         written.has_none().then(|| {
             format!("A term without a field searches every field of the index. {WRITE_THE_FIELD}")
         })
     };
-    let (cause, hint) = match &error {
+    let (cause, remedy) = match &error {
         QueryParserError::FieldDoesNotExist(field) => {
             let mut fields = schema
                 .categorized_fields()
@@ -3281,7 +3281,10 @@ fn parse_error(
             schema
                 .search_field(field)
                 .and_then(|field| field.with_positions().err())
-                .and_then(|err| err.hint().map(str::to_string)),
+                .and_then(|err| match err {
+                    QueryError::PositionsRequired { remedy, .. } => Some(remedy),
+                    _ => None,
+                }),
         ),
         QueryParserError::PhrasePrefixRequiresAtLeastTwoTerms { phrase, .. } => (
             format!("the phrase prefix '{phrase}' does not produce at least two terms"),
@@ -3293,19 +3296,19 @@ fn parse_error(
         ),
         QueryParserError::ExpectedInt(err) => (
             format!("a value is not a valid integer: {err}"),
-            value_hint(),
+            value_remedy(),
         ),
         QueryParserError::ExpectedFloat(err) => (
             format!("a value is not a valid number: {err}"),
-            value_hint(),
+            value_remedy(),
         ),
         QueryParserError::ExpectedBool(err) => (
             format!("a value is not a valid boolean: {err}"),
-            value_hint(),
+            value_remedy(),
         ),
         QueryParserError::ExpectedBase64(err) => (
             format!("a value is not valid base64: {}", as_clause(err)),
-            value_hint(),
+            value_remedy(),
         ),
         QueryParserError::FieldNotIndexed(field) if written.is_default(field) => (
             format!(
@@ -3354,11 +3357,14 @@ fn parse_error(
             None,
         ),
     };
+    let cause = match remedy {
+        Some(remedy) => format!("{cause}. {}", remedy.trim_end_matches('.')),
+        None => cause,
+    };
     QueryError::ParseError {
         source: Box::new(error),
         query: query_string.to_string(),
         cause,
-        hint,
     }
 }
 

@@ -4,29 +4,24 @@ CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
 SET paradedb.enable_columnar_exec = true;
-\set VERBOSITY default
 -- A phrase query on a field indexed without token positions.
 CREATE TABLE qeh_positions (id serial8 PRIMARY KEY, t text);
 INSERT INTO qeh_positions (t) VALUES ('AAABBB'), ('BBBAAA');
 CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3)));
 SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
-ERROR:  this query requires token positions, but field 't' is indexed without them
-HINT:  Recreate the index with field 't' as pdb.ngram(3,3,'positions=true'), and keep the other options of its tokenizer.
+ERROR:  this query requires token positions, but field 't' is indexed without them. Recreate the index with field 't' as pdb.ngram(3,3,'positions=true'), and keep the other options of its tokenizer
 DROP INDEX qeh_positions_idx;
 CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(2,3)));
 SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
-ERROR:  this query requires token positions, but field 't' is indexed without them
-HINT:  pdb.ngram(2,3) cannot record positions because its grams have different sizes. A fixed-size ngram such as pdb.ngram(3,3,'positions=true') can, but it changes which values match.
+ERROR:  this query requires token positions, but field 't' is indexed without them. pdb.ngram(2,3) cannot record positions because its grams have different sizes. A fixed-size ngram such as pdb.ngram(3,3,'positions=true') can, but it changes which values match
 DROP INDEX qeh_positions_idx;
 CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3,'prefix_only=true')));
 SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
-ERROR:  this query requires token positions, but field 't' is indexed without them
-HINT:  Recreate the index with field 't' as pdb.ngram(3,3,'prefix_only=true','positions=true'), and keep the other options of its tokenizer.
+ERROR:  this query requires token positions, but field 't' is indexed without them. Recreate the index with field 't' as pdb.ngram(3,3,'prefix_only=true','positions=true'), and keep the other options of its tokenizer
 -- A field that is not text.
 SELECT * FROM qeh_positions WHERE id @@@ pdb.phrase('1');
-ERROR:  this query requires token positions, but field 'id' is indexed without them
-HINT:  Phrase and proximity queries apply only to text and JSON fields.
--- The hint of the fixed-size ngram makes the query work.
+ERROR:  this query requires token positions, but field 'id' is indexed without them. Phrase and proximity queries apply only to text and JSON fields
+-- The remedy of the fixed-size ngram makes the query work.
 DROP INDEX qeh_positions_idx;
 CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3,'positions=true')));
 SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa') ORDER BY id;
@@ -42,15 +37,12 @@ CREATE TABLE qeh_parse (id int PRIMARY KEY, fixed_precision numeric(10,2), title
 INSERT INTO qeh_parse VALUES (1, 1.23, 'alpha', '2026-01-01'), (2, 2.34, 'beta', '2026-01-02');
 CREATE INDEX qeh_parse_idx ON qeh_parse USING paradedb (id, fixed_precision, title, created);
 SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('missing:123 OR alpha') ORDER BY id;
-ERROR:  could not parse query string 'missing:123 OR alpha': 'missing' is not an indexed field
-HINT:  The indexed fields are created, fixed_precision, id, title.
+ERROR:  could not parse query string 'missing:123 OR alpha': 'missing' is not an indexed field. The indexed fields are created, fixed_precision, id, title
 SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('alpha AND (') ORDER BY id;
-ERROR:  could not parse query string 'alpha AND (': the syntax is not valid
-HINT:  Use field:term pairs, and write AND and OR in uppercase.
+ERROR:  could not parse query string 'alpha AND (': the syntax is not valid. Use field:term pairs, and write AND and OR in uppercase
 SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('title:"alpha"*') ORDER BY id;
-ERROR:  could not parse query string 'title:"alpha"*': the phrase prefix 'alpha' does not produce at least two terms
-HINT:  Put at least two words in the quotes. For a one-word prefix, search the field with pdb.phrase_prefix(ARRAY['alpha']).
--- The one-word prefix that the hint suggests.
+ERROR:  could not parse query string 'title:"alpha"*': the phrase prefix 'alpha' does not produce at least two terms. Put at least two words in the quotes. For a one-word prefix, search the field with pdb.phrase_prefix(ARRAY['alpha'])
+-- The one-word prefix that the error suggests.
 SELECT id FROM qeh_parse WHERE title @@@ pdb.phrase_prefix(ARRAY['alpha']) ORDER BY id;
  id 
 ----
@@ -59,12 +51,11 @@ SELECT id FROM qeh_parse WHERE title @@@ pdb.phrase_prefix(ARRAY['alpha']) ORDER
 
 -- A histogram interval of zero is an invalid parameter, not an internal error.
 SELECT pdb.agg('{"histogram": {"field": "id", "interval": 0}}') FROM qeh_parse WHERE id @@@ pdb.all();
-ERROR:  histogram interval must be greater than zero
-HINT:  Set "interval" of each "histogram" aggregation and "fixed_interval" of each "date_histogram" aggregation to a positive value, such as 10 or "1d".
+ERROR:  histogram interval must be greater than zero. Set "interval" of each "histogram" aggregation and "fixed_interval" of each "date_histogram" aggregation to a positive value, such as 10 or "1d"
 \set VERBOSITY sqlstate
 SELECT pdb.agg('{"histogram": {"field": "id", "interval": 0}}') FROM qeh_parse WHERE id @@@ pdb.all();
 ERROR:  22023
-\set VERBOSITY default
+\set VERBOSITY terse
 SELECT pdb.agg('{"histogram": {"field": "id", "interval": 1}}') FROM qeh_parse WHERE id @@@ pdb.all();
                                     agg                                    
 ---------------------------------------------------------------------------
@@ -72,8 +63,7 @@ SELECT pdb.agg('{"histogram": {"field": "id", "interval": 1}}') FROM qeh_parse W
 (1 row)
 
 SELECT pdb.agg('{"date_histogram": {"field": "created", "fixed_interval": "0d"}}') FROM qeh_parse WHERE id @@@ pdb.all();
-ERROR:  histogram interval must be greater than zero
-HINT:  Set "interval" of each "histogram" aggregation and "fixed_interval" of each "date_histogram" aggregation to a positive value, such as 10 or "1d".
+ERROR:  histogram interval must be greater than zero. Set "interval" of each "histogram" aggregation and "fixed_interval" of each "date_histogram" aggregation to a positive value, such as 10 or "1d"
 DROP TABLE qeh_parse;
 -- A term without a field also searches a field that is not indexed for search.
 CREATE TABLE qeh_unindexed (id int PRIMARY KEY, amount numeric(10,2));
@@ -81,12 +71,10 @@ INSERT INTO qeh_unindexed VALUES (1, 1.23);
 CREATE INDEX qeh_unindexed_idx ON qeh_unindexed USING paradedb (id, amount)
 WITH (numeric_fields = '{"amount":{"indexed":false,"fast":true}}');
 WARNING:  numeric_fields uses the deprecated ParadeDB V1 API
-HINT:  List the columns directly in CREATE INDEX. ParadeDB infers their types and applies the default index settings. Some legacy per-field storage settings have no direct replacement. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 SELECT id FROM qeh_unindexed WHERE id @@@ pdb.parse('1.234') ORDER BY id;
-ERROR:  could not parse query string '1.234': a term without a field searches field 'amount', which is not indexed for search
-HINT:  Write the field before each term, as in field:term.
+ERROR:  could not parse query string '1.234': a term without a field searches field 'amount', which is not indexed for search. Write the field before each term, as in field:term
 DROP TABLE qeh_unindexed;
--- The hint lists the first 20 fields of a wide index.
+-- The error lists the first 20 fields of a wide index.
 DO $$
 BEGIN
     EXECUTE format('CREATE TABLE qeh_wide (id int PRIMARY KEY, %s)',
@@ -96,10 +84,8 @@ BEGIN
 END;
 $$;
 SELECT id FROM qeh_wide WHERE id @@@ pdb.parse('missing:x');
-ERROR:  could not parse query string 'missing:x': 'missing' is not an indexed field
-HINT:  The indexed fields are c01, c02, c03, c04, c05, c06, c07, c08, c09, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, and 3 more.
+ERROR:  could not parse query string 'missing:x': 'missing' is not an indexed field. The indexed fields are c01, c02, c03, c04, c05, c06, c07, c08, c09, c10, c11, c12, c13, c14, c15, c16, c17, c18, c19, c20, and 3 more
 DROP TABLE qeh_wide;
-\set VERBOSITY terse
 \i common/common_cleanup.sql
 -- Reset parallel workers setting to default
 RESET max_parallel_workers_per_gather;

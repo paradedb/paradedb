@@ -74,7 +74,7 @@ impl SearchFieldQueryExt for SearchField {
             return Ok(self);
         }
         let field = self.field_name().clone();
-        let hint = match self.field_config().tokenizer() {
+        let remedy = match self.field_config().tokenizer() {
             Some(SearchTokenizer::Ngram {
                 min_gram,
                 max_gram,
@@ -89,7 +89,7 @@ impl SearchFieldQueryExt for SearchField {
                 format!(
                     "Recreate the index with field '{field}' as \
                      pdb.ngram({min_gram},{max_gram},{prefix_only}'positions=true'), and keep the \
-                     other options of its tokenizer."
+                     other options of its tokenizer"
                 )
             }
             Some(SearchTokenizer::Ngram {
@@ -98,16 +98,16 @@ impl SearchFieldQueryExt for SearchField {
                 "pdb.ngram({min_gram},{max_gram}) cannot record positions because its grams have \
                  different sizes. A fixed-size ngram such as \
                  pdb.ngram({max_gram},{max_gram},'positions=true') can, but it changes which \
-                 values match."
+                 values match"
             ),
             _ if !self.is_text() && !self.is_json() => {
-                "Phrase and proximity queries apply only to text and JSON fields.".to_string()
+                "Phrase and proximity queries apply only to text and JSON fields".to_string()
             }
             _ => format!(
                 "Recreate the index with a tokenizer that records positions for field \
-                 '{field}', such as pdb.unicode_words."
+                 '{field}', such as pdb.unicode_words"
             ),
         };
-        Err(QueryError::PositionsRequired { field, hint })
+        Err(QueryError::PositionsRequired { field, remedy })
     }
 }

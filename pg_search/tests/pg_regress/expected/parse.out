@@ -717,10 +717,10 @@ WHERE id @@@ pdb.parse('fixed_precision:alpha OR alpha') ORDER BY id;
 ERROR:  invalid NUMERIC value 'alpha' for field 'fixed_precision'
 SELECT id FROM unfielded_numeric
 WHERE id @@@ pdb.parse('missing:123 OR alpha') ORDER BY id;
-ERROR:  could not parse query string 'missing:123 OR alpha': 'missing' is not an indexed field
+ERROR:  could not parse query string 'missing:123 OR alpha': 'missing' is not an indexed field. The indexed fields are arbitrary_precision, description, fixed_precision, id
 SELECT id FROM unfielded_numeric
 WHERE id @@@ pdb.parse('alpha AND (') ORDER BY id;
-ERROR:  could not parse query string 'alpha AND (': the syntax is not valid
+ERROR:  could not parse query string 'alpha AND (': the syntax is not valid. Use field:term pairs, and write AND and OR in uppercase
 SELECT id FROM unfielded_numeric
 WHERE id @@@ pdb.parse('fixed_precision:alpha OR alpha', lenient => true) ORDER BY id;
  id 
@@ -893,7 +893,7 @@ WHERE id @@@ pdb.parse('1.234 AND id:1', lenient => true) ORDER BY id;
 
 SELECT id FROM unfielded_numeric_unindexed
 WHERE id @@@ pdb.parse('1.234') ORDER BY id;
-ERROR:  could not parse query string '1.234': a term without a field searches field 'amount', which is not indexed for search
+ERROR:  could not parse query string '1.234': a term without a field searches field 'amount', which is not indexed for search. Write the field before each term, as in field:term
 DROP TABLE unfielded_numeric_unindexed;
 -- Expansion preserves aliased tokenizers, stopword removal, and score boosts.
 CREATE TABLE unfielded_numeric_tokenizer (id INT PRIMARY KEY, amount NUMERIC(10,2), title TEXT);

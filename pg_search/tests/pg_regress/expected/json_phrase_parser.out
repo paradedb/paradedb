@@ -29,5 +29,5 @@ SELECT id FROM json_phrases WHERE m @@@ 'note:"big tv"*' ORDER BY id;
 
 -- A prefix phrase needs two words, as on a text field.
 SELECT id FROM json_phrases WHERE m @@@ 'note:"tv"*';
-ERROR:  could not parse query string 'm:(note:"tv"*)': the phrase prefix 'tv' does not produce at least two terms
+ERROR:  could not parse query string 'm:(note:"tv"*)': the phrase prefix 'tv' does not produce at least two terms. Put at least two words in the quotes. For a one-word prefix, search the field with pdb.phrase_prefix(ARRAY['tv'])
 DROP TABLE json_phrases;

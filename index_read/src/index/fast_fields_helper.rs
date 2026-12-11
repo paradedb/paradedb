@@ -231,7 +231,10 @@ impl FFHelper {
         match self.column(segment_ord, field) {
             FFType::Junk => Ok(None),
             column => column
-                .decode_list_ords(column.fetch_array_values_or_ords_to_arrow(ids, field_type))
+                .decode_list_ords(
+                    column.fetch_array_values_or_ords_to_arrow(ids, field_type),
+                    TermKind::of(&field_type),
+                )
                 .map(Some),
         }
     }
@@ -589,7 +592,11 @@ impl FFType {
     /// multi-valued Text or Bytes column, into the list of the terms they name. Offsets and
     /// nulls carry over, so a doc with no values stays a NULL list. A list read from any other
     /// column already holds its values and comes back as it is.
-    pub fn decode_list_ords(&self, ords_list: ArrayRef) -> Result<ArrayRef, ArrowError> {
+    pub fn decode_list_ords(
+        &self,
+        ords_list: ArrayRef,
+        kind: TermKind,
+    ) -> Result<ArrayRef, ArrowError> {
         let list = ords_list
             .as_any()
             .downcast_ref::<arrow_array::ListArray>()
@@ -610,11 +617,10 @@ impl FFType {
                     ))
                 })
         };
-        let terms = match self {
-            FFType::Text(col) => ords_to_string_array(col.clone(), term_ords()?)?,
-            FFType::Bytes(col) => ords_to_bytes_array(col.clone(), term_ords()?)?,
-            _ => return Ok(ords_list),
-        };
+        if !matches!(self, FFType::Text(_) | FFType::Bytes(_)) {
+            return Ok(ords_list);
+        }
+        let terms = kind.decode(self, term_ords()?)?;
         let decoded = arrow_array::ListArray::try_new(
             list_item_field(terms.data_type().clone()),
             list.offsets().clone(),
@@ -662,6 +668,49 @@ impl FieldCardinality {
         match is_array {
             true => FieldCardinality::List,
             false => FieldCardinality::Scalar,
+        }
+    }
+}
+
+/// What the terms of a dictionary-encoded column decode to.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize, Hash)]
+pub enum TermKind {
+    Str,
+    Bytes,
+}
+
+impl TermKind {
+    pub fn of(field_type: &SearchFieldType) -> Self {
+        if field_type.is_bytes_storage() {
+            TermKind::Bytes
+        } else {
+            TermKind::Str
+        }
+    }
+
+    pub fn data_type(self) -> arrow_schema::DataType {
+        match self {
+            TermKind::Str => arrow_schema::DataType::Utf8View,
+            TermKind::Bytes => arrow_schema::DataType::BinaryView,
+        }
+    }
+
+    /// Whether `column` is the dictionary column this kind decodes.
+    pub fn reads(self, column: &FFType) -> bool {
+        matches!(
+            (self, column),
+            (TermKind::Str, FFType::Text(_)) | (TermKind::Bytes, FFType::Bytes(_))
+        )
+    }
+
+    /// Decodes `term_ords` of `column` in input order.
+    pub fn decode(self, column: &FFType, term_ords: &UInt64Array) -> Result<ArrayRef, ArrowError> {
+        match (self, column) {
+            (TermKind::Str, FFType::Text(col)) => ords_to_string_array(col.clone(), term_ords),
+            (TermKind::Bytes, FFType::Bytes(col)) => ords_to_bytes_array(col.clone(), term_ords),
+            _ => Err(ArrowError::InvalidArgumentError(format!(
+                "the column holds no {self:?} terms"
+            ))),
         }
     }
 }
@@ -977,20 +1026,18 @@ struct TermViewRef {
     bytes: std::ops::Range<u32>,
 }
 
-/// Decodes an unordered collection of term ordinals from `dict` into an Arrow byte-view array
-/// (`StringViewArray` or `BinaryViewArray`) preserving the input row order.
+/// Calls `visit` with each row of `term_ords` that holds an ordinal, and that ordinal's term, in
+/// ascending ordinal order. Rows that share an ordinal come one after another, and the term is
+/// read only once for them.
 ///
-/// Sorts ordinals ascending and tracks each SSTable block's `end_ord` via
-/// [`Dictionary::block_addr_and_end_ord`], avoiding per-ordinal `SSTableIndex` binary searches
-/// while consecutive distinct ordinals remain in the same block.
-///
-/// # Safety
-/// For `StringViewType`, the caller must guarantee that all terms stored in `dict` are valid UTF-8
-/// (as guaranteed by [`StrColumn`]).
-unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
+/// Tracks each SSTable block's `end_ord` via [`Dictionary::block_addr_and_end_ord`], avoiding
+/// per-ordinal `SSTableIndex` binary searches while consecutive distinct ordinals remain in the
+/// same block.
+fn visit_terms_in_ord_order(
     dict: &Dictionary,
     term_ords: &UInt64Array,
-) -> Result<ArrayRef, ArrowError> {
+    mut visit: impl FnMut(usize, TermOrdinal, &[u8]) -> Result<(), ArrowError>,
+) -> Result<(), ArrowError> {
     // Enumerate the term ordinals to preserve their positions, and then sort them by ordinal.
     let mut sorted_ords = term_ords
         .iter()
@@ -999,28 +1046,19 @@ unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
         .collect::<Vec<_>>();
     sorted_ords.sort_unstable_by_key(|(_, term_ord)| *term_ord);
 
-    let mut builder = GenericByteViewBuilder::<T>::with_capacity(sorted_ords.len());
-    let mut views: Vec<Option<TermViewRef>> = vec![None; sorted_ords.len()];
-
-    let mut blocks: Vec<Vec<u8>> = Vec::new();
     let mut bytes = Vec::new();
     let mut current_sstable_delta_reader = None;
     let mut current_ordinal: TermOrdinal = 0;
     let mut current_block_end_ord: TermOrdinal = 0;
-    let mut previous_term: Option<(TermOrdinal, TermViewRef)> = None;
+    let mut previous_ord: Option<TermOrdinal> = None;
 
     for (row_idx, ord) in sorted_ords {
         if ord == NULL_TERM_ORDINAL {
-            // NULL_TERM_ORDINAL sorts highest, so all remaining ords will have `None` views, and
-            // be appended to the builder as null.
+            // NULL_TERM_ORDINAL sorts highest, so all remaining rows are null.
             break;
         }
-
-        // Reuse the previous view when the same term ordinal appears multiple times.
-        if let Some((previous_ord, previous_view)) = &previous_term
-            && *previous_ord == ord
-        {
-            views[row_idx] = Some(previous_view.clone());
+        if previous_ord == Some(ord) {
+            visit(row_idx, ord, &bytes)?;
             continue;
         }
 
@@ -1071,6 +1109,35 @@ unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
             bytes.extend_from_slice(reader.suffix());
         }
         current_ordinal = ord + 1;
+        previous_ord = Some(ord);
+        visit(row_idx, ord, &bytes)?;
+    }
+    Ok(())
+}
+
+/// Decodes an unordered collection of term ordinals from `dict` into an Arrow byte-view array
+/// (`StringViewArray` or `BinaryViewArray`) preserving the input row order.
+///
+/// # Safety
+/// For `StringViewType`, the caller must guarantee that all terms stored in `dict` are valid UTF-8
+/// (as guaranteed by [`StrColumn`]).
+unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
+    dict: &Dictionary,
+    term_ords: &UInt64Array,
+) -> Result<ArrayRef, ArrowError> {
+    let mut builder = GenericByteViewBuilder::<T>::with_capacity(term_ords.len());
+    let mut views: Vec<Option<TermViewRef>> = vec![None; term_ords.len()];
+    let mut blocks: Vec<Vec<u8>> = Vec::new();
+    let mut previous_term: Option<(TermOrdinal, TermViewRef)> = None;
+
+    visit_terms_in_ord_order(dict, term_ords, |row_idx, ord, bytes| {
+        // Reuse the previous view when the same term ordinal appears multiple times.
+        if let Some((previous_ord, previous_view)) = &previous_term
+            && *previous_ord == ord
+        {
+            views[row_idx] = Some(previous_view.clone());
+            return Ok(());
+        }
 
         if bytes.len() > MAX_VIEW_BLOCK_BYTES {
             return Err(ArrowError::ExternalError(
@@ -1086,7 +1153,7 @@ unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
         let block_idx = blocks.len() - 1;
         let buffer = blocks.last_mut().expect("block buffer should exist");
         let start = u32::try_from(buffer.len()).expect("block offset fits in u32");
-        buffer.extend_from_slice(&bytes);
+        buffer.extend_from_slice(bytes);
         let end = u32::try_from(buffer.len()).expect("block end fits in u32");
 
         let view = TermViewRef {
@@ -1095,7 +1162,8 @@ unsafe fn decode_ords_to_byte_view_array<T: ByteViewType>(
         };
         previous_term = Some((ord, view.clone()));
         views[row_idx] = Some(view);
-    }
+        Ok(())
+    })?;
 
     let block_nos: Vec<u32> = blocks
         .into_iter()

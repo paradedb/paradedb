@@ -20,6 +20,11 @@ use std::cell::Cell;
 use std::fmt::Display;
 use std::marker::PhantomData;
 
+// TODO:
+// - Improve/rewrite in-file docs
+// - Add changelog snippet
+// - In follow-up PRs, bring mem-usage down
+
 /// Thread-local memory budget for the innermost active scope.
 ///
 /// This is read and written from inside the global allocator, so nothing here may allocate and
@@ -28,7 +33,7 @@ use std::marker::PhantomData;
 ///
 /// Scopes nest: [`with_budget`] saves the enclosing scope's state on the stack, installs a fresh
 /// scope, and restores (and folds the child's usage into) the enclosing scope when it ends. The
-/// limits stored here are *effective* limits, already narrowed by what the enclosing scopes have
+/// limits stored here are *effective* limits, already capped by what the enclosing scopes have
 /// in use, so checking them never has to walk up a chain of parents.
 ///
 /// `scope_used` is i64 to allow for sub-zero values. This will happen when memory allocated in an
@@ -53,12 +58,9 @@ impl Budget {
 
     fn exceeded(&self) -> bool {
         let peak = self.peak.get();
-        if peak > self.hard_budget.get() {
-            panic!(
-                "hard budget of {} exceeded with peak of {}",
-                self.hard_budget.get(),
-                peak
-            );
+        let hard = self.hard_budget.get();
+        if peak > hard {
+            pgrx::error!("hard budget of {} exceeded with peak of {}", hard, peak);
         }
         peak > self.soft_budget.get()
     }
@@ -67,12 +69,12 @@ impl Budget {
     fn charge(&self, size: usize) {
         let used = self.scope_used.get() + size as i64;
         self.scope_used.set(used);
-        self.peak.set(self.peak.get().max(used.max(0) as usize)); // maybe update only on check or decrease
+        self.peak.update(|peak| peak.max(used as usize));
     }
 
     #[inline(always)]
     fn release(&self, size: usize) {
-        self.scope_used.set(self.scope_used.get() - size as i64);
+        self.scope_used.update(|used| used - size as i64);
     }
 }
 
@@ -138,9 +140,9 @@ impl Drop for BudgetScope {
 /// Runs `f` under a memory budget scoped to this thread, nested inside any enclosing budget.
 ///
 /// While `f` runs, [`memory_budget_has_been_exceeded`] and [`maybe_memory_budget_exceeded`] check
-/// against this budget, narrowed so that no enclosing budget can be exceeded either. `hard`
-/// defaults to 1.5x `soft`. When `f` returns (or unwinds), usage is folded back into the
-/// enclosing scope.
+/// against this budget, which has been capped by what's available in the enclosing budget,
+/// so that it won't be exceeded either. `hard` defaults to 1.5x `soft`. When `f` returns
+/// (or unwinds), usage is folded back into the enclosing scope.
 pub fn with_budget<R>(soft: usize, hard: Option<usize>, f: impl FnOnce() -> R) -> R {
     let _scope = BudgetScope::enter(soft, hard);
     f()
@@ -253,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn child_is_narrowed_by_parent_usage() {
+    fn child_is_capped_by_parent_usage() {
         with_budget(10_000, Some(1 << 20), || {
             let held = vec![0u8; 8_000];
             with_budget(1 << 20, Some(1 << 21), || {

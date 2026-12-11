@@ -1349,12 +1349,10 @@ impl TermPredicate for ExprTermPredicate {
         let array: ArrayRef = if matches!(self.probe_data_type, DataType::BinaryView) {
             Arc::new(BinaryViewArray::from_iter_values((0..num_rows).map(term)))
         } else if matches!(self.probe_data_type, DataType::FixedSizeBinary(_)) {
-            // A term that is not a `uuid` cannot equal a join key, so it reads as NULL.
             Arc::new(
-                FixedSizeBinaryArray::try_from_sparse_iter_with_size(
-                    (0..num_rows).map(|i| uuid_term_to_bytes(term(i))),
-                    UUID_BYTE_WIDTH,
-                )
+                FixedSizeBinaryArray::try_from_iter((0..num_rows).map(|i| {
+                    uuid_term_to_bytes(term(i)).expect("a uuid column holds only uuid terms")
+                }))
                 .expect("every uuid value is UUID_BYTE_WIDTH bytes"),
             )
         } else {

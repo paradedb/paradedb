@@ -939,10 +939,8 @@ fn pdb_value_expr(column: Expr, field: &PdbAggFieldRef, missing: Option<&Key>) -
 fn pdb_missing_literal(missing: &Key, field: &PdbAggFieldRef) -> ScalarValue {
     match missing {
         Key::Str(s) if field.field_type.is_uuid() && is_uuid_term(missing) => {
-            ScalarValue::FixedSizeBinary(
-                UUID_BYTE_WIDTH,
-                uuid_term_to_bytes(s.as_bytes()).map(|bytes| bytes.to_vec()),
-            )
+            let bytes = uuid_term_to_bytes(s.as_bytes()).expect("`is_uuid_term` parsed it");
+            ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(bytes.to_vec()))
         }
         Key::Str(s) => ScalarValue::from(s.as_str()),
         Key::I64(v) => ScalarValue::from(*v),

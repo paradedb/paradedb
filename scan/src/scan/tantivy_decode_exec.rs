@@ -18,9 +18,10 @@
 //! The dictionary-decode half of a deferred lookup.
 //!
 //! `TantivyDecodeExec` turns a deferred column's term ordinals (State 1) into the
-//! `Utf8View` / `BinaryView` values the rest of the plan expects. For a scalar column it never
-//! reads a fast-field column: a row that still carries a doc address is a planning error,
-//! because the fetch has its own node (`TantivyFetchExec`) or ran inside the scan.
+//! `Utf8View` / `BinaryView` / `FixedSizeBinary` values the rest of the plan expects. For a
+//! scalar column it never reads a fast-field column: a row that still carries a doc address is
+//! a planning error, because the fetch has its own node (`TantivyFetchExec`) or ran inside the
+//! scan.
 //!
 //! A list column is the exception. One row of it holds many terms, so a list has no ordinal
 //! state: it reaches this node as doc addresses, and each segment's lists are read and decoded

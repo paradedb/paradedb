@@ -27,7 +27,7 @@ use tantivy::schema::{Facet, OwnedValue};
 use crate::api::version::{Version, VersionInfo};
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::types::TantivyValueError;
-use crate::schema::SearchFieldType;
+use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH};
 
 pub const PDB_DATE_TAG: &str = "$__pdb_date__";
 pub const PDB_FLOAT_TAG: &str = "$__pdb_float__";
@@ -243,7 +243,7 @@ impl PdbOwnedValue {
                     DataType::Int64 | DataType::Float64,
                     SearchFieldType::Numeric64(_, _)
                 )
-        )
+        ) || (data_type == &DataType::FixedSizeBinary(UUID_BYTE_WIDTH) && field_type.is_uuid())
     }
 }
 

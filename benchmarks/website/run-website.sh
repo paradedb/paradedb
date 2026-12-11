@@ -11,6 +11,7 @@ For website-vs, WEBSITE_WARMUP_SECONDS caps the one-pass warmup per workload.
 Use --timed-warmup to reproduce older website-vs runs.
 Set WEBSITE_RUN_DIR to use or resume an existing results directory.
 Set WEBSITE_SKIP_ES_VECTOR=1 to omit the Serverless Vector run.
+Set WEBSITE_SUITE=hn, joins, or vector to run only that part of website-vs.
 Set WEBSITE_ES_HOMEPAGE_ONLY=1 to run only the three single-client Elasticsearch text cases used by the homepage.
 Set WEBSITE_PARADEDB_VERSION to verify the loaded pg_search version before running.
 Set WEBSITE_LOCK_FILE to share a host lock across checkouts.
@@ -45,6 +46,23 @@ for arg; do
 done
 if [[ -n "$selected" ]]; then engines=("$selected"); fi
 
+suite=${WEBSITE_SUITE:-all}
+case "$suite" in
+  all) scripts=(homepage-two-term homepage-joins homepage-vector website-vs) ;;
+  hn) scripts=(website-vs) ;;
+  joins)
+    [[ "$selected" != elasticsearch ]] || die "Joins requires ParadeDB or PostgreSQL."
+    if [[ -z "$selected" ]]; then engines=(paradedb postgres); fi
+    scripts=(homepage-joins)
+    ;;
+  vector)
+    [[ -z "$selected" || "$selected" == paradedb ]] || die "The vector sub-run requires ParadeDB."
+    engines=(paradedb)
+    scripts=(homepage-vector)
+    ;;
+  *) die "Unknown website suite: $suite" ;;
+esac
+[[ "$suite" == all || "$mode" == website-vs ]] || die "Website sub-runs require website-vs."
 dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 packaged_scripts=${WEBSITE_PACKAGED_SCRIPTS:-0}
 
@@ -65,11 +83,17 @@ script_dir() {
 k6_bin=${K6_BIN:-"$dir/../../k6"}
 db_cpus=${BENCHMARK_CPUS:-0-3}
 client_cpus=${BENCHMARK_CLIENT_CPUS:-4-7}
-containers=(
-  "${PARADEDB_CONTAINER:-paradedb-hn}"
-  "${ELASTICSEARCH_CONTAINER:-elasticsearch-hn}"
-  "${POSTGRES_CONTAINER:-postgres-hn}"
-)
+container_for() {
+  case "$1" in
+    paradedb) printf '%s\n' "${PARADEDB_CONTAINER:-paradedb-hn}" ;;
+    elasticsearch) printf '%s\n' "${ELASTICSEARCH_CONTAINER:-elasticsearch-hn}" ;;
+    postgres) printf '%s\n' "${POSTGRES_CONTAINER:-postgres-hn}" ;;
+  esac
+}
+container_engines=(paradedb elasticsearch postgres)
+if [[ "$suite" != all ]]; then container_engines=("${engines[@]}"); fi
+containers=()
+for engine in "${container_engines[@]}"; do containers+=("$(container_for "$engine")"); done
 probe=${PARADEDB_VECTOR_PROBE:-124}
 candidates=${ES_VECTOR_CANDIDATES:-2562}
 skip_es_vector=${WEBSITE_SKIP_ES_VECTOR:-0}
@@ -81,6 +105,7 @@ expected_paradedb_version=${WEBSITE_PARADEDB_VERSION:-}
   die "WEBSITE_ES_HOMEPAGE_ONLY must be 0 or 1."
 [[ "$packaged_scripts" == 0 || "$packaged_scripts" == 1 ]] ||
   die "WEBSITE_PACKAGED_SCRIPTS must be 0 or 1."
+if [[ "$suite" != all ]]; then skip_es_vector=1; fi
 default_warmup=30
 default_measurement=30
 grouped=0
@@ -170,7 +195,7 @@ if (( plan )); then
   else
     printf 'Each case: %ss warmup, %ss measured\n' "$warmup" "$measurement"
   fi
-  if [[ "$mode" == website-vs ]]; then
+  if [[ "$mode" == website-vs && ( "$suite" == all || "$suite" == hn ) ]]; then
     if (( grouped )); then
       printf '%s HN workload groups per engine\n' "${#matrix_cases[@]}"
     else
@@ -180,13 +205,13 @@ if (( plan )); then
     if [[ "$es_homepage_only" == 1 && ( -z "$selected" || "$selected" == elasticsearch ) ]]; then
       printf 'Elasticsearch runs only these homepage cases at 1 client: %s\n' "${es_cases[*]}"
     fi
-  else
+  elif [[ "$mode" == website-home ]]; then
     printf 'HN Text, Filters, and Facets\n'
   fi
-  if [[ "$selected" != elasticsearch ]]; then
+  if [[ ( "$suite" == all || "$suite" == joins ) && "$selected" != elasticsearch ]]; then
     printf 'Stack Overflow Joins (ParadeDB and Postgres), clients: %s\n' "${case_clients[*]}"
   fi
-  if [[ "$selected" != elasticsearch && "$selected" != postgres ]]; then
+  if [[ ( "$suite" == all || "$suite" == vector ) && "$selected" != elasticsearch && "$selected" != postgres ]]; then
     printf 'ParadeDB Vector: probe %s, clients: %s\n' "$probe" "${case_clients[*]}"
   fi
   if [[ "$skip_es_vector" == 0 && "$selected" != paradedb && "$selected" != postgres ]]; then
@@ -211,7 +236,7 @@ load_cloud_env() {
 
 [[ -x "$k6_bin" ]] || die "Missing the benchmarker k6 binary at $k6_bin"
 k6_bin="$(cd -- "$(dirname -- "$k6_bin")" && pwd)/$(basename -- "$k6_bin")"
-for script in homepage-two-term homepage-joins homepage-vector website-vs; do
+for script in "${scripts[@]}"; do
   path="$(script_dir "$script")/$script.js"
   [[ -r "$path" ]] || die "Missing $path"
 done
@@ -376,26 +401,26 @@ run_join_or_vector() {
 docker stop --time 60 "${containers[@]}" >/dev/null
 docker update --cpuset-cpus "$db_cpus" "${containers[@]}" >/dev/null
 for engine in "${engines[@]}"; do
-  case "$engine" in
-    paradedb) backend=paradedb; active_container=${containers[0]} ;;
-    elasticsearch) backend=elasticsearch; active_container=${containers[1]} ;;
-    postgres) backend=fts; active_container=${containers[2]} ;;
-  esac
+  backend=$engine
+  if [[ "$engine" == postgres ]]; then backend=fts; fi
+  active_container=$(container_for "$engine")
   printf 'Starting %s on CPUs %s\n' "$active_container" "$db_cpus"
   docker start "$active_container" >/dev/null
   wait_for_health "$active_container"
-  if [[ -n "$expected_paradedb_version" ]]; then
+  if [[ -n "$expected_paradedb_version" || "$suite" != all ]]; then
     [[ "$(docker inspect --format '{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}}' "$active_container")" == "4000000000 8589934592" ]] ||
       die "$active_container must be configured for 4 CPUs and 8 GiB."
-    if [[ "$engine" == paradedb ]]; then
-      actual_version=$(docker exec "$active_container" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d benchmark -c "SELECT extversion FROM pg_extension WHERE extname = 'pg_search'")
+    if [[ "$engine" == paradedb && -n "$expected_paradedb_version" ]]; then
+      version_database=benchmark
+      if [[ "$suite" == joins ]]; then version_database=benchmark_joins; fi
+      actual_version=$(docker exec "$active_container" psql -XAt -v ON_ERROR_STOP=1 -U postgres -d "$version_database" -c "SELECT extversion FROM pg_extension WHERE extname = 'pg_search'")
       [[ "$actual_version" == "$expected_paradedb_version" ]] ||
         die "Expected pg_search $expected_paradedb_version, found ${actual_version:-no extension}."
     fi
   fi
   if [[ "$mode" == website-home ]]; then
     run_case "$engine" two-term homepage-two-term "$backend"
-  else
+  elif [[ "$suite" == all || "$suite" == hn ]]; then
     matrix_backend=$backend
     if [[ "$engine" == elasticsearch ]]; then matrix_backend=es; fi
     cases=("${matrix_cases[@]}")
@@ -411,10 +436,10 @@ for engine in "${engines[@]}"; do
     done
   fi
 
-  if [[ "$engine" != elasticsearch ]]; then
+  if [[ ( "$suite" == all || "$suite" == joins ) && "$engine" != elasticsearch ]]; then
     run_join_or_vector "$engine" joins "$backend"
   fi
-  if [[ "$engine" == paradedb ]]; then
+  if [[ ( "$suite" == all || "$suite" == vector ) && "$engine" == paradedb ]]; then
     run_join_or_vector "$engine" vector "$backend"
     if [[ -n "$expected_paradedb_version" ]]; then
       python3 "$(script_dir homepage-vector)/check_paradedb_vector_recall.py" \

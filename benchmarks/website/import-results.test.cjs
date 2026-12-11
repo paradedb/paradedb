@@ -6,7 +6,7 @@ const path = require("node:path");
 const { test } = require("node:test");
 const matrix = require("./website-vs-matrix.json");
 
-void test("imports each client count from a shared workload export", (t) => {
+void test("merges sub-runs and imports each client count from a shared workload export", (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "website-vs-import-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const run = path.join(root, "run");
@@ -145,8 +145,83 @@ void test("imports each client count from a shared workload export", (t) => {
     recallFile,
     JSON.stringify({ probe: 124, recall: 0.951, queries: 100, neighbors: 10 }),
   );
+  const artifacts = path.join(root, "artifacts");
+  const merged = path.join(root, "merged");
+  const shards = [
+    ["hn-paradedb", { paradedb: matrix.workloads }],
+    ["hn-postgres", { postgres: matrix.workloads }],
+    ["hn-elasticsearch", { elasticsearch: matrix.workloads }],
+    ["joins", { paradedb: ["joins"], postgres: ["joins"] }],
+    ["vector", { paradedb: ["vector", "vector-recall.json"] }],
+  ];
+  const commonSettings = fs.readFileSync(
+    path.join(run, "settings.txt"),
+    "utf8",
+  );
+  for (const [part, engines] of shards) {
+    const artifact = path.join(artifacts, `website-benchmark-captures-${part}`);
+    for (const [engine, workloads] of Object.entries(engines)) {
+      fs.mkdirSync(path.join(artifact, engine), { recursive: true });
+      for (const workload of workloads) {
+        fs.symlinkSync(
+          path.join(run, engine, workload),
+          path.join(artifact, engine, workload),
+        );
+      }
+    }
+    const settings =
+      part === "vector"
+        ? commonSettings
+        : commonSettings.replace("probe=124", "probe=100");
+    fs.writeFileSync(
+      path.join(artifact, "settings.txt"),
+      settings + (engines.paradedb ? "paradedb_version=0.28.0\n" : ""),
+    );
+    fs.writeFileSync(
+      path.join(artifact, "paradedb-benchmark-commit.txt"),
+      "tested-commit\n",
+    );
+    fs.writeFileSync(
+      path.join(artifact, "paradedb-workflow-commit.txt"),
+      "workflow-commit\n",
+    );
+    fs.writeFileSync(
+      path.join(artifact, "benchmarker-commit.txt"),
+      "benchmarker-commit\n",
+    );
+    if (part === "vector") {
+      fs.writeFileSync(
+        path.join(artifact, "pdbench-commit.txt"),
+        "pdbench-commit\n",
+      );
+      fs.writeFileSync(
+        path.join(artifact, "vector-calibration.json"),
+        '{"probe":124}\n',
+      );
+    }
+  }
+  const merge = [
+    path.join(__dirname, "merge-captures.mjs"),
+    artifacts,
+    merged,
+    "tested-commit",
+  ];
+  execFileSync(process.execPath, merge);
+  const staleCommit = spawnSync(
+    process.execPath,
+    [...merge.slice(0, -1), "stale-commit"],
+    { encoding: "utf8" },
+  );
+  assert.equal(staleCommit.status, 1);
+  assert.match(staleCommit.stderr, /Mismatched source revisions/);
+
   const summary = path.join(root, "results.md");
-  const args = [path.join(__dirname, "import-results.mjs"), run, root, summary];
+  const args = [
+    path.join(__dirname, "import-results.mjs"),
+    merged,
+    root,
+    summary,
+  ];
   execFileSync(process.execPath, args);
   const report = fs.readFileSync(summary, "utf8");
   assert.match(report, /^#### Website homepage$/m);
@@ -182,7 +257,7 @@ void test("imports each client count from a shared workload export", (t) => {
     esComparison,
     JSON.parse(fs.readFileSync(esDownload, "utf8")),
   );
-  assert.deepEqual(esComparison.sources, ["run", "manual-diskbbq-run"]);
+  assert.deepEqual(esComparison.sources, ["merged", "manual-diskbbq-run"]);
   assert.equal(esComparison.environment.paradedb, "ParadeDB v0.28.0");
   assert.equal(esComparison.environment.them, "Elasticsearch 8.17.0");
   assert.equal(esComparison.run.vectorVisitPercentage, 2);

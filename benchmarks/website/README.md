@@ -58,8 +58,12 @@ Apply `benchmark-website` to a ParadeDB PR to benchmark its merge revision.
 CI removes the label so it can be reapplied and posts the homepage p95 table
 and the full PostgreSQL and Elasticsearch comparison tables alongside the run
 and patch links. Each comparison covers every workload at 1, 4, and 8 clients,
-with latency, throughput, completions, and timeouts. Apply `benchmark-nonspot` first to
-use an on-demand runner. The
+with latency, throughput, completions, and timeouts. One label queues five
+parallel jobs. Each engine gets its own Hacker News job, Stack Overflow joins
+run together on a fourth runner, and ParadeDB Cohere runs on a fifth runner.
+Each job loads its own dataset and can be retried independently. The patch job
+collects all five sets of captures from the same revision. Apply
+`benchmark-nonspot` first to use on-demand runners. The
 [**Refresh website benchmarks** workflow](https://github.com/paradedb/paradedb/actions/workflows/refresh-website-benchmarks.yml)
 can also be dispatched with a commit or release tag. In **Publish GitHub
 Release**, enable `website_benchmarks` to run it after publication and attach
@@ -90,8 +94,9 @@ The ParadeDB CI GitHub App needs read access to `paradedb/pdbench` and
 The workflow writes three artifacts.
 
 - `website-cohere-pdbench` contains the Cohere load, sweep, and plan reports.
-- `website-benchmark-captures` contains the raw k6 dashboards, summaries,
-  logs, recall check, and source revisions.
+- Each `website-benchmark-captures-*` artifact contains one job's raw k6
+  dashboards, summaries, logs, and source revisions. The vector artifact also
+  contains the recall check.
 - `website-benchmark-refresh` contains the result tables, the website base
   revision, and the patch for the homepage and both comparison pages. Apply it
   with `git apply website-benchmark-refresh.patch`.

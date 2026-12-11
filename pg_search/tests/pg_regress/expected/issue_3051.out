@@ -11,6 +11,10 @@ CALL pdb.create_paradedb_test_table(
 CREATE INDEX on mock_items USING paradedb (id, description, rating, category, (metadata::pdb.literal_normalized('lowercase=true')));
 SELECT id, description ||| 'shoes' FROM mock_items ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "mock_items" is read. A ParadeDB Custom Scan would run the search through index "mock_items_id_description_rating_category_metadata_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id | ?column? 
 ----+----------
   1 | f

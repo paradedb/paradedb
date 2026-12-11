@@ -18,15 +18,14 @@ VACUUM sfw_docs;
 SET paradedb.planner_warnings = 'warning';
 SET enable_bitmapscan = off;
 SET work_mem = '64kB';
-\set VERBOSITY default
 -- With custom scans off, the scan warning names that setting.
 SET paradedb.enable_custom_scan = off;
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
-HINT:  Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
 WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
-DETAIL:  The search runs as a filter on each row of table "sfw_docs". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
-HINT:  Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
+The search runs as a filter on each row of table "sfw_docs". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
   id   
 -------
      1
@@ -65,7 +64,7 @@ WHERE d.body ||| '7' OR t.tag ||| '3' ORDER BY d.id$$);
 SELECT d.id FROM sfw_docs d JOIN sfw_tags t ON t.doc_id = d.id
 WHERE d.body ||| '7' OR t.tag ||| '3' ORDER BY d.id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-HINT:  Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_idx".
+Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_idx".
 If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
 If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
 If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
@@ -84,7 +83,7 @@ CREATE INDEX sfw_parts_idx ON sfw_parts USING paradedb (id, body);
 SELECT p.id FROM sfw_parts p JOIN sfw_tags t ON t.doc_id = p.id
 WHERE p.body ||| '7' OR t.tag ||| '3' ORDER BY p.id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-HINT:  Run EXPLAIN on the query and find where table "sfw_parts" or its partitions are read. A ParadeDB Custom Scan would run the search through index "sfw_parts_idx".
+Run EXPLAIN on the query and find where table "sfw_parts" or its partitions are read. A ParadeDB Custom Scan would run the search through index "sfw_parts_idx".
 If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
 If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
 If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
@@ -114,14 +113,14 @@ SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY 
 
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-HINT:  Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_partial_idx".
+Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_partial_idx".
 If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
 If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
 Partial index "sfw_docs_partial_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sfw_docs_partial_idx" without its WHERE clause.
 If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
 WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
-DETAIL:  The search runs as a filter on each row of table "sfw_docs". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
-HINT:  Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
+The search runs as a filter on each row of table "sfw_docs". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
   id   
 -------
      1
@@ -132,12 +131,11 @@ HINT:  Let a ParadeDB Custom Scan run the search instead of this filter, or make
 SET paradedb.planner_warnings = 'error';
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
 ERROR:  the table is being sequentially scanned for this query, so performance may be slow
-HINT:  Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_partial_idx".
+Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_partial_idx".
 If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
 If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
 Partial index "sfw_docs_partial_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sfw_docs_partial_idx" without its WHERE clause.
 If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
-\set VERBOSITY terse
 RESET enable_seqscan;
 RESET enable_indexscan;
 RESET enable_bitmapscan;

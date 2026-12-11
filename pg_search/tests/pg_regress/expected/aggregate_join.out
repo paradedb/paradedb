@@ -1156,6 +1156,10 @@ FROM agg_join_products p
 JOIN agg_join_tags t ON p.id = t.product_id
 WHERE ((t.id @@@ pdb.all() AND t.id = 1) OR (p.id @@@ pdb.all() AND p.id = 1)) AND p.description ||| 'laptop';
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "agg_join_tags" is read. A ParadeDB Custom Scan would run the search through index "agg_join_tags_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  count 
 -------
      2
@@ -1909,6 +1913,10 @@ WHERE p.description ||| 'laptop' OR t.tag_name ||| 'fitness'
 GROUP BY p.category
 ORDER BY p.category;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "agg_join_products" is read. A ParadeDB Custom Scan would run the search through index "agg_join_products_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
   category   | total | pricey_laptops 
 -------------+-------+----------------
  Electronics |     4 |              4
@@ -1976,6 +1984,10 @@ JOIN agg_join_tags t ON p.id = t.product_id
 GROUP BY p.category
 ORDER BY p.category;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "agg_join_products" is read. A ParadeDB Custom Scan would run the search through index "agg_join_products_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
   category   | gaming | kids_laptops | max_laptop_price | tech_tags | other_tags 
 -------------+--------+--------------+------------------+-----------+------------
  Clothing    |      0 |            0 |                  |         0 |          1
@@ -2011,6 +2023,10 @@ GROUP BY p.category
 ORDER BY COUNT(*) FILTER (WHERE t.tag_name ||| 'tech') DESC, p.category
 LIMIT 2;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "agg_join_products" is read. A ParadeDB Custom Scan would run the search through index "agg_join_products_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
   category   | tech_tags 
 -------------+-----------
  Electronics |         2

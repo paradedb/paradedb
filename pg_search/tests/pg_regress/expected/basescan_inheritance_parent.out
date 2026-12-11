@@ -52,6 +52,7 @@ SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
 SET paradedb.enable_custom_scan = off;
 SELECT id, kind FROM inh_parent WHERE id @@@ pdb.all() ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | kind 
 ----+------
   1 | a

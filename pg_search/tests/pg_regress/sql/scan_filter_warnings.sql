@@ -15,7 +15,6 @@ VACUUM sfw_docs;
 SET paradedb.planner_warnings = 'warning';
 SET enable_bitmapscan = off;
 SET work_mem = '64kB';
-\set VERBOSITY default
 
 -- With custom scans off, the scan warning names that setting.
 SET paradedb.enable_custom_scan = off;
@@ -59,7 +58,6 @@ SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY 
 -- In error mode, the first warning is an error.
 SET paradedb.planner_warnings = 'error';
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
-\set VERBOSITY terse
 
 RESET enable_seqscan;
 RESET enable_indexscan;

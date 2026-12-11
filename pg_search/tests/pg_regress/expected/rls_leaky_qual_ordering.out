@@ -87,6 +87,10 @@ WHERE body @@@ 'sheriff'
   AND secret::int > 0
 ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "leaky_rls_docs" is read. A ParadeDB Custom Scan would run the search through index "leaky_rls_bm25".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id | org_id 
 ----+--------
   1 |      1
@@ -124,6 +128,10 @@ WHERE body @@@ 'sheriff'
   AND (body @@@ 'zzznomatch' OR secret::int > 0)
 ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "leaky_rls_docs" is read. A ParadeDB Custom Scan would run the search through index "leaky_rls_bm25".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id | org_id 
 ----+--------
   1 |      1

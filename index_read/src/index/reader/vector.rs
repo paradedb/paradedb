@@ -80,11 +80,20 @@ pub struct VectorRoutingResults {
     pub statistics: Vec<VectorRoutingStats>,
 }
 
+/// DSM routing slot reference backing lazy or cross-worker epoch-0 routing resolution.
+#[derive(Clone, Copy)]
+pub struct SharedVectorRoutingSlot {
+    pub state: *mut ParallelScanState,
+    pub external_area: Option<*mut pg_sys::dsa_area>,
+    pub source_idx: usize,
+    pub match_fraction_hint: Option<f64>,
+}
+
 pub struct SharedVectorRouting {
     pub budget: VectorSearchBudget,
     pub results: OnceLock<tantivy::Result<VectorRoutingResults>>,
     pub work: OnceLock<Arc<dyn SharedVectorWork>>,
-    pub shared: Option<MainThread<(*mut ParallelScanState, *mut pg_sys::dsa_area)>>,
+    pub shared: Option<MainThread<SharedVectorRoutingSlot>>,
 }
 
 impl From<VectorRoutingResults> for SharedVectorRouting {
@@ -99,6 +108,31 @@ impl From<VectorRoutingResults> for SharedVectorRouting {
 }
 
 impl SharedVectorRouting {
+    /// Creates a lazy DSM-backed routing provider for `source_idx` in `state`.
+    ///
+    /// # Safety
+    /// `state` (and `external_area` when `Some`) must outlive every participant reading from it.
+    pub unsafe fn from_dsm_slot(
+        state: *mut ParallelScanState,
+        external_area: Option<*mut pg_sys::dsa_area>,
+        source_idx: usize,
+        budget: VectorSearchBudget,
+        match_fraction_hint: Option<f64>,
+    ) -> Self {
+        let work = unsafe { shared_vector_work(state, source_idx) };
+        Self {
+            budget,
+            results: OnceLock::new(),
+            work: OnceLock::from(work),
+            shared: Some(MainThread::new(SharedVectorRoutingSlot {
+                state,
+                external_area,
+                source_idx,
+                match_fraction_hint,
+            })),
+        }
+    }
+
     pub fn work(&self) -> Arc<dyn SharedVectorWork> {
         Arc::clone(
             self.work
@@ -106,23 +140,39 @@ impl SharedVectorRouting {
         )
     }
 
-    pub fn get(&self) -> tantivy::Result<&VectorRoutingResults> {
+    /// Resolves epoch-0 global routing results (computing and publishing them into DSM if this
+    /// participant is first, or reading the published chunk from DSA otherwise).
+    pub fn resolve(
+        &self,
+        reader: &SearchIndexReader,
+        field: tantivy::schema::Field,
+        query: &[f32],
+    ) -> tantivy::Result<&VectorRoutingResults> {
         self.results
             .get_or_init(|| {
                 pg_sys::thread_check::check_active_thread();
                 run_on_main_thread(|token| {
-                    let (state, area) = *self
+                    let slot = *self
                         .shared
                         .as_ref()
-                        .expect("pending routing requires shared state")
+                        .expect("pending routing requires shared DSM slot")
                         .get(token);
-                    unsafe { (*state).poll_vector_routing_plan(area) }
-                        .map_err(|err| tantivy::TantivyError::SystemError(err.to_string()))?
-                        .ok_or_else(|| {
-                            tantivy::TantivyError::InternalError(
-                                "parallel vector scan requires routing results".into(),
-                            )
-                        })
+                    let match_fraction = slot
+                        .match_fraction_hint
+                        .unwrap_or_else(|| reader.estimate_vector_match_fraction());
+                    unsafe {
+                        super::vector_router::resolve_epoch0_routing_results(
+                            slot.state,
+                            slot.external_area,
+                            slot.source_idx,
+                            field,
+                            query,
+                            match_fraction,
+                            self.budget,
+                            reader,
+                        )
+                    }
+                    .map_err(|err| tantivy::TantivyError::SystemError(err.to_string()))
                 })
             })
             .as_ref()

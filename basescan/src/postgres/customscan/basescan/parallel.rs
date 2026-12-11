@@ -225,8 +225,8 @@ impl ParallelQueryCapable for BaseScan {
         // replaying the first published view for the life of the query, which also keeps the
         // leader's pins on those segments held that long.
         pscan_state.bitmap_reset();
+        unsafe { pscan_state.vector_routing_free_chunks(area) };
         pscan_state.reset();
-        pscan_state.vector_routing_ready = false;
         pscan_state.vector_search_budget = None;
         state.custom_state_mut().vector_routing_plan = None;
         if let Some(reader) = state.custom_state_mut().search_reader.as_mut() {

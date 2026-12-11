@@ -742,6 +742,12 @@ pub struct TopKAuxiliaryCollector {
 /// TODO: Decompose `SearchIndexReader` into smaller, focused components (e.g. separating
 /// index/segment lifecycle, query compilation & selectivity estimation, and `SA`/`RA`/Top-K
 /// search execution).
+#[derive(Clone, Copy)]
+struct VectorQueryRef<'a> {
+    field: Field,
+    vector: &'a [f32],
+}
+
 pub struct SearchIndexReader {
     index_rel: PgSearchRelation,
     searcher: Searcher,
@@ -1165,6 +1171,99 @@ impl SearchIndexReader {
             candidates: by_segment,
             statistics: router.take_statistics(),
         }
+    }
+
+    /// Checks PostgreSQL interrupts and closes per-segment IO stats after touching `ord`.
+    pub fn on_vector_segment_step(&self, ord: SegmentOrdinal) {
+        pgrx::check_for_interrupts();
+        if let Some(stats) = &self.directory.io_stats {
+            stats.end_segment(self.searcher.segment_reader(ord).segment_id());
+        }
+    }
+
+    /// Resolves `name` to its Tantivy vector [`Field`].
+    pub fn vector_field(&self, name: &FieldName) -> Result<Field> {
+        Ok(self.schema.tantivy_schema().get_field(&name.root())?)
+    }
+
+    /// Validates and prepares `query` for vector field `name`.
+    pub fn prepare_vector_query(
+        &self,
+        name: &FieldName,
+        query: Vec<f32>,
+    ) -> Result<tantivy::vector::PreparedVectorQuery<f32>> {
+        let field = self.vector_field(name)?;
+        tantivy::vector::PreparedVectorQuery::for_schema(field, query, self.schema.tantivy_schema())
+            .inspect_err(|error| report_vector_error(self.index_rel.name(), error))
+            .map_err(Into::into)
+    }
+
+    /// Returns candidate [`VectorSegment`]s for `field`, attaching coarse partition centroids
+    /// from [`SegmentStats`] when available.
+    pub fn vector_segments_for_field(&self, field: Field) -> Vec<VectorSegment> {
+        self.candidate_segment_readers()
+            .map(|(ordinal, reader)| {
+                let mut segment = VectorSegment::from((ordinal, reader));
+                segment.partition_centroid = SegmentStats::of_reader(reader)
+                    .expect("segment stats should be readable")
+                    .and_then(|stats| {
+                        stats
+                            .vector_partition(field)
+                            .expect("partition centroid should be readable")
+                    })
+                    .map(Into::into);
+                segment
+            })
+            .collect()
+    }
+
+    /// Resolves [`tantivy::vector::ProbeParams`] for this reader's current filter strategy and GUCs.
+    pub fn vector_probe_params(&self) -> tantivy::vector::ProbeParams {
+        probe_params(self)
+    }
+
+    /// Builds a Tantivy [`Weight`] covering this reader's base query (and optional range
+    /// partition bounds for `constrained_segments`).
+    pub fn vector_filter_weight(
+        &self,
+        partition_bounds: Option<&SearchQueryInput>,
+        constrained_segments: crate::api::HashSet<SegmentId>,
+    ) -> Arc<dyn Weight> {
+        let base = Arc::new(LazyWeight::new(self.query(), false, self.searcher.clone()));
+        let constrained = partition_bounds.map(|bounds| {
+            Arc::new(base.and_query(Box::new(ConstScoreQuery::new(
+                self.make_query(bounds, None),
+                0.0,
+            ))))
+        });
+        Arc::new(VectorFilterWeight {
+            base,
+            constrained,
+            visible_docs: Default::default(),
+            constrained_segments,
+        })
+    }
+
+    /// Scores strictly ascending, deduplicated `doc_ids` on `seg_ord` against `query`.
+    pub fn score_vector_docs(
+        &self,
+        seg_ord: SegmentOrdinal,
+        field: Field,
+        query: &tantivy::vector::PreparedVectorQuery<f32>,
+        doc_ids: &[DocId],
+        scratch: &mut tantivy::vector::VectorReadScratch,
+        out: &mut Vec<Option<Score>>,
+    ) -> Result<tantivy::vector::ExactScoreBatchStats> {
+        let reader = self
+            .searcher
+            .segment_reader(seg_ord)
+            .vector_index(field)
+            .inspect_err(|error| report_vector_error(self.index_rel.name(), error))?;
+        let stats = reader
+            .score_docs(query, doc_ids, scratch, out)
+            .inspect_err(|error| report_vector_error(self.index_rel.name(), error))?;
+        self.on_vector_segment_step(seg_ord);
+        Ok(stats)
     }
 
     /// Validates this reader's visible vector headers once, including an unsuccessful check.
@@ -2710,14 +2809,13 @@ impl SearchIndexReader {
                     .tantivy_schema()
                     .get_field(&name.root())
                     .expect("vector field should exist in index schema");
-                let query_vector = query_vector
+                let query_slice = query_vector
                     .resolved()
-                    .expect("vector ORDER BY query vector was never resolved")
-                    .to_vec();
+                    .expect("vector ORDER BY query vector was never resolved");
                 let max_scan_levels = gucs::vector_max_scan_levels();
                 let mut collector = TopDocs::with_limit(n)
                     .and_offset(offset)
-                    .order_by_similarity(tantivy_field, query_vector)
+                    .order_by_similarity(tantivy_field, query_slice.to_vec())
                     .with_probe_params(probe_params(self))
                     .with_max_scan_levels(max_scan_levels);
                 if let Some(state) = parallel_state_holding_shared_threshold {
@@ -2757,7 +2855,10 @@ impl SearchIndexReader {
                 let (fruit, aggregation_results) = match tie_break_count {
                     0 => self.collect_vector_maybe_auxiliary(
                         batches,
-                        tantivy_field,
+                        VectorQueryRef {
+                            field: tantivy_field,
+                            vector: query_slice,
+                        },
                         partition_bounds,
                         collector,
                         aux_collector,
@@ -2765,7 +2866,10 @@ impl SearchIndexReader {
                     ),
                     1 => self.collect_vector_maybe_auxiliary(
                         batches,
-                        tantivy_field,
+                        VectorQueryRef {
+                            field: tantivy_field,
+                            vector: query_slice,
+                        },
                         partition_bounds,
                         collector.with_tie_break(next()),
                         aux_collector,
@@ -2773,7 +2877,10 @@ impl SearchIndexReader {
                     ),
                     2 => self.collect_vector_maybe_auxiliary(
                         batches,
-                        tantivy_field,
+                        VectorQueryRef {
+                            field: tantivy_field,
+                            vector: query_slice,
+                        },
                         partition_bounds,
                         collector.with_tie_break((next(), next())),
                         aux_collector,
@@ -2781,7 +2888,10 @@ impl SearchIndexReader {
                     ),
                     3 => self.collect_vector_maybe_auxiliary(
                         batches,
-                        tantivy_field,
+                        VectorQueryRef {
+                            field: tantivy_field,
+                            vector: query_slice,
+                        },
                         partition_bounds,
                         collector.with_tie_break((next(), next(), next())),
                         aux_collector,
@@ -2789,7 +2899,10 @@ impl SearchIndexReader {
                     ),
                     4 => self.collect_vector_maybe_auxiliary(
                         batches,
-                        tantivy_field,
+                        VectorQueryRef {
+                            field: tantivy_field,
+                            vector: query_slice,
+                        },
                         partition_bounds,
                         collector.with_tie_break((next(), next(), next(), next())),
                         aux_collector,
@@ -3460,7 +3573,7 @@ impl SearchIndexReader {
     fn collect_vector_maybe_auxiliary<'a, S>(
         &self,
         reader_batches: impl Iterator<Item = Vec<(SegmentOrdinal, &'a SegmentReader, SegmentQueryKind)>>,
-        vector_field: Field,
+        vector_query: VectorQueryRef<'_>,
         partition_bounds: Option<&SearchQueryInput>,
         builder: TopDocsByVectorSimilarityBuilder<f32, S>,
         aux_collector: Option<TopKAuxiliaryCollector>,
@@ -3541,7 +3654,7 @@ impl SearchIndexReader {
                             .expect("segment stats should be readable")
                             .and_then(|stats| {
                                 stats
-                                    .vector_partition(vector_field)
+                                    .vector_partition(vector_query.field)
                                     .expect("partition centroid should be readable")
                             })
                             .map(Into::into);
@@ -3569,7 +3682,7 @@ impl SearchIndexReader {
                         prepared.with_candidates(Vec::new(), shared_work.clone())
                     } else {
                         let results = shared
-                            .get()
+                            .resolve(self, vector_query.field, vector_query.vector)
                             .expect("vector routing results should be available");
                         let candidates = routing_segments
                             .iter()

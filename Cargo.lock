@@ -1891,7 +1891,7 @@ dependencies = [
 [[package]]
 name = "datafusion-cost-model"
 version = "5.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git#d9122b285d5645bb4001b2178aa22116cc57405d"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=stuhood.dynamic-filter-within-stage#36287c167d0fbca3fcef561a5f971f27c4633257"
 dependencies = [
  "datafusion",
  "itertools 0.14.0",
@@ -2001,7 +2001,7 @@ dependencies = [
 [[package]]
 name = "datafusion-distributed"
 version = "6.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git#d9122b285d5645bb4001b2178aa22116cc57405d"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=stuhood.dynamic-filter-within-stage#36287c167d0fbca3fcef561a5f971f27c4633257"
 dependencies = [
  "arrow-flight",
  "arrow-ipc",
@@ -2831,7 +2831,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5093,13 +5093,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "ownedbytes"
 version = "0.9.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "stable_deref_trait",
 ]
@@ -5910,7 +5910,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "log",
  "multimap",
  "once_cell",
@@ -5930,7 +5930,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -5943,7 +5943,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.10.5",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -6508,7 +6508,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7333,7 +7333,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 [[package]]
 name = "tantivy"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7393,7 +7393,7 @@ dependencies = [
 [[package]]
 name = "tantivy-bitpacker"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "bitpacking",
 ]
@@ -7401,7 +7401,7 @@ dependencies = [
 [[package]]
 name = "tantivy-columnar"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "downcast-rs",
  "fastdivide",
@@ -7417,7 +7417,7 @@ dependencies = [
 [[package]]
 name = "tantivy-common"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -7451,7 +7451,7 @@ dependencies = [
 [[package]]
 name = "tantivy-quant"
 version = "0.1.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7460,7 +7460,7 @@ dependencies = [
 [[package]]
 name = "tantivy-query-grammar"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "fnv",
  "nom 7.1.3",
@@ -7472,7 +7472,7 @@ dependencies = [
 [[package]]
 name = "tantivy-sstable"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "futures-util",
  "itertools 0.14.0",
@@ -7485,7 +7485,7 @@ dependencies = [
 [[package]]
 name = "tantivy-stacker"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "fixedbitset",
  "murmurhash32",
@@ -7521,7 +7521,7 @@ dependencies = [
 [[package]]
 name = "tantivy-tokenizer-api"
 version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?branch=main#beb604dde1f1950628dc6bceeced9d6e68137c92"
+source = "git+https://github.com/paradedb/tantivy.git?branch=stuhood.vector-scan#1031be5e27d9cc5c4ec6ba38ff1b5039b63e6d21"
 dependencies = [
  "serde",
 ]
@@ -7547,7 +7547,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8426,7 +8426,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

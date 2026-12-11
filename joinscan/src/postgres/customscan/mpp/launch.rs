@@ -62,7 +62,6 @@ use crate::postgres::customscan::mpp::wakeup::{has_available_wakeup_slots, reser
 use crate::postgres::customscan::mpp::worker::{MppWorkerInputs, run_mpp_worker};
 use crate::postgres::customscan::parallel::RelParallelWorkers;
 use crate::postgres::{ParallelScanArgs, ParallelScanState};
-use crate::scan::execution_plan::prepare_vector_routing;
 use crate::scan::info::RowEstimate;
 
 /// `state_values()` order. Each index maps to a `ParallelState` TOC entry the workers look up.
@@ -418,7 +417,6 @@ pub unsafe fn launch_mpp(
         unsafe { (*estate).es_parallel_workers_to_launch += requested_bg.get() as i32 };
     }
     let attach = launcher.launch()?;
-    prepare_vector_routing(physical);
 
     let t_attach = std::time::Instant::now();
     let finish = attach.wait_for_attach()?;
@@ -479,6 +477,30 @@ pub unsafe fn launch_mpp(
     // each worker injects its own pointer at decode.
     unsafe { crate::scan::execution_plan::stamp_parallel_state(physical, scan_ptr) };
 
+    // If the plan includes any vector scan that shares DSM routing (`VectorClusterScanExec` or
+    // vector `LazySort`), allocate a per-launch Postgres DSA area and publish its handle before
+    // releasing workers on `GO_RUN`.
+    let mut needs_vector_routing_dsa = false;
+    crate::scan::execution_plan::visit_index_scans(physical, &mut |scan| match scan {
+        crate::scan::execution_plan::IndexScanNodeRef::VectorCluster(_) => {
+            needs_vector_routing_dsa = true;
+        }
+        crate::scan::execution_plan::IndexScanNodeRef::PgSearch(pg_scan)
+            if pg_scan.vector_order_by().is_some() =>
+        {
+            needs_vector_routing_dsa = true;
+        }
+        _ => {}
+    });
+    let vector_routing_dsa = if needs_vector_routing_dsa {
+        let guard =
+            unsafe { crate::postgres::customscan::mpp::glue::VectorRoutingDsaGuard::create() };
+        unsafe { (*scan_ptr).set_vector_routing_dsa_handle(guard.handle()) };
+        Some(guard)
+    } else {
+        None
+    };
+
     // Initialize the leader's rings now that we're committed to the parallel path. After launch on
     // purpose: the serial fallbacks above never create the DSM-backed ring streams.
     let mesh_ptr = match finish.state_manager().slice_mut::<u8>(MESH_IDX) {
@@ -497,6 +519,7 @@ pub unsafe fn launch_mpp(
         };
     timing.leader_setup_us = t_setup.elapsed().as_micros() as u64;
     leader.timing = timing;
+    leader.vector_routing_dsa = vector_routing_dsa;
 
     // Registered here (not in `leader_setup`) because this is the first point with both the segment
     // (`finish`) and the leader streams (`leader`) in hand.

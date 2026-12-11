@@ -476,54 +476,65 @@ impl BaseScanState {
         query_area: *mut pg_sys::dsa_area,
         defer: bool,
     ) {
-        let plan = match self.orderby_info().as_ref().and_then(|infos| infos.first()) {
-            Some(OrderByInfo {
-                feature:
-                    OrderByFeature::VectorDistance {
-                        name, query_vector, ..
-                    },
-                ..
-            }) if self.needs_vector_routing() => {
-                // A nonparticipating leader never executes this scan, so it must route at init.
-                let parallel = self.parallel.expect("parallel scan must be attached");
-                if unsafe { (*parallel.dsm_ptr()).vector_search_budget.is_none() } {
-                    let budget = self
-                        .search_reader
-                        .as_ref()
-                        .expect("search reader must be open")
-                        .vector_search_budget(name);
-                    unsafe { (*parallel.dsm_ptr()).vector_search_budget = Some(budget) };
-                }
-                if defer {
-                    self.vector_routing_pending = true;
-                    return;
-                }
-                let query = query_vector
-                    .resolved()
-                    .expect("query vector must be resolved before routing");
-                let reader = self
-                    .search_reader
-                    .as_ref()
-                    .expect("search reader must be open");
-                Some(reader.vector_routing_plan(
-                    name,
-                    query,
-                    reader.estimate_vector_match_fraction(),
-                    unsafe { (*parallel.dsm_ptr()).vector_search_budget.unwrap() },
-                ))
-            }
-            _ => None,
+        let Some(OrderByInfo {
+            feature:
+                OrderByFeature::VectorDistance {
+                    name, query_vector, ..
+                },
+            ..
+        }) = self.orderby_info().as_ref().and_then(|infos| infos.first())
+        else {
+            return;
         };
+        if !self.needs_vector_routing() {
+            return;
+        }
         let parallel = self.parallel.expect("parallel scan must be attached");
-        unsafe { (*parallel.dsm_ptr()).publish_vector_routing_plan(query_area, plan.as_ref()) }
-            .expect("should be able to publish the vector routing plan");
-        let plan = plan.map(|plan| {
-            let shared = SharedVectorRouting::from(plan);
-            shared.work.get_or_init(|| unsafe {
-                crate::index::reader::vector::shared_vector_work(parallel.dsm_ptr(), 0)
-            });
-            Arc::new(shared)
+        let budget = if let Some(b) = unsafe { (*parallel.dsm_ptr()).vector_search_budget } {
+            b
+        } else {
+            let b = self
+                .search_reader
+                .as_ref()
+                .expect("search reader must be open")
+                .vector_search_budget(name);
+            unsafe { (*parallel.dsm_ptr()).vector_search_budget = Some(b) };
+            b
+        };
+        if defer {
+            self.vector_routing_pending = true;
+            return;
+        }
+        // A nonparticipating leader never executes this scan, so it eagerly populates epoch 0
+        // in `vector_routing_slots[0]` before workers start.
+        let query = query_vector
+            .resolved()
+            .expect("query vector must be resolved before routing");
+        let reader = self
+            .search_reader
+            .as_ref()
+            .expect("search reader must be open");
+        let field = reader
+            .vector_field(name)
+            .expect("vector field must exist in index schema");
+        let results = unsafe {
+            crate::index::reader::vector_router::resolve_epoch0_routing_results(
+                parallel.dsm_ptr(),
+                Some(query_area),
+                0,
+                field,
+                query,
+                reader.estimate_vector_match_fraction(),
+                budget,
+                reader,
+            )
+        }
+        .expect("should be able to publish the vector routing plan");
+        let shared = SharedVectorRouting::from(results);
+        shared.work.get_or_init(|| unsafe {
+            crate::index::reader::vector::shared_vector_work(parallel.dsm_ptr(), 0)
         });
+        let plan = Some(Arc::new(shared));
         self.vector_routing_plan = plan.clone();
         self.vector_routing_pending = false;
         if let Some(reader) = self.search_reader.as_mut() {

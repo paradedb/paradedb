@@ -111,6 +111,7 @@ fn ensure_column_fetched(
         }
         WhichFastField::Score(_)
         | WhichFastField::VectorScore(_)
+        | WhichFastField::VectorScoreUpper(_)
         | WhichFastField::Ctid
         | WhichFastField::TableOid
         | WhichFastField::Junk(_)
@@ -485,10 +486,13 @@ impl Scanner {
         memoized_columns: &mut [Option<ArrayRef>],
     ) {
         let has_bm25_score = self.which_fast_fields.iter().any(|ff| ff.is_score());
-        let has_vector_score = self.which_fast_fields.iter().any(|ff| ff.is_vector_score());
+        let has_vector_score = self
+            .which_fast_fields
+            .iter()
+            .any(|ff| ff.is_vector_score() || ff.is_vector_score_upper());
         // `SearchIndexScore` only carries a single `f32` score per document (either BM25 or
         // vector similarity; see <https://github.com/paradedb/paradedb/issues/7141>), so a single
-        // leaf scan must never request both `Score` and `VectorScore`.
+        // leaf scan must never request both `Score` and `VectorScore`/`VectorScoreUpper`.
         assert!(
             !(has_bm25_score && has_vector_score),
             "Scanner cannot populate both BM25 Score and VectorScore on the same table scan"
@@ -509,7 +513,7 @@ impl Scanner {
         if has_bm25_score || has_vector_score {
             let scores_array = Arc::new(Float32Array::from(scores)) as ArrayRef;
             for (idx, ff) in self.which_fast_fields.iter().enumerate() {
-                if ff.is_score() || ff.is_vector_score() {
+                if ff.is_score() || ff.is_vector_score() || ff.is_vector_score_upper() {
                     memoized_columns[idx] = Some(scores_array.clone());
                 }
             }
@@ -650,6 +654,47 @@ impl Scanner {
         ))
     }
 
+    /// Materializes a single-segment batch of ascending `doc_ids` with precomputed per-row
+    /// scores (e.g. quantized upper-bound scores from `VectorClusterScanExec`), applying
+    /// pre-materialization filters and visibility checks without cross-segment sorting or
+    /// interleaving.
+    #[allow(clippy::too_many_arguments)]
+    pub fn materialize_segment_batch_with_scores(
+        &mut self,
+        segment_ord: SegmentOrdinal,
+        doc_ids: Vec<DocId>,
+        scores: Vec<Score>,
+        ffhelper: &Arc<FFHelper>,
+        visibility: &mut VisibilityChecker,
+        pre_filters: Option<&crate::scan::pre_filter::PreFilters<'_>>,
+        schema: &SchemaRef,
+    ) -> datafusion::common::Result<Option<RecordBatch>> {
+        if crate::postgres::customscan::mpp::check_for_interrupts_or_cancel() {
+            return Err(crate::postgres::customscan::mpp::interrupted());
+        }
+        if doc_ids.is_empty() {
+            return Ok(None);
+        }
+        debug_assert_eq!(doc_ids.len(), scores.len());
+        // Consecutive clusters on the same segment can revisit `segment_ord` with smaller
+        // `DocId`s than the previous cluster; reset `current_segment_ord` so any forward-only
+        // `ActiveTagScorer`s re-initialize cleanly.
+        self.current_segment_ord = None;
+        let batch = self.materialize_segment_batch(
+            segment_ord,
+            scores,
+            doc_ids,
+            None,
+            ffhelper,
+            visibility,
+            pre_filters,
+        );
+        if batch.num_rows == 0 {
+            return Ok(None);
+        }
+        Ok(Some(batch.to_record_batch(schema)))
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn materialize_segment_batch(
         &mut self,
@@ -746,7 +791,9 @@ impl Scanner {
             .enumerate()
             .map(|(ff_index, which_ff)| match which_ff {
                 WhichFastField::Ctid => Some(ctids_array.clone().unwrap()),
-                WhichFastField::Score(_) | WhichFastField::VectorScore(_) => {
+                WhichFastField::Score(_)
+                | WhichFastField::VectorScore(_)
+                | WhichFastField::VectorScoreUpper(_) => {
                     Some(memoized_columns[ff_index].clone().unwrap())
                 }
                 WhichFastField::TableOid => {

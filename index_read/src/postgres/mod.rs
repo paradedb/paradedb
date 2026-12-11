@@ -24,22 +24,22 @@ pub mod parallel;
 pub mod shared_threshold;
 
 use std::alloc::Layout;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
 use crate::gucs;
 use crate::index::mvcc::{
     MutableChunkBounds, MutableSegmentVersion, SegmentView, SegmentViewDocs, SegmentViewEntry,
 };
-use crate::index::reader::vector::VectorRoutingResults;
 use crate::postgres::condition_variable::ConditionVariable;
 use crate::postgres::customscan::mpp::check_for_interrupts_or_cancel;
 use crate::postgres::locks::Spinlock;
 use crate::postgres::shared_threshold::ParallelScanThresholdState;
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::SharedBitmapHandle;
-use tantivy::vector::VectorSearchBudget;
+use tantivy::vector::{VectorSearchBudget, VectorSearchBudgetRaw};
 
 use pgrx::{check_for_interrupts, pg_sys};
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
@@ -132,6 +132,258 @@ const SEGMENT_ID_SIZE: usize = 16;
 
 const SEGMENT_CLAIM_UNCLAIMED: i32 = -2;
 
+/// Sentinel `cluster_id` in [`RoutedClusterEntry`] marking a flat (unclustered) segment.
+pub const FLAT_SEGMENT_CLUSTER_SENTINEL: u32 = u32::MAX;
+
+/// Maximum widening epochs per source in DSM chunked append-only vector routing storage.
+/// Because widening doubles `router_k`, 16 epochs cover `65_536 * k_0` clusters.
+pub const MAX_ROUTING_EPOCHS: usize = 16;
+
+/// One ranked work item stored in DSA for shared vector routing.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct RoutedClusterEntry {
+    pub segment_ord: u32,
+    /// [`FLAT_SEGMENT_CLUSTER_SENTINEL`] for a flat segment; otherwise the IVF cluster id.
+    pub cluster_id: u32,
+    pub centroid_sim: f32,
+}
+
+/// Immutable DSA chunk descriptor for one routing epoch.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RoutingChunkDesc {
+    pub ptr: pg_sys::dsa_pointer,
+    pub len: u32,
+}
+
+/// Lifecycle state of one source's DSM vector routing slot.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorRoutingSlotState {
+    Uninit = 0,
+    Routing = 1,
+    Ready = 2,
+    Widening = 3,
+    Exhausted = 4,
+}
+
+/// Per-source chunked append-only vector routing state stored in `ParallelScanPayload`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct VectorRoutingSlot {
+    pub state: u8,
+    pub epoch: u32,
+    pub initial_k: u32,
+    pub current_k: u32,
+    pub total_clusters: u32,
+    /// Total non-flat IVF cluster entries published across epochs `0..epoch`.
+    pub clusters_routed_total: u32,
+    /// Total routed IVF cluster entries probed across all participants so far. Used alongside
+    /// `clusters_routed_total` and `SharedVectorWork` to avoid widening while sibling workers
+    /// still hold unprobed epoch clusters projected to exhaust the global work budget.
+    pub clusters_probed_total: AtomicU32,
+    /// Monotonically increasing stream participant id (`>= 0`) so multiplexed tasks on the
+    /// same worker process never collide on `vector_segment_owners`.
+    pub next_participant_id: AtomicI32,
+    pub budget: VectorSearchBudgetRaw,
+    /// Optional CBOR-encoded epoch-0 `Vec<VectorRoutingStats>` stored in DSA so
+    /// non-participating leaders (e.g. `BaseScan` with `parallel_leader_participation = off`)
+    /// can pass routing stats to workers for `EXPLAIN ANALYZE`.
+    pub stats_ptr: pg_sys::dsa_pointer,
+    pub stats_len: u32,
+    pub chunks: [RoutingChunkDesc; MAX_ROUTING_EPOCHS],
+}
+
+impl VectorRoutingSlot {
+    fn reset_in_place(&mut self) {
+        self.state = VectorRoutingSlotState::Uninit as u8;
+        self.epoch = 0;
+        self.initial_k = 0;
+        self.current_k = 0;
+        self.total_clusters = 0;
+        self.clusters_routed_total = 0;
+        self.clusters_probed_total.store(0, Ordering::Relaxed);
+        self.next_participant_id.store(0, Ordering::Relaxed);
+        self.budget = VectorSearchBudgetRaw::default();
+        self.stats_ptr = 0;
+        self.stats_len = 0;
+        self.chunks = [RoutingChunkDesc::default(); MAX_ROUTING_EPOCHS];
+    }
+}
+
+/// Outcome of attempting to initialize a source's DSM routing slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorRoutingInitAction {
+    /// Caller won the `Uninit -> Routing` transition and must compute & publish epoch 0.
+    RunRouting,
+    /// Another participant is currently routing; caller should wait for readiness.
+    Wait,
+    /// Epoch 0 is already published and readable.
+    Ready,
+}
+
+/// Outcome of attempting to widen a source's DSM routing slot past `seen_epoch`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorRoutingWidenAction {
+    /// Caller won the `Ready -> Widening` transition and must compute & publish the next epoch.
+    RunWiden { current_k: u32 },
+    /// Another participant is currently widening; caller should wait.
+    Wait,
+    /// A newer epoch was already published past `seen_epoch`.
+    Advanced,
+    /// All clusters have already been published (or max epochs reached).
+    Exhausted,
+}
+
+/// Widening lifecycle observed in a [`VectorRoutingChunkSnapshot`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VectorRoutingWidenState {
+    /// Additional clusters exist beyond the published epochs and no widen is currently running.
+    Ready,
+    /// Another participant is currently computing the next widened epoch.
+    Widening,
+    /// All clusters have been published or `MAX_ROUTING_EPOCHS` has been reached.
+    Exhausted,
+}
+
+/// Snapshot of a source's published DSM routing chunks.
+#[derive(Clone, Copy, Debug)]
+pub struct VectorRoutingChunkSnapshot {
+    pub epoch: u32,
+    pub widen_state: VectorRoutingWidenState,
+    pub initial_k: u32,
+    pub clusters_routed_total: u32,
+    pub budget: VectorSearchBudget,
+    pub stats_ptr: pg_sys::dsa_pointer,
+    pub stats_len: u32,
+    pub chunks: [RoutingChunkDesc; MAX_ROUTING_EPOCHS],
+}
+
+// Process-local refcounted registry of attached Postgres DSA areas so leader participation
+// and multi-task MPP workers never call `dsa_attach` twice on the same `dsa_handle`.
+struct LocalDsaEntry {
+    area: *mut pg_sys::dsa_area,
+    refs: usize,
+    owns_attach: bool,
+}
+
+thread_local! {
+    static LOCAL_DSA_AREAS: RefCell<crate::api::HashMap<pg_sys::dsa_handle, LocalDsaEntry>> =
+        RefCell::new(crate::api::HashMap::default());
+}
+
+/// Registers an externally owned DSA area (e.g., `es_query_dsa` or leader-created MPP DSA)
+/// for the current backend so [`AttachedDsaGuard::attach`] borrows it without re-attaching.
+pub unsafe fn register_external_dsa_area(handle: pg_sys::dsa_handle, area: *mut pg_sys::dsa_area) {
+    if handle == 0 || area.is_null() {
+        return;
+    }
+    LOCAL_DSA_AREAS.with(|map| {
+        let mut map = map.borrow_mut();
+        match map.get_mut(&handle) {
+            Some(entry) => {
+                entry.refs += 1;
+            }
+            None => {
+                map.insert(
+                    handle,
+                    LocalDsaEntry {
+                        area,
+                        refs: 1,
+                        owns_attach: false,
+                    },
+                );
+            }
+        }
+    });
+}
+
+/// Unregisters a previously registered external DSA area before the owner detaches it.
+pub unsafe fn unregister_external_dsa_area(handle: pg_sys::dsa_handle) {
+    if handle == 0 {
+        return;
+    }
+    LOCAL_DSA_AREAS.with(|map| {
+        let mut map = map.borrow_mut();
+        if let Some(entry) = map.get_mut(&handle) {
+            entry.refs = entry.refs.saturating_sub(1);
+            if entry.refs == 0 {
+                map.remove(&handle);
+            }
+        }
+    });
+}
+
+/// RAII handle to a process-attached Postgres DSA area. Multiple guards for the same
+/// `dsa_handle` in the same backend share one attachment and detach only when the last
+/// owned guard drops.
+pub struct AttachedDsaGuard {
+    handle: pg_sys::dsa_handle,
+    area: *mut pg_sys::dsa_area,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
+}
+
+impl AttachedDsaGuard {
+    /// Borrows an already-attached DSA area for `handle`, or attaches it once for this backend.
+    ///
+    /// # Safety
+    /// Must be called on the Postgres main thread while `handle` references a live DSA area.
+    pub unsafe fn attach(handle: pg_sys::dsa_handle) -> Option<Self> {
+        if handle == 0 {
+            return None;
+        }
+        let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
+        let area = LOCAL_DSA_AREAS.with(|map| {
+            let mut map = map.borrow_mut();
+            if let Some(entry) = map.get_mut(&handle) {
+                entry.refs += 1;
+                return entry.area;
+            }
+            let area = unsafe { pg_sys::dsa_attach(handle) };
+            map.insert(
+                handle,
+                LocalDsaEntry {
+                    area,
+                    refs: 1,
+                    owns_attach: true,
+                },
+            );
+            area
+        });
+        Some(Self {
+            handle,
+            area,
+            owner,
+        })
+    }
+
+    pub fn area(&self) -> *mut pg_sys::dsa_area {
+        self.area
+    }
+}
+
+crate::impl_safe_drop!(AttachedDsaGuard, |self| {
+    let to_detach = LOCAL_DSA_AREAS.with(|map| {
+        let mut map = map.borrow_mut();
+        if let Some(entry) = map.get_mut(&self.handle) {
+            entry.refs = entry.refs.saturating_sub(1);
+            if entry.refs == 0 {
+                let removed = map.remove(&self.handle).unwrap();
+                if removed.owns_attach {
+                    return Some(removed.area);
+                }
+            }
+        }
+        None
+    });
+    if let Some(area) = to_detach {
+        self.owner.run_if_live(|| unsafe {
+            pg_sys::dsa_detach(area);
+        });
+    }
+});
+
 /// `all_docs_flags` value: `all_max_docs`/`all_deleted_docs` hold the mutable segment's bound.
 const SEGMENT_FLAG_MUTABLE_WHOLE: u8 = 1;
 const SEGMENT_FLAG_MUTABLE_CHUNK: u8 = 2;
@@ -213,6 +465,11 @@ struct ParallelScanPayloadLayout {
     /// partitioning source.
     remaining_by_source: Range<usize>,
     vector_work: Range<usize>,
+    /// One [`VectorRoutingSlot`] per source for chunked append-only DSM vector routing.
+    vector_routing_slots: Range<usize>,
+    /// One `AtomicI32` per segment (all sources, `all_ids` order) for lock-free global-order
+    /// segment ownership claiming during shared vector routing.
+    vector_segment_owners: Range<usize>,
     /// One `u32` per segment (all sources, `all_ids` order): the first count slot of the
     /// segment's [`SegmentViewDocs`]; see [`encode_docs`].
     all_max_docs: Range<usize>,
@@ -272,6 +529,16 @@ impl ParallelScanPayloadLayout {
         let work_layout = Layout::array::<tantivy::vector::AtomicVectorWork>(n_sources)?;
         let (layout, work_offset) = layout.extend(work_layout)?;
         let vector_work = work_offset..(work_offset + work_layout.size());
+
+        let routing_slots_layout = Layout::array::<VectorRoutingSlot>(n_sources)?;
+        let (layout, routing_slots_offset) = layout.extend(routing_slots_layout)?;
+        let vector_routing_slots =
+            routing_slots_offset..(routing_slots_offset + routing_slots_layout.size());
+
+        let seg_owners_layout = Layout::array::<AtomicI32>(total_segs)?;
+        let (layout, seg_owners_offset) = layout.extend(seg_owners_layout)?;
+        let vector_segment_owners =
+            seg_owners_offset..(seg_owners_offset + seg_owners_layout.size());
 
         // Per-segment view docs for every source: [u32; total_segs] x 2 and [u8; total_segs].
         let all_max_layout = Layout::array::<u32>(total_segs)?;
@@ -336,6 +603,8 @@ impl ParallelScanPayloadLayout {
             all_ids: all_ids_range,
             remaining_by_source: remaining_range,
             vector_work,
+            vector_routing_slots,
+            vector_segment_owners,
             all_max_docs: all_max_docs_range,
             all_deleted_docs: all_deleted_docs_range,
             all_docs_flags: all_docs_flags_range,
@@ -387,6 +656,16 @@ impl ParallelScanPayload {
             unsafe {
                 self.vector_work_ptr(source)
                     .write(tantivy::vector::AtomicVectorWork::default());
+                let slot = self.vector_routing_slot_ptr(source);
+                std::ptr::write_bytes(slot, 0, 1);
+                (*slot).reset_in_place();
+            }
+        }
+        let total_segs: usize = all_nsegments.iter().sum();
+        for seg in 0..total_segs {
+            unsafe {
+                self.vector_segment_owner_ptr(seg)
+                    .write(AtomicI32::new(SEGMENT_CLAIM_UNCLAIMED));
             }
         }
 
@@ -453,6 +732,29 @@ impl ParallelScanPayload {
                 .add(self.layout.vector_work.start)
                 .cast::<tantivy::vector::AtomicVectorWork>()
                 .add(source)
+                .cast_mut()
+        }
+    }
+
+    fn vector_routing_slot_ptr(&self, source: usize) -> *mut VectorRoutingSlot {
+        assert!(source < self.all_counts().len());
+        unsafe {
+            std::ptr::addr_of!(self.data)
+                .cast::<u8>()
+                .add(self.layout.vector_routing_slots.start)
+                .cast::<VectorRoutingSlot>()
+                .add(source)
+                .cast_mut()
+        }
+    }
+
+    fn vector_segment_owner_ptr(&self, flat_seg_idx: usize) -> *mut AtomicI32 {
+        unsafe {
+            std::ptr::addr_of!(self.data)
+                .cast::<u8>()
+                .add(self.layout.vector_segment_owners.start)
+                .cast::<AtomicI32>()
+                .add(flat_seg_idx)
                 .cast_mut()
         }
     }
@@ -682,9 +984,7 @@ pub struct ParallelScanState {
     query: pg_sys::dsa_pointer,
     query_len: usize,
     pub vector_search_budget: Option<VectorSearchBudget>,
-    vector_routing_plan: pg_sys::dsa_pointer,
-    vector_routing_plan_len: usize,
-    pub vector_routing_ready: bool,
+    vector_routing_dsa_handle: pg_sys::dsa_handle,
     vector_routing_cv: ConditionVariable,
 
     spilled: AtomicU32,
@@ -738,9 +1038,7 @@ impl ParallelScanState {
         self.query = 0;
         self.query_len = 0;
         self.vector_search_budget = None;
-        self.vector_routing_plan = 0;
-        self.vector_routing_plan_len = 0;
-        self.vector_routing_ready = false;
+        self.vector_routing_dsa_handle = 0;
         self.vector_routing_cv.init();
         self.spilled.store(0, Ordering::Relaxed);
         self.shared_threshold.init();
@@ -1205,78 +1503,6 @@ impl ParallelScanState {
         self.query_len = query.len();
     }
 
-    /// Leader-only publication; workers cannot probe until the plan is ready.
-    pub unsafe fn publish_vector_routing_plan(
-        &mut self,
-        area: *mut pg_sys::dsa_area,
-        plan: Option<&VectorRoutingResults>,
-    ) -> anyhow::Result<()> {
-        unsafe {
-            if self.vector_routing_plan != 0 {
-                pg_sys::dsa_free(area, self.vector_routing_plan);
-            }
-            self.vector_routing_plan = 0;
-            self.vector_routing_plan_len = 0;
-            if let Some(plan) = plan {
-                let bytes = serde_cbor::to_vec(plan)?;
-                self.vector_routing_plan = pg_sys::dsa_allocate_extended(area, bytes.len(), 0);
-                std::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    pg_sys::dsa_get_address(area, self.vector_routing_plan).cast::<u8>(),
-                    bytes.len(),
-                );
-                self.vector_routing_plan_len = bytes.len();
-            }
-        }
-        {
-            let _lock = self.mutex.acquire();
-            self.vector_routing_ready = true;
-        }
-        self.vector_routing_cv.broadcast();
-        Ok(())
-    }
-
-    /// Workers wait here until the leader publishes the routing plan, then read it from shared memory.
-    pub unsafe fn poll_vector_routing_plan(
-        &mut self,
-        area: *mut pg_sys::dsa_area,
-    ) -> anyhow::Result<Option<VectorRoutingResults>> {
-        loop {
-            unsafe { pg_sys::ResetLatch(pg_sys::MyLatch) };
-            if check_for_interrupts_or_cancel() {
-                ConditionVariable::cancel_sleep();
-                anyhow::bail!("vector routing interrupted");
-            }
-            self.vector_routing_cv.prepare_to_sleep();
-            {
-                let _lock = self.mutex.acquire();
-                if self.vector_routing_ready {
-                    break;
-                }
-            }
-            // ConditionVariableSleep would swallow cancellation while Tokio holds interrupts.
-            unsafe {
-                pg_sys::WaitLatch(
-                    pg_sys::MyLatch,
-                    (pg_sys::WL_LATCH_SET | pg_sys::WL_EXIT_ON_PM_DEATH) as i32,
-                    -1,
-                    pg_sys::PG_WAIT_EXTENSION,
-                );
-            }
-        }
-        ConditionVariable::cancel_sleep();
-        if self.vector_routing_plan == 0 {
-            return Ok(None);
-        }
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                pg_sys::dsa_get_address(area, self.vector_routing_plan).cast::<u8>(),
-                self.vector_routing_plan_len,
-            )
-        };
-        Ok(Some(serde_cbor::from_slice(bytes)?))
-    }
-
     /// Worker: the query the leader published for this round.
     pub unsafe fn query(&self, area: *mut pg_sys::dsa_area) -> anyhow::Result<SearchQueryInput> {
         anyhow::ensure!(self.query != 0, "no query was published for this scan");
@@ -1319,6 +1545,14 @@ impl ParallelScanState {
                 self.payload
                     .vector_work_ptr(source)
                     .write(tantivy::vector::AtomicVectorWork::default());
+                (*self.payload.vector_routing_slot_ptr(source)).reset_in_place();
+            }
+        }
+        let total_segs: usize = counts.iter().map(|&c| c as usize).sum();
+        for seg in 0..total_segs {
+            unsafe {
+                (*self.payload.vector_segment_owner_ptr(seg))
+                    .store(SEGMENT_CLAIM_UNCLAIMED, Ordering::Relaxed);
             }
         }
         // NOTE: We do not reset `queries_per_worker` here, so that it can be tracked across
@@ -1327,6 +1561,363 @@ impl ParallelScanState {
 
     pub(crate) fn vector_work(&self, source: usize) -> &tantivy::vector::AtomicVectorWork {
         unsafe { &*self.payload.vector_work_ptr(source) }
+    }
+
+    /// Publishes the DSA handle backing chunked vector routing allocations for this scan.
+    pub fn set_vector_routing_dsa_handle(&mut self, handle: pg_sys::dsa_handle) {
+        self.vector_routing_dsa_handle = handle;
+    }
+
+    /// Returns the DSA handle backing chunked vector routing allocations (`0` if unset).
+    pub fn vector_routing_dsa_handle(&self) -> pg_sys::dsa_handle {
+        self.vector_routing_dsa_handle
+    }
+
+    /// Allocates a globally unique stream participant id (`>= 0`) for `source_idx`.
+    pub fn vector_routing_next_participant_id(&self, source_idx: usize) -> i32 {
+        unsafe { &*self.payload.vector_routing_slot_ptr(source_idx) }
+            .next_participant_id
+            .fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Attempts to claim initial routing for `source_idx`.
+    pub fn vector_routing_try_claim_init(&mut self, source_idx: usize) -> VectorRoutingInitAction {
+        let _lock = self.mutex.acquire();
+        let slot = unsafe { &mut *self.payload.vector_routing_slot_ptr(source_idx) };
+        match slot.state {
+            s if s == VectorRoutingSlotState::Uninit as u8 => {
+                slot.state = VectorRoutingSlotState::Routing as u8;
+                VectorRoutingInitAction::RunRouting
+            }
+            s if s == VectorRoutingSlotState::Routing as u8 => VectorRoutingInitAction::Wait,
+            _ => VectorRoutingInitAction::Ready,
+        }
+    }
+
+    /// Publishes epoch 0 (`chunks[0]`) for `source_idx` and wakes waiting participants.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn vector_routing_publish_initial(
+        &mut self,
+        source_idx: usize,
+        area: *mut pg_sys::dsa_area,
+        entries: &[RoutedClusterEntry],
+        stats_bytes: &[u8],
+        budget: VectorSearchBudget,
+        current_k: u32,
+        total_clusters: u32,
+        exhausted: bool,
+    ) {
+        let chunk = unsafe { Self::alloc_routing_chunk(area, entries) };
+        let (stats_ptr, stats_len) = if stats_bytes.is_empty() {
+            (0, 0)
+        } else {
+            let ptr = unsafe { pg_sys::dsa_allocate_extended(area, stats_bytes.len(), 0) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    stats_bytes.as_ptr(),
+                    pg_sys::dsa_get_address(area, ptr).cast::<u8>(),
+                    stats_bytes.len(),
+                );
+            }
+            (ptr, stats_bytes.len() as u32)
+        };
+        {
+            let _lock = self.mutex.acquire();
+            let slot = unsafe { &mut *self.payload.vector_routing_slot_ptr(source_idx) };
+            let ivf_count = entries
+                .iter()
+                .filter(|e| e.cluster_id != FLAT_SEGMENT_CLUSTER_SENTINEL)
+                .count() as u32;
+            slot.chunks[0] = chunk;
+            slot.stats_ptr = stats_ptr;
+            slot.stats_len = stats_len;
+            slot.epoch = 1;
+            slot.initial_k = current_k;
+            slot.current_k = current_k;
+            slot.total_clusters = total_clusters;
+            slot.clusters_routed_total = ivf_count;
+            slot.clusters_probed_total.store(0, Ordering::Relaxed);
+            slot.budget = budget.to_raw();
+            slot.state = if exhausted {
+                VectorRoutingSlotState::Exhausted as u8
+            } else {
+                VectorRoutingSlotState::Ready as u8
+            };
+        }
+        self.vector_routing_cv.broadcast();
+    }
+
+    /// Waits until `source_idx` has published epoch 0 (`Ready`, `Widening`, or `Exhausted`).
+    pub fn vector_routing_wait_ready(&mut self, source_idx: usize) -> anyhow::Result<()> {
+        loop {
+            unsafe { pg_sys::ResetLatch(pg_sys::MyLatch) };
+            if check_for_interrupts_or_cancel() {
+                ConditionVariable::cancel_sleep();
+                anyhow::bail!("vector routing interrupted");
+            }
+            self.vector_routing_cv.prepare_to_sleep();
+            {
+                let _lock = self.mutex.acquire();
+                let state = unsafe { (*self.payload.vector_routing_slot_ptr(source_idx)).state };
+                if state != VectorRoutingSlotState::Uninit as u8
+                    && state != VectorRoutingSlotState::Routing as u8
+                {
+                    break;
+                }
+            }
+            unsafe {
+                pg_sys::WaitLatch(
+                    pg_sys::MyLatch,
+                    (pg_sys::WL_LATCH_SET | pg_sys::WL_EXIT_ON_PM_DEATH) as i32,
+                    -1,
+                    pg_sys::PG_WAIT_EXTENSION,
+                );
+            }
+        }
+        ConditionVariable::cancel_sleep();
+        Ok(())
+    }
+
+    /// Reads the currently published chunks, epoch, budget, and widening eligibility for `source_idx`.
+    pub fn vector_routing_snapshot_chunks(
+        &mut self,
+        source_idx: usize,
+    ) -> VectorRoutingChunkSnapshot {
+        let _lock = self.mutex.acquire();
+        let slot = unsafe { &*self.payload.vector_routing_slot_ptr(source_idx) };
+        let widen_state = if slot.state == VectorRoutingSlotState::Exhausted as u8
+            || (slot.epoch as usize) >= MAX_ROUTING_EPOCHS
+        {
+            VectorRoutingWidenState::Exhausted
+        } else if slot.state == VectorRoutingSlotState::Widening as u8 {
+            VectorRoutingWidenState::Widening
+        } else {
+            VectorRoutingWidenState::Ready
+        };
+        VectorRoutingChunkSnapshot {
+            epoch: slot.epoch,
+            widen_state,
+            initial_k: slot.initial_k,
+            clusters_routed_total: slot.clusters_routed_total,
+            budget: VectorSearchBudget::from_raw(slot.budget),
+            stats_ptr: slot.stats_ptr,
+            stats_len: slot.stats_len,
+            chunks: slot.chunks,
+        }
+    }
+
+    /// Records that one routed IVF cluster for `source_idx` has been probed by a participant.
+    pub fn vector_routing_record_cluster_probed(&self, source_idx: usize) {
+        unsafe { &*self.payload.vector_routing_slot_ptr(source_idx) }
+            .clusters_probed_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Returns the total routed IVF clusters probed so far across all participants for `source_idx`.
+    pub fn vector_routing_clusters_probed(&self, source_idx: usize) -> u32 {
+        unsafe { &*self.payload.vector_routing_slot_ptr(source_idx) }
+            .clusters_probed_total
+            .load(Ordering::Relaxed)
+    }
+
+    /// Attempts to claim widening past `seen_epoch` for `source_idx`.
+    pub fn vector_routing_try_claim_widen(
+        &mut self,
+        source_idx: usize,
+        seen_epoch: u32,
+    ) -> VectorRoutingWidenAction {
+        let _lock = self.mutex.acquire();
+        let slot = unsafe { &mut *self.payload.vector_routing_slot_ptr(source_idx) };
+        if slot.epoch > seen_epoch {
+            return VectorRoutingWidenAction::Advanced;
+        }
+        if slot.state == VectorRoutingSlotState::Exhausted as u8
+            || (slot.epoch as usize) >= MAX_ROUTING_EPOCHS
+        {
+            return VectorRoutingWidenAction::Exhausted;
+        }
+        if slot.state == VectorRoutingSlotState::Widening as u8
+            || slot.state == VectorRoutingSlotState::Routing as u8
+        {
+            return VectorRoutingWidenAction::Wait;
+        }
+        slot.state = VectorRoutingSlotState::Widening as u8;
+        VectorRoutingWidenAction::RunWiden {
+            current_k: slot.current_k,
+        }
+    }
+
+    /// Publishes widened epoch `chunks[slot.epoch]` and wakes waiting participants.
+    pub unsafe fn vector_routing_publish_widened(
+        &mut self,
+        source_idx: usize,
+        area: *mut pg_sys::dsa_area,
+        entries: &[RoutedClusterEntry],
+        new_k: u32,
+        exhausted: bool,
+    ) {
+        let chunk = unsafe { Self::alloc_routing_chunk(area, entries) };
+        {
+            let _lock = self.mutex.acquire();
+            let slot = unsafe { &mut *self.payload.vector_routing_slot_ptr(source_idx) };
+            let ivf_count = entries
+                .iter()
+                .filter(|e| e.cluster_id != FLAT_SEGMENT_CLUSTER_SENTINEL)
+                .count() as u32;
+            let epoch_idx = slot.epoch as usize;
+            if epoch_idx < MAX_ROUTING_EPOCHS {
+                slot.chunks[epoch_idx] = chunk;
+                slot.epoch += 1;
+                slot.clusters_routed_total = slot.clusters_routed_total.saturating_add(ivf_count);
+            }
+            slot.current_k = new_k;
+            slot.state = if exhausted || (slot.epoch as usize) >= MAX_ROUTING_EPOCHS {
+                VectorRoutingSlotState::Exhausted as u8
+            } else {
+                VectorRoutingSlotState::Ready as u8
+            };
+        }
+        self.vector_routing_cv.broadcast();
+    }
+
+    /// Waits until `source_idx` advances past `seen_epoch` or reaches `Exhausted`.
+    /// Returns `Ok(true)` if a new epoch was published, `Ok(false)` if exhausted.
+    pub fn vector_routing_wait_epoch_past(
+        &mut self,
+        source_idx: usize,
+        seen_epoch: u32,
+    ) -> anyhow::Result<bool> {
+        loop {
+            unsafe { pg_sys::ResetLatch(pg_sys::MyLatch) };
+            if check_for_interrupts_or_cancel() {
+                ConditionVariable::cancel_sleep();
+                anyhow::bail!("vector routing widen interrupted");
+            }
+            self.vector_routing_cv.prepare_to_sleep();
+            {
+                let _lock = self.mutex.acquire();
+                let slot = unsafe { &*self.payload.vector_routing_slot_ptr(source_idx) };
+                if slot.epoch > seen_epoch {
+                    ConditionVariable::cancel_sleep();
+                    return Ok(true);
+                }
+                if slot.state == VectorRoutingSlotState::Exhausted as u8 {
+                    ConditionVariable::cancel_sleep();
+                    return Ok(false);
+                }
+            }
+            unsafe {
+                pg_sys::WaitLatch(
+                    pg_sys::MyLatch,
+                    (pg_sys::WL_LATCH_SET | pg_sys::WL_EXIT_ON_PM_DEATH) as i32,
+                    -1,
+                    pg_sys::PG_WAIT_EXTENSION,
+                );
+            }
+        }
+    }
+
+    /// Lock-free global-order dynamic segment ownership claim for `source_idx`.
+    ///
+    /// Returns `true` iff `owner_id` owns `seg_ord` after an atomic load/CAS. On a winning
+    /// first claim for `source_idx == 0`, also records `ParallelWorkerNumber` in `claims` for
+    /// `EXPLAIN ANALYZE` worker attribution.
+    pub fn vector_routing_claim_segment(
+        &self,
+        source_idx: usize,
+        seg_ord: u32,
+        owner_id: i32,
+    ) -> bool {
+        let flat_offset = self.payload.source_flat_offset(source_idx);
+        let seg_count = self.payload.all_counts()[source_idx] as usize;
+        let idx = seg_ord as usize;
+        if idx >= seg_count {
+            return false;
+        }
+        let slot = unsafe { &*self.payload.vector_segment_owner_ptr(flat_offset + idx) };
+        let current = slot.load(Ordering::Acquire);
+        if current == owner_id {
+            return true;
+        }
+        if current != SEGMENT_CLAIM_UNCLAIMED {
+            return false;
+        }
+        let won = slot
+            .compare_exchange(
+                SEGMENT_CLAIM_UNCLAIMED,
+                owner_id,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok();
+        if won && source_idx == 0 {
+            let worker_num = unsafe { pg_sys::ParallelWorkerNumber };
+            // Safe because `won` guarantees at most one writer per segment index.
+            let claims_ptr = unsafe {
+                std::ptr::addr_of!(self.payload.data)
+                    .cast::<u8>()
+                    .add(self.payload.layout.claims.start)
+                    .cast::<i32>()
+                    .add(idx)
+                    .cast_mut()
+            };
+            unsafe { *claims_ptr = worker_num };
+        }
+        won
+    }
+
+    /// Frees all DSA chunks for every source and resets routing slots and segment owners.
+    /// Must only be called when no workers are concurrently reading the chunks (e.g.,
+    /// `reinitialize_dsm_custom_scan` or teardown after workers exit).
+    pub unsafe fn vector_routing_free_chunks(&mut self, area: *mut pg_sys::dsa_area) {
+        let n_sources = self.source_count();
+        for source in 0..n_sources {
+            let slot = unsafe { &mut *self.payload.vector_routing_slot_ptr(source) };
+            if !area.is_null() {
+                if slot.stats_ptr != 0 {
+                    unsafe { pg_sys::dsa_free(area, slot.stats_ptr) };
+                    slot.stats_ptr = 0;
+                    slot.stats_len = 0;
+                }
+                for chunk in &mut slot.chunks {
+                    if chunk.ptr != 0 {
+                        unsafe { pg_sys::dsa_free(area, chunk.ptr) };
+                        chunk.ptr = 0;
+                        chunk.len = 0;
+                    }
+                }
+            }
+            slot.reset_in_place();
+        }
+        let total_segs: usize = self.payload.all_counts().iter().map(|&c| c as usize).sum();
+        for seg in 0..total_segs {
+            unsafe {
+                (*self.payload.vector_segment_owner_ptr(seg))
+                    .store(SEGMENT_CLAIM_UNCLAIMED, Ordering::Relaxed);
+            }
+        }
+    }
+
+    unsafe fn alloc_routing_chunk(
+        area: *mut pg_sys::dsa_area,
+        entries: &[RoutedClusterEntry],
+    ) -> RoutingChunkDesc {
+        if entries.is_empty() || area.is_null() {
+            return RoutingChunkDesc::default();
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(entries);
+        let ptr = unsafe { pg_sys::dsa_allocate_extended(area, bytes.len(), 0) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                pg_sys::dsa_get_address(area, ptr).cast::<u8>(),
+                bytes.len(),
+            );
+        }
+        RoutingChunkDesc {
+            ptr,
+            len: entries.len() as u32,
+        }
     }
 
     /// Per-source frozen segment view for `MvccSatisfies::ParallelWorker(view)`. Lives

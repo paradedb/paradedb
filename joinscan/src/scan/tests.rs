@@ -1363,7 +1363,7 @@ mod tests {
         let plan = plan.with_assigned_partition(1);
         let leader_opens = STATS_OPENS.load(Relaxed);
         assert!(leader_opens > 0, "assignment classifies from statistics");
-        let classified = plan.partition_segments.clone().unwrap();
+        let classified = plan.core.partition_segments.clone().unwrap();
         // [25, 51) fully includes 26..=50, partially includes 1..=25 through id 25, and prunes
         // the two segments above it.
         assert_eq!(classified.included.len(), 1);
@@ -1406,7 +1406,7 @@ mod tests {
         for _ in 0..3 {
             let copy = decode(&encoded, None).unwrap();
             let copy = copy.downcast_ref::<PgSearchScanPlan>().unwrap();
-            assert_eq!(copy.partition_segments.as_ref(), Some(&classified));
+            assert_eq!(copy.core.partition_segments.as_ref(), Some(&classified));
         }
         assert_eq!(STATS_OPENS.load(Relaxed), leader_opens);
 
@@ -1432,7 +1432,10 @@ mod tests {
         let recomputed = unassigned
             .assign_partition(1, Some(ReceivedClassification::Snapshot(stale.clone())))
             .unwrap();
-        assert_eq!(recomputed.partition_segments.as_ref(), Some(&classified));
+        assert_eq!(
+            recomputed.core.partition_segments.as_ref(),
+            Some(&classified)
+        );
         assert!(EMPIRICAL_READS.load(Relaxed) > reads_before);
         drop(recomputed);
         drop(unassigned);
@@ -1440,7 +1443,7 @@ mod tests {
         // Under the leader's parallel state the worker replays the leader's view.
         let parallel_state = parallel_state_for_view(reader.segment_view_for_parallel_workers());
         let mut stale_plan = (*plan).clone();
-        stale_plan.partition_segments = Some(stale);
+        stale_plan.core.partition_segments = Some(stale);
         let stale_encoded = stale_plan
             .encode_for_dispatch(&codec, &proto_converter)
             .unwrap();
@@ -1449,6 +1452,7 @@ mod tests {
         assert_eq!(
             plan.downcast_ref::<PgSearchScanPlan>()
                 .unwrap()
+                .core
                 .partition_segments
                 .as_ref(),
             Some(&classified)
@@ -1507,8 +1511,9 @@ mod tests {
             worker
                 .downcast_ref::<PgSearchScanPlan>()
                 .unwrap()
+                .core
                 .partition_segments,
-            filtered.partition_segments
+            filtered.core.partition_segments
         );
         assert_eq!(
             STATS_OPENS.load(Relaxed),

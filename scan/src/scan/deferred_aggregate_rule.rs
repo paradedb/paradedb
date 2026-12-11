@@ -99,7 +99,7 @@ use crate::postgres::customscan::datafusion::topk_agg::{
 use crate::scan::deferred_encode::{deferred_data_type, is_deferred_field};
 use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField};
 use crate::scan::deferred_placement_rule::same_columns;
-use crate::scan::execution_plan::PgSearchScanPlan;
+use crate::scan::execution_plan::IndexScanNodeRef;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 
@@ -453,9 +453,9 @@ fn resolved_below(decode: &TantivyDecodeExec, field: &PhysicalDeferredField) -> 
 fn collect_scans<'a>(
     node: &'a Arc<dyn ExecutionPlan>,
     heap_rti: u32,
-    out: &mut Vec<&'a PgSearchScanPlan>,
+    out: &mut Vec<IndexScanNodeRef<'a>>,
 ) {
-    if let Some(scan) = node.downcast_ref::<PgSearchScanPlan>() {
+    if let Some(scan) = IndexScanNodeRef::from_plan(node) {
         if scan
             .deferred_fields()
             .iter()
@@ -745,6 +745,7 @@ mod tests {
     use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, TermKind};
     use crate::query::SearchQueryInput;
     use crate::scan::deferred_encode::{deferred_data_type, deferred_field};
+    use crate::scan::execution_plan::PgSearchScanPlan;
     use crate::scan::late_materialization::DeferredField;
     use arrow_schema::{DataType, Field, Schema};
     use datafusion::functions_aggregate::count::count_udaf;

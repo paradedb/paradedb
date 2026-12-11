@@ -149,6 +149,8 @@ pub mod predicate;
 pub mod privdat;
 pub mod scan_state;
 mod vector_explain;
+#[cfg(any(test, feature = "pg_test"))]
+mod vector_scan_tests;
 pub mod window_func;
 
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};

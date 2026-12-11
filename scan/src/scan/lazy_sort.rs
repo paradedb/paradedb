@@ -754,7 +754,7 @@ impl LazySortStreamState {
         let ScanStreamContext {
             vector_metrics,
             vector_filtered,
-            vector_routing,
+            is_parallel,
             mut scan_state,
             parallel_state,
             range_boundaries,
@@ -804,6 +804,9 @@ impl LazySortStreamState {
             InListLinearFallback::PushToIndex,
         );
         let any_pushed = filter_metrics.any_pushed();
+        let pre_push_match_fraction = pre_push_reader
+            .as_ref()
+            .map(|r| r.estimate_vector_match_fraction());
         if any_pushed
             && let (Some(field), Some(base_reader)) = (&vector_order_field, pre_push_reader)
         {
@@ -841,6 +844,36 @@ impl LazySortStreamState {
                     .map_err(|e| DataFusionError::External(e.into_boxed_dyn_error()))?,
             );
         }
+        let vector_routing = if is_parallel
+            && let (Some(field), Some(ps)) = (&vector_order_field, parallel_state)
+            && unsafe { (*ps).vector_routing_dsa_handle() != 0 }
+        {
+            let match_fraction_hint = match sa_reader.vector_filter_strategy {
+                Some(tantivy::vector::VectorFilterStrategy::Post {
+                    stage: tantivy::vector::PostFilterStage::AfterQuantizedScoring,
+                    ..
+                }) => 1.0,
+                _ if any_pushed => {
+                    let base_frac = pre_push_match_fraction
+                        .unwrap_or_else(|| sa_reader.estimate_vector_match_fraction());
+                    (base_frac * lazy_sort.unpushed_join_selectivity.0).clamp(0.0, 1.0)
+                }
+                _ => sa_reader.estimate_vector_match_fraction(),
+            };
+            let budget = sa_reader.vector_search_budget(field);
+            let shared = Arc::new(unsafe {
+                crate::index::reader::vector::SharedVectorRouting::from_dsm_slot(
+                    ps,
+                    None,
+                    source_idx.unwrap_or(0),
+                    budget,
+                    Some(match_fraction_hint),
+                )
+            });
+            VectorRouting::Shared(shared, Default::default())
+        } else {
+            VectorRouting::Local
+        };
         let scanner = init_lazy_sort_scanner(&reader, scanner_config, &scan_fetched_fields)?;
         if let Some(metrics) = &vector_metrics
             && (vector_filtered || any_pushed)

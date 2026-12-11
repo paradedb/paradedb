@@ -24,58 +24,91 @@ use datafusion::physical_plan::ExecutionPlan;
 use datafusion::physical_plan::metrics::MetricsSet;
 use datafusion_distributed::DistributedLeafExec;
 
+use crate::api::FieldName;
 use crate::index::reader::vector_scan_stats::VectorScanSummary;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::rel::PgSearchRelation;
 use crate::scan::execution_plan::PgSearchScanPlan;
+use crate::scan::vector_cluster_scan_exec::VectorClusterScanExec;
 use crate::scan::vector_metrics::VectorScanMetrics;
+use crate::scan::vector_score_exec::VectorScoreExec;
 
-/// One table's scan leaves: their summed metrics and the first leaf's plan.
-struct TableLeaves<'a> {
-    first: &'a PgSearchScanPlan,
+/// One table's vector search identity and summed metrics (across leaf scans and `VectorScoreExec`).
+struct VectorTableMetrics {
+    table_alias: String,
+    indexrelid: u32,
+    vector_field: FieldName,
     metrics: MetricsSet,
 }
 
-/// The scan leaves under `plan`, across stage boundaries, with the metrics each reports. A
-/// distributed leaf stands for its tasks' variants of one scan and reports their merged metrics.
-fn scan_leaves<'a>(
-    plan: &'a Arc<dyn ExecutionPlan>,
-    leaves: &mut Vec<(&'a PgSearchScanPlan, Option<MetricsSet>)>,
+/// Collects every vector search operator (`PgSearchScanPlan` with `vector_order_by`,
+/// `VectorClusterScanExec`, and `VectorScoreExec`) under `plan`, across stage boundaries.
+fn collect_vector_nodes(
+    plan: &Arc<dyn ExecutionPlan>,
+    out: &mut Vec<(String, u32, FieldName, Option<MetricsSet>)>,
 ) {
-    let scan = plan.downcast_ref::<PgSearchScanPlan>().or_else(|| {
-        plan.downcast_ref::<DistributedLeafExec>()
-            .and_then(|leaf| leaf.original().downcast_ref::<PgSearchScanPlan>())
-    });
-    if let Some(scan) = scan {
-        leaves.push((scan, plan.metrics()));
+    let leaf_node = plan
+        .downcast_ref::<DistributedLeafExec>()
+        .map(|leaf| leaf.original())
+        .unwrap_or(plan);
+
+    if let Some(scan) = leaf_node.downcast_ref::<PgSearchScanPlan>() {
+        if let Some((field, _, _)) = scan
+            .vector_order_by()
+            .and_then(|ob| ob.as_vector_distance())
+        {
+            out.push((
+                scan.table_alias().to_string(),
+                scan.indexrelid(),
+                field.clone(),
+                plan.metrics(),
+            ));
+        }
         return;
     }
+    if let Some(scan) = leaf_node.downcast_ref::<VectorClusterScanExec>() {
+        out.push((
+            scan.table_alias().to_string(),
+            scan.indexrelid(),
+            scan.vector_field().clone(),
+            plan.metrics(),
+        ));
+        return;
+    }
+    if let Some(score) = plan.downcast_ref::<VectorScoreExec>() {
+        out.push((
+            score.table_alias().to_string(),
+            score.indexrelid(),
+            score.vector_field().clone(),
+            plan.metrics(),
+        ));
+    }
     for child in plan.children() {
-        scan_leaves(child, leaves);
+        collect_vector_nodes(child, out);
     }
 }
 
 /// Adds a `Vector Search` group per table read by vector distance, from the sum of that table's
-/// leaf metrics.
+/// leaf and exact-scoring metrics.
 pub(super) fn explain_vector_tables(plan: &Arc<dyn ExecutionPlan>, explainer: &mut Explainer) {
-    let mut leaves = Vec::new();
-    scan_leaves(plan, &mut leaves);
-    if leaves
-        .iter()
-        .all(|(scan, _)| scan.vector_order_by().is_none())
-    {
+    let mut nodes = Vec::new();
+    collect_vector_nodes(plan, &mut nodes);
+    if nodes.is_empty() {
         return;
     }
-    let mut tables: Vec<TableLeaves> = Vec::new();
-    for (scan, metrics) in leaves {
+
+    let mut tables: Vec<VectorTableMetrics> = Vec::new();
+    for (table_alias, indexrelid, vector_field, metrics) in nodes {
         let index = match tables
             .iter()
-            .position(|table| table.first.table_alias() == scan.table_alias())
+            .position(|table| table.table_alias == table_alias)
         {
             Some(index) => index,
             None => {
-                tables.push(TableLeaves {
-                    first: scan,
+                tables.push(VectorTableMetrics {
+                    table_alias,
+                    indexrelid,
+                    vector_field,
                     metrics: MetricsSet::new(),
                 });
                 tables.len() - 1
@@ -87,21 +120,16 @@ pub(super) fn explain_vector_tables(plan: &Arc<dyn ExecutionPlan>, explainer: &m
     }
 
     for table in &tables {
-        let Some(order) = table.first.vector_order_by() else {
-            continue;
-        };
-        let layers = order.as_vector_distance().and_then(|(field, _, _)| {
-            PgSearchRelation::open(table.first.indexrelid.into())
-                .options()
-                .field_config_or_default(field)
-                .quantization_layers()
-        });
+        let layers = PgSearchRelation::open(table.indexrelid.into())
+            .options()
+            .field_config_or_default(&table.vector_field)
+            .quantization_layers();
         let summary = VectorScanSummary {
             probe: VectorScanMetrics::read(&table.metrics),
             filtering: VectorScanMetrics::read_filtering(&table.metrics),
             layers,
         };
-        explainer.add_vector_search(Some(table.first.table_alias()), &summary);
+        explainer.add_vector_search(Some(&table.table_alias), &summary);
     }
 }
 
@@ -184,11 +212,19 @@ mod tests {
         counters
     }
 
-    /// The `vector_*` metrics of every scan leaf on `table`, summed by name.
+    /// The `vector_*` metrics of every vector operator (`PgSearchScan`, `VectorClusterScan`,
+    /// `VectorScoreExec`) on `table`, summed by name.
     fn leaf_metrics(lines: &[String], table: &str) -> BTreeMap<String, u64> {
         let mut metrics = BTreeMap::new();
-        let leaf = format!("PgSearchScan: table={table},");
-        for line in lines.iter().filter(|line| line.contains(&leaf)) {
+        let prefixes = [
+            format!("PgSearchScan: table={table},"),
+            format!("VectorClusterScan: table={table},"),
+            format!("VectorScoreExec: table={table},"),
+        ];
+        for line in lines
+            .iter()
+            .filter(|line| prefixes.iter().any(|p| line.contains(p)))
+        {
             let list = line.split("metrics=[").nth(1).unwrap_or_default();
             for pair in list.trim_end_matches(']').split(", ") {
                 if let Some((name, value)) = pair.split_once('=')
@@ -234,5 +270,32 @@ mod tests {
         ] {
             assert_eq!(node[name], alone[name], "{name}");
         }
+
+        // Also verify header summation across two-pass `VectorClusterScan` + `VectorScoreExec`.
+        Spi::run("SET paradedb.vector_join_probe_mode = 'two_pass';").unwrap();
+        let two_pass_lines = explain(JOIN);
+        assert!(
+            two_pass_lines
+                .iter()
+                .any(|line| line.contains("VectorClusterScan: table=c,")),
+            "{two_pass_lines:#?}"
+        );
+        assert!(
+            two_pass_lines
+                .iter()
+                .any(|line| line.contains("VectorScoreExec: table=c,")),
+            "{two_pass_lines:#?}"
+        );
+        let two_pass_node = header(&two_pass_lines, "ParadeDB Join Scan");
+        let two_pass_ops = leaf_metrics(&two_pass_lines, "c");
+        assert!(!two_pass_ops.is_empty(), "{two_pass_lines:#?}");
+        for (name, value) in &two_pass_node {
+            assert_eq!(
+                two_pass_ops.get(name),
+                Some(value),
+                "two_pass {name}: {two_pass_lines:#?}"
+            );
+        }
+        Spi::run("RESET paradedb.vector_join_probe_mode;").unwrap();
     }
 }

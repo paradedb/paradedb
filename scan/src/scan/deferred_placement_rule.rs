@@ -86,13 +86,14 @@ use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterEx
 use crate::postgres::rel::PgSearchRelation;
 use crate::scan::deferred_aggregate_rule::{NullOnlyArgHook, liftable_aggregate_columns};
 use crate::scan::deferred_lookup::PhysicalDeferredField;
-use crate::scan::execution_plan::PgSearchScanPlan;
+use crate::scan::execution_plan::IndexScanNodeRef;
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
 use crate::scan::plan_walk::{PathStep, transform_up_with_children, visit_with_path};
 use crate::scan::rank_join_exec::RankJoinExec;
 use crate::scan::segmented_topk_rule::deferred_sort_keys;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
+use crate::scan::vector_score_exec::VectorScoreExec;
 
 #[derive(Clone, Default)]
 pub struct DeferredPlacementRule {
@@ -407,11 +408,14 @@ fn collect_scans(
 ) {
     visit_with_path(node, &mut |node, path| {
         // Every deferred column of one scan carries that scan's range table index.
-        if let Some(scan) = node.downcast_ref::<PgSearchScanPlan>()
+        if let Some(scan) = IndexScanNodeRef::from_plan(node)
             && let Some(field) = scan.deferred_fields().first()
             && wanted.contains(&field.heap_rti)
         {
-            out.push(((field.heap_rti, scan.table_alias.clone()), path.to_vec()));
+            out.push((
+                (field.heap_rti, scan.table_alias().to_string()),
+                path.to_vec(),
+            ));
         }
     });
 }
@@ -499,6 +503,7 @@ fn drops_rows(node: &Arc<dyn ExecutionPlan>) -> bool {
     node.is::<FilterExec>()
         || node.is::<FilterPassthroughExec>()
         || node.is::<VisibilityFilterExec>()
+        || node.is::<VectorScoreExec>()
         || node.children().len() > 1
 }
 
@@ -520,6 +525,7 @@ fn rebuilds_with_new_types(node: &Arc<dyn ExecutionPlan>) -> bool {
         || node.is::<ProjectionExec>()
         || node.is::<FilterPassthroughExec>()
         || node.is::<VisibilityFilterExec>()
+        || node.is::<VectorScoreExec>()
         || node.is::<TantivyFetchExec>()
         || node.is::<TantivyDecodeExec>()
 }
@@ -559,12 +565,12 @@ fn equi_join_expansion<'a>(
 /// keys are unique on that side, which is this same question one level down, so a
 /// three-table join gets an answer instead of a shrug.
 fn is_unique(plan: &Arc<dyn ExecutionPlan>, col: usize, ctx: &mut Context) -> bool {
-    if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>() {
+    if let Some(scan) = IndexScanNodeRef::from_plan(plan) {
         let schema = plan.schema();
         return schema
             .fields()
             .get(col)
-            .is_some_and(|field| ctx.is_unique_field(scan.indexrelid, field.name()));
+            .is_some_and(|field| ctx.is_unique_field(scan.indexrelid(), field.name()));
     }
 
     if let Some(proj) = plan.downcast_ref::<ProjectionExec>() {
@@ -743,7 +749,7 @@ fn rewrite(
     decisions: &HashMap<DeferredSource, Decision>,
 ) -> Result<Arc<dyn ExecutionPlan>> {
     let mut step = |node: Arc<dyn ExecutionPlan>, children: &[Arc<dyn ExecutionPlan>]| {
-        if let Some(scan) = node.downcast_ref::<PgSearchScanPlan>() {
+        if let Some(scan) = IndexScanNodeRef::from_plan(&node) {
             let mut fetch_at_scan: Vec<String> = Vec::new();
             let mut eager: Vec<String> = Vec::new();
             for field in scan.deferred_fields() {
@@ -828,6 +834,7 @@ mod tests {
     use crate::query::SearchQueryInput;
     use crate::scan::deferred_encode::deferred_field;
     use crate::scan::deferred_lookup::DecodeTarget;
+    use crate::scan::execution_plan::PgSearchScanPlan;
     use crate::scan::late_materialization::DeferredField;
     use arrow_schema::{DataType, Field, Schema};
     use datafusion::physical_expr::PhysicalSortExpr;

@@ -512,32 +512,137 @@ fn superseded_by_scan_warning() -> bool {
 }
 
 /// Warn (once per statement) that a search-operator predicate is being applied as a per-row filter
-/// over a sequential scan rather than via the index.
-pub fn warn_sequential_scan() {
-    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
-        && superseded_by_scan_warning()
+/// rather than via the index.
+pub fn warn_sequential_scan(searched: Option<&SearchedIndex>) {
+    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off
+        || (crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
+            && superseded_by_scan_warning())
     {
         return;
     }
+    if !crate::gucs::enable_custom_scan() {
+        warn_once_per_statement(
+            &WARNED_SEQ_SCAN_AT,
+            "the table is being sequentially scanned for this query because \
+             \"paradedb.enable_custom_scan\" is off, so performance may be slow\n\
+             Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.",
+        );
+        return;
+    }
+    let mut causes = match searched {
+        Some(searched) => format!(
+            "Run EXPLAIN on the query and find where {} read. A ParadeDB Custom Scan would run \
+             the search through index \"{}\".",
+            searched.table_is(),
+            searched.index
+        ),
+        None => "Run EXPLAIN on the query and find where the searched table is read. A ParadeDB \
+                 Custom Scan would run the search through its ParadeDB index."
+            .to_string(),
+    };
+    causes.push_str(
+        "\nIf the Filter of a different scan calls a paradedb.search_with_query_input function, \
+         check that the index includes every column that the query searches.\nIf a Join Filter \
+         calls it, the condition uses columns of more than one table, so one index scan cannot \
+         run it.",
+    );
+    if let Some(SearchedIndex {
+        index,
+        predicate: Some(predicate),
+        ..
+    }) = searched
+    {
+        causes.push_str(&format!(
+            "\nPartial index \"{index}\" has only the rows where {predicate}, and this query may \
+             need other rows. If the query needs those rows, recreate index \"{index}\" without \
+             its WHERE clause."
+        ));
+    }
+    causes.push('\n');
+    causes.push_str(FILE_AN_ISSUE);
     warn_once_per_statement(
         &WARNED_SEQ_SCAN_AT,
-        "the table is being sequentially scanned for this query, so performance may be slow\n\
-         if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose",
+        &format!(
+            "the table is being sequentially scanned for this query, so performance may be \
+             slow\n{causes}"
+        ),
     );
 }
 
-/// Warn (once per statement) that the materialized filter match set exceeded `work_mem` and
+const FILE_AN_ISSUE: &str = "If the cause is still unclear, file an issue at \
+    https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.";
+
+/// Warn (once per statement) that a set that the search filter collects exceeded `work_mem` and
 /// spilled to a temporary file.
-pub fn warn_filter_spilled() {
-    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
-        && superseded_by_scan_warning()
+pub fn warn_filter_spilled(
+    searched: Option<&SearchedIndex>,
+    matches_spilled: bool,
+    missing_values_spilled: bool,
+) {
+    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off
+        || (crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
+            && superseded_by_scan_warning())
     {
         return;
     }
+    let table = searched
+        .map(|searched| format!(" of {}", searched.table()))
+        .unwrap_or_default();
+    let collected = match (matches_spilled, missing_values_spilled) {
+        (true, true) => {
+            "It first collects every row that the search matches and every row where the \
+             searched field has no value, before the other conditions of the query apply. These \
+             sets can be much larger than the query result."
+        }
+        (false, true) => {
+            "It first collects every row where the searched field has no value, so that the \
+             search returns NULL for those rows. This set can be much larger than the query \
+             result."
+        }
+        _ => {
+            "It first collects every row that the search matches, before the other conditions of \
+             the query apply, so this set can be much larger than the query result."
+        }
+    };
     warn_once_per_statement(
         &WARNED_SPILLED_AT,
-        "the query's filter match set exceeded work_mem and spilled to a temporary file; query performance may be degraded",
+        &format!(
+            "the rows that the search filter collected exceeded \"work_mem\" and spilled to a \
+             temporary file, so query performance may be degraded\n\
+             The search runs as a filter on each row{table}. {collected}\n\
+             Let a ParadeDB Custom Scan run the search instead of this filter, or make the search \
+             more selective. To raise the limit for one transaction only, use \
+             SET LOCAL work_mem."
+        ),
     );
+}
+
+/// The ParadeDB index that a search filter uses. A partitioned index is named by its parent, as
+/// the query names it, while `EXPLAIN` shows the partitions.
+pub struct SearchedIndex {
+    pub index: String,
+    pub table: String,
+    pub partitioned: bool,
+    /// The WHERE clause of a partial index, as SQL.
+    pub predicate: Option<String>,
+}
+
+impl SearchedIndex {
+    fn table(&self) -> String {
+        if self.partitioned {
+            format!("table \"{}\" or its partitions", self.table)
+        } else {
+            format!("table \"{}\"", self.table)
+        }
+    }
+
+    fn table_is(&self) -> String {
+        format!(
+            "{} {}",
+            self.table(),
+            if self.partitioned { "are" } else { "is" }
+        )
+    }
 }
 
 /// Warn (once per statement, on the leader only) that a table's visibility map is significantly
@@ -669,6 +774,6 @@ pub mod tests {
     // Exercise the spill diagnostic independently to verify its severity too.
     pub fn planner_warning_spill_error() {
         pgrx::Spi::run("SET paradedb.planner_warnings = 'error'").unwrap();
-        warn_filter_spilled();
+        warn_filter_spilled(None, true, false);
     }
 }

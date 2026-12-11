@@ -1,0 +1,155 @@
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE sfw_docs (
+    id int PRIMARY KEY,
+    body text,
+    keep boolean NOT NULL DEFAULT true,
+    padding text
+) WITH (autovacuum_enabled = false);
+INSERT INTO sfw_docs
+SELECT id, 'database ' || id, true, repeat('x', 600)
+FROM generate_series(1, 20000) id;
+CREATE INDEX sfw_docs_idx ON sfw_docs USING paradedb (id, body);
+VACUUM sfw_docs;
+SET paradedb.planner_warnings = 'warning';
+SET enable_bitmapscan = off;
+SET work_mem = '64kB';
+-- With custom scans off, the scan warning names that setting.
+SET paradedb.enable_custom_scan = off;
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+The search runs as a filter on each row of table "sfw_docs". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
+  id   
+-------
+     1
+ 20000
+(2 rows)
+
+RESET paradedb.enable_custom_scan;
+-- An OR across two tables runs the search in a Join Filter. A Join Scan warning would replace
+-- this one, so the Join Scan is off.
+SET paradedb.enable_join_custom_scan = off;
+CREATE TABLE sfw_tags (id int PRIMARY KEY, doc_id int, tag text);
+INSERT INTO sfw_tags SELECT id, id, 'tag ' || id FROM generate_series(1, 10) id;
+CREATE INDEX sfw_tags_idx ON sfw_tags USING paradedb (id, tag);
+SELECT explain_redact_oid($$
+SELECT d.id FROM sfw_docs d JOIN sfw_tags t ON t.doc_id = d.id
+WHERE d.body ||| '7' OR t.tag ||| '3' ORDER BY d.id$$);
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            explain_redact_oid                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Merge Join
+   Merge Cond: (d.id = t.doc_id)
+   Join Filter: (paradedb.search_with_query_input_ctid_or_row_strict(d.id, '{"with_index":{"oid":N,"query":{"match":{"field":"body","value":"7","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, d.ctid, CASE WHEN (pdb.ctid_is_valid(d.ctid) IS NOT TRUE) THEN (ARRAY[d.*])::record[] WHEN (pdb.xmin_is_visible(d.xmin, d.tableoid, d.ctid) IS NOT TRUE) THEN (ARRAY[d.*])::record[] ELSE '{}'::record[] END, ROW()) OR paradedb.search_with_query_input_ctid_or_row_strict(t.id, '{"with_index":{"oid":N,"query":{"match":{"field":"tag","value":"3","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, t.ctid, CASE WHEN (pdb.ctid_is_valid(t.ctid) IS NOT TRUE) THEN (ARRAY[t.*])::record[] WHEN (pdb.xmin_is_visible(t.xmin, t.tableoid, t.ctid) IS NOT TRUE) THEN (ARRAY[t.*])::record[] ELSE '{}'::record[] END, ROW()))
+   ->  Sort
+         Sort Key: d.id
+         ->  Custom Scan (ParadeDB Base Scan) on sfw_docs d
+               Table: sfw_docs
+               Index: sfw_docs_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Full Index Scan: true
+               Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"body","value":"7","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},"all"]}}
+   ->  Sort
+         Sort Key: t.doc_id
+         ->  Seq Scan on sfw_tags t
+(15 rows)
+
+SELECT d.id FROM sfw_docs d JOIN sfw_tags t ON t.doc_id = d.id
+WHERE d.body ||| '7' OR t.tag ||| '3' ORDER BY d.id;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
+ id 
+----
+  3
+  7
+(2 rows)
+
+-- Above the partitions, the warning names the partitioned table and index.
+CREATE TABLE sfw_parts (id int, body text) PARTITION BY RANGE (id);
+CREATE TABLE sfw_parts_1 PARTITION OF sfw_parts FOR VALUES FROM (1) TO (6);
+CREATE TABLE sfw_parts_2 PARTITION OF sfw_parts FOR VALUES FROM (6) TO (11);
+INSERT INTO sfw_parts SELECT id, 'database ' || id FROM generate_series(1, 10) id;
+CREATE INDEX sfw_parts_idx ON sfw_parts USING paradedb (id, body);
+SELECT p.id FROM sfw_parts p JOIN sfw_tags t ON t.doc_id = p.id
+WHERE p.body ||| '7' OR t.tag ||| '3' ORDER BY p.id;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "sfw_parts" or its partitions are read. A ParadeDB Custom Scan would run the search through index "sfw_parts_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
+ id 
+----
+  3
+  7
+(2 rows)
+
+DROP TABLE sfw_parts;
+DROP TABLE sfw_tags;
+RESET paradedb.enable_join_custom_scan;
+-- The query does not imply the partial index predicate, so an index scan filters with the
+-- search, and the set of rows that it matches spills.
+DROP INDEX sfw_docs_idx;
+CREATE INDEX sfw_docs_partial_idx ON sfw_docs USING paradedb (id, body) WHERE keep;
+SET enable_seqscan = off;
+SET enable_indexscan = on;
+SELECT explain_redact_oid($$
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id$$);
+                                                                                                                                                                                                                                                                            explain_redact_oid                                                                                                                                                                                                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Index Scan using sfw_docs_pkey on sfw_docs
+   Index Cond: (id = ANY ('{1,20000}'::integer[]))
+   Filter: paradedb.search_with_query_input_ctid_or_row_strict(id, '{"with_index":{"oid":N,"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, ctid, CASE WHEN (pdb.ctid_is_valid(ctid) IS NOT TRUE) THEN (ARRAY[sfw_docs.*])::record[] WHEN (pdb.xmin_is_visible(xmin, tableoid, ctid) IS NOT TRUE) THEN (ARRAY[sfw_docs.*])::record[] WHEN (keep IS NOT TRUE) THEN (ARRAY[sfw_docs.*])::record[] ELSE '{}'::record[] END, ROW())
+(3 rows)
+
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_partial_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "sfw_docs_partial_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sfw_docs_partial_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+The search runs as a filter on each row of table "sfw_docs". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
+  id   
+-------
+     1
+ 20000
+(2 rows)
+
+-- In error mode, the first warning is an error.
+SET paradedb.planner_warnings = 'error';
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
+ERROR:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "sfw_docs" is read. A ParadeDB Custom Scan would run the search through index "sfw_docs_partial_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "sfw_docs_partial_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sfw_docs_partial_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+RESET work_mem;
+RESET paradedb.planner_warnings;
+DROP TABLE sfw_docs;
+\i common/common_cleanup.sql
+-- Reset parallel workers setting to default
+RESET max_parallel_workers_per_gather;
+RESET enable_indexscan;
+RESET paradedb.enable_columnar_exec;
+SELECT 'Common tests cleanup complete' AS status; 
+            status             
+-------------------------------
+ Common tests cleanup complete
+(1 row)
+

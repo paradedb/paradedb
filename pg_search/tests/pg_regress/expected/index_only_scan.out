@@ -165,8 +165,8 @@ SELECT explain_redact_oid($$SELECT tenant_id FROM index_only_anchor WHERE body |
 (4 rows)
 
 SELECT tenant_id FROM index_only_anchor WHERE body ||| 'needle' ORDER BY tenant_id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  tenant_id 
 -----------
         10
@@ -177,8 +177,8 @@ SET enable_bitmapscan = off;
 SET enable_seqscan = on;
 SELECT row_id, body ||| 'needle' AS body_match, tenant_id @@@ pdb.all() AS tenant_all
 FROM index_only_anchor ORDER BY row_id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  row_id | body_match | tenant_all 
 --------+------------+------------
       1 | t          | t

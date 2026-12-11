@@ -319,8 +319,8 @@ SET enable_indexscan = off;
 SET enable_bitmapscan = off;
 DISCARD PLANS;
 EXECUTE mlt_lookup('alpha''s');
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  tenant | id 
 --------+----
      10 |  1
@@ -328,8 +328,8 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 (2 rows)
 
 EXECUTE mlt_lookup('beta');
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  tenant | id 
 --------+----
      20 |  1

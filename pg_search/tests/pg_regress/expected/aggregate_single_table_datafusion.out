@@ -563,7 +563,10 @@ WHERE description @@@ 'laptop OR shoes OR jacket OR robot OR coffee'
 GROUP BY category
 ORDER BY category;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+Run EXPLAIN on the query and find where table "df_fallback_products" is read. A ParadeDB Custom Scan would run the search through index "df_fallback_products_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
   category   | total | top_laptops | gaming 
 -------------+-------+-------------+--------
  Clothing    |     1 |           0 |      0

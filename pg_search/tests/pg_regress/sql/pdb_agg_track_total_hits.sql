@@ -185,6 +185,12 @@ SELECT id, price,
 FROM total_hits WHERE description ||| 'shoes'
 ORDER BY price DESC LIMIT 5;
 
+-- A limit the count does not reach: one worker counts for all of them.
+SELECT id, price,
+       pdb.agg('{"filter": "*", "track_total_hits": 9000}'::jsonb) OVER () AS capped
+FROM total_hits WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 2;
+
 -- Window form with a capped count and a full aggregate.
 SELECT id,
        pdb.agg('{"filter": "*", "track_total_hits": 1000}'::jsonb) OVER () AS capped,

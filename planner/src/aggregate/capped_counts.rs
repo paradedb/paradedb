@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use tantivy::aggregation::AggregationLimitsGuard;
 use tantivy::aggregation::agg_req::{AggregationVariants, Aggregations};
-use tantivy::aggregation::agg_result::AggregationResults;
+use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::collector::Collector;
 
 use super::AggregateRequest;
@@ -59,33 +59,41 @@ pub(super) fn totals_in(request: &AggregateRequest) -> anyhow::Result<usize> {
     }
 }
 
-/// The result of a request made only of capped counts, from a scan that ends
-/// once every count has `rows_needed`. `None` when the request holds anything
-/// else.
-pub fn capped_count_scans(
-    reader: &SearchIndexReader,
-    heaprel: &PgSearchRelation,
-    aggregations: &Aggregations,
-    rows_needed: u64,
-    solve_mvcc: bool,
-) -> anyhow::Result<Option<AggregationResults>> {
-    let Some(totals) = count_totals(aggregations, rows_needed, None) else {
-        return Ok(None);
-    };
-    let limits = AggregationLimitsGuard::default();
-    let (collector, vischeck) = aggregations.plan(
-        reader,
-        heaprel,
-        solve_mvcc,
-        limits.clone(),
-        None,
-        Some(Arc::new(totals.clone())),
-    );
-    pgrx::check_for_interrupts();
-    let results = collect_until_reached(reader, collector, vischeck, &totals);
-    Ok(Some(
-        results.into_final_result(aggregations.clone(), limits)?,
-    ))
+/// A scan for a request made only of capped counts, which ends once every
+/// count has its rows.
+pub struct CappedCountScan<'a> {
+    aggregations: &'a Aggregations,
+    totals: CountTotals,
+}
+
+impl<'a> CappedCountScan<'a> {
+    /// `None` when `aggregations` holds anything but counts.
+    pub fn new(aggregations: &'a Aggregations, rows_needed: u64) -> Option<Self> {
+        let totals = count_totals(aggregations, rows_needed, None)?;
+        Some(Self {
+            aggregations,
+            totals,
+        })
+    }
+
+    pub fn run(
+        &self,
+        reader: &SearchIndexReader,
+        heaprel: &PgSearchRelation,
+        solve_mvcc: bool,
+        limits: AggregationLimitsGuard,
+    ) -> IntermediateAggregationResults {
+        let (collector, vischeck) = self.aggregations.plan(
+            reader,
+            heaprel,
+            solve_mvcc,
+            limits,
+            None,
+            Some(Arc::new(self.totals.clone())),
+        );
+        pgrx::check_for_interrupts();
+        collect_until_reached(reader, collector, vischeck, &self.totals)
+    }
 }
 
 /// Runs `collector`, which adds to `totals`, until they are reached. It counts

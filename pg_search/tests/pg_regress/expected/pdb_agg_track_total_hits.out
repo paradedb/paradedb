@@ -293,6 +293,17 @@ ORDER BY price DESC LIMIT 5;
   9992 |  9992 | {"relation": "gte", "doc_count": 1000}
 (5 rows)
 
+-- A limit the count does not reach: one worker counts for all of them.
+SELECT id, price,
+       pdb.agg('{"filter": "*", "track_total_hits": 9000}'::jsonb) OVER () AS capped
+FROM total_hits WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 2;
+  id   | price |                capped                 
+-------+-------+---------------------------------------
+ 10000 | 10000 | {"relation": "eq", "doc_count": 6000}
+  9995 |  9995 | {"relation": "eq", "doc_count": 6000}
+(2 rows)
+
 -- Window form with a capped count and a full aggregate.
 SELECT id,
        pdb.agg('{"filter": "*", "track_total_hits": 1000}'::jsonb) OVER () AS capped,

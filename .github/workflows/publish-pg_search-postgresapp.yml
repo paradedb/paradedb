@@ -31,12 +31,6 @@ jobs:
     name: Publish pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
     runs-on: macos-26
     if: ${{ !contains(github.ref, '-rc.') }}
-<<<<<<< HEAD
-=======
-    outputs:
-      tag_version: ${{ steps.version.outputs.tag_version }}
-      is_latest: ${{ steps.latest.outputs.is_latest }}
->>>>>>> 8132f9a (fix: Publish Postgres.app packages only for the latest release (#7954))
     strategy:
       matrix:
         # Postgres.app only supports loadable extensions installed in Application Support
@@ -47,21 +41,10 @@ jobs:
     steps:
       - name: Checkout Git Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
 
       - name: Verify Git Checkout
         run: git rev-parse --is-inside-work-tree
 
-<<<<<<< HEAD
-      # Used to query/update the GitHub Release and open the PostgresApp/PostgresApp PR.
-      - name: Install GitHub CLI
-        run: |
-          brew reinstall gh
-          gh --version
-
-=======
->>>>>>> 8132f9a (fix: Publish Postgres.app packages only for the latest release (#7954))
       - name: Retrieve GitHub Tag Version
         id: version
         env:
@@ -79,8 +62,8 @@ jobs:
             VERSION="${INPUTS_VERSION}"
           fi
           echo "GitHub Tag Version: $VERSION"
-          echo "tag_version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "tag_version=$VERSION" >> $GITHUB_OUTPUT
+          echo "commit_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
       - name: Compare Stable Release Tags
         id: latest
@@ -112,7 +95,7 @@ jobs:
           echo "/usr/bin" >> "$GITHUB_PATH"
           /usr/bin/git --version
 
-      # Used to query the Postgres.app and ParadeDB releases.
+      # Used to query/update the GitHub Release and open the PostgresApp/PostgresApp PR.
       - name: Install GitHub CLI
         if: steps.latest.outputs.is_latest == 'true'
         run: |
@@ -372,30 +355,8 @@ jobs:
           asset_name: ${{ steps.pkg.outputs.pkg_name }}.cosign.bundle
           overwrite: true
 
-<<<<<<< HEAD
-=======
-  update-upstream-postgreapp:
-    name: Open Postgres.app Release PR
-    needs: build-and-upload-postgresapp
-    if: needs.build-and-upload-postgresapp.outputs.is_latest == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    concurrency:
-      group: postgresapp-release-pr
-    env:
-      TAG_VERSION: ${{ needs.build-and-upload-postgresapp.outputs.tag_version }}
-      UPSTREAM: PostgresApp/PostgresApp
-      FORK: paradedb/PostgresApp
-
-    steps:
-      - name: Checkout Git Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
->>>>>>> 8132f9a (fix: Publish Postgres.app packages only for the latest release (#7954))
       - name: Generate GitHub App Token for PostgresApp Fork
+        if: steps.latest.outputs.is_latest == 'true'
         id: postgresapp-app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
@@ -410,6 +371,7 @@ jobs:
       # from the paradedb/PostgresApp fork; any previous open PR from the bot is
       # closed first so that only one update is ever pending review upstream.
       - name: Prepare PostgresApp Update
+        if: steps.latest.outputs.is_latest == 'true'
         id: postgresapp-update
         env:
           # Classic PAT with `repo` scope — required because fine-grained PATs cannot
@@ -494,7 +456,7 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Commit PostgresApp Update
-        if: steps.postgresapp-update.outputs.changed == 'true'
+        if: steps.latest.outputs.is_latest == 'true' && steps.postgresapp-update.outputs.changed == 'true'
         uses: ./.github/actions/commit-with-paradedb-github-app
         with:
           github-token: ${{ steps.postgresapp-app-token.outputs.token }}
@@ -503,7 +465,7 @@ jobs:
           message: "Update pg_search to v${{ steps.version.outputs.tag_version }} for PostgreSQL ${{ matrix.pg_version }}"
 
       - name: Open PR to PostgresApp/PostgresApp
-        if: steps.postgresapp-update.outputs.changed == 'true'
+        if: steps.latest.outputs.is_latest == 'true' && steps.postgresapp-update.outputs.changed == 'true'
         working-directory: ${{ steps.postgresapp-update.outputs.directory }}
         env:
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}

@@ -67,7 +67,8 @@ def recall_queries():
             path,
             int(tags[0]),
             vectors.pop(),
-            settings | {"paradedb.enable_join_custom_scan": "off"},
+            settings
+            | {"paradedb.enable_join_custom_scan": "off", "enable_nestloop": "off"},
             f"SELECT result.recall_id::text AS _id\nFROM (\n{sql}\n) AS result(recall_id);\n",
         )
     if not queries:

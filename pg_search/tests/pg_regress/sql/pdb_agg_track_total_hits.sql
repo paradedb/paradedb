@@ -302,6 +302,19 @@ SELECT pdb.agg('{"value_count": {"field": "c.rating"}, "track_total_hits": 10000
 FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
 WHERE c.description ||| 'shoes' AND b.country ||| 'de';
 
+-- Two counts of the same rows are one count in the plan. The join ends once
+-- the larger limit is settled.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 1000}'::jsonb) AS small,
+       pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 2000}'::jsonb) AS large
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+
+SELECT pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 1000}'::jsonb) AS small,
+       pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 2000}'::jsonb) AS large
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+
 -- The window form over a join. Without an ORDER BY any three rows will do, so
 -- the join ends once the count is settled.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)

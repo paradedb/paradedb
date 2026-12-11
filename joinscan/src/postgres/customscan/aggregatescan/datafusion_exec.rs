@@ -372,16 +372,17 @@ pub async fn build_join_aggregate_plan(
         })
         .transpose()?;
 
-    // A carried value is the same on every row of its group, so it does not
-    // need the rows a settled count gives up.
-    let capped_rows = capped_count_rows(&pdb_entries)
-        .filter(|_| agg_exprs.iter().all(is_carried_value))
-        .filter(|_| group_exprs.is_empty() && targetlist.window_aggregates.is_empty());
-
     // Step 4: Apply aggregate, then HAVING (post-aggregate)
     let pdb_plan = (!pdb_entries.is_empty())
         .then(|| PdbAggPlan::build(&pdb_entries, group_exprs.len(), agg_exprs.len()))
         .transpose()?;
+    // A carried value is the same on every row of its group, so it does not
+    // need the rows a settled count gives up.
+    let capped_rows = capped_count_rows(&pdb_entries)
+        .filter(|_| agg_exprs.iter().all(is_carried_value))
+        .filter(|_| group_exprs.is_empty() && targetlist.window_aggregates.is_empty())
+        .zip(pdb_plan.as_ref())
+        .and_then(|(rows, pdb_plan)| pdb_plan.rows_per_metric(&rows));
     let (having_expr, pdb_root_having) = match (&pdb_plan, group_exprs.is_empty()) {
         (Some(_), true) => (None, having_expr),
         _ => (having_expr, None),

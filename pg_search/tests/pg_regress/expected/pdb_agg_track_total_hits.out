@@ -477,6 +477,38 @@ WHERE c.description ||| 'shoes' AND b.country ||| 'de';
  {"value": 1000.0, "relation": "eq"} | {"value": 10.0, "relation": "gte"}
 (1 row)
 
+-- Two counts of the same rows are one count in the plan. The join ends once
+-- the larger limit is settled.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 1000}'::jsonb) AS small,
+       pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 2000}'::jsonb) AS large
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+                                                                                                                                  QUERY PLAN                                                                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: total_hits_idx (c), total_hits_brand_idx (b)
+   Aggregates: pdb.agg({"value_count":{"field":"c.id"},"track_total_hits":1000}), pdb.agg({"value_count":{"field":"c.id"},"track_total_hits":2000})
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(c_0.id) as __pdb_m0]
+     :   CappedCountsExec: rows=[2001]
+     :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(name@0, brand@0)], projection=[id@2]
+     :       CooperativeExec
+     :         PgSearchScan: table=b, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"country"}}}}
+     :       CooperativeExec
+     :         PgSearchScan: table=c, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+SELECT pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 1000}'::jsonb) AS small,
+       pdb.agg('{"value_count": {"field": "c.id"}, "track_total_hits": 2000}'::jsonb) AS large
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+                small                 |                large                 
+--------------------------------------+--------------------------------------
+ {"value": 1000.0, "relation": "gte"} | {"value": 2000.0, "relation": "gte"}
+(1 row)
+
 -- The window form over a join. Without an ORDER BY any three rows will do, so
 -- the join ends once the count is settled.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)

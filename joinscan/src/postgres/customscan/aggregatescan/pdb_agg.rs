@@ -786,6 +786,26 @@ impl PdbAggPlan {
             .unwrap_or_else(|| pgrx::error!("BUG: the plan has no key {key_idx}"))
     }
 
+    /// The rows that settle each metric, given those that settle each entry.
+    /// Entries that count the same rows share one metric, which takes the
+    /// most any of them needs. `None` unless every entry is a single count.
+    pub fn rows_per_metric(&self, rows_per_entry: &[u64]) -> Option<Vec<u64>> {
+        let mut rows = vec![0; self.metrics.len()];
+        for (entry, &needed) in self.entries.iter().zip(rows_per_entry) {
+            let PdbAggNodeLayout::Metric {
+                count_col: Some(col),
+                value_col: None,
+                ..
+            } = &entry.root
+            else {
+                return None;
+            };
+            let metric = col - self.metric_col(0);
+            rows[metric] = rows[metric].max(needed);
+        }
+        Some(rows)
+    }
+
     fn metric_col(&self, metric_idx: usize) -> usize {
         self.column_of(PdbAggColumn::Metric(metric_idx))
             .unwrap_or_else(|| pgrx::error!("BUG: the plan has no metric {metric_idx}"))

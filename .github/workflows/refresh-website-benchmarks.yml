@@ -15,9 +15,9 @@ on:
         options: [spot, on-demand]
         default: spot
       vector_probe:
-        description: Initial ParadeDB probe for the 95% recall check
+        description: Starting probe for the Cohere pdbench recall sweep
         type: string
-        default: "124"
+        default: "100"
   workflow_call:
     inputs:
       commit:
@@ -52,7 +52,8 @@ jobs:
     env:
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
       BENCHMARKER_REF: b2731a9591f588db90ec60666e07ebea10cb1ffc
-      PARADEDB_VECTOR_PROBE: ${{ inputs.vector_probe || '124' }}
+      PDBENCH_REF: 83bfe76f157a2fb282860e62ed9ee116ba8c40fb
+      PARADEDB_VECTOR_PROBE: ${{ inputs.vector_probe || '100' }}
       WEBSITE_ES_HOMEPAGE_ONLY: "1"
       PARADEDB_IMAGE: paradedb-website:ci
     outputs:
@@ -89,6 +90,33 @@ jobs:
         with:
           ref: ${{ env.BENCHMARKER_REF }}
 
+      - name: Create pdbench Checkout Token
+        id: pdbench_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
+          owner: paradedb
+          repositories: pdbench
+          permission-contents: read
+
+      - name: Checkout pdbench
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: paradedb/pdbench
+          ref: ${{ env.PDBENCH_REF }}
+          path: pdbench
+          token: ${{ steps.pdbench_token.outputs.token }}
+          persist-credentials: false
+
+      - name: Build pdbench
+        uses: ./.github/actions/build-pdbench
+
+      - name: Install PostgreSQL Client
+        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          packages: postgresql-client
+
       - name: Set Up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
@@ -97,9 +125,21 @@ jobs:
       - name: Test the Website Data Importer
         run: node --test benchmarks/website/import-results.test.cjs
 
+      - name: Test Cohere Benchmark Helpers
+        run: python3 -m unittest discover -s benchmarks/cohere -p 'test_*.py'
+
       - name: Prepare Website Benchmark Datasets and Containers
         shell: bash
         run: benchmarks/website/prepare-ci.sh "$RUNNER_TEMP/website-suite"
+
+      - name: Upload Cohere pdbench Diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: website-cohere-pdbench
+          path: ${{ runner.temp }}/website-suite/cohere-pdbench/
+          retention-days: 30
+          if-no-files-found: ignore
 
       - name: Run the Website Comparison
         shell: bash
@@ -120,6 +160,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > "$WEBSITE_RUN_DIR/paradedb-workflow-commit.txt"
           printf '%s\n' "$BENCHMARK_COMMIT" > "$WEBSITE_RUN_DIR/paradedb-benchmark-commit.txt"
           git -C benchmarker rev-parse HEAD > "$WEBSITE_RUN_DIR/benchmarker-commit.txt"
+          git -C pdbench rev-parse HEAD > "$WEBSITE_RUN_DIR/pdbench-commit.txt"
           bash "$suite/website/run-website.sh" website-vs
 
       - name: Upload Raw Benchmark Data and Logs

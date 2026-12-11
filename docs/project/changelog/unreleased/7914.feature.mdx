@@ -2,4 +2,4 @@
 header: features
 ---
 
-- Tokenizer casts take a custom stopword list, such as `pdb.simple('stopwords=the,in')`. It replaces the `stopwords` option of `paradedb.tokenizer` and `text_fields`. Earlier versions accepted `stopwords` in a cast but ignored it, so an index or partition built that way removes the words only after a reindex. In the `search_tokenizer` index option, `stopwords` takes one word, and an index that sets it removes that word from search text after the upgrade.
+- Tokenizer casts and the `search_tokenizer` index option take a custom stopword list, such as `pdb.simple('stopwords=the,in')`. Earlier versions accepted `stopwords` but ignored it, so a query or `search_tokenizer` that sets a list drops those words after the upgrade. An index built on a cast with a list, including a synonym index or an expression index on `::text[]`, removes the words only after a reindex.

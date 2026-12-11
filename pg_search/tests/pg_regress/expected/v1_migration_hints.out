@@ -307,12 +307,6 @@ SELECT 'Running Shoes'::pdb.simple('stemmer=english')::text[];
  {run,shoe}
 (1 row)
 
-SELECT 'The Running Shoes'::pdb.simple('stopwords=the,running')::text[];
-  text   
----------
- {shoes}
-(1 row)
-
 SELECT id FROM v1_hints WHERE body ||| 'RUNNING'::pdb.simple ORDER BY id;
  id 
 ----

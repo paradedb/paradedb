@@ -156,7 +156,10 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
             text: "Configure fields in the CREATE INDEX column list. Use tokenizer casts for text and JSON, alias and columnar for field aliases and columnar storage, and omit stored. Custom record modes, indexed=false, and expand_dots=false have no direct replacement.",
             link: FeatureRequestLink::Include,
         },
-        "tokenizer" => "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a custom stopword list, use field::pdb.simple('stopwords=a,an,the'). For a query-time override, cast the search text, such as value::pdb.whitespace.".into(),
+        "tokenizer" => MigrationHint {
+            text: "Use a pdb tokenizer cast, such as field::pdb.simple('stemmer=english'). For a custom stopword list, use field::pdb.simple('stopwords=a,an,the'). For a query-time override, cast the search text, such as value::pdb.whitespace.",
+            link: FeatureRequestLink::Include,
+        },
         "tokenize" => MigrationHint {
             text: "Use input_text::pdb.simple::text[] with the corresponding tokenizer and options. Tokenizer casts return tokens without their original positions.",
             link: FeatureRequestLink::Include,

@@ -302,12 +302,22 @@ pub fn tokenizer_from_expression(expr: &str) -> Option<SearchTokenizer> {
 }
 
 fn parse_tokenizer_params(inner: &str) -> typmod::ParsedTypmod {
+    // Commas also separate the words of a stopword list, so a part without a key after
+    // `stopwords=` is one more word.
+    let mut parts: Vec<String> = Vec::new();
+    for part in inner.split(',').map(str::trim) {
+        match parts.last_mut() {
+            Some(last) if last.starts_with("stopwords=") && !part.contains('=') => {
+                last.push(',');
+                last.push_str(part);
+            }
+            _ => parts.push(part.to_owned()),
+        }
+    }
+
     let mut parsed = typmod::ParsedTypmod::new();
-    for part in inner.split(',') {
-        let trimmed = part.trim();
-        if !trimmed.is_empty()
-            && let Ok(prop) = trimmed.parse::<typmod::Property>()
-        {
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        if let Ok(prop) = part.parse::<typmod::Property>() {
             parsed.add_property(prop);
         }
     }

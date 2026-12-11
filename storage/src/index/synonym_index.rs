@@ -122,11 +122,19 @@ pub(crate) fn register_rule_tokenizer(options: &BM25IndexOptions, manager: &Toke
     let Some(tokenizer) = config.tokenizer() else {
         return;
     };
-    if let Some(analyzer) = tokenizer.to_tantivy_tokenizer() {
-        manager.register(
-            &rule_tokenizer_name(tokenizer),
-            SynonymRuleTokenizer::new(analyzer),
-        );
+    // Up to 0.28.0, tokenizer casts ignored `stopwords`, so a synonym index built then stores the
+    // rule tokenizer name without the list, and its keys hold every word.
+    let legacy = tokenizer
+        .stopwords()
+        .is_some()
+        .then(|| tokenizer.without_stopwords());
+    for tokenizer in std::iter::once(tokenizer).chain(legacy.as_ref()) {
+        if let Some(analyzer) = tokenizer.to_tantivy_tokenizer() {
+            manager.register(
+                &rule_tokenizer_name(tokenizer),
+                SynonymRuleTokenizer::new(analyzer),
+            );
+        }
     }
 }
 

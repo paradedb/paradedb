@@ -61,6 +61,7 @@ SELECT 'The cat in the hat'::pdb.simple('stopwords=the,in')::text[];
 ```
 
 A word in the list must match a token exactly. Tokens are lowercased before this step, so write the words in lowercase unless the cast sets `lowercase=false`.
+A word can't contain a comma or start or end with a space. To remove tokens that are only whitespace, use [trim](/reference/token-filters/trim).
 A custom list can be used together with `stopwords_language`.
 
 The options of one cast can take up to about 2,700 bytes after compression, which is room for a few hundred words.

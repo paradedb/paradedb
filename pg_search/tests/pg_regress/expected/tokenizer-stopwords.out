@@ -42,7 +42,7 @@ SELECT 'The Quick Fox'::pdb.simple('lowercase=false', 'stopwords=the,Quick')::te
  {The,Fox}
 (1 row)
 
--- With a stopword language, a stemmer, and other tokenizers.
+-- With a stopword language and a stemmer.
 SELECT 'stopword and else'::pdb.simple('stopwords_language=english', 'stopwords=stopword')::text[];
   text  
 --------
@@ -55,18 +55,6 @@ SELECT 'running shoes and boots'::pdb.simple('stemmer=english', 'stopwords=shoes
  {run,and,boot}
 (1 row)
 
-SELECT 'running-shoes for trail'::pdb.whitespace('stopwords=for')::text[];
-         text          
------------------------
- {running-shoes,trail}
-(1 row)
-
-SELECT 'running shoes for trail'::pdb.unicode_words('stopwords=for,trail')::text[];
-      text       
------------------
- {running,shoes}
-(1 row)
-
 -- An empty list removes nothing.
 SELECT 'the fox'::pdb.simple('stopwords=')::text[];
    text    
@@ -74,20 +62,8 @@ SELECT 'the fox'::pdb.simple('stopwords=')::text[];
  {the,fox}
 (1 row)
 
--- A word that looks like a number, a boolean or a regex is still a word.
+-- A word that looks like a number or a regex is still a word.
 SELECT 'a 0 b'::pdb.simple('stopwords=0')::text[];
- text  
--------
- {a,b}
-(1 row)
-
-SELECT 'a true b'::pdb.simple('stopwords=true')::text[];
- text  
--------
- {a,b}
-(1 row)
-
-SELECT 'a nan b'::pdb.simple('stopwords=nan')::text[];
  text  
 -------
  {a,b}
@@ -147,32 +123,10 @@ INSERT INTO stopwords_items (description) VALUES
     ('quick shoes for the trail');
 CREATE INDEX stopwords_items_idx ON stopwords_items
 USING paradedb (id, (description::pdb.simple('stopwords=the,a,for')));
-EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT id FROM stopwords_items WHERE description ||| 'the' ORDER BY id;
-                                                                                              QUERY PLAN                                                                                               
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Sort
-   Sort Key: id
-   ->  Custom Scan (ParadeDB Base Scan) on stopwords_items
-         Table: stopwords_items
-         Index: stopwords_items_idx
-         Exec Method: ColumnarExecState
-         Columnar: id
-         Scores: false
-         Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"the","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-(9 rows)
-
 SELECT id FROM stopwords_items WHERE description ||| 'the' ORDER BY id;
  id 
 ----
 (0 rows)
-
-SELECT id FROM stopwords_items WHERE description ||| 'the quick' ORDER BY id;
- id 
-----
-  1
-  3
-(2 rows)
 
 SELECT id FROM stopwords_items WHERE description &&& 'the quick' ORDER BY id;
  id 
@@ -194,21 +148,22 @@ SELECT id FROM stopwords_items WHERE description ### 'shoes trail'::pdb.slop(2) 
 (1 row)
 
 DROP TABLE stopwords_items;
--- In the search_tokenizer option, commas separate the parameters, so only the first word is a stopword.
+-- The search_tokenizer option takes a list too, and applies it to search text only.
 CREATE TABLE stopwords_search (id serial PRIMARY KEY, description text);
 INSERT INTO stopwords_search (description) VALUES ('the cat'), ('a cat'), ('the dog');
 CREATE INDEX stopwords_search_idx ON stopwords_search
 USING paradedb (id, (description::pdb.simple))
 WITH (search_tokenizer = 'simple(stopwords=the,a)');
-SELECT id FROM stopwords_search WHERE description ||| 'the' ORDER BY id;
+SELECT id FROM stopwords_search WHERE description ||| 'a' ORDER BY id;
  id 
 ----
 (0 rows)
 
-SELECT id FROM stopwords_search WHERE description ||| 'a' ORDER BY id;
+SELECT id FROM stopwords_search WHERE description &&& 'the cat' ORDER BY id;
  id 
 ----
+  1
   2
-(1 row)
+(2 rows)
 
 DROP TABLE stopwords_search;

@@ -33,6 +33,13 @@ runs:
                 continue
               fi
               ;;
+            # 0.27.0 added synonym indexes.
+            stopword_synonyms)
+              if [ "$(printf '%s\n%s\n' '0.27.0' "$PRIOR" | sort -V | head -n 1)" != '0.27.0' ]; then
+                echo "Skipping $(basename "$case_dir"): requires 0.27.0 or later"
+                continue
+              fi
+              ;;
           esac
           cp -R "$case_dir" "$SQL_DIR/"
         done

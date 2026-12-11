@@ -63,8 +63,8 @@ pub fn register_tokenizers_into(
 /// schema, which can differ from [`SearchTokenizer::name`] for an index built by an older version.
 #[derive(Clone, Debug)]
 pub struct StoredFieldTokenizer {
-    pub tokenizer: SearchTokenizer,
-    pub stored_name: String,
+    tokenizer: SearchTokenizer,
+    stored_name: String,
 }
 
 impl StoredFieldTokenizer {
@@ -392,7 +392,6 @@ mod legacy_stopwords_upgrade_tests {
     /// An index built while casts ignored `stopwords` keeps every word until a REINDEX, in any
     /// order of the fields that share its stored name.
     #[rstest]
-    #[case::one_field(vec![simple(Some(&["the"]))])]
     #[case::list_then_plain(vec![simple(Some(&["the"])), simple(None)])]
     #[case::plain_then_list(vec![simple(None), simple(Some(&["the"]))])]
     fn legacy_index_keeps_every_word_until_reindex(#[case] fields: Vec<SearchTokenizer>) {

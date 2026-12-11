@@ -25,8 +25,8 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 - `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter, for which `RankJoinRule` picks a different join strategy.
 - `join_hybrid_comments_posts_low_selectivity_uuid` and `join_hybrid_comments_posts_high_selectivity_uuid`: those two queries with UUID keys.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
-- `top_k_vector_chunked`: fetches 400 comment vectors and ranks up to 100 posts by their closest matching comment.
-- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before retrieving the 400 comment candidates.
+- `top_k_vector_chunked`: ranks the top 100 posts by their closest embedded comment.
+- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before ranking the top 100 posts by their closest embedded comment.
 
 A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank fusion.
 
@@ -40,13 +40,9 @@ See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the 
 
 A `-- @recall <k>` line opts a query into exact ground-truth generation. Set `k` to
 the outer result limit, put the result ID in the first output column, and use one
-named `bench_query_vector(...)` per query. Add `ground_truth/<name>.sql` after `k`
-when the workload has separate exact SQL. Both files must use the same named vector.
-
-The grouped references compute the minimum cosine distance for every eligible post,
-then sort by distance and post ID and take the top 100. Comparing benchmark results
-against these fixtures captures misses from both the 400-comment overfetch limit
-and approximate vector search.
+named `bench_query_vector(...)` per query. The job runs the tagged SQL with exact
+vector scoring. The grouped queries compute the minimum cosine distance for each
+eligible post, sort by distance and post ID, and take the top 100.
 
 Run **Generate Stack Overflow Ground Truth** on `main` for one heap size:
 

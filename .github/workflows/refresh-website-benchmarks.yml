@@ -46,6 +46,11 @@ jobs:
           test -r "$BENCHMARK_DATASETS/cohere-10m/k6/query_vectors.json"
           test -r "$BENCHMARK_DATASETS/cohere-10m/k6/ground_truth_top10_1pct_10m.json"
 
+      - name: Checkout ParadeDB
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Create Website Checkout Token
         id: website_token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -89,16 +94,15 @@ jobs:
           node-version: "24"
 
       - name: Test the website data importer
-        working-directory: website
-        run: node --test tests/vs-benchmark-import.test.cjs
+        run: node --test benchmarks/website/import-results.test.cjs
 
       - name: Run the website comparison
         shell: bash
         run: |
           suite=$(mktemp -d "$RUNNER_TEMP/website-suite.XXXXXX")
           trap 'rm -rf -- "$suite"' EXIT
-          mkdir "$suite/website_benchmarks"
-          cp website/website_benchmarks/{run-website.sh,*.js,*.json,*.py,*.sql} "$suite/website_benchmarks/"
+          mkdir "$suite/website"
+          cp benchmarks/website/{run-website.sh,*.js,*.json,*.py,*.sql} "$suite/website/"
           ln -s "$BENCHMARK_DATASETS" "$suite/datasets"
           export K6_BIN="$GITHUB_WORKSPACE/benchmark-driver/k6"
           export WEBSITE_RUN_DIR="$RUNNER_TEMP/website-results-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -109,14 +113,14 @@ jobs:
           git -C website rev-parse HEAD > "$WEBSITE_RUN_DIR/website-commit.txt"
           printf '%s\n' "$GITHUB_SHA" > "$WEBSITE_RUN_DIR/paradedb-workflow-commit.txt"
           git -C benchmark-driver rev-parse HEAD > "$WEBSITE_RUN_DIR/benchmarker-commit.txt"
-          bash "$suite/website_benchmarks/run-website.sh" website-vs
+          bash "$suite/website/run-website.sh" website-vs
 
       - name: Generate and validate refreshed data
-        working-directory: website
         run: |
-          node scripts/import-vs-benchmark.mjs --website-vs "$WEBSITE_RUN_DIR"
-          git diff --check
-          git diff --binary -- public/benchmarks/pdb-vs-fts.json src/components/vs/postgres-benchmark-data.json src/lib/homepage-elasticsearch-benchmark.json src/lib/homepage-vector-benchmark.json > "$RUNNER_TEMP/website-benchmark-refresh.patch"
+          node benchmarks/website/import-results.mjs "$WEBSITE_RUN_DIR" website
+          git -C website add -- public/benchmarks/pdb-vs-fts.json src/components/vs/postgres-benchmark-data.json src/lib/homepage-elasticsearch-benchmark.json src/lib/homepage-vector-benchmark.json
+          git -C website diff --cached --check
+          git -C website diff --cached --binary > "$RUNNER_TEMP/website-benchmark-refresh.patch"
           test -s "$RUNNER_TEMP/website-benchmark-refresh.patch"
 
       - name: Upload raw benchmark data and logs

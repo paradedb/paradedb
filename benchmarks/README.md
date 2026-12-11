@@ -20,6 +20,9 @@ SQL assets for vector suites live under `assets/<dataset>/`, with engine-specifi
 
 RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before the PR benchmark trigger label, or select `runner_type=on-demand` in **Run workflow** (CLI: `-f runner_type=on-demand`). Scheduled runs remain on Spot.
 
+The [website benchmark suite](website/README.md) runs on a dedicated runner
+to refresh data for the homepage and PostgreSQL comparison page.
+
 ## Benchmarking a PR
 
 Apply `benchmark-stackoverflow` to run the Stack Overflow query suite on the `bm25` index. `benchmark-stackoverflow-vector-by-join-key`, `benchmark-stackoverflow-vector-by-embedding` and `benchmark-stackoverflow-vector-unpartitioned` run its vector queries on one layout each. Apply `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.

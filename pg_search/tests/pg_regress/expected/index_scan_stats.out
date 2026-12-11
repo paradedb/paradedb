@@ -180,6 +180,7 @@ SELECT * FROM scan_nodes($$SELECT id FROM scan_stats WHERE description @@@ 'shoe
 
 SELECT id FROM scan_stats WHERE description @@@ 'shoes' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -209,6 +210,7 @@ SELECT * FROM scan_nodes($$SELECT id FROM scan_stats WHERE description @@@ 'shoe
 
 SELECT id FROM scan_stats WHERE description @@@ 'shoes' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1

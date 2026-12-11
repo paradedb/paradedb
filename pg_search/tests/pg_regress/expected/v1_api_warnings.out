@@ -134,7 +134,7 @@ BEGIN
 END;
 $$;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
-HINT:  Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
 -- Legacy indexes remain usable in error mode.
 SET paradedb.planner_warnings = 'off';
 SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');

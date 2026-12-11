@@ -29,6 +29,7 @@ SET enable_bitmapscan = off;
 SELECT id, body = 'allowed' AS native_match, body === 'allowed' AS search_match
 FROM partial_index_fallback ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | native_match | search_match 
 ----+--------------+--------------
   1 | t            | t
@@ -42,6 +43,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 
 SELECT id FROM partial_index_fallback WHERE body === 'allowed' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -53,6 +55,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 
 SELECT id FROM partial_index_fallback WHERE NOT (body === 'allowed') ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   2
@@ -61,6 +64,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 
 SELECT id FROM partial_index_fallback WHERE id @@@ pdb.all() ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -87,11 +91,13 @@ BEGIN
 END;
 $$;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
 SET plan_cache_mode = force_generic_plan;
 PREPARE partial_index_lookup(text) AS
 SELECT id FROM partial_index_fallback WHERE body ||| $1 ORDER BY id;
 EXECUTE partial_index_lookup('allowed');
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -103,6 +109,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 
 EXECUTE partial_index_lookup('denied');
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   2
@@ -117,6 +124,7 @@ FROM partial_index_fallback a JOIN partial_index_fallback b ON a.id = b.id
 WHERE a.body === 'allowed' AND b.body === 'allowed'
 ORDER BY a.id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | id 
 ----+----
   1 |  1
@@ -146,6 +154,7 @@ UPDATE partial_index_fallback SET active = true WHERE id = 3;
 UPDATE partial_index_fallback SET body = 'denied' WHERE id = 4;
 SELECT id FROM partial_index_fallback WHERE body === 'allowed' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -158,6 +167,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 UPDATE partial_index_fallback SET note = 'after' WHERE id IN (1, 3);
 SELECT id, note FROM partial_index_fallback WHERE body === 'allowed' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id |  note  
 ----+--------
   1 | after
@@ -169,6 +179,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 VACUUM (FREEZE, ANALYZE) partial_index_fallback;
 SELECT id, note FROM partial_index_fallback WHERE body === 'allowed' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id |  note  
 ----+--------
   1 | after
@@ -197,6 +208,7 @@ USING paradedb (anchor, id, (lower(body)::pdb.literal('alias=lower_body')))
 WHERE active AND priority > 0;
 SELECT id FROM partial_index_fallback WHERE lower(body) === 'allowed' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -217,6 +229,7 @@ PREPARE strict_partial_lookup(text) AS
 SELECT id, lower(body) ||| $1 AS search_match FROM partial_index_fallback ORDER BY id;
 EXECUTE strict_partial_lookup('allowed');
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | search_match 
 ----+--------------
   1 | t
@@ -230,6 +243,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 
 EXECUTE strict_partial_lookup('denied');
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | search_match 
 ----+--------------
   1 | f
@@ -250,6 +264,7 @@ FROM generate_series(1, 8) AS n(id)
 LEFT JOIN partial_index_fallback t ON t.id = n.id
 ORDER BY n.id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | search_match | negated_match 
 ----+--------------+---------------
   1 | t            | f

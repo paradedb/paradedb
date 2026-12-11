@@ -54,7 +54,7 @@ jobs:
       BENCHMARKER_REF: b2731a9591f588db90ec60666e07ebea10cb1ffc
       PDBENCH_REF: 83bfe76f157a2fb282860e62ed9ee116ba8c40fb
       PARADEDB_VECTOR_PROBE: ${{ inputs.vector_probe || '100' }}
-      WEBSITE_ES_HOMEPAGE_ONLY: "1"
+      WEBSITE_SKIP_ES_VECTOR: "1"
       PARADEDB_IMAGE: paradedb-website:ci
     outputs:
       raw_url: ${{ steps.captures.outputs.artifact-url }}
@@ -198,7 +198,10 @@ jobs:
           output="$RUNNER_TEMP/website-refresh"
           mkdir "$output"
           node benchmarks/website/import-results.mjs "$WEBSITE_RUN_DIR" website "$output/results.md"
-          git -C website add -- public/benchmarks/pdb-vs-fts.json src/components/vs/postgres-benchmark-data.json src/lib/homepage-elasticsearch-benchmark.json src/lib/homepage-vector-benchmark.json
+          git -C website add -- \
+            public/benchmarks/pdb-vs-fts.json public/benchmarks/pdb-vs-es.json \
+            src/components/vs/postgres-benchmark-data.json src/components/vs/elasticsearch-benchmark-data.json \
+            src/lib/homepage-elasticsearch-benchmark.json src/lib/homepage-vector-benchmark.json
           git -C website diff --cached --check
           git -C website diff --cached --binary > "$output/website-benchmark-refresh.patch"
           git -C website rev-parse HEAD > "$output/website-commit.txt"

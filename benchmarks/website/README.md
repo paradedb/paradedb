@@ -56,9 +56,9 @@ with the older per-case timed warmups.
 
 Apply `benchmark-website` to a ParadeDB PR to benchmark its merge revision.
 CI removes the label so it can be reapplied and posts the homepage p95 table
-and the full PostgreSQL comparison table alongside the run and patch links.
-The comparison covers every workload at 1, 4, and 8 clients, with latency,
-throughput, completions, and timeouts. Apply `benchmark-nonspot` first to
+and the full PostgreSQL and Elasticsearch comparison tables alongside the run
+and patch links. Each comparison covers every workload at 1, 4, and 8 clients,
+with latency, throughput, completions, and timeouts. Apply `benchmark-nonspot` first to
 use an on-demand runner. The
 [**Refresh website benchmarks** workflow](https://github.com/paradedb/paradedb/actions/workflows/refresh-website-benchmarks.yml)
 can also be dispatched with a commit or release tag. In **Publish GitHub
@@ -92,18 +92,19 @@ The workflow writes three artifacts.
 - `website-cohere-pdbench` contains the Cohere load, sweep, and plan reports.
 - `website-benchmark-captures` contains the raw k6 dashboards, summaries,
   logs, recall check, and source revisions.
-- `website-benchmark-refresh` contains both result tables, the website base revision, and
-  patch for the homepage and PostgreSQL comparison data. Apply it with
-  `git apply website-benchmark-refresh.patch`.
+- `website-benchmark-refresh` contains the result tables, the website base
+  revision, and the patch for the homepage and both comparison pages. Apply it
+  with `git apply website-benchmark-refresh.patch`.
 
 The patch refreshes text, filters, facets, joins, and ParadeDB vector results.
-It retains the published Elasticsearch and pgvector vector baselines. The job
-runs only the three single-client Elasticsearch text cases the homepage uses
-and needs no Elastic Cloud key.
+Both comparison pages include the full local Hacker News matrix. The
+Elasticsearch comparison carries forward its published Serverless DiskBBQ
+measurements at 1, 4, and 8 clients. The homepage retains its published
+Elasticsearch and pgvector vector baselines. The job needs no Elastic Cloud key.
 
 To regenerate the patch from a completed local `website-vs` run, set
 `WEBSITE_PARADEDB_VERSION` when running the launcher so it also captures the
-ParadeDB recall check. Set `WEBSITE_ES_HOMEPAGE_ONLY=1` to use the same scope as
+ParadeDB recall check. Set `WEBSITE_SKIP_ES_VECTOR=1` to use the same scope as
 the workflow. From the ParadeDB checkout, run the importer with the results
 directory and the website checkout.
 

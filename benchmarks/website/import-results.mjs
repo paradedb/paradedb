@@ -6,7 +6,8 @@ const matrix = JSON.parse(
 );
 
 const workloads = matrix.homepageElasticsearch;
-const comparisonWorkloads = [...matrix.workloads, "joins"];
+const postgresWorkloads = [...matrix.workloads, "joins"];
+const elasticsearchWorkloads = [...matrix.workloads, "vector"];
 const percentiles = [
   0, 2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 88,
   90, 92, 94, 95, 96, 97, 98, 99,
@@ -42,6 +43,9 @@ function dimensions(workload) {
   if (workload === "joins") {
     return { workload, field: null, limit: null, terms: null };
   }
+  if (workload === "vector") {
+    return { workload, field: null, limit: 10, terms: null };
+  }
   const match = workload.match(
     /^(.+)_(title|text)(?:_l(\d+))?_(one|two|five|ten)$/,
   );
@@ -76,8 +80,10 @@ function readGroup(root, engine, alias, workload) {
     config: dashboard.backends?.[alias]?.config ?? {},
     read(clients) {
       const chart =
-        workload === "vector" && clients === 1
-          ? "knn_top10_1pct"
+        workload === "vector"
+          ? clients === 1
+            ? "knn_top10_1pct"
+            : `knn_top10_1pct_c${clients}`
           : `${workload === "joins" ? "join_groupby" : workload}_c${clients}`;
       const name = `${alias}_${chart}`;
       const latencies = (uniqueQueries.get(name)?.latencies ?? [])
@@ -146,28 +152,70 @@ function homepageTable(comparisons, esP95, vector) {
   ];
 }
 
-function postgresComparisonTable(comparisons) {
+function comparisonTable(comparisons, name, backend, workloads) {
   const formatPercentiles = (cell) =>
     [cell.p50, cell.p95, cell.p99].map(formatLatency).join(" / ");
   const table = [
-    "#### Website comparison with PostgreSQL",
+    `#### Website comparison with ${name}`,
     "",
-    "| Workload | Clients | ParadeDB p50 / p95 / p99 (ms) | PostgreSQL p50 / p95 / p99 (ms) | QPS (ParadeDB / PostgreSQL) | Completed / attempts (ParadeDB, PostgreSQL) | Timeouts (ParadeDB / PostgreSQL) |",
+    `| Workload | Clients | ParadeDB p50 / p95 / p99 (ms) | ${name} p50 / p95 / p99 (ms) | QPS (ParadeDB / ${name}) | Completed / attempts (ParadeDB, ${name}) | Timeouts (ParadeDB / ${name}) |`,
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
-  for (const workload of comparisonWorkloads) {
+  for (const workload of workloads) {
     for (const clients of matrix.clients) {
       const paradedb = comparisons.get(
         comparisonKey(workload, clients, "paradedb"),
       );
-      const postgres = comparisons.get(comparisonKey(workload, clients, "fts"));
+      const competitor = comparisons.get(
+        comparisonKey(workload, clients, backend),
+      );
       table.push(
-        `| \`${workload}\` | ${clients} | ${formatPercentiles(paradedb)} | ${formatPercentiles(postgres)} | ${paradedb.qps} / ${postgres.qps} | ${paradedb.n}/${paradedb.attempts}, ${postgres.n}/${postgres.attempts} | ${paradedb.timeouts} / ${postgres.timeouts} |`,
+        `| \`${workload}\` | ${clients} | ${formatPercentiles(paradedb)} | ${formatPercentiles(competitor)} | ${paradedb.qps} / ${competitor.qps} | ${paradedb.n}/${paradedb.attempts}, ${competitor.n}/${competitor.attempts} | ${paradedb.timeouts} / ${competitor.timeouts} |`,
       );
     }
   }
   table.push("", "Latency percentiles require at least 30 completed queries.");
   return table;
+}
+
+const elasticsearchComparisonPath =
+  "src/components/vs/elasticsearch-benchmark-data.json";
+
+function readDiskBbqBaseline(outRoot, targetRecall) {
+  const baseline = readJson(join(outRoot, elasticsearchComparisonPath));
+  const { vectorVisitPercentage, vectorRecall } = baseline.run ?? {};
+  const cells = baseline.cells.filter(
+    (cell) => cell.backend === "es" && cell.workload === "vector",
+  );
+  // The first source is the local text refresh. The remaining sources document
+  // the independently measured Serverless DiskBBQ comparison.
+  const sources = baseline.sources.slice(1);
+  if (
+    !sources.length ||
+    !Number.isFinite(vectorVisitPercentage) ||
+    vectorVisitPercentage <= 0 ||
+    vectorVisitPercentage > 100 ||
+    !Number.isFinite(vectorRecall) ||
+    vectorRecall < targetRecall ||
+    vectorRecall > 1 ||
+    JSON.stringify(baseline.percentiles) !== JSON.stringify(percentiles) ||
+    cells.length !== matrix.clients.length ||
+    !matrix.clients.every((clients) =>
+      cells.some(
+        (cell) =>
+          cell.load === clients &&
+          cell.model === "closed" &&
+          cell.limit === 10 &&
+          Number.isFinite(cell.p95) &&
+          cell.cdf?.length === percentiles.length,
+      ),
+    )
+  ) {
+    throw new Error(
+      "The website checkout must include the published Serverless DiskBBQ comparison at the 95% recall target",
+    );
+  }
+  return { sources, cells, vectorVisitPercentage, vectorRecall };
 }
 
 function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
@@ -202,13 +250,16 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     return group;
   }
 
+  const vector = load("paradedb", "paradedb", "vector");
   const comparisons = new Map();
-  for (const [engine, backend] of [
-    ["paradedb", "paradedb"],
-    ["postgres", "fts"],
+  for (const [engine, backend, cases] of [
+    ["paradedb", "paradedb", [...postgresWorkloads, "vector"]],
+    ["postgres", "fts", postgresWorkloads],
+    ["elasticsearch", "es", matrix.workloads],
   ]) {
-    for (const workload of comparisonWorkloads) {
-      const group = load(engine, backend, workload);
+    for (const workload of cases) {
+      const group =
+        workload === "vector" ? vector : load(engine, backend, workload);
       for (const clients of matrix.clients) {
         const { latencies, ...outcome } = group.read(clients);
         const n = latencies.length;
@@ -232,16 +283,14 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
       }
     }
   }
-  const cells = [...comparisons.values()];
 
   const esP95 = {};
   for (const [key, workload] of Object.entries(workloads)) {
-    const { latencies } = load("elasticsearch", "es", workload).read(1);
-    if (latencies.length < 30)
+    const { p95 } = comparisons.get(comparisonKey(workload, 1, "es"));
+    if (p95 == null)
       throw new Error(`Fewer than 30 Elasticsearch samples for ${key}`);
-    esP95[key] = round(percentile(latencies, 95), 1);
+    esP95[key] = p95;
   }
-  const vector = load("paradedb", "paradedb", "vector");
   const { paradeVersion, postgresVersion, elasticsearchVersion } =
     sourceVersions(
       versions.get("paradedb").config,
@@ -251,17 +300,17 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     );
   const paradedb = `ParadeDB v${paradeVersion}`;
   const postgres = `PostgreSQL ${postgresVersion}`;
-  const postgresData = {
+  const buildData = (backend, name, version, cells) => ({
     generated: new Date().toISOString().slice(0, 10),
     sources: [source],
-    competitor: { key: "fts", name: "Postgres FTS" },
+    competitor: { key: backend, name },
     percentiles,
     run: { warmupSeconds, measuredSeconds, warmupMode: "one-pass" },
     environment: {
       paradedb,
-      them: postgres,
+      them: version,
       note: [
-        `${paradedb} and ${postgres} ran the full-text cases against 28.7 million Hacker News rows with rotating pools of 40 queries.`,
+        `${paradedb} and ${version} ran the full-text cases against 28.7 million Hacker News rows with rotating pools of 40 queries.`,
         `Each workload had one warmup pass capped at ${warmupSeconds} seconds, followed by ${measuredSeconds}-second measurements at 1, 4, and 8 clients in that order. Latency percentiles require 30 completed queries.`,
         `Local engines used CPUs ${settings.db_cpus}, 8 GiB of memory, and direct backend connections. All queries had a 30-second deadline.`,
       ],
@@ -273,7 +322,16 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
       ten: "rust arc clone memory safety borrow checker ownership lifetime rules",
     },
     cells,
-  };
+  });
+  const captured = [...comparisons.values()];
+  const postgresData = buildData(
+    "fts",
+    "Postgres FTS",
+    postgres,
+    captured.filter(
+      ({ backend, workload }) => backend !== "es" && workload !== "vector",
+    ),
+  );
 
   const elasticsearchData = {
     version: elasticsearchVersion,
@@ -312,9 +370,33 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     measuredSeconds,
   };
 
+  const diskBbq = readDiskBbqBaseline(outRoot, vectorData.targetRecall);
+  for (const cell of diskBbq.cells) {
+    comparisons.set(comparisonKey("vector", cell.load, "es"), cell);
+  }
+  const elasticsearchComparison = buildData(
+    "es",
+    "Elasticsearch",
+    `Elasticsearch ${elasticsearchVersion}`,
+    [
+      ...captured.filter(
+        ({ backend, workload }) => backend !== "fts" && workload !== "joins",
+      ),
+      ...diskBbq.cells,
+    ],
+  );
+  elasticsearchComparison.sources.push(...diskBbq.sources);
+  Object.assign(elasticsearchComparison.run, {
+    vectorProbe: probe,
+    vectorVisitPercentage: diskBbq.vectorVisitPercentage,
+    vectorRecall: diskBbq.vectorRecall,
+  });
+
   const outputs = [
     ["src/components/vs/postgres-benchmark-data.json", postgresData, 2],
     ["public/benchmarks/pdb-vs-fts.json", postgresData],
+    [elasticsearchComparisonPath, elasticsearchComparison, 2],
+    ["public/benchmarks/pdb-vs-es.json", elasticsearchComparison],
     ["src/lib/homepage-elasticsearch-benchmark.json", elasticsearchData, 2],
     ["src/lib/homepage-vector-benchmark.json", vectorData, 2],
   ];
@@ -332,13 +414,22 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
         "",
         ...homepageTable(comparisons, esP95, vectorData),
         "",
-        ...postgresComparisonTable(comparisons),
+        ...comparisonTable(comparisons, "PostgreSQL", "fts", postgresWorkloads),
+        "",
+        ...comparisonTable(
+          comparisons,
+          "Elasticsearch",
+          "es",
+          elasticsearchWorkloads,
+        ),
+        "",
+        `The Elasticsearch vector rows use the published Serverless DiskBBQ baseline (${(diskBbq.vectorRecall * 100).toFixed(1)}% recall).`,
         "",
       ].join("\n"),
     );
   }
   console.log(
-    `Refreshed ${cells.length} comparison cells and homepage measurements for ${paradedb}`,
+    `Refreshed ${postgresData.cells.length + elasticsearchComparison.cells.length} comparison cells and homepage measurements for ${paradedb}`,
   );
 }
 

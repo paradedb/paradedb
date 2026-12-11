@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796983307770,
+  "lastUpdate": 1796983337036,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -112775,6 +112775,164 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16267466095-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796983330493,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p50 latency",
+            "value": 3.171,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p95 latency",
+            "value": 3.518,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p99 latency",
+            "value": 3.625,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p50 latency",
+            "value": 4.04,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p95 latency",
+            "value": 4.586,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p99 latency",
+            "value": 4.796,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p50 latency",
+            "value": 7.78,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p95 latency",
+            "value": 8.651,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p99 latency",
+            "value": 9.167,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p50 latency",
+            "value": 3.477,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p95 latency",
+            "value": 4.037,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p99 latency",
+            "value": 4.221,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p50 latency",
+            "value": 4.319,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p95 latency",
+            "value": 5.158,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p99 latency",
+            "value": 5.268,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p50 latency",
+            "value": 7.994,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p95 latency",
+            "value": 8.864,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p99 latency",
+            "value": 9.062,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p50 latency",
+            "value": 2.155,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p95 latency",
+            "value": 2.469,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p99 latency",
+            "value": 2.605,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p50 latency",
+            "value": 2.915,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p95 latency",
+            "value": 3.323,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p99 latency",
+            "value": 3.673,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p50 latency",
+            "value": 6.569,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p95 latency",
+            "value": 7.592,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p99 latency",
+            "value": 7.997,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "16504226148-latency"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (throughput)": [
@@ -114069,6 +114227,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16267466095-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796983331930,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) QPS",
+            "value": 311.3830214743335,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) QPS",
+            "value": 245.06924101165828,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) QPS",
+            "value": 127.41673476612132,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) QPS",
+            "value": 281.78447714234454,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) QPS",
+            "value": 225.44762790092784,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) QPS",
+            "value": 127.61673958101538,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) QPS",
+            "value": 454.41833934879793,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) QPS",
+            "value": 339.0225149068418,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) QPS",
+            "value": 163.48402760606496,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "16504226148-throughput"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (buffers)": [
@@ -115363,6 +115589,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16267466095-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796983333201,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_10pct@r90 shared hits/query",
+            "value": 1122.98,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r95 shared hits/query",
+            "value": 1778.19,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r99 shared hits/query",
+            "value": 4763.05,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r90 shared hits/query",
+            "value": 1438.32,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r95 shared hits/query",
+            "value": 2087.14,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r99 shared hits/query",
+            "value": 4894.84,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 712.68,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 1082.5,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 2482.38,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "16504226148-buffers"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (router)": [
@@ -116319,6 +116613,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16267466095-router"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796983334478,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 router vs flat, clusters",
+            "value": 1.0414320193081255,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vs flat, clusters",
+            "value": 1.0236250968241674,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vs flat, clusters",
+            "value": 1.2324830268274998,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 adaptive on vs off, vectors probed",
+            "value": 0.8625356229733862,
+            "unit": "ratio"
+          }
+        ],
+        "publication_id": "16504226148-router"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (router detail)": [
@@ -117545,6 +117892,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16267466095-router-detail"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796983335753,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 flat vectors probed",
+            "value": 12303.56,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router vectors probed, adaptive on",
+            "value": 12826.47,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router routing time",
+            "value": 0.12436428,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 flat vectors probed",
+            "value": 25445.69,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vectors probed, adaptive on",
+            "value": 26118.06,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router routing time",
+            "value": 0.19945999,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 flat vectors probed",
+            "value": 74795.2,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vectors probed, adaptive on",
+            "value": 79457.67,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router routing time",
+            "value": 0.5474436699999999,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "16504226148-router-detail"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (index build)": [
@@ -118174,6 +118589,39 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16267466095-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796983337000,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cohere_wiki_bm25_idx build time",
+            "value": 0.40687261475000003,
+            "unit": "min"
+          },
+          {
+            "name": "cohere_wiki_bm25_idx index size",
+            "value": 4601.8359375,
+            "unit": "MiB"
+          }
+        ],
+        "publication_id": "16504226148-index"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (latency)": [

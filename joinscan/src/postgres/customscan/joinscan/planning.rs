@@ -41,7 +41,7 @@ use crate::api::version::VersionInfo;
 use crate::api::{NullTestKind, OrderByFeature, OrderByInfo, ScoreOrderExpr, SortDirection};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
-use crate::postgres::columnar_hint::columnar_hint;
+use crate::postgres::columnar_remedy::columnar_remedy;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -2443,7 +2443,7 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
 }
 
 /// Why JoinScan cannot sort by column `varattno` of `source`. Only a column that JoinScan can
-/// sort by once it is in the index with columnar storage gets a hint.
+/// sort by once it is in the index with columnar storage gets a remedy.
 fn order_by_column_decline(
     source: &SourceContext,
     varattno: pg_sys::AttrNumber,
@@ -2478,24 +2478,22 @@ fn order_by_column_decline(
     let index_name = root_index_name(index);
     let Some(hf) = source.resolve_heap_field(ResTarget::Attno(varattno)) else {
         return JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\""
-        ))
-        .with_hint(format!(
-            "Recreate index \"{index_name}\" with column {}. A text column also needs \
-             'columnar=true' in its tokenizer options.",
+            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\". \
+             Recreate index \"{index_name}\" with column {}. A text column also needs \
+             'columnar=true' in its tokenizer options",
             quote_identifier(&attname)
         ));
     };
     if hf.field.is_fast() {
         return unsortable_type();
     }
-    let decline = JoinDeclineReason::new(format!(
+    let message = format!(
         "JoinScan not used: ORDER BY column {column} is not columnar in index \"{index_name}\""
-    ));
-    match columnar_hint(index, hf.field.field_name()) {
-        Some(hint) => decline.with_hint(hint),
-        None => decline,
-    }
+    );
+    JoinDeclineReason::new(match columnar_remedy(index, hf.field.field_name()) {
+        Some(remedy) => format!("{message}. {}", remedy.trim_end_matches('.')),
+        None => message,
+    })
 }
 
 /// Whether JoinScan can sort by a column of type `typid` once the column is in the index with

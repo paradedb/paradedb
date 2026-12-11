@@ -1,6 +1,5 @@
 -- A JoinScan ORDER BY column that the index cannot sort by gets a warning that names the
 -- table and the index, and says why.
-\set VERBOSITY default
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
 SET paradedb.enable_join_custom_scan = on;
@@ -45,7 +44,7 @@ WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 
 -- Columns that JoinScan cannot sort by, in the index or not: a JSON value, an array and a
--- range. They get no hint.
+-- range. They get no remedy.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -74,7 +73,7 @@ JOIN "Jod Plain" t ON p.supplier_id = t.id
 WHERE p.description ||| 'wireless'
 ORDER BY t.name LIMIT 5;
 
--- The index from the hint: JoinScan sorts by s.name and returns the same rows.
+-- The index from the remedy: JoinScan sorts by s.name and returns the same rows.
 SET paradedb.enable_join_custom_scan = off;
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -94,7 +93,7 @@ JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name LIMIT 10;
 
--- A partition of a partitioned table: the warning names the partitioned index, as the HINT does.
+-- A partition of a partitioned table: the warning names the partitioned index, as the remedy does.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);
 CREATE TABLE jod_part_1 PARTITION OF jod_part FOR VALUES FROM (0) TO (1000);
 INSERT INTO jod_part VALUES (201, 'Wireless Mouse', 151), (202, 'Wireless Pad', 152);

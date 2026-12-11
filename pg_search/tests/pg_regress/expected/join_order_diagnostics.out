@@ -1,6 +1,5 @@
 -- A JoinScan ORDER BY column that the index cannot sort by gets a warning that names the
 -- table and the index, and says why.
-\set VERBOSITY default
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
 SET paradedb.enable_join_custom_scan = on;
@@ -27,9 +26,7 @@ SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name LIMIT 10;
-WARNING:  JoinScan not used: ORDER BY column s.name is not columnar in index "jod_suppliers_idx" (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  JoinScan not used: ORDER BY column s.name is not columnar in index "jod_suppliers_idx". Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options (tables: p, s)
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -54,9 +51,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers AS "S X" ON p.supplier_id = "S X".id
 WHERE p.description ||| 'wireless'
 ORDER BY "S X".name LIMIT 10;
-WARNING:  JoinScan not used: ORDER BY column "S X".name is not columnar in index "jod_suppliers_idx" (tables: S X, p)
-HINT:  Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  JoinScan not used: ORDER BY column "S X".name is not columnar in index "jod_suppliers_idx". Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options (tables: S X, p)
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -81,9 +76,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
-WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx" (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with column country. A text column also needs 'columnar=true' in its tokenizer options.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Recreate index "jod_suppliers_idx" with column country. A text column also needs 'columnar=true' in its tokenizer options (tables: p, s)
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -103,7 +96,7 @@ To disable this warning: SET paradedb.planner_warnings = 'off'
 (14 rows)
 
 -- Columns that JoinScan cannot sort by, in the index or not: a JSON value, an array and a
--- range. They get no hint.
+-- range. They get no remedy.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -224,7 +217,7 @@ WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (table
                            Index Cond: (id = p.supplier_id)
 (15 rows)
 
--- The index from the hint: JoinScan sorts by s.name and returns the same rows.
+-- The index from the remedy: JoinScan sorts by s.name and returns the same rows.
 SET paradedb.enable_join_custom_scan = off;
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -280,7 +273,7 @@ ORDER BY p.id, s.name LIMIT 10;
  207 | TechCorp
 (4 rows)
 
--- A partition of a partitioned table: the warning names the partitioned index, as the HINT does.
+-- A partition of a partitioned table: the warning names the partitioned index, as the remedy does.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);
 CREATE TABLE jod_part_1 PARTITION OF jod_part FOR VALUES FROM (0) TO (1000);
 INSERT INTO jod_part VALUES (201, 'Wireless Mouse', 151), (202, 'Wireless Pad', 152);
@@ -290,9 +283,7 @@ SELECT p.id, s.name FROM jod_part_1 p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.name ||| 'wireless'
 ORDER BY p.name LIMIT 10;
-WARNING:  JoinScan not used: ORDER BY column p.name is not columnar in index "jod_part_idx" (tables: p, s)
-HINT:  Recreate index "jod_part_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  JoinScan not used: ORDER BY column p.name is not columnar in index "jod_part_idx". Recreate index "jod_part_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options (tables: p, s)
                                                                                                    QUERY PLAN                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

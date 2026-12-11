@@ -16,8 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use pgrx::{FromDatum, IntoDatum, direct_function_call, pg_sys};
-use std::ffi::CStr;
+use pgrx::{FromDatum, IntoDatum, PgList, direct_function_call, pg_sys};
+use std::ffi::{CStr, CString};
 use std::sync::OnceLock;
 
 /// The index access method of this extension and its backwards-compatible alias.
@@ -327,6 +327,23 @@ pub fn lookup_reltuples(relid: pg_sys::Oid) -> Option<f64> {
             SysCacheEntry::search1(pg_sys::SysCacheIdentifier::RELOID, relid.into_datum()?)?;
         let reltuples: f32 = entry.attr(pg_sys::Anum_pg_class_reltuples)?;
         (reltuples >= 0.0).then_some(reltuples as f64)
+    }
+}
+
+/// The expressions of index `indexrelid` as its `CREATE INDEX` wrote them, in `pg_index.indexprs`
+/// order. The relcache copy has been through `eval_const_expressions`, so it can differ.
+pub fn lookup_index_expressions(indexrelid: pg_sys::Oid) -> Vec<*mut pg_sys::Node> {
+    unsafe {
+        let Some(text) = SysCacheEntry::search1(
+            pg_sys::SysCacheIdentifier::INDEXRELID,
+            indexrelid.into_datum().unwrap(),
+        )
+        .and_then(|entry| entry.attr::<String>(pg_sys::Anum_pg_index_indexprs)) else {
+            return Vec::new();
+        };
+        let text = CString::new(text).expect("pg_node_tree must not contain NUL");
+        let list = pg_sys::stringToNode(text.as_ptr()).cast::<pg_sys::List>();
+        PgList::<pg_sys::Node>::from_pg(list).iter_ptr().collect()
     }
 }
 

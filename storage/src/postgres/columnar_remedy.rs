@@ -1,0 +1,214 @@
+// Copyright (c) 2023-2026 ParadeDB, Inc.
+//
+// This file is part of ParadeDB - Postgres for Search and Analytics
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <http://www.gnu.org/licenses/>.
+
+use crate::api::FieldName;
+use crate::api::tokenizers::typmod::load_typmod;
+use crate::postgres::catalog::{lookup_index_expressions, lookup_type_name};
+use crate::postgres::deparse::deparse_expr;
+use crate::postgres::index::root_index_name;
+use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::utils::{FieldSource, strip_tokenizer_cast};
+use crate::schema::SearchFieldType;
+use pgrx::pg_sys;
+use pgrx::spi::quote_identifier;
+
+/// How to add columnar storage to a text or JSON field of `index`. `None` when the field has no
+/// tokenizer that `'columnar=true'` can be added to.
+///
+/// A JSON path names its parent JSON column, which holds the setting. A different tokenizer
+/// would change which rows a search matches, so the remedy keeps the tokenizer and its options.
+pub fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> {
+    let index_name = root_index_name(index);
+    let root = FieldName::from(field).root();
+    if let Some(option) = v1_option_of(index, &root) {
+        return Some(format!(
+            "Recreate index \"{index_name}\" with \"fast\": true for \"{root}\" in its \
+             {option} option."
+        ));
+    }
+
+    let schema = index.schema().ok()?;
+    let (search_field, data) = schema.search_field_with_data(&root)?;
+    if data.is_array {
+        return None;
+    }
+    let (tokenizer, options) = match search_field.field_type() {
+        SearchFieldType::Tokenized(oid, typmod, _) => {
+            let parsed = load_typmod(typmod).ok()?;
+            let options = (0..parsed.len()).map(|i| parsed[i].to_string()).collect();
+            (lookup_type_name(oid)?, options)
+        }
+        SearchFieldType::Text(oid) | SearchFieldType::Json(oid)
+            if [
+                pg_sys::TEXTOID,
+                pg_sys::VARCHAROID,
+                pg_sys::JSONOID,
+                pg_sys::JSONBOID,
+            ]
+            .contains(&oid) =>
+        {
+            // The default tokenizer of these types.
+            ("unicode_words".to_string(), Vec::new())
+        }
+        _ => return None,
+    };
+    if tokenizer == "alias" {
+        return None;
+    }
+    let columnar = tokenizer_cast(&tokenizer, &with_columnar(&options));
+
+    match data.source {
+        FieldSource::Heap { attno } => {
+            let heap = index.heap_relation()?;
+            let column = quote_identifier(heap.tuple_desc().get(attno)?.name());
+            Some(replace_remedy(
+                &index_name,
+                &column,
+                &format!("({column}::{columnar})"),
+            ))
+        }
+        FieldSource::Expression { att_idx, .. } => {
+            // `pg_get_indexdef` prints these, not the folded `index_expressions()`.
+            let expression = *lookup_index_expressions(index.oid()).get(att_idx)?;
+            let tokenized = matches!(search_field.field_type(), SearchFieldType::Tokenized(..));
+            let operand = deparse_expr(None, index, strip_tokenizer_cast(expression));
+            let current = if tokenized {
+                format!("({operand}::{})", tokenizer_cast(&tokenizer, &options))
+            } else {
+                format!("({operand})")
+            };
+            Some(replace_remedy(
+                &index_name,
+                &current,
+                &format!("({operand}::{columnar})"),
+            ))
+        }
+        FieldSource::CompositeField {
+            composite_type_oid, ..
+        } => {
+            let type_name = unsafe {
+                std::ffi::CStr::from_ptr(pg_sys::format_type_be(composite_type_oid))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            Some(format!(
+                "Drop index \"{index_name}\", change field \"{root}\" of type {type_name} to \
+                 type {columnar}, and create the index again. This adds columnar storage and \
+                 keeps the tokenizer and its options."
+            ))
+        }
+    }
+}
+
+fn replace_remedy(index_name: &str, current: &str, columnar: &str) -> String {
+    format!(
+        "Recreate index \"{index_name}\" and replace {current} with {columnar}. \
+         This adds columnar storage and keeps the tokenizer and its options."
+    )
+}
+
+/// The V1 `WITH` option, `text_fields` or `json_fields`, that configures `field`.
+fn v1_option_of(index: &PgSearchRelation, field: &str) -> Option<&'static str> {
+    let field = FieldName::from(field);
+    let options = index.options();
+    if options
+        .text_config()
+        .as_ref()
+        .is_some_and(|configs| configs.contains_key(&field))
+    {
+        Some("text_fields")
+    } else if options
+        .json_config()
+        .as_ref()
+        .is_some_and(|configs| configs.contains_key(&field))
+    {
+        Some("json_fields")
+    } else {
+        None
+    }
+}
+
+/// `pdb.<tokenizer>` with `options`, the way `CREATE INDEX` takes it.
+fn tokenizer_cast(tokenizer: &str, options: &[String]) -> String {
+    if options.is_empty() {
+        return format!("pdb.{tokenizer}");
+    }
+    let options = options
+        .iter()
+        .map(|option| format!("'{option}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("pdb.{tokenizer}({options})")
+}
+
+/// `options` with `columnar=true` in place of any other `columnar` setting.
+fn with_columnar(options: &[String]) -> Vec<String> {
+    options
+        .iter()
+        .filter(|option| {
+            option
+                .split_once('=')
+                .is_none_or(|(key, _)| !key.trim().eq_ignore_ascii_case("columnar"))
+        })
+        .cloned()
+        .chain(std::iter::once("columnar=true".to_string()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{tokenizer_cast, with_columnar};
+
+    fn options(options: &[&str]) -> Vec<String> {
+        options.iter().map(|option| option.to_string()).collect()
+    }
+
+    #[test]
+    fn tokenizer_without_options() {
+        assert_eq!(tokenizer_cast("simple", &[]), "pdb.simple");
+        assert_eq!(
+            tokenizer_cast("simple", &with_columnar(&[])),
+            "pdb.simple('columnar=true')"
+        );
+    }
+
+    #[test]
+    fn tokenizer_options_are_kept_in_order() {
+        assert_eq!(
+            tokenizer_cast(
+                "ngram",
+                &with_columnar(&options(&["3", "5", "alias=ngram"]))
+            ),
+            "pdb.ngram('3', '5', 'alias=ngram', 'columnar=true')"
+        );
+    }
+
+    #[test]
+    fn columnar_false_is_replaced() {
+        assert_eq!(
+            tokenizer_cast(
+                "literal_normalized",
+                &with_columnar(&options(&["columnar=false", "alias=name"]))
+            ),
+            "pdb.literal_normalized('alias=name', 'columnar=true')"
+        );
+        assert_eq!(
+            with_columnar(&options(&["columnar = FALSE"])),
+            options(&["columnar=true"])
+        );
+    }
+}

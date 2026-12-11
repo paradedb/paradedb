@@ -29,6 +29,7 @@ pub mod customscan {
 }
 
 pub mod access;
+pub mod columnar_remedy;
 pub mod cost;
 pub mod deparse;
 pub mod heap;

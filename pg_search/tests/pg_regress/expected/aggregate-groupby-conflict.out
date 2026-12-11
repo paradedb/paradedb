@@ -204,7 +204,7 @@ FROM groupby_conflict_test
 WHERE category ||| 'electronics'
 GROUP BY title
 ORDER BY title;
-WARNING:  Aggregate Scan not used: grouping column title exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: groupby_conflict_test)
+WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "groupby_conflict_idx". Recreate index "groupby_conflict_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off' (table: groupby_conflict_test)
                                                                                                     QUERY PLAN                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -232,7 +232,7 @@ WHERE category ||| 'electronics'
 GROUP BY title
 ORDER BY title
 LIMIT 5;
-WARNING:  Aggregate Scan not used: grouping column title exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: groupby_conflict_test)
+WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "groupby_conflict_idx". Recreate index "groupby_conflict_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off' (table: groupby_conflict_test)
    title    |       avg_rating       | count 
 ------------+------------------------+-------
  Product A1 | 1.00000000000000000000 |     1

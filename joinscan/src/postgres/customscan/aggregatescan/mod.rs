@@ -1694,7 +1694,10 @@ impl AggregateScan {
                     aggregate_clause: Box::new(aggregate_clause),
                 })]
             }
-            Err(CustomScanBuildError::Incompatible(e)) => {
+            Err(error) => {
+                let Some(reason) = error.into_reason() else {
+                    return Vec::new();
+                };
                 if ungrouped_pdb_agg {
                     pgrx::error!(
                         "Cannot execute pdb.agg: the DataFusion backend cannot run this spec, \
@@ -1703,20 +1706,19 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    pgrx::error!("Cannot execute pdb.agg: {}", e);
+                    pgrx::error!("Cannot execute pdb.agg: {}", reason());
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
                     let warning_msg = format!(
                         "Aggregate Scan not used: {}. \
                          To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        e,
+                        reason(),
                     );
                     Self::add_planner_warning(warning_msg, _table.name().to_string());
                 }
                 Vec::new()
             }
-            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
         }
     }
 

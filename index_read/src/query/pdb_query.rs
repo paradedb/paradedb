@@ -23,8 +23,9 @@ use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
 };
 use crate::postgres::catalog::OidExt;
+use crate::postgres::columnar_remedy::columnar_remedy;
 use crate::postgres::datetime::PostgresDateTime;
-use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
+use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes, root_index_name};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::is_datetime_type;
@@ -50,8 +51,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use pgrx::AnyNumeric;
 use pgrx::PgOid;
+use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::pg_sys::{self, BuiltinOid};
 use pgrx::{InOutFuncs, StringInfo, pg_schema};
+use pgrx::{PgLogLevel, PgSqlErrorCode};
 use serde_json::Value;
 use std::collections::Bound;
 use std::ffi::CStr;
@@ -615,7 +618,7 @@ impl pdb::Query {
                     "pdb::Query::UnclassifiedArray cannot be converted into a TantivyQuery"
                 )
             }
-            pdb::Query::Exists => Box::new(exists(field, searcher)?),
+            pdb::Query::Exists => Box::new(exists(field, searcher, index_oid)),
             pdb::Query::ScoreAdjusted { query, score } => {
                 let query = query.into_tantivy_query(
                     field,
@@ -3150,14 +3153,26 @@ fn fast_field_range_weight(
     FastFieldRangeQuery::new(new_lower_bound, new_upper_bound)
 }
 
-fn exists(field: FieldName, searcher: &Searcher) -> anyhow::Result<ExistsQuery> {
+fn exists(field: FieldName, searcher: &Searcher, index_oid: pgrx::pg_sys::Oid) -> ExistsQuery {
     let schema_field = searcher.schema().get_field(&field.root()).unwrap();
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
-    anyhow::ensure!(
-        field_type.is_fast(),
-        "exists field '{field}' must be columnar. Add it to the index with 'columnar=true'"
-    );
-    Ok(ExistsQuery::new(field.into_inner(), field_type.is_json()))
+    if !field_type.is_fast() {
+        let index = PgSearchRelation::open(index_oid);
+        let mut message = format!(
+            "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
+            root_index_name(&index)
+        );
+        if let Some(remedy) = columnar_remedy(&index, &field) {
+            message = format!("{message}. {}", remedy.trim_end_matches('.'));
+        }
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            message,
+            pgrx::function_name!(),
+        )
+        .report(PgLogLevel::ERROR);
+    }
+    ExistsQuery::new(field.into_inner(), field_type.is_json())
 }
 
 pub(super) fn parse_tantivy_query(

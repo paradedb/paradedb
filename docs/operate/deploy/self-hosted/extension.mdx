@@ -114,6 +114,14 @@ shared_preload_libraries = 'pg_search'
 
 Restart the Postgres server for these changes to take effect.
 
+<Note>
+  Prebuilt `pg_search` packages are compiled against the latest PostgreSQL minor
+  release in each major series at release time. If PostgreSQL fails to load
+  `pg_search` in `shared_preload_libraries` on an older minor version (for
+  example, Postgres 16.14 when the package was built against 16.16), first
+  upgrade PostgreSQL to the latest minor release before installing ParadeDB.
+</Note>
+
 ## Loading the Extension
 
 Finally, connect to your Postgres database and run the following command:

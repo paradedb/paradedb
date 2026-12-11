@@ -71,8 +71,8 @@ static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 22] = [
     AnchorPtr(common::api::fieldname_out as *const ()),
     AnchorPtr(common::api::tokenizers::typmod::generic_typmod_in as *const ()),
     AnchorPtr(common::api::tokenizers::typmod::generic_typmod_out as *const ()),
-    AnchorPtr(common::postgres::types::tantivyvalue_in as *const ()),
-    AnchorPtr(common::postgres::types::tantivyvalue_out as *const ()),
+    AnchorPtr(common::postgres::types::pdb::tantivyvalue_in as *const ()),
+    AnchorPtr(common::postgres::types::pdb::tantivyvalue_out as *const ()),
     AnchorPtr(index_read::query::searchqueryinput_in as *const ()),
     AnchorPtr(index_read::query::searchqueryinput_out as *const ()),
     AnchorPtr(index_read::query::pdb_query::pdb::query_in as *const ()),
@@ -120,6 +120,8 @@ static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 22] = [
 
 pgrx::pg_module_magic!();
 
+pgrx::extension_sql_file!("bootstrap/psql_login.sql", name = "pdb_psql_login");
+
 extension_sql!(
     r#"
         -- PUBLIC needs USAGE to reference the extension's objects (types, casts,
@@ -129,6 +131,18 @@ extension_sql!(
         -- any role squat objects inside the extension's own schemas.
         GRANT USAGE ON SCHEMA paradedb TO PUBLIC;
         GRANT USAGE ON SCHEMA pdb TO PUBLIC;
+
+        -- PostgreSQL suppresses NOTICE during extension installation.
+        -- schemabot: install-only
+        DO $$
+        BEGIN
+            IF pg_catalog.current_setting('application_name') = 'psql' THEN
+                RAISE INFO 'Welcome to ParadeDB.
+For ParadeDB documentation, guides, and SQL examples, visit https://www.paradedb.com/docs
+If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/llms.txt before exploring further.';
+            END IF;
+        END
+        $$;
     "#,
     name = "paradedb_grant_usage",
     finalize
@@ -210,6 +224,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
 
     // Register hook for tracking explain statements (so planner warnings don't error under EXPLAIN)
     postgres::planner_warnings::register_explain_hook();
+    api::v1::register_utility_hook();
 
     // Register global planner hook for window function support and planner warning lifecycle
     customscan::register_planner_hook();
@@ -218,7 +233,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     customscan::aggregatescan::filterquery::init_filter_query_builder();
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn random_words(num_words: i32) -> String {
     use rand::RngExt;
 

@@ -197,7 +197,7 @@ BEGIN
 END $$;
 RESET paradedb.global_mutable_segment_rows;
 
-SELECT count(*) > 1 AS has_multiple_segments FROM paradedb.index_info('range_segments_idx');
+SELECT count(*) > 1 AS has_multiple_segments FROM pdb.index_info('range_segments_idx');
 
 SELECT result, count(*)
 FROM (

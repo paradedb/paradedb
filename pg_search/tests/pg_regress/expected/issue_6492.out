@@ -33,7 +33,7 @@ SELECT g,
               || md5(g::text) || ' ', 1 + g % 8),
        'lib' || (g % 5)
 FROM generate_series(1001, 1500) g;
-SELECT count(*) > 1 AS several_segments FROM paradedb.index_info('issue_6492_idx');
+SELECT count(*) > 1 AS several_segments FROM pdb.index_info('issue_6492_idx');
  several_segments 
 ------------------
  t
@@ -505,7 +505,7 @@ SELECT g,
               || md5(g::text) || ' ', 1 + g % 8),
        'lib' || (g % 5)
 FROM generate_series(1501, 3000) g;
-SELECT count(*) > 1 AS several_segments FROM paradedb.index_info('issue_6492_parallel_idx');
+SELECT count(*) > 1 AS several_segments FROM pdb.index_info('issue_6492_parallel_idx');
  several_segments 
 ------------------
  t

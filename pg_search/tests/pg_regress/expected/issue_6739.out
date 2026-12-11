@@ -102,7 +102,7 @@ SELECT g,
               || md5(g::text) || ' ', 1 + g % 8),
        CASE WHEN g % 10 = 0 THEN 'rare' ELSE 'common' END
 FROM generate_series(1001, 1500) g;
-SELECT count(*) > 1 AS several_segments FROM paradedb.index_info('issue_6739_generic_idx');
+SELECT count(*) > 1 AS several_segments FROM pdb.index_info('issue_6739_generic_idx');
  several_segments 
 ------------------
  t

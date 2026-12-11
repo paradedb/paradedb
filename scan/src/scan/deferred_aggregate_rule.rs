@@ -742,7 +742,7 @@ fn dictionary_terms(decode: &TantivyDecodeExec, field: &PhysicalDeferredField) -
 mod tests {
     use super::*;
     use crate::api::HashMap;
-    use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper};
+    use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, TermKind};
     use crate::query::SearchQueryInput;
     use crate::scan::deferred_encode::{deferred_data_type, deferred_field};
     use crate::scan::late_materialization::DeferredField;
@@ -784,7 +784,7 @@ mod tests {
             Arc::new(SearchQueryInput::All),
             vec![DeferredField {
                 name: "category".into(),
-                is_bytes: false,
+                terms: TermKind::Str,
                 cardinality,
                 canonical: canonical(),
                 heap_rti,
@@ -819,7 +819,7 @@ mod tests {
                     col_idx: 1,
                     target: DecodeTarget::Column,
                     display_name: "category".into(),
-                    is_bytes: false,
+                    terms: TermKind::Str,
                     cardinality,
                     canonical: canonical(),
                     heap_rti,

@@ -5,8 +5,9 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
 ---
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  We recommend **`0.28.0`** or later for substantial improvements to vector
+  search. Vector search works best on mostly static datasets while we develop
+  incremental index maintenance.
 </Note>
 
 ## Native Vector Types
@@ -244,13 +245,12 @@ with the number of dimensions.
 
 ### Moving a Workload from `pgvector`
 
-The literal format, the distance operators, and the `ORDER BY ... LIMIT` query shape are the same. Three things change:
+The literal format, the distance operators, and the [`ORDER BY ... LIMIT` query shape](/reference/vector/querying#requirements) are the same. The index and recall settings differ.
 
-|                | `pgvector`                                         | ParadeDB                                                                                                                     |
-| -------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Index          | An `hnsw` or `ivfflat` index on the vector column. | One `paradedb` index that holds the vector column and every column you filter on.                                            |
-| Query          | `ORDER BY` distance `LIMIT k`.                     | The same, plus a [ParadeDB search operator](/reference/vector/querying#requirements) in `WHERE`, such as `id @@@ pdb.all()`. |
-| Recall setting | `hnsw.ef_search`, `ivfflat.probes`.                | [`paradedb.vector_cluster_max_probe`](/reference/vector/tuning). The units differ, so measure recall to choose a value.      |
+|                | `pgvector`                                         | ParadeDB                                                                                                                |
+| -------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Index          | An `hnsw` or `ivfflat` index on the vector column. | One `paradedb` index that holds the vector column and every column you filter on.                                       |
+| Recall setting | `hnsw.ef_search`, `ivfflat.probes`.                | [`paradedb.vector_cluster_max_probe`](/reference/vector/tuning). The units differ, so measure recall to choose a value. |
 
 To stop depending on `pgvector`'s type, drop every index on the column, convert it, and create the index with the `pdb.` operator class. The conversion rewrites the table:
 

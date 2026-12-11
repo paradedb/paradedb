@@ -62,6 +62,8 @@ static DISJUNCTION_PRUNING: GucSetting<DisjunctionPruning> =
 /// a `BufFile` temp file on `work_mem` overflow, instead of erroring. Off by default.
 static SPILL_TO_DISK: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+static ENABLE_CONNECT_BANNER: GucSetting<bool> = GucSetting::<bool>::new(true);
+
 /// Allows the user to toggle the use of our "ParadeDB Base Scan".
 static ENABLE_CUSTOM_SCAN: GucSetting<bool> = GucSetting::<bool>::new(true);
 
@@ -90,7 +92,7 @@ static ENABLE_VISIBILITY_MAP_SHORTCUTS: GucSetting<bool> = GucSetting::<bool>::n
 /// Allows pruning segments via `.stats` and `.fast` field bounds before estimation and execution.
 static ENABLE_SEGMENT_PRUNING: GucSetting<bool> = GucSetting::<bool>::new(true);
 
-/// Controls the behavior of ParadeDB planner warnings when an optimized scan cannot be used
+/// Controls ParadeDB planner, execution, and V1 API diagnostics.
 static PLANNER_WARNINGS: GucSetting<PlannerWarnings> =
     GucSetting::<PlannerWarnings>::new(PlannerWarnings::Warning);
 
@@ -487,6 +489,15 @@ pub fn vector_adaptive_probing(budget: usize) -> Option<AdaptiveProbeParams> {
 
 pub fn init() {
     GucRegistry::define_bool_guc(
+        c"pdb.enable_connect_banner",
+        c"Show the ParadeDB banner when psql connects",
+        c"Applies to psql connections on PostgreSQL 17 and newer.",
+        &ENABLE_CONNECT_BANNER,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
         c"paradedb.vector_adaptive_probing",
         c"Stop vector probing early using admission-rate decay",
         c"Applies when the internal probe-work budget is at least 100. May stop probing early after competitive-candidate admission decays. Threshold pruning remains enabled independently.",
@@ -586,10 +597,10 @@ pub fn init() {
         GucRegistry::define_enum_guc_with_hooks(
             c"paradedb.planner_warnings",
             c"Controls ParadeDB planning and execution diagnostics",
-            c"When set to 'warning' (default), logs warnings about performance pitfalls. \
-              When set to 'error', raises an error instead, except during EXPLAIN without \
-              ANALYZE. When set to 'off', suppresses these diagnostics. Changing this setting \
-              invalidates cached plans.",
+            c"When set to 'warning' (default), logs warnings about performance pitfalls and \
+              deprecated SQL syntax. When set to 'error', raises an error instead, except during \
+              EXPLAIN without ANALYZE. When set to 'off', suppresses these diagnostics. \
+              Changing this setting invalidates cached plans.",
             &PLANNER_WARNINGS,
             GucContext::Userset,
             GucFlags::default(),

@@ -1796,25 +1796,27 @@ mod tests {
 
     const PARALLEL_BUILD_ROWS: i64 = 35_000;
 
-    fn setup_parallel_build_large_table() {
+    /// Tests that create the same table wait for each other's transaction, so each test
+    /// uses a different table name.
+    fn setup_parallel_build_large_table(table: &str) {
         Spi::run(&format!(
             r#"
-            DROP TABLE IF EXISTS parallel_build_large;
-            CREATE TABLE parallel_build_large (
+            DROP TABLE IF EXISTS {table};
+            CREATE TABLE {table} (
                 id SERIAL PRIMARY KEY,
                 name TEXT
             );
-            INSERT INTO parallel_build_large (name)
+            INSERT INTO {table} (name)
             SELECT 'lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim id est laborum.'
             FROM generate_series(1, {PARALLEL_BUILD_ROWS});
             "#,
         ))
-        .expect("failed to setup parallel_build_large table");
+        .expect("failed to setup the parallel build table");
     }
 
-    fn cleanup_parallel_build_large_table() {
-        Spi::run("DROP TABLE IF EXISTS parallel_build_large;")
-            .expect("failed to cleanup parallel_build_large table");
+    fn cleanup_parallel_build_large_table(table: &str) {
+        Spi::run(&format!("DROP TABLE IF EXISTS {table};"))
+            .expect("failed to cleanup the parallel build table");
     }
 
     #[pg_test]
@@ -1853,7 +1855,7 @@ mod tests {
 
     #[pg_test]
     fn test_parallel_build_recovers_after_temp_file_limit() {
-        setup_parallel_build_large_table();
+        setup_parallel_build_large_table("parallel_temp_limit");
         Spi::run(
             r#"
             SET LOCAL max_parallel_workers = 8;
@@ -1867,7 +1869,7 @@ mod tests {
             BEGIN
                 FOR attempt IN 1..100 LOOP
                     BEGIN
-                        CREATE INDEX parallel_temp_limit_idx ON parallel_build_large
+                        CREATE INDEX parallel_temp_limit_idx ON parallel_temp_limit
                             USING paradedb (id, name) WITH (target_segment_count = 4);
                         RAISE EXCEPTION 'build unexpectedly succeeded';
                     EXCEPTION WHEN configuration_limit_exceeded THEN
@@ -1916,13 +1918,13 @@ mod tests {
         Spi::run(
             r#"
             SET LOCAL temp_file_limit = '-1';
-            CREATE INDEX parallel_temp_limit_idx ON parallel_build_large
+            CREATE INDEX parallel_temp_limit_idx ON parallel_temp_limit
                 USING paradedb (id, name) WITH (target_segment_count = 4);
         "#,
         )
         .unwrap();
         assert_eq!(
-            Spi::get_one::<i64>("SELECT count(*) FROM parallel_build_large WHERE name ||| 'lorem'")
+            Spi::get_one::<i64>("SELECT count(*) FROM parallel_temp_limit WHERE name ||| 'lorem'")
                 .unwrap(),
             Some(PARALLEL_BUILD_ROWS)
         );
@@ -1932,17 +1934,17 @@ mod tests {
     fn test_build_worker_count_balances_segment_targets() {
         use crate::postgres::rel::PgSearchRelation;
 
-        setup_parallel_build_large_table();
-        Spi::run("ALTER TABLE parallel_build_large ADD COLUMN emb pdb.vector(3);").unwrap();
+        setup_parallel_build_large_table("build_worker_count");
+        Spi::run("ALTER TABLE build_worker_count ADD COLUMN emb pdb.vector(3);").unwrap();
         for indexed_fields in ["id, name", "id, name, emb pdb.vector_cosine_ops"] {
             Spi::run("SET max_parallel_maintenance_workers = 0;").unwrap();
-            Spi::run(&format!("CREATE INDEX parallel_build_large_idx ON parallel_build_large USING paradedb ({indexed_fields}) WITH (target_segment_count = 8);")).unwrap();
+            Spi::run(&format!("CREATE INDEX build_worker_count_idx ON build_worker_count USING paradedb ({indexed_fields}) WITH (target_segment_count = 8);")).unwrap();
             let heap_oid =
-                Spi::get_one::<pg_sys::Oid>("SELECT 'parallel_build_large'::regclass::oid")
+                Spi::get_one::<pg_sys::Oid>("SELECT 'build_worker_count'::regclass::oid")
                     .unwrap()
                     .unwrap();
             let index_oid =
-                Spi::get_one::<pg_sys::Oid>("SELECT 'parallel_build_large_idx'::regclass::oid")
+                Spi::get_one::<pg_sys::Oid>("SELECT 'build_worker_count_idx'::regclass::oid")
                     .unwrap()
                     .unwrap();
             let heaprel = PgSearchRelation::open(heap_oid);
@@ -1963,7 +1965,7 @@ mod tests {
                 (12, 8, 6, 5),
             ] {
                 Spi::run(&format!(
-                    "ALTER INDEX parallel_build_large_idx SET (target_segment_count = {target});
+                    "ALTER INDEX build_worker_count_idx SET (target_segment_count = {target});
                      SET max_parallel_maintenance_workers = {available};"
                 ))
                 .unwrap();
@@ -1978,7 +1980,7 @@ mod tests {
                 }
             }
             drop(heaprel);
-            Spi::run("DROP INDEX parallel_build_large_idx;").unwrap();
+            Spi::run("DROP INDEX build_worker_count_idx;").unwrap();
         }
     }
 
@@ -1986,7 +1988,7 @@ mod tests {
     #[pg_test]
     #[should_panic(expected = "maintenance_work_mem")]
     fn test_parallel_build_large_insufficient_memory() {
-        setup_parallel_build_large_table();
+        setup_parallel_build_large_table("parallel_build_low_memory");
 
         Spi::run("SET max_parallel_workers = 8;").unwrap();
         Spi::run("SET maintenance_work_mem = '1MB';").unwrap();
@@ -1994,7 +1996,7 @@ mod tests {
 
         // This should panic with a "maintenance_work_mem is not high enough" error
         Spi::run(
-            "CREATE INDEX parallel_build_large_idx ON parallel_build_large USING paradedb (id, name) WITH (target_segment_count = 16);",
+            "CREATE INDEX parallel_build_low_memory_idx ON parallel_build_low_memory USING paradedb (id, name) WITH (target_segment_count = 16);",
         ).unwrap();
     }
 
@@ -2005,7 +2007,7 @@ mod tests {
         const MIN_LARGE_SEGMENTS: i64 = LARGE_SEGMENT_TARGET * 3 / 4;
         const MAX_LARGE_SEGMENTS: i64 = LARGE_SEGMENT_TARGET + 1;
 
-        setup_parallel_build_large_table();
+        setup_parallel_build_large_table("parallel_build_large");
         Spi::run("SET max_parallel_workers = 8;").unwrap();
 
         proptest!(ProptestConfig::with_cases(CONFIGURATION_CASES), |(
@@ -2026,12 +2028,12 @@ mod tests {
                 });
 
             let count: i64 = Spi::get_one(
-                "SELECT COUNT(*)::bigint FROM paradedb.index_info('parallel_build_large_idx');",
+                "SELECT COUNT(*)::bigint FROM pdb.index_info('parallel_build_large_idx');",
             )
             .unwrap()
             .unwrap();
             let num_docs: i64 = Spi::get_one(
-                    "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('parallel_build_large_idx');",
+                    "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('parallel_build_large_idx');",
                 )
                 .unwrap()
                 .unwrap();
@@ -2059,7 +2061,7 @@ mod tests {
             );
         });
 
-        cleanup_parallel_build_large_table();
+        cleanup_parallel_build_large_table("parallel_build_large");
     }
 
     #[pg_test]
@@ -2109,7 +2111,7 @@ mod tests {
             ))
             .unwrap();
             let segments =
-                Spi::get_one::<i64>("SELECT count(*) FROM paradedb.index_info('vector_build_idx')")
+                Spi::get_one::<i64>("SELECT count(*) FROM pdb.index_info('vector_build_idx')")
                     .unwrap()
                     .unwrap();
             if partition_by == Some("") && workers > 0 {
@@ -2125,7 +2127,7 @@ mod tests {
             }
             assert_eq!(
                 Spi::get_one::<i64>(
-                    "SELECT sum(num_docs)::bigint FROM paradedb.index_info('vector_build_idx')"
+                    "SELECT sum(num_docs)::bigint FROM pdb.index_info('vector_build_idx')"
                 )
                 .unwrap(),
                 Some(20000)
@@ -2134,7 +2136,7 @@ mod tests {
                 Spi::get_one::<bool>(&format!(
                     "SELECT count(*) = {segments} AND bool_and(vector_format = 'ivf')
                      AND sum(vector_num_vectors) = 20000
-                     FROM paradedb.vector_info('vector_build_idx', 'emb')"
+                     FROM pdb.vector_info('vector_build_idx', 'emb')"
                 ))
                 .unwrap(),
                 Some(true),
@@ -2160,14 +2162,14 @@ mod tests {
                 Spi::get_one::<bool>(&format!(
                     "SELECT count(*) = {segments} AND bool_and(vector_format = 'ivf')
                      AND sum(vector_num_vectors) = 0
-                     FROM paradedb.vector_info('vector_build_idx', 'empty_emb')"
+                     FROM pdb.vector_info('vector_build_idx', 'empty_emb')"
                 ))
                 .unwrap(),
                 Some(true)
             );
             assert_eq!(
                 Spi::get_one::<i64>(
-                    "SELECT sum(num_docs)::bigint FROM paradedb.index_info('vector_build_idx')"
+                    "SELECT sum(num_docs)::bigint FROM pdb.index_info('vector_build_idx')"
                 )
                 .unwrap(),
                 Some(20000)
@@ -2191,7 +2193,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             Spi::get_one::<String>(
-                "SELECT vector_format FROM paradedb.vector_info('small_vector_build_idx', 'emb')"
+                "SELECT vector_format FROM pdb.vector_info('small_vector_build_idx', 'emb')"
             )
             .unwrap()
             .as_deref(),
@@ -2203,7 +2205,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             Spi::get_one::<String>(
-                "SELECT vector_format FROM paradedb.vector_info('small_vector_build_idx', 'emb')"
+                "SELECT vector_format FROM pdb.vector_info('small_vector_build_idx', 'emb')"
             )
             .unwrap()
             .as_deref(),
@@ -2264,7 +2266,7 @@ mod tests {
             Spi::get_one::<bool>(
                 "SELECT count(*) = 2 AND bool_and(vector_format = 'ivf') AND bool_and(quantized)
                  AND sum(vector_num_vectors) = 30000 - 309
-                 FROM paradedb.vector_info('streamed_build_idx', 'emb')"
+                 FROM pdb.vector_info('streamed_build_idx', 'emb')"
             )
             .unwrap(),
             Some(true)
@@ -2350,7 +2352,7 @@ mod tests {
             Spi::get_one::<bool>(
                 "SELECT count(*) = 1 AND bool_and(vector_format = 'flat')
                  AND sum(vector_num_vectors) = 16
-                 FROM paradedb.vector_info('streamed_flat_idx', 'emb')"
+                 FROM pdb.vector_info('streamed_flat_idx', 'emb')"
             )
             .unwrap(),
             Some(true)
@@ -2383,18 +2385,17 @@ mod tests {
         )
         .unwrap();
 
-        let count: i64 = Spi::get_one(
-            "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_build_idx');",
-        )
-        .unwrap()
-        .unwrap();
+        let count: i64 =
+            Spi::get_one("SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_build_idx');")
+                .unwrap()
+                .unwrap();
         assert_eq!(
             count, 8,
             "serial partitioned build: one segment per partition"
         );
 
         let num_docs: i64 = Spi::get_one(
-            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_build_idx');",
+            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_build_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2430,7 +2431,7 @@ mod tests {
             .unwrap();
 
             let count: i64 = Spi::get_one(
-                "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_build_idx');",
+                "SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_build_idx');",
             )
             .unwrap()
             .unwrap();
@@ -2440,7 +2441,7 @@ mod tests {
             );
 
             let num_docs: i64 = Spi::get_one(
-                "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_build_idx');",
+                "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_build_idx');",
             )
             .unwrap()
             .unwrap();
@@ -2485,14 +2486,14 @@ mod tests {
         .unwrap();
 
         let count: i64 = Spi::get_one(
-            "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_ctid_build_idx');",
+            "SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_ctid_build_idx');",
         )
         .unwrap()
         .unwrap();
         assert_eq!(count, 4, "serial partitioned build on ctid: 4 segments");
 
         let num_docs: i64 = Spi::get_one(
-            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_ctid_build_idx');",
+            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_ctid_build_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2512,7 +2513,7 @@ mod tests {
         .unwrap();
 
         let count: i64 = Spi::get_one(
-            "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_ctid_build_idx');",
+            "SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_ctid_build_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2522,7 +2523,7 @@ mod tests {
         );
 
         let num_docs: i64 = Spi::get_one(
-            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_ctid_build_idx');",
+            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_ctid_build_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2566,7 +2567,7 @@ mod tests {
             .unwrap();
 
             let count: i64 = Spi::get_one(
-                "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_lone_partition_idx');",
+                "SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_lone_partition_idx');",
             )
             .unwrap()
             .unwrap();
@@ -2576,7 +2577,7 @@ mod tests {
             );
 
             let num_docs: i64 = Spi::get_one(
-                "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_lone_partition_idx');",
+                "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_lone_partition_idx');",
             )
             .unwrap()
             .unwrap();
@@ -2612,7 +2613,7 @@ mod tests {
 
         let num_docs = |index: &str| -> i64 {
             Spi::get_one(&format!(
-                "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('{index}');"
+                "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('{index}');"
             ))
             .unwrap()
             .unwrap()
@@ -2685,15 +2686,14 @@ mod tests {
         )
         .unwrap();
 
-        let count: i64 = Spi::get_one(
-            "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_spill_idx');",
-        )
-        .unwrap()
-        .unwrap();
+        let count: i64 =
+            Spi::get_one("SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_spill_idx');")
+                .unwrap()
+                .unwrap();
         assert_eq!(count, 2, "one segment per partition");
 
         let num_docs: i64 = Spi::get_one(
-            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_spill_idx');",
+            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_spill_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2770,7 +2770,7 @@ mod tests {
         .unwrap();
 
         let count: i64 = Spi::get_one(
-            "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_overfull_idx');",
+            "SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_overfull_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2780,7 +2780,7 @@ mod tests {
         );
 
         let num_docs: i64 = Spi::get_one(
-            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_overfull_idx');",
+            "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_overfull_idx');",
         )
         .unwrap()
         .unwrap();
@@ -2876,10 +2876,17 @@ mod tests {
             r#"
             CREATE TABLE partitioned_passes (id SERIAL8, tenant_id BIGINT, emb pdb.vector(512));
             ALTER TABLE partitioned_passes ALTER COLUMN emb SET STORAGE PLAIN;
+            -- There are only 17 different vectors. The cast runs one time for each vector, not for each row.
+            WITH vectors AS MATERIALIZED (
+                SELECT r,
+                       ARRAY(SELECT ((r + j) % 17 + 1)::real FROM generate_series(1, 512) j)::pdb.vector AS emb
+                FROM generate_series(0, 16) r
+            )
             INSERT INTO partitioned_passes (tenant_id, emb)
-            SELECT i % 4,
-                   ARRAY(SELECT ((i + j) % 17 + 1)::real FROM generate_series(1, 512) j)::pdb.vector
-            FROM generate_series(1, {nrows}) i;
+            SELECT i % 4, vectors.emb
+            FROM generate_series(1, {nrows}) i
+            JOIN vectors ON vectors.r = i % 17
+            ORDER BY i;
             SET max_parallel_workers = 2;
             SET parallel_leader_participation = false;
             "#
@@ -2899,21 +2906,22 @@ mod tests {
 
                 assert_eq!(
                     Spi::get_one::<i64>(
-                        "SELECT COUNT(*)::bigint FROM paradedb.index_info('partitioned_passes_idx');",
-                    ).unwrap(),
+                        "SELECT COUNT(*)::bigint FROM pdb.index_info('partitioned_passes_idx');",
+                    )
+                    .unwrap(),
                     Some(segments),
                     "{workers} workers, {partition}: merge must preserve the target segment count"
                 );
                 assert_eq!(
                     Spi::get_one::<i64>(
-                        "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM paradedb.index_info('partitioned_passes_idx');",
+                        "SELECT COALESCE(SUM(num_docs), 0)::bigint FROM pdb.index_info('partitioned_passes_idx');",
                     ).unwrap(),
                     Some(nrows),
                     "{workers} workers, {partition}: merge must keep every row"
                 );
                 assert_eq!(
                     Spi::get_one::<bool>(
-                        "SELECT bool_and(vector_format = 'ivf') FROM paradedb.vector_info('partitioned_passes_idx', 'emb')"
+                        "SELECT bool_and(vector_format = 'ivf') FROM pdb.vector_info('partitioned_passes_idx', 'emb')"
                     )
                     .unwrap(),
                     Some(true)

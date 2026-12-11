@@ -814,7 +814,7 @@ pub(crate) mod pdb {
     );
 }
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn literal_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
     let parsed_typmod = ParsedTypmod::try_from(&typmod_parts).unwrap();
     if parsed_typmod.len() == 1 && matches!(parsed_typmod[0].key(), Some("alias")) {
@@ -833,13 +833,13 @@ fn literal_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
 
 extension_sql!(
     r#"
-        ALTER TYPE pdb.literal SET (TYPMOD_IN = literal_typmod_in, TYPMOD_OUT = generic_typmod_out);
+        ALTER TYPE pdb.literal SET (TYPMOD_IN = pdb.literal_typmod_in, TYPMOD_OUT = pdb.generic_typmod_out);
     "#,
     name = "literal_typmod",
     requires = [literal_typmod_in, generic_typmod_out, "literal_definition"]
 );
 
-#[pg_extern(immutable, parallel_safe)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn alias_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
     let parts: Vec<_> = typmod_parts.iter().collect();
 
@@ -869,7 +869,7 @@ fn alias_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
 
 extension_sql!(
     r#"
-        ALTER TYPE pdb.alias SET (TYPMOD_IN = alias_typmod_in, TYPMOD_OUT = generic_typmod_out);
+        ALTER TYPE pdb.alias SET (TYPMOD_IN = pdb.alias_typmod_in, TYPMOD_OUT = pdb.generic_typmod_out);
     "#,
     name = "alias_typmod",
     requires = [alias_typmod_in, generic_typmod_out, "alias_definition"]

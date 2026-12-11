@@ -107,11 +107,11 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
     SELECT * FROM paradedb.bm25_search
     WHERE id @@@
     paradedb.boolean(
-        must => pdb.more_like_this(
+        must => paradedb.to_search_query_input(pdb.more_like_this(
             min_doc_frequency => 2,
             min_term_frequency => 1,
             document => '{"description": "keyboard"}'
-        )
+        ))
     )
     ORDER BY id
     "#
@@ -123,11 +123,11 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
     SELECT * FROM paradedb.bm25_search
     WHERE id @@@
     paradedb.boolean(
-        must_not => pdb.more_like_this(
+        must_not => paradedb.to_search_query_input(pdb.more_like_this(
             min_doc_frequency => 2,
             min_term_frequency => 1,
             document => '{"description": "keyboard"}'
-        )
+        ))
     )
     ORDER BY id
     "#
@@ -139,11 +139,11 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
     SELECT * FROM paradedb.bm25_search
     WHERE id @@@
     paradedb.boolean(
-        should => pdb.more_like_this(
+        should => paradedb.to_search_query_input(pdb.more_like_this(
             min_doc_frequency => 2,
             min_term_frequency => 1,
             document => '{"description": "keyboard"}'
-        )
+        ))
     )
     ORDER BY id
     "#
@@ -165,16 +165,14 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
     assert_eq!(scores.iter().map(|row| row.0).collect::<Vec<_>>(), [1, 2]);
     assert!(scores.iter().all(|row| row.1 > 0.0));
 
-    let boosted: Vec<(i32, f32)> =
-        score_query(&format!("paradedb.boost(1.5, {mlt})")).fetch(&mut conn);
+    let boosted: Vec<(i32, f32)> = score_query(&format!("{mlt}::pdb.boost(1.5)")).fetch(&mut conn);
     assert_eq!(boosted.len(), scores.len());
     for ((id, boosted_score), (expected_id, score)) in boosted.iter().zip(&scores) {
         assert_eq!(id, expected_id);
         approx::assert_relative_eq!(*boosted_score, score * 1.5, max_relative = 1e-6);
     }
 
-    let constant: Vec<(i32, f32)> =
-        score_query(&format!("paradedb.const_score(5, {mlt})")).fetch(&mut conn);
+    let constant: Vec<(i32, f32)> = score_query(&format!("{mlt}::pdb.const(5)")).fetch(&mut conn);
     assert_eq!(constant, [(1, 5.0), (2, 5.0)]);
 
     // DisjunctionMax
@@ -183,16 +181,16 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
     WHERE id @@@
     paradedb.disjunction_max(
         disjuncts => ARRAY[
-            pdb.more_like_this(
+            paradedb.to_search_query_input(pdb.more_like_this(
                 min_doc_frequency => 2,
                 min_term_frequency => 1,
                 document => '{"description": "keyboard"}'
-            ),
-            pdb.more_like_this(
+            )),
+            paradedb.to_search_query_input(pdb.more_like_this(
                 min_doc_frequency => 2,
                 min_term_frequency => 1,
                 document => '{"description": "shoes"}'
-            )
+            ))
         ]
     )
     ORDER BY id
@@ -210,17 +208,17 @@ fn mlt_scoring_nested(mut conn: PgConnection) {
             disjuncts => ARRAY[
                 paradedb.boost(
                     factor => 3,
-                    query => pdb.more_like_this(
+                    query => paradedb.to_search_query_input(pdb.more_like_this(
                         min_doc_frequency => 2,
                         min_term_frequency => 1,
                         document => '{"description": "keyboard"}'
-                    )
+                    ))
                 ),
-                pdb.more_like_this(
+                paradedb.to_search_query_input(pdb.more_like_this(
                     min_doc_frequency => 2,
                     min_term_frequency => 1,
                     document => '{"description": "shoes"}'
-                )
+                ))
             ]
         )
     )

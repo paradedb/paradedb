@@ -18,27 +18,24 @@
 use crate::api::operator::ReturnedNodePointer;
 use crate::query::pdb_query::pdb;
 use crate::query::proximity::ProximityClause;
-use pgrx::{AnyElement, extension_sql, opname, pg_operator};
+use pgrx::{AnyElement, extension_sql, pg_extern};
 
 /// This is the function behind the `@@@(anyelement, text)` operator. Since we transform those to
 /// use `@@@(anyelement, searchqueryinput`), this function won't be called in normal circumstances, but it
 /// could be called if the rhs of the @@@ is some kind of volatile value.
 ///
 /// And in that case we just have to give up.
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.@@@)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 pub fn search_with_parse(_element: AnyElement, query: &str) -> bool {
     panic!("query is incompatible with pg_search's `@@@(field, TEXT)` operator: `{query}`")
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.@@@)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 pub fn search_with_field_query_input(_element: AnyElement, query: pdb::Query) -> bool {
     panic!("query is incompatible with pg_search's `@@@(field, pdb.query)` operator: `{query:?}`")
 }
 
-#[pg_operator(immutable, parallel_safe, cost = 1000000000)]
-#[opname(pg_catalog.@@@)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, cost = 1000000000)]
 pub fn search_with_proximity_clause(_element: AnyElement, query: ProximityClause) -> bool {
     panic!(
         "query is incompatible with pg_search's `@@@(field, pdb.ProximityClause)` operator: `{query:?}`"
@@ -47,11 +44,16 @@ pub fn search_with_proximity_clause(_element: AnyElement, query: ProximityClause
 
 operator_support!(pub fn atatat_support, Parse);
 
+// pgrx creates an operator in the schema of its function. These operators are in `pg_catalog`
+// and their functions are in `pdb`, so each operator module has a separate `CREATE OPERATOR`.
 extension_sql!(
     r#"
-        ALTER FUNCTION paradedb.search_with_parse SUPPORT paradedb.atatat_support;
-        ALTER FUNCTION paradedb.search_with_field_query_input SUPPORT paradedb.atatat_support;
-        ALTER FUNCTION paradedb.search_with_proximity_clause SUPPORT paradedb.atatat_support;
+        CREATE OPERATOR pg_catalog.@@@ (PROCEDURE = pdb.search_with_parse, LEFTARG = anyelement, RIGHTARG = text);
+        CREATE OPERATOR pg_catalog.@@@ (PROCEDURE = pdb.search_with_field_query_input, LEFTARG = anyelement, RIGHTARG = pdb.query);
+        CREATE OPERATOR pg_catalog.@@@ (PROCEDURE = pdb.search_with_proximity_clause, LEFTARG = anyelement, RIGHTARG = pdb.proximityclause);
+        ALTER FUNCTION pdb.search_with_parse SUPPORT pdb.atatat_support;
+        ALTER FUNCTION pdb.search_with_field_query_input SUPPORT pdb.atatat_support;
+        ALTER FUNCTION pdb.search_with_proximity_clause SUPPORT pdb.atatat_support;
     "#,
     name = "atatat_support_fn",
     requires = [

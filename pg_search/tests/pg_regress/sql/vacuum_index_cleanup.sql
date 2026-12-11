@@ -40,7 +40,7 @@ DELETE FROM vic_bypass WHERE id = 5;
 SELECT vic_wait_for_snapshots();
 VACUUM vic_bypass;
 SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vic_bypass';
-SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_bypass_idx');
+SELECT sum(num_deleted) AS deleted_docs FROM pdb.index_info('vic_bypass_idx');
 RESET paradedb.auto_set_vacuum_index_cleanup;
 
 -- With the option, the same VACUUM cleans up the index and the page.
@@ -55,7 +55,7 @@ DELETE FROM vic_cleanup WHERE id = 5;
 SELECT vic_wait_for_snapshots();
 VACUUM vic_cleanup;
 SELECT relallvisible = relpages AS all_visible FROM pg_class WHERE relname = 'vic_cleanup';
-SELECT sum(num_deleted) AS deleted_docs FROM paradedb.index_info('vic_cleanup_idx');
+SELECT sum(num_deleted) AS deleted_docs FROM pdb.index_info('vic_cleanup_idx');
 
 -- An explicit value is the user's choice, also under the `bm25` name of the access method.
 CREATE TABLE vic_explicit (id int, body text) WITH (vacuum_index_cleanup = auto);

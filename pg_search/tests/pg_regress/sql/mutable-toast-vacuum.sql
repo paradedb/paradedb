@@ -25,7 +25,7 @@ INSERT INTO data_docstore_vacuum (doc_text)
 SELECT repeat('BigData_ ', 1000) FROM generate_series(1, 6);
 SELECT pg_relation_size(reltoastrelid) > 0 AS toasted FROM pg_class WHERE relname = 'data_docstore_vacuum';
 
-SELECT mutable FROM paradedb.index_info('data_docstore_vacuum_idx') ORDER BY mutable;
+SELECT mutable FROM pdb.index_info('data_docstore_vacuum_idx') ORDER BY mutable;
 SELECT count(*) FROM data_docstore_vacuum WHERE doc_text ||| 'BigData_';
 
 -- Delete and update some rows to leave dead heap tuples (with toasted values) that

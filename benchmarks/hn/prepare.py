@@ -13,7 +13,8 @@ import duckdb
 
 SOURCE = "https://paradedb-benchmark.s3.us-east-1.amazonaws.com/datasets/hackernews/vector/v1"
 MANIFEST_SHA256 = "1394cce89acddb820d564ace048179184e6f053f6f0b8192dca82a375851e2b6"
-GROUND_TRUTH_SHA256 = "f3372b78ab359abc121666b053c30e1ce0328efabcd461c6f9ae91bafdafc0dd"
+GROUND_TRUTH_PREFIX = "ground_truth/v2"
+GROUND_TRUTH_SHA256 = "abb5b081579fc57f6cdb3a6f70ea6b7c1c1cd75f953d6c9eb4b27de28d7e0967"
 ASSETS = Path(__file__).resolve().parents[1] / "assets/hn"
 WORKLOADS = {
     "range_10pct": "knn_top10_time_1",
@@ -59,7 +60,9 @@ def prepare(output):
     output = output.resolve()
     manifest = json.loads(fetch("manifest.json", MANIFEST_SHA256, output).read_text())
     truth = json.loads(
-        fetch("ground_truth/manifest.json", GROUND_TRUTH_SHA256, output).read_text()
+        fetch(
+            f"{GROUND_TRUTH_PREFIX}/manifest.json", GROUND_TRUTH_SHA256, output
+        ).read_text()
     )
     if truth["dataset_manifest_sha256"] != MANIFEST_SHA256:
         raise ValueError("Ground truth belongs to another dataset")
@@ -109,7 +112,7 @@ def prepare(output):
         with (output / "ground_truth.csv").open("w", newline="") as stream:
             writer = csv.writer(stream)
             for query, published in WORKLOADS.items():
-                key = f"ground_truth/queries/{published}.sql"
+                key = f"{GROUND_TRUTH_PREFIX}/queries/{published}.sql"
                 if (
                     hashlib.sha256(
                         (ASSETS / "queries" / f"{query}.sql").read_bytes()

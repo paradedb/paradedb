@@ -25,9 +25,12 @@ CREATE TABLE nhfs_big (
     end_date DATE,
     deleted_at TIMESTAMP,
     is_current BOOLEAN,
-    is_verified BOOLEAN
+    is_verified BOOLEAN,
+    -- CREATE INDEX builds a single segment when the heap is under 15 MB.
+    -- The padding makes the heap larger than that.
+    padding TEXT
 );
-INSERT INTO nhfs_big (title, description, company_name, profile_id, group_id, end_date, deleted_at, is_current, is_verified)
+INSERT INTO nhfs_big (title, description, company_name, profile_id, group_id, end_date, deleted_at, is_current, is_verified, padding)
 SELECT
   CASE WHEN gs % 10 = 0 THEN 'Software Developer' ELSE 'Other Role' END,
   CASE WHEN gs % 10 = 0 THEN 'Building web apps' ELSE 'Misc desc' END,
@@ -46,8 +49,9 @@ SELECT
   CASE WHEN gs % 300 = 0 THEN NULL ELSE DATE '2025-12-31' END,
   NULL,
   (gs % 2 = 0),
-  CASE WHEN gs % 7 = 0 THEN NULL ELSE (gs % 2 = 0) END
-FROM generate_series(1, 300000) gs;
+  CASE WHEN gs % 7 = 0 THEN NULL ELSE (gs % 2 = 0) END,
+  repeat('x', 700)
+FROM generate_series(1, 30000) gs;
 -- Suppress PG18's "only N parallel workers were available for index build" warning
 SET client_min_messages = error;
 CREATE INDEX nhfs_big_bm25_idx ON nhfs_big USING paradedb (
@@ -122,11 +126,11 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 WARNING:  Query on table "nhfs_big" has predicate not covered by the index: (end_date IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
               profile_id              | best_score 
 --------------------------------------+------------
- a0000000-0000-0000-0000-000000000001 |  11.528143
- a0000000-0000-0000-0000-000000000101 |  11.528143
- a0000000-0000-0000-0000-000000000201 |  11.528143
- a0000000-0000-0000-0000-000000000301 |  11.528143
- a0000000-0000-0000-0000-000000000401 |  11.528143
+ a0000000-0000-0000-0000-000000000001 |  11.276749
+ a0000000-0000-0000-0000-000000000101 |  11.276749
+ a0000000-0000-0000-0000-000000000201 |  11.276749
+ a0000000-0000-0000-0000-000000000301 |  11.276749
+ a0000000-0000-0000-0000-000000000401 |  11.276749
 (5 rows)
 
 -- Test 3: pdb.simple + same heap filter + parallel (control — always worked)
@@ -143,11 +147,11 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 WARNING:  Query on table "nhfs_big" has predicate not covered by the index: (end_date IS NULL). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
               profile_id              | best_score 
 --------------------------------------+------------
- a0000000-0000-0000-0000-000000000001 |  2.5257165
- a0000000-0000-0000-0000-000000000101 |  2.5257165
- a0000000-0000-0000-0000-000000000201 |  2.5257165
- a0000000-0000-0000-0000-000000000301 |  2.5257165
- a0000000-0000-0000-0000-000000000401 |  2.5257165
+ a0000000-0000-0000-0000-000000000001 |  2.5256078
+ a0000000-0000-0000-0000-000000000101 |  2.5256078
+ a0000000-0000-0000-0000-000000000201 |  2.5256078
+ a0000000-0000-0000-0000-000000000301 |  2.5256078
+ a0000000-0000-0000-0000-000000000401 |  2.5256078
 (5 rows)
 
 -- Test 4: pdb.ngram without heap filter + parallel (control — always worked)
@@ -162,11 +166,11 @@ LIMIT 5;
 WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: nhfs_big)
               profile_id              | best_score 
 --------------------------------------+------------
- a0000000-0000-0000-0000-000000000001 |  11.528143
- a0000000-0000-0000-0000-000000000021 |  11.528143
- a0000000-0000-0000-0000-000000000041 |  11.528143
- a0000000-0000-0000-0000-000000000061 |  11.528143
- a0000000-0000-0000-0000-000000000081 |  11.528143
+ a0000000-0000-0000-0000-000000000001 |  11.276749
+ a0000000-0000-0000-0000-000000000021 |  11.276749
+ a0000000-0000-0000-0000-000000000041 |  11.276749
+ a0000000-0000-0000-0000-000000000061 |  11.276749
+ a0000000-0000-0000-0000-000000000081 |  11.276749
 (5 rows)
 
 -- Reset

@@ -28,15 +28,15 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM products
 WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms WHERE shop = 'main');
 WARNING:  a `pdb.expand` subquery reads its rules from the table on every query, because "shop_synonyms" has no synonym index for these rules with the tokenizer of field `description`. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                              QUERY PLAN                                                                                               
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on products
    Table: products
    Index: products_idx
    Exec Method: ColumnarExecState
    Columnar: id
    Scores: false
-   Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('products_idx'::regclass, paradedb.match_disjunction_search_query_input('description'::paradedb.fieldname, $1))"}}}
+   Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('products_idx'::regclass, pdb.match_disjunction_search_query_input('description'::paradedb.fieldname, $1))"}}}
    InitPlan expr_1
      ->  Aggregate
            ->  Seq Scan on shop_synonyms
@@ -318,8 +318,8 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM cased_products
 WHERE label ||| (SELECT pdb.expand('Sofa', rule) FROM shop_synonyms);
 WARNING:  a `pdb.expand` subquery reads its rules from the table on every query, because "shop_synonyms" has no synonym index for these rules with the tokenizer of field `label`. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                              QUERY PLAN                                                                                               
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on public.cased_products
    Output: cased_products.id
    Table: cased_products
@@ -328,7 +328,7 @@ WARNING:  a `pdb.expand` subquery reads its rules from the table on every query,
    Exec Method: ColumnarExecState
    Columnar: id
    Scores: false
-   Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('cased_products_idx'::regclass, paradedb.match_disjunction_search_query_input('label'::paradedb.fieldname, $1))"}}}
+   Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('cased_products_idx'::regclass, pdb.match_disjunction_search_query_input('label'::paradedb.fieldname, $1))"}}}
    InitPlan expr_1
      ->  Aggregate
            Output: pdb.expand('Sofa'::text, (shop_synonyms.rule)::text)
@@ -457,8 +457,8 @@ EXECUTE sofa_query('sofa');
 
 SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE sofa_query('sofa');
-                                                                                                                               QUERY PLAN                                                                                                                               
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                          QUERY PLAN                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: id
    ->  Custom Scan (ParadeDB Base Scan) on products
@@ -467,7 +467,7 @@ EXPLAIN (COSTS OFF) EXECUTE sofa_query('sofa');
          Exec Method: ColumnarExecState
          Columnar: id
          Scores: false
-         Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('products_idx'::regclass, paradedb.match_disjunction_search_query_input('description'::paradedb.fieldname, paradedb.expand_with_index($1, 'shop_synonyms_idx'::regclass)))"}}}
+         Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('products_idx'::regclass, pdb.match_disjunction_search_query_input('description'::paradedb.fieldname, pdb.expand_with_index($1, 'shop_synonyms_idx'::regclass)))"}}}
 (9 rows)
 
 EXECUTE sofa_query('sofa');

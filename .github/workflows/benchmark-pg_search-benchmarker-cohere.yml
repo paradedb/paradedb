@@ -202,6 +202,8 @@ jobs:
             -f benchmarks/datasets/cohere/after_create_index.sql \
             -c 'VACUUM (FREEZE, ANALYZE);' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+          (cd benchmarks && cargo run --release -- check-visibility-map \
+            --url "$PARADEDB_URL" --dataset cohere --level all-frozen --fail-on-stale)
 
       - name: Publish Index Snapshot to S3 Cache
         if: steps.cluster.outputs.needs_snapshot == 'true'
@@ -218,7 +220,7 @@ jobs:
       - name: Verify Default Boundary Replication
         run: |
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
-            -c "SELECT json_agg(v) FROM paradedb.vector_info('cohere_wiki_bm25_idx', 'emb') AS v" \
+            -c "SELECT json_agg(v) FROM pdb.vector_info('cohere_wiki_bm25_idx', 'emb') AS v" \
             > benchmark-artifacts/vector-info.json
           jq -e 'length > 0 and all(.[]; .vector_format == "ivf" and .quantized and .vector_total_rows == 2 * .vector_num_vectors)' \
             benchmark-artifacts/vector-info.json
@@ -729,6 +731,8 @@ jobs:
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
             -c 'VACUUM (FREEZE, ANALYZE) cohere_wiki;' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+          (cd benchmarks && cargo run --release -- check-visibility-map \
+            --url "$PARADEDB_URL" --dataset cohere --level all-frozen --fail-on-stale)
 
       - name: Publish Comparison Index Snapshot to S3 Cache
         if: steps.cluster.outputs.needs_snapshot == 'true'

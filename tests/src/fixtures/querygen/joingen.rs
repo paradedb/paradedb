@@ -138,6 +138,37 @@ impl JoinExpr {
             .any(|s| matches!(s.on_condition, Some(OnCondition::NonEqui { .. })))
     }
 
+    /// The other tables whose `col` a chain of equi-join conditions makes equal to `table.col`.
+    /// PostgreSQL copies a `table.col = constant` filter to each of them.
+    pub fn equi_joined_on(&self, table: &str, col: &str) -> Vec<&str> {
+        let mut joined: Vec<&str> = Vec::new();
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for step in &self.steps {
+                let Some(left) = step.on_left_table.as_deref() else {
+                    continue;
+                };
+                let on_col = matches!(
+                    step.on_condition.as_ref(),
+                    Some(OnCondition::Equi { col: c } | OnCondition::Mixed { equi_col: c, .. })
+                        if c == col
+                );
+                if !on_col {
+                    continue;
+                }
+                for (from, to) in [(left, step.table.as_str()), (step.table.as_str(), left)] {
+                    let reached = from == table || joined.contains(&from);
+                    if reached && to != table && !joined.contains(&to) {
+                        joined.push(to);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        joined
+    }
+
     /// If this is a 2-table equi-join with no lateral unnests, returns `(outer, inner, col)`.
     pub fn as_equi_pair(&self) -> Option<(&str, &str, &str)> {
         if self.steps.len() == 1

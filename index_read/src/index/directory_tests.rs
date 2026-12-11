@@ -496,7 +496,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         Spi::get_one(&format!(
-            "SELECT count(*) FROM paradedb.index_info('t_idx', show_invisible => true) \
+            "SELECT count(*) FROM pdb.index_info('t_idx', show_invisible => true) \
              WHERE recyclable AND segno IN ({list})"
         ))
         .expect("spi should succeed")

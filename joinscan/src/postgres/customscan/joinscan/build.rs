@@ -224,10 +224,12 @@ pub struct JoinKeyPair {
     pub outer_rti: pg_sys::Index,
     /// Attribute number from the outer relation.
     pub outer_attno: pg_sys::AttrNumber,
+    pub outer_root_id: PlannerRootId,
     /// RTI of the inner (right) relation.
     pub inner_rti: pg_sys::Index,
     /// Attribute number from the inner relation.
     pub inner_attno: pg_sys::AttrNumber,
+    pub inner_root_id: PlannerRootId,
     /// PostgreSQL type OID when both join-key columns share the same type (`None` for cross-type
     /// equalities such as `int4 = int8`).
     pub same_type_oid: Option<pg_sys::Oid>,
@@ -256,16 +258,16 @@ impl JoinKeyPair {
         right: &'a RelNode,
     ) -> Option<(JoinKeySide<'a>, JoinKeySide<'a>)> {
         if let (Some(left_source), Some(right_source)) = (
-            left.source_for_rti_in_subtree(self.outer_rti),
-            right.source_for_rti_in_subtree(self.inner_rti),
+            left.source_for_rti_in_subtree(self.outer_rti, self.outer_root_id),
+            right.source_for_rti_in_subtree(self.inner_rti, self.inner_root_id),
         ) {
             Some((
                 (left_source, self.outer_attno),
                 (right_source, self.inner_attno),
             ))
         } else if let (Some(left_source), Some(right_source)) = (
-            left.source_for_rti_in_subtree(self.inner_rti),
-            right.source_for_rti_in_subtree(self.outer_rti),
+            left.source_for_rti_in_subtree(self.inner_rti, self.inner_root_id),
+            right.source_for_rti_in_subtree(self.outer_rti, self.outer_root_id),
         ) {
             Some((
                 (left_source, self.inner_attno),
@@ -528,6 +530,8 @@ pub struct JoinSource {
     /// inside the plan.
     pub plan_position: usize,
     /// Identity of the PlannerInfo root this source originated from.
+    /// Only an Option for the Default impl and for tests. All real uses
+    /// contain a value
     pub root_id: Option<PlannerRootId>,
     pub scan_info: ScanInfo,
 }
@@ -541,6 +545,11 @@ impl JoinSource {
             indexrel: Some(indexrel),
             alias: self.scan_info.alias.clone(),
         }
+    }
+
+    pub fn root_id(&self) -> PlannerRootId {
+        self.root_id
+            .expect("JoinSource.root_id should always exist by the time this is called")
     }
 
     pub unsafe fn contains_score(&self, node: *mut pg_sys::Node) -> bool {
@@ -780,6 +789,7 @@ pub enum JoinLevelExpr {
     PgExpression {
         pg_node_string: String,
         input_vars: Vec<InputVarInfo>,
+        root_id: PlannerRootId,
     },
 }
 
@@ -1378,8 +1388,15 @@ impl RelNode {
             }
         }
     }
-    pub fn source_for_rti_in_subtree(&self, rti: pg_sys::Index) -> Option<&JoinSource> {
-        self.sources().into_iter().find(|s| s.contains_rti(rti))
+
+    pub fn source_for_rti_in_subtree(
+        &self,
+        rti: pg_sys::Index,
+        root_id: PlannerRootId,
+    ) -> Option<&JoinSource> {
+        self.sources()
+            .into_iter()
+            .find(|s| s.contains_rti(rti) && s.root_id == Some(root_id))
     }
 
     /// Locate the unique output-visible source identified by
@@ -1616,12 +1633,17 @@ impl RelNode {
                         acc.push((right_src.plan_position, right_att));
                     }
                 }
-                if let Some(JoinLevelExpr::PgExpression { input_vars, .. }) = &j.filter {
+                if let Some(JoinLevelExpr::PgExpression {
+                    input_vars,
+                    root_id,
+                    ..
+                }) = &j.filter
+                {
                     for v in input_vars {
                         if let Some(source) = j
                             .left
-                            .source_for_rti_in_subtree(v.rti)
-                            .or_else(|| j.right.source_for_rti_in_subtree(v.rti))
+                            .source_for_rti_in_subtree(v.rti, *root_id)
+                            .or_else(|| j.right.source_for_rti_in_subtree(v.rti, *root_id))
                         {
                             acc.push((source.plan_position, v.attno));
                         }
@@ -2400,6 +2422,7 @@ pub unsafe fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::N
 pub unsafe fn try_extract_equi_key(
     op: *mut pg_sys::OpExpr,
     valid_rtis: &[pg_sys::Index],
+    root_id: PlannerRootId,
 ) -> Option<JoinKeyPair> {
     let args = PgList::<pg_sys::Node>::from_pg((*op).args);
     if args.len() != 2 {
@@ -2438,8 +2461,10 @@ pub unsafe fn try_extract_equi_key(
     Some(JoinKeyPair {
         outer_rti: left_rti,
         outer_attno: (*left_var).varattno,
+        outer_root_id: root_id,
         inner_rti: right_rti,
         inner_attno: (*right_var).varattno,
+        inner_root_id: root_id,
         same_type_oid: ((*left_var).vartype == (*right_var).vartype).then_some((*left_var).vartype),
         typlen,
         typbyval,
@@ -2791,8 +2816,10 @@ mod tests {
         JoinKeyPair {
             outer_rti,
             outer_attno: 1,
+            outer_root_id: PlannerRootId(1),
             inner_rti,
             inner_attno: 2,
+            inner_root_id: PlannerRootId(2),
             same_type_oid: Some(pg_sys::Oid::INVALID),
             typlen: 4,
             typbyval: true,

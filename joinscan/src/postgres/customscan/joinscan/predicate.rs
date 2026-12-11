@@ -28,7 +28,7 @@
 //! - Cross-relation conditions (evaluated by DataFusion)
 //! - Boolean expression trees (AND/OR/NOT)
 
-use super::build::{JoinLevelExpr, JoinSource, RelNode, ScanInfo};
+use super::build::{JoinLevelExpr, JoinSource, PlannerRootId, RelNode, ScanInfo};
 use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
@@ -388,6 +388,7 @@ pub unsafe fn resolve_join_conditions(
             Some(JoinLevelExpr::PgExpression {
                 pg_node_string,
                 input_vars,
+                root_id: PlannerRootId::from(root),
             })
         }
     };

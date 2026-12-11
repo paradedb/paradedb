@@ -134,6 +134,7 @@ use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
+use super::joinscan::planning::rewrite_and_validate_join_keys;
 use super::pullup::SourceContext;
 
 #[derive(Default)]
@@ -1953,6 +1954,9 @@ impl AggregateScan {
         {
             return Err(AggregatePathDecline::Quiet);
         }
+
+        rewrite_and_validate_join_keys(&mut plan, root)
+            .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
 
         // Extract aggregate target list (GROUP BY + aggregates)
         let extracted_target = unsafe {

@@ -27,7 +27,8 @@
 use super::JoinDeclineReason;
 use super::build::{
     self as build, FilterNode, FunctionRti, InputVarInfo, JoinCSClause, JoinKeyPair, JoinLevelExpr,
-    JoinNode, JoinSource, JoinSourceCandidate, JoinType, RelNode, RelationAlias, UnnestNode,
+    JoinNode, JoinSource, JoinSourceCandidate, JoinType, PlannerRootId, RelNode, RelationAlias,
+    UnnestNode,
 };
 use super::predicate::{all_vars_are_fast_fields_recursive, resolve_join_conditions};
 use super::privdat::{OutputColumnInfo, PrivateData};
@@ -60,6 +61,7 @@ use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
 use std::sync::Arc;
 
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use pgrx::{PgList, pg_sys};
 
 const PVC_RECURSE_ALL: i32 = (pg_sys::PVC_RECURSE_AGGREGATES
@@ -743,47 +745,6 @@ unsafe fn collect_join_sources_join_rel(
             }
         }
 
-        // Validate that all join keys are fast fields.
-        for jk in &join_conditions.equi_keys {
-            // Find source by RTI
-            let outer_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.outer_rti))
-                .map(|s| s.to_source_context());
-            let inner_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.inner_rti))
-                .map(|s| s.to_source_context());
-
-            match (outer_source, inner_source) {
-                (Some(outer), Some(inner)) => {
-                    let (Some(outer_resolved), Some(inner_resolved)) = (
-                        outer.resolve_fast_field(ResTarget::Attno(jk.outer_attno), Access::Scalar),
-                        inner.resolve_fast_field(ResTarget::Attno(jk.inner_attno), Access::Scalar),
-                    ) else {
-                        return None;
-                    };
-
-                    // A `NumericBytes` key is hashed on its stored bytes, so both indexes must
-                    // encode negative values the same way or equal values never match.
-                    if numeric_bytes_layouts_differ(
-                        &outer_resolved.field,
-                        outer.indexrel()?,
-                        &inner_resolved.field,
-                        inner.indexrel()?,
-                    ) {
-                        crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
-                            "join key NUMERIC columns are stored in different byte layouts; \
-                             reindex the older index",
-                            (),
-                        );
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-
         let parsed_jointype = match build::JoinType::try_from(jointype) {
             Ok(v) => v,
             Err(e) => {
@@ -852,10 +813,15 @@ unsafe fn collect_join_sources_join_rel(
         join_node.canonicalize_orientation();
 
         let mut plan = RelNode::Join(Box::new(join_node));
-        if !plan.unsupported_join_types().is_empty() {
+        if let Err(reason) = rewrite_and_validate_join_keys(&mut plan, root) {
+            crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
+                format!("JoinScan cannot be used: {reason}"),
+                (),
+            );
             return None;
         }
-        if !plan.rewrite_pruned_join_keys(root) {
+
+        if !plan.unsupported_join_types().is_empty() {
             return None;
         }
         plan.prune_redundant_transitive_equi_keys();
@@ -1335,10 +1301,7 @@ unsafe fn try_extract_null_and_subplan(
 
 /// Whether two `NumericBytes` join keys come from indexes that encode negative values
 /// differently. See `NUMERIC_BYTES_SORTABLE_NEGATIVES_VERSION`.
-///
-/// `pub(super)` so `mod.rs`'s `numeric_pushdown_safe` can reuse this same
-/// compatibility check instead of re-deriving it.
-pub(super) fn numeric_bytes_layouts_differ(
+fn numeric_bytes_layouts_differ(
     outer_ff: &WhichFastField,
     outer_ir: &PgSearchRelation,
     inner_ff: &WhichFastField,
@@ -1354,6 +1317,102 @@ pub(super) fn numeric_bytes_layouts_differ(
             != inner_ir
                 .created_by_version()
                 .stores_sortable_negative_numeric_bytes()
+}
+
+/// Numeric pushdown is only safe in the following cases:
+/// - both sides are numeric64 representations using the same scale,
+/// - OR both sides are numeric bytes that use the same layout
+fn confirm_numeric_pushdown_safe(
+    outer_ff: &WhichFastField,
+    outer_ir: &PgSearchRelation,
+    inner_ff: &WhichFastField,
+    inner_ir: &PgSearchRelation,
+) -> Result<(), String> {
+    match (outer_ff.field_type(), inner_ff.field_type()) {
+        (
+            Some(SearchFieldType::Numeric64(_, outer_scale)),
+            Some(SearchFieldType::Numeric64(_, inner_scale)),
+        ) => {
+            if outer_scale == inner_scale {
+                Ok(())
+            } else {
+                Err("join key NUMERIC columns use incompatible scales".to_string())
+            }
+        }
+        (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
+            if !numeric_bytes_layouts_differ(outer_ff, outer_ir, inner_ff, inner_ir) {
+                Ok(())
+            } else {
+                Err(
+                    "join key NUMERIC columns are stored in different byte layouts; \
+                             reindex the older index"
+                        .to_string(),
+                )
+            }
+        }
+        _ => Err("join keys use incompatible representations".to_string()),
+    }
+}
+
+/// Validate that the plan's join keys meet the required criteria:
+/// - are all fast fields,
+/// - if numeric, have compatible representations
+pub(crate) fn rewrite_and_validate_join_keys(
+    plan: &mut RelNode,
+    root: *mut pg_sys::PlannerInfo,
+) -> Result<(), String> {
+    if !plan.rewrite_pruned_join_keys(root) {
+        return Err("a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found".into());
+    }
+
+    let mut result = Ok(());
+    let _ = plan.apply(|node| {
+        let RelNode::Join(j) = node else {
+            return Ok(TreeNodeRecursion::Continue);
+        };
+
+        for key in &j.equi_keys {
+            let Some(((left_source, left_attno), (right_source, right_attno))) =
+                key.resolve_against(&j.left, &j.right)
+            else {
+                result = Err("failed to resolve join keys against base relations".to_string());
+                return Ok(TreeNodeRecursion::Stop);
+            };
+
+            let left = left_source.to_source_context();
+            let right = right_source.to_source_context();
+
+            let left_resolved =
+                left.resolve_fast_field(ResTarget::Attno(left_attno), Access::Scalar);
+            let right_resolved =
+                right.resolve_fast_field(ResTarget::Attno(right_attno), Access::Scalar);
+
+            let (Some(left_resolved), Some(right_resolved), Some(left_ir), Some(right_ir)) = (
+                left_resolved,
+                right_resolved,
+                left.indexrel(),
+                right.indexrel(),
+            ) else {
+                result = Err("join conditions must reference columnar indexed fields".to_string());
+                return Ok(TreeNodeRecursion::Stop);
+            };
+
+            let (left_ff, right_ff) = (&left_resolved.field, &right_resolved.field);
+            let either_numeric = left_ff.field_type().is_some_and(|ft| ft.is_numeric())
+                || right_ff.field_type().is_some_and(|ft| ft.is_numeric());
+            if either_numeric
+                && let Err(reason) =
+                    confirm_numeric_pushdown_safe(left_ff, left_ir, right_ff, right_ir)
+            {
+                result = Err(reason);
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+
+        Ok(TreeNodeRecursion::Continue)
+    });
+
+    result
 }
 
 /// Extracts equi-join keys from a subplan's testexpr for `Semi`/`Anti` joins.
@@ -1400,8 +1459,10 @@ unsafe fn extract_equi_keys_from_subplan(
                         },
                     );
 
-                    if let (Some((outer_rti, outer_attno)), Some((inner_rti, inner_attno))) =
-                        (outer_source, inner_source)
+                    if let (
+                        Some((outer_rti, outer_attno, outer_root_id)),
+                        Some((inner_rti, inner_attno, inner_root_id)),
+                    ) = (outer_source, inner_source)
                     {
                         let type_oid = (*var_node).vartype;
                         let (typlen, typbyval) = get_type_info(type_oid);
@@ -1411,8 +1472,10 @@ unsafe fn extract_equi_keys_from_subplan(
                         equi_keys.push(JoinKeyPair {
                             outer_rti,
                             outer_attno,
+                            outer_root_id,
                             inner_rti,
                             inner_attno,
+                            inner_root_id,
                             same_type_oid,
                             typlen,
                             typbyval,
@@ -1513,7 +1576,7 @@ unsafe fn extract_join_conditions_from_list(
 
         let mut is_equi_join = false;
         let equi_pair = if (*clause).type_ == pg_sys::NodeTag::T_OpExpr {
-            build::try_extract_equi_key(clause.cast(), &valid_rtis)
+            build::try_extract_equi_key(clause.cast(), &valid_rtis, PlannerRootId::from(root))
         } else {
             None
         };
@@ -1538,10 +1601,10 @@ fn find_source_for_var(
     sources: &[&JoinSource],
     varno: pg_sys::Index,
     attno: pg_sys::AttrNumber,
-) -> Option<(pg_sys::Index, pg_sys::AttrNumber)> {
+) -> Option<(pg_sys::Index, pg_sys::AttrNumber, PlannerRootId)> {
     for source in sources {
         if let Some(mapped_attno) = source.map_var(varno, attno) {
-            return Some((varno, mapped_attno));
+            return Some((varno, mapped_attno, source.root_id()));
         }
     }
     None

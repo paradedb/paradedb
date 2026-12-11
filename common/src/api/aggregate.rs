@@ -114,7 +114,7 @@ pub unsafe fn visibility_from_agg_arg(
 /// A `pdb.agg()` call as written: its Tantivy spec, its visibility, and its
 /// count limit. The `"track_total_hits"` key is ParadeDB's, so it is held here and is not
 /// part of `spec`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct PdbAggSpec {
     pub spec: serde_json::Value,
     pub visibility: MvccVisibility,

@@ -166,7 +166,9 @@ jobs:
           unset-current-credentials: true
           aws-region: us-east-1
 
-      # Load the heap only (no index, no queries) so the cluster can be captured as a snapshot.
+      # Load the heap only (no index, no queries); `load-heap` also compacts with `VACUUM FULL`,
+      # runs `VACUUM (FREEZE, ANALYZE)` + `CHECKPOINT`, and verifies 100% visibility-map coverage
+      # before the cluster is snapshotted.
       - name: Load Heap
         timeout-minutes: ${{ matrix.dataset == 'msmarco' && 300 || 360 }}
         working-directory: benchmarks/
@@ -184,7 +186,7 @@ jobs:
             --url "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
             "${load_args[@]}"
 
-      - name: Verify and vacuum MS MARCO heap
+      - name: Verify MS MARCO heap
         if: matrix.dataset == 'msmarco'
         run: |
           psql "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
@@ -205,8 +207,6 @@ jobs:
           "$RUNNER_TEMP/hn-fixtures/bin/python" benchmarks/hn/prepare.py --output "$RUNNER_TEMP/hn-fixtures/data"
           psql "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
             -X -v ON_ERROR_STOP=1 --single-transaction -f "$RUNNER_TEMP/hn-fixtures/data/verify_heap.sql"
-          psql "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
-            -X -v ON_ERROR_STOP=1 -c 'VACUUM (FREEZE) hn_items;'
 
       - name: Refresh AWS credentials for MS MARCO backup
         if: matrix.dataset == 'msmarco'
@@ -347,6 +347,9 @@ jobs:
           ./bin/loader load --backend paradedb --pre-only "${source_dataset}"
           (
             cd "${source_dataset}"
+            docker compose exec -T paradedb \
+              psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
+              -c 'VACUUM (FREEZE, ANALYZE);' -c 'CHECKPOINT;'
             docker compose stop -t 600 paradedb
           )
 

@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+Join Scan and Aggregate Scan read `uuid` columns as 16-byte values instead of their text, so `uuid` join keys use less memory and hash as fixed-width values. This also fixes `ARRAY_AGG` of a `uuid` column over a join, which returned wrong values.

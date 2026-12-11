@@ -72,12 +72,13 @@ use crate::postgres::customscan::limit_offset::{LimitClauseKind, LimitOffset};
 use crate::postgres::customscan::pg_expr_udf::InputDecode;
 use crate::scan::PgSearchTableProvider;
 use crate::scan::table_provider::pg_search_provider_from_scan;
-use crate::schema::SearchFieldType;
+use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH, uuid_bytes_to_term, uuid_term_to_bytes};
 use arrow_schema::DataType;
 use datafusion::catalog::default_table_source::DefaultTableSource;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{Column, DataFusionError, NullHandling, Result, ScalarValue};
 use datafusion::functions::core::expr_fn::{coalesce, get_field};
+use datafusion::functions::expr_fn::{encode, regexp_replace};
 use datafusion::functions_aggregate::array_agg::array_agg_udaf;
 use datafusion::functions_aggregate::count::count_udaf;
 use datafusion::functions_aggregate::expr_fn::{
@@ -709,7 +710,7 @@ fn build_pdb_aggregate_plan(
             } else {
                 let null_expr = Expr::Cast(Cast::new(
                     Box::new(lit(ScalarValue::Null)),
-                    key.field.field_type.arrow_data_type(),
+                    pdb_value_type(&key.field, key.missing.as_ref()),
                 ))
                 .alias(format!("__pdb_k{k}"));
                 project_exprs.push(null_expr);
@@ -884,9 +885,63 @@ fn apply_pdb_aggregate(
     df.select(select)
 }
 
+/// Tantivy compares `missing` with the terms as text, so only the stored
+/// spelling of a `uuid` is the same key.
+fn is_uuid_term(missing: &Key) -> bool {
+    let Key::Str(s) = missing else {
+        return false;
+    };
+    uuid_term_to_bytes(s.as_bytes())
+        .and_then(|bytes| uuid_bytes_to_term(&bytes))
+        .is_some_and(|term| term == *s)
+}
+
+/// `FixedSizeBinary` cannot hold a `missing` that is not a `uuid`, so such a
+/// key groups on the `uuid` text, as Tantivy does.
+fn uuid_as_text(field: &PdbAggFieldRef, missing: Option<&Key>) -> bool {
+    field.field_type.is_uuid() && missing.is_some_and(|missing| !is_uuid_term(missing))
+}
+
+/// The Arrow type of a key or metric argument after its `missing` is applied.
+pub(crate) fn pdb_value_type(field: &PdbAggFieldRef, missing: Option<&Key>) -> DataType {
+    if uuid_as_text(field, missing) {
+        DataType::Utf8View
+    } else {
+        field.field_type.arrow_data_type()
+    }
+}
+
+/// The text the index stores for a `uuid`, from its 16 bytes.
+fn uuid_text(bytes: Expr) -> Expr {
+    let text = regexp_replace(
+        encode(bytes, lit("hex")),
+        lit("^(.{8})(.{4})(.{4})(.{4})(.{12})$"),
+        lit(r"\1-\2-\3-\4-\5"),
+        None,
+    );
+    Expr::Cast(Cast::new(Box::new(text), DataType::Utf8View))
+}
+
+/// A key or metric argument with its `missing` applied.
+fn pdb_value_expr(column: Expr, field: &PdbAggFieldRef, missing: Option<&Key>) -> Expr {
+    let column = if uuid_as_text(field, missing) {
+        uuid_text(column)
+    } else {
+        column
+    };
+    match missing {
+        None => column,
+        Some(missing) => coalesce(vec![column, pdb_missing_lit(missing, field)]),
+    }
+}
+
 /// The `missing` key as Tantivy reads it, before the cast to the column's type.
 fn pdb_missing_literal(missing: &Key, field: &PdbAggFieldRef) -> ScalarValue {
     match missing {
+        Key::Str(s) if field.field_type.is_uuid() && is_uuid_term(missing) => {
+            let bytes = uuid_term_to_bytes(s.as_bytes()).expect("`is_uuid_term` parsed it");
+            ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(bytes.to_vec()))
+        }
         Key::Str(s) => ScalarValue::from(s.as_str()),
         Key::I64(v) => ScalarValue::from(*v),
         Key::U64(v) => ScalarValue::from(*v),
@@ -901,14 +956,14 @@ fn pdb_missing_literal(missing: &Key, field: &PdbAggFieldRef) -> ScalarValue {
 fn pdb_missing_lit(missing: &Key, field: &PdbAggFieldRef) -> Expr {
     Expr::Cast(Cast::new(
         Box::new(lit(pdb_missing_literal(missing, field))),
-        field.field_type.arrow_data_type(),
+        pdb_value_type(field, Some(missing)),
     ))
 }
 
 /// [`pdb_missing_lit`] as a value, for a key written over the NULL elements of
 /// an array column once the `pdb_agg` accumulator has exploded it.
 pub(crate) fn pdb_missing_scalar(missing: &Key, field: &PdbAggFieldRef) -> Result<ScalarValue> {
-    pdb_missing_literal(missing, field).cast_to(&field.field_type.arrow_data_type())
+    pdb_missing_literal(missing, field).cast_to(&pdb_value_type(field, Some(missing)))
 }
 
 pub(crate) fn pdb_key_expr(key: &PdbKeySpec, plan: &RelNode) -> Expr {
@@ -918,10 +973,7 @@ pub(crate) fn pdb_key_expr(key: &PdbKeySpec, plan: &RelNode) -> Expr {
         &key.field.field_name,
         key.field.is_array,
     );
-    match &key.missing {
-        None => column,
-        Some(missing) => coalesce(vec![column, pdb_missing_lit(missing, &key.field)]),
-    }
+    pdb_value_expr(column, &key.field, key.missing.as_ref())
 }
 
 /// A metric as an aggregate call: the function, its arguments, and the Arrow
@@ -953,10 +1005,7 @@ pub(crate) fn pdb_metric_call(
             arg0_type: None,
         };
     };
-    let mut column = column(field);
-    if let Some(missing) = missing {
-        column = coalesce(vec![column, pdb_missing_lit(missing, field)]);
-    }
+    let column = pdb_value_expr(column(field), field, missing.as_ref());
     // A sum runs in f64 like Tantivy's, which also keeps an integer sum
     // from overflowing. Timestamps have no direct f64 cast.
     let as_f64 = |column: Expr| {
@@ -967,7 +1016,7 @@ pub(crate) fn pdb_metric_call(
         };
         Expr::Cast(Cast::new(Box::new(column), DataType::Float64))
     };
-    let raw_type = field.field_type.arrow_data_type();
+    let raw_type = pdb_value_type(field, missing.as_ref());
     let (udaf, args, arg0_type) = match stat {
         PdbStat::Count => (count_udaf(), vec![column], raw_type),
         // NUMERIC takes the decimal accumulator the SQL aggregates use; the

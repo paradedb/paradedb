@@ -1,7 +1,7 @@
 -- Hash-join InList dynamic filters on string-backed join keys.
 --
--- `uuid` and tokenizer-cast text columns both store as Utf8View, the same
--- as a plain `text` field, but only `text` used to convert the join-derived
+-- `uuid` and tokenizer-cast text columns both store their terms as text, the
+-- same as a plain `text` field, but only `text` used to convert the join-derived
 -- InList into a TermSetQuery. The others fell back to a post-search pre-filter,
 -- so the probe side read every document in the index.
 --

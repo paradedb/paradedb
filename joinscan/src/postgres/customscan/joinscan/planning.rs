@@ -3260,6 +3260,7 @@ impl JoinSortExprKind {
                             query_vector,
                             metric,
                             distinct_by: None,
+                            distinct_skip_nulls: false,
                         },
                         direction,
                     });

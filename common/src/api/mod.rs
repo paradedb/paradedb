@@ -490,6 +490,8 @@ pub enum OrderByFeature {
         /// A fast field the search keeps one hit per value of: each value's nearest document.
         /// `LIMIT` and `OFFSET` then count values.
         distinct_by: Option<FieldName>,
+        #[serde(default)]
+        distinct_skip_nulls: bool,
     },
 }
 

@@ -881,6 +881,7 @@ unsafe fn extract_vector_distance_aggregate(
                 query_vector,
                 metric,
                 distinct_by: None,
+                distinct_skip_nulls: false,
             },
             direction: SortDirection::AscNullsLast,
         };

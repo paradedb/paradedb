@@ -30,7 +30,11 @@ use crate::api::{FieldName, OrderByFeature, SortDirection};
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::query::SearchQueryInput;
+use crate::query::pdb_query::pdb;
+use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
+use std::sync::Arc;
 
 /// Extracts the query for the pushdown, returning its target list and the distinct key, when the
 /// setting is on and the query has the shape the pushdown takes. `None` leaves the query to the
@@ -166,10 +170,53 @@ pub(super) fn attach_distinct_key(
         .find(|source| source.plan_position == *plan_position)
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
-    if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
+    if let OrderByFeature::VectorDistance {
+        distinct_by,
+        distinct_skip_nulls,
+        ..
+    } = &mut order_by.feature
+    {
+        if let ScanMode::Standard { query } = &mut source.scan_info.mode {
+            *distinct_skip_nulls = elide_key_exists(Arc::make_mut(query), &key);
+        }
         *distinct_by = Some(key);
     }
     source.scan_info.vector_order_by = Some(order_by);
+}
+
+fn elide_key_exists(query: &mut SearchQueryInput, key: &FieldName) -> bool {
+    match query {
+        SearchQueryInput::FieldedQuery {
+            field,
+            query: pdb::Query::Exists,
+        } if field == key => {
+            *query = SearchQueryInput::All;
+            true
+        }
+        SearchQueryInput::Boolean {
+            must,
+            should,
+            must_not,
+            minimum_should_match,
+        } => {
+            let mut elided = false;
+            for clause in must.iter_mut() {
+                elided |= elide_key_exists(clause, key);
+            }
+            if elided && should.is_empty() && must_not.is_empty() && minimum_should_match.is_none()
+            {
+                must.retain(|clause| !matches!(clause, SearchQueryInput::All));
+                match must.len() {
+                    0 => *query = SearchQueryInput::All,
+                    1 => *query = must.pop().unwrap(),
+                    _ => {}
+                }
+            }
+            elided
+        }
+        SearchQueryInput::WithIndex { query, .. } => elide_key_exists(query, key),
+        _ => false,
+    }
 }
 
 /// Whether a filter node or a join condition beyond the equi-keys sits above the scan of `rti`.

@@ -2697,6 +2697,7 @@ impl SearchIndexReader {
                         name,
                         query_vector,
                         distinct_by,
+                        distinct_skip_nulls,
                         ..
                     },
                 ..
@@ -2729,7 +2730,11 @@ impl SearchIndexReader {
                         .tantivy_schema()
                         .get_field(&key.root())
                         .expect("distinct key should exist in index schema");
-                    collector = collector.distinct_by(key);
+                    collector = if *distinct_skip_nulls {
+                        collector.distinct_by_non_null(key)
+                    } else {
+                        collector.distinct_by(key)
+                    };
                 }
                 if let Some(state) = parallel_state_holding_shared_threshold {
                     collector = collector.with_shared_threshold(std::sync::Arc::new(
@@ -5501,6 +5506,7 @@ mod tests {
                 query_vector: crate::api::QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                 metric: crate::vector::metric::VectorMetric::L2,
                 distinct_by: None,
+                distinct_skip_nulls: false,
             },
             direction: SortDirection::AscNullsLast,
         }];
@@ -5542,6 +5548,7 @@ mod tests {
                 query_vector: QueryVector::Resolved(vec![0.0, 1.0, 0.0]),
                 metric: VectorMetric::L2,
                 distinct_by: None,
+                distinct_skip_nulls: false,
             },
             direction: SortDirection::AscNullsLast,
         }];
@@ -5684,6 +5691,7 @@ mod tests {
                             query_vector: QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                             metric: VectorMetric::L2,
                             distinct_by: None,
+                            distinct_skip_nulls: false,
                         },
                         direction: SortDirection::AscNullsLast,
                     }];
@@ -5810,6 +5818,7 @@ mod tests {
                 query_vector: QueryVector::Resolved(query),
                 metric: VectorMetric::L2,
                 distinct_by: None,
+                distinct_skip_nulls: false,
             },
             direction: SortDirection::AscNullsLast,
         }];

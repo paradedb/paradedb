@@ -1729,10 +1729,14 @@ impl DisplayAs for PgSearchScanPlan {
         }
         if let Some(OrderByFeature::VectorDistance {
             distinct_by: Some(key),
+            distinct_skip_nulls,
             ..
         }) = self.vector_order_by().map(|order_by| &order_by.feature)
         {
             write!(f, ", distinct_by={key}")?;
+            if *distinct_skip_nulls {
+                write!(f, ", distinct_skip_nulls=true")?;
+            }
         }
         // Only a projected deferred column leaves the scan as ordinals; a string column the
         // plan did not defer is decoded here whatever the setting says.

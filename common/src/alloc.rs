@@ -20,11 +20,6 @@ use std::cell::Cell;
 use std::fmt::Display;
 use std::marker::PhantomData;
 
-// TODO:
-// - Improve/rewrite in-file docs
-// - Add changelog snippet
-// - In follow-up PRs, bring mem-usage down
-
 /// Thread-local memory budget for the innermost active scope.
 ///
 /// This is read and written from inside the global allocator, so nothing here may allocate and

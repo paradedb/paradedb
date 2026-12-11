@@ -1,9 +1,33 @@
 ---
-title: Set Up Your Coding Agent
-sidebarTitle: Set Up Your Coding Agent
-description: Teach your coding agent to use ParadeDB
+title: ParadeDB MCP Server and Agent Setup
+sidebarTitle: MCP Server and Agent Setup
+description: Connect your coding agent to the ParadeDB MCP server and install the ParadeDB agent skill.
 canonical: https://www.paradedb.com/docs/start/ai-agents
 ---
+
+Connect your coding agent to the ParadeDB MCP server to search the public documentation and website for guides, SQL examples, and reference material.
+
+## MCP Integration
+
+The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) endpoint is `https://www.paradedb.com/mcp`. It uses Streamable HTTP and requires no credentials.
+
+### Claude Code
+
+From your project directory, run:
+
+```bash
+claude mcp add --transport http paradedb https://www.paradedb.com/mcp
+```
+
+In Claude Code, run `/mcp` to check the connection. Then ask: “Use the ParadeDB MCP server to show me how to create a ParadeDB index and query it.”
+
+For other MCP clients, add the endpoint as a Streamable HTTP server. You can also find ParadeDB in the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb).
+
+### Cursor Plugin
+
+Install the [official ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
+
+## Agent Skill
 
 Install the ParadeDB agent skill to help your coding agent write queries and build applications with ParadeDB.
 
@@ -12,21 +36,3 @@ npx skills add paradedb/agent-skills
 ```
 
 This installs `paradedb-skill` into your agent's skills directory and works with all major coding assistants. For manual and tool-specific setup instructions, see the [agent-skills repository](https://github.com/paradedb/agent-skills).
-
-## MCP Integration
-
-The ParadeDB documentation is available via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) for direct integration with MCP-compatible agents.
-
-**MCP Endpoint:**
-
-```text
-https://www.paradedb.com/mcp
-```
-
-This allows MCP-enabled tools to query ParadeDB documentation programmatically and provide contextual assistance.
-
-You can also find ParadeDB in the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb).
-
-### Cursor Plugin
-
-For Cursor users, the easiest way to access the MCP server is with the [official plugin](https://cursor.com/marketplace/parade-db).

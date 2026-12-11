@@ -233,6 +233,43 @@ impl DistinctKeyLimitExec {
             properties,
         }
     }
+
+    /// Serializes the key expression and the limit for a worker; the input travels as the node's
+    /// child.
+    pub fn encode_for_dispatch(
+        &self,
+        codec: &dyn datafusion_proto::physical_plan::PhysicalExtensionCodec,
+        proto_converter: &dyn datafusion_proto::physical_plan::PhysicalProtoConverterExtension,
+    ) -> Result<Vec<u8>> {
+        let key = proto_converter.physical_expr_to_proto(&self.key, codec)?;
+        serde_json::to_vec(&(prost::Message::encode_to_vec(&key), self.limit)).map_err(|e| {
+            DataFusionError::Internal(format!("DistinctKeyLimitExec dispatch: serialize: {e}"))
+        })
+    }
+
+    /// Rebuilds the node over its decoded `input` from [`Self::encode_for_dispatch`]'s bytes.
+    pub fn decode_for_dispatch(
+        buf: &[u8],
+        input: Arc<dyn ExecutionPlan>,
+        ctx: &TaskContext,
+        codec: &dyn datafusion_proto::physical_plan::PhysicalExtensionCodec,
+        proto_converter: &dyn datafusion_proto::physical_plan::PhysicalProtoConverterExtension,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let (key_bytes, limit): (Vec<u8>, usize) = serde_json::from_slice(buf).map_err(|e| {
+            DataFusionError::Internal(format!("DistinctKeyLimitExec dispatch: deserialize: {e}"))
+        })?;
+        let node = <datafusion_proto::protobuf::PhysicalExprNode as prost::Message>::decode(
+            key_bytes.as_slice(),
+        )
+        .map_err(|e| {
+            DataFusionError::Internal(format!("DistinctKeyLimitExec dispatch: key decode: {e}"))
+        })?;
+        let decode_ctx =
+            datafusion_proto::physical_plan::PhysicalPlanDecodeContext::new(ctx, codec);
+        let key =
+            proto_converter.proto_to_physical_expr(&node, input.schema().as_ref(), &decode_ctx)?;
+        Ok(Arc::new(Self::new(input, key, limit)))
+    }
 }
 
 impl DisplayAs for DistinctKeyLimitExec {

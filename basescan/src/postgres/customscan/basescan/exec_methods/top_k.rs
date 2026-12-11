@@ -39,7 +39,7 @@ use crate::postgres::customscan::basescan::scan_state::BaseScanState;
 use crate::postgres::customscan::builders::custom_path::ExecMethodType;
 use crate::postgres::customscan::limit_offset::LimitOffset;
 use crate::postgres::customscan::mpp::interrupt::{PgTokioRuntime, block_on_next};
-use crate::postgres::heap::VisibilityChecker;
+use crate::postgres::heap::{TopKRetryState, VisibilityChecker};
 use crate::scan::deferred_encode::unpack_doc_address;
 use crate::scan::execution_plan::{
     LazyParallelMode, LazySortConfig, LazySortTelemetry, LazySortTelemetryState, PgSearchScanPlan,
@@ -47,6 +47,7 @@ use crate::scan::execution_plan::{
 };
 
 use pgrx::{check_for_interrupts, pg_sys};
+use tantivy::DocAddress;
 use tantivy::aggregation::AggregationLimitsGuard;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
@@ -80,6 +81,7 @@ pub struct TopKScanExecState {
 
     stream: Option<SendableRecordBatchStream>,
     telemetry: Option<LazySortTelemetry>,
+    retry_state: Option<TopKRetryState>,
     pending_aggregations: Option<(PreparedAggregations, AggregationLimitsGuard)>,
     current_record_batch: Option<RecordBatch>,
     current_batch_row_idx: usize,
@@ -112,6 +114,7 @@ impl TopKScanExecState {
             runtime: None,
             stream: None,
             telemetry: None,
+            retry_state: None,
             pending_aggregations: None,
             current_record_batch: None,
             current_batch_row_idx: 0,
@@ -255,9 +258,7 @@ impl TopKScanExecState {
         let telemetry: LazySortTelemetry = Arc::new(Mutex::new(
             crate::postgres::customscan::mpp::MainThread::new(LazySortTelemetryState {
                 first_pull_aux_collector,
-                queries_executed: 0,
-                vector_stats: Default::default(),
-                first_pull_aggregation: None,
+                ..Default::default()
             }),
         ));
         self.telemetry = Some(Arc::clone(&telemetry));
@@ -322,6 +323,7 @@ impl TopKScanExecState {
         )
         .with_table_alias(index_rel.name())
         .with_lazy_sort(lazy_sort);
+        self.retry_state = plan.topk_retry_state();
 
         let stream = match plan.execute(0, shared_task_context()) {
             Ok(stream) => stream,
@@ -482,6 +484,12 @@ impl ExecMethod for TopKScanExecState {
         self.found += 1;
     }
 
+    fn record_invisible(&mut self, doc_address: DocAddress) {
+        if let Some(retry_state) = &self.retry_state {
+            retry_state.record_invisible(doc_address);
+        }
+    }
+
     fn internal_next(&mut self, _state: &mut BaseScanState) -> ExecState {
         check_for_interrupts();
 
@@ -530,6 +538,7 @@ impl ExecMethod for TopKScanExecState {
         self.did_query = false;
         self.stream = None;
         self.telemetry = None;
+        self.retry_state = None;
         self.pending_aggregations = None;
         self.current_record_batch = None;
         self.current_batch_row_idx = 0;

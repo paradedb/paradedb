@@ -78,7 +78,7 @@ use crate::postgres::customscan::explain::ExplainFormat;
 use crate::postgres::customscan::mpp::interrupt::check_for_cancel;
 use crate::postgres::customscan::mpp::{run_on_main_thread, try_run_on_main_thread};
 use crate::postgres::customscan::parallel::segment_view;
-use crate::postgres::heap::VisibilityChecker;
+use crate::postgres::heap::{TopKRetryState, VisibilityChecker};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::ExprContextGuard;
 use crate::query::SearchQueryInput;
@@ -218,6 +218,7 @@ pub struct PgSearchScanPlan {
     pub scan_mode: crate::scan::ScanMode,
     /// Optional iterative Top-K windowing configuration.
     lazy_sort: Option<LazySortConfig>,
+    topk_retry_state: Option<TopKRetryState>,
     /// Fallback ExprContext guard created during dispatch decode when heap filters are present
     /// but no external ExprContext was supplied through the codec. Kept alive on the plan so
     /// the underlying ExprContext remains valid across execution.
@@ -249,6 +250,7 @@ impl Clone for PgSearchScanPlan {
             partition_segments: self.partition_segments.clone(),
             scan_mode: self.scan_mode.clone(),
             lazy_sort: self.lazy_sort.clone(),
+            topk_retry_state: self.topk_retry_state.clone(),
             _expr_context_guard: self._expr_context_guard.clone(),
         }
     }
@@ -378,6 +380,7 @@ impl PgSearchScanPlan {
             partition_segments: None,
             scan_mode,
             lazy_sort: None,
+            topk_retry_state: None,
             _expr_context_guard: None,
         }
     }
@@ -431,6 +434,11 @@ impl PgSearchScanPlan {
             .filter(|ob| ob.is_vector_distance())
     }
 
+    /// Visibility feedback shared with this scan's ranked stream.
+    pub fn topk_retry_state(&self) -> Option<TopKRetryState> {
+        self.topk_retry_state.clone()
+    }
+
     /// Configures this scan to execute iterative, expanding-window Top-K pulls via
     /// `SearchIndexReader::search_top_k_in_segments` (or range-filtered variants when
     /// range-partitioned) instead of streaming segment-by-segment.
@@ -446,6 +454,10 @@ impl PgSearchScanPlan {
             if let ExecutionState::Shared { parallel_state, .. } = &mut *state_guard {
                 *parallel_state = None;
             }
+        }
+        if lazy_sort.orderby_info.is_some() && lazy_sort.initial_window > 0.0 {
+            self.topk_retry_state
+                .get_or_insert_with(TopKRetryState::default);
         }
         self.lazy_sort = Some(lazy_sort);
         self.rebuild_properties_with_schema(schema);
@@ -586,6 +598,7 @@ impl PgSearchScanPlan {
             partition_segments: self.partition_segments.clone(),
             scan_mode: self.scan_mode.clone(),
             lazy_sort: self.lazy_sort.clone(),
+            topk_retry_state: self.topk_retry_state.clone(),
             _expr_context_guard: self._expr_context_guard.clone(),
         })
     }
@@ -2116,7 +2129,11 @@ impl PgSearchScanPlan {
         };
 
         let stream: Pin<Box<dyn Stream<Item = Result<RecordBatch>>>> = match lazy_sort {
-            Some(lazy_sort) => Box::pin(build_lazy_sort_stream(stream_ctx, lazy_sort)),
+            Some(lazy_sort) => Box::pin(build_lazy_sort_stream(
+                stream_ctx,
+                lazy_sort,
+                self.topk_retry_state.clone(),
+            )),
             None => Box::pin(build_standard_stream(stream_ctx)),
         };
 
@@ -2919,6 +2936,7 @@ pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
 pub struct CtidResolver {
     pub indexrelid: u32,
     pub ffhelper: Arc<FFHelper>,
+    pub topk_retry_state: Option<TopKRetryState>,
 }
 
 impl std::fmt::Debug for CtidResolver {
@@ -2930,10 +2948,15 @@ impl std::fmt::Debug for CtidResolver {
 }
 
 impl CtidResolver {
-    pub fn new(indexrelid: u32, ffhelper: Arc<FFHelper>) -> Self {
+    pub fn new(
+        indexrelid: u32,
+        ffhelper: Arc<FFHelper>,
+        topk_retry_state: Option<TopKRetryState>,
+    ) -> Self {
         Self {
             indexrelid,
             ffhelper,
+            topk_retry_state,
         }
     }
 }
@@ -2950,7 +2973,11 @@ pub fn find_ctid_resolver_for_plan_position(
             && scan.deferred_ctid_plan_position() == Some(plan_position)
             && let Some(ffhelper) = scan.ffhelper()
         {
-            found = Some(CtidResolver::new(scan.indexrelid, ffhelper));
+            found = Some(CtidResolver::new(
+                scan.indexrelid,
+                ffhelper,
+                scan.topk_retry_state(),
+            ));
         }
     });
     found

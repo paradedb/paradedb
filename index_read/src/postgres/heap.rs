@@ -25,7 +25,7 @@ use std::io;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
-use crate::api::HashMap;
+use crate::api::{HashMap, HashSet};
 use crate::gucs::enable_visibility_map_shortcuts;
 use crate::index::ctid_map::BlockToDocIdMap;
 use crate::index::fast_fields_helper::FFHelper;
@@ -39,7 +39,7 @@ use pgrx::check_for_interrupts;
 use pgrx::pg_sys::{self, BlockNumber};
 use tantivy::SegmentReader;
 use tantivy::index::SegmentId;
-use tantivy::{DocId, Order, SegmentOrdinal};
+use tantivy::{DocAddress, DocId, Order, SegmentOrdinal};
 use tantivy_common::TinySet;
 
 pub use storage::postgres::heap::*;
@@ -193,6 +193,40 @@ impl VisibilityStats {
     }
 }
 
+/// Stores the addresses of rows that failed visibility checks so Tantivy can skip them on retry.
+///
+/// MaxSim picks the best chunk for each document. If a rejected chunk wins again on retry,
+/// it can keep a visible chunk from the same document out of the results.
+/// Eventually, store these addresses in the [retry paging state](https://github.com/paradedb/paradedb/issues/7243).
+#[derive(Clone, Default)]
+pub struct TopKRetryState(Arc<Mutex<HashSet<DocAddress>>>);
+
+impl TopKRetryState {
+    pub fn record_invisible(&self, doc_address: DocAddress) {
+        self.0.lock().insert(doc_address);
+    }
+
+    pub fn ignore_list_if_changed(&self, known: usize) -> Option<HashSet<DocAddress>> {
+        let docs = self.0.lock();
+        (docs.len() != known).then(|| docs.clone())
+    }
+
+    fn record_invisible_docs(
+        &self,
+        segment_ord: SegmentOrdinal,
+        doc_ids: &[DocId],
+        ctids: &[Option<u64>],
+    ) {
+        self.0.lock().extend(
+            doc_ids
+                .iter()
+                .zip(ctids)
+                .filter(|(_, ctid)| ctid.is_none())
+                .map(|(&doc_id, _)| DocAddress::new(segment_ord, doc_id)),
+        );
+    }
+}
+
 /// Helper to validate that a "ctid" is currently visible to a snapshot.
 ///
 /// When querying ParadeDB indexes, individual ctid entries may be stale. After an UPDATE,
@@ -268,6 +302,7 @@ pub struct VisibilityChecker {
     segment_visibility: HashMap<SegmentOrdinal, bool>,
     segment_checks: HashMap<SegmentOrdinal, Option<Arc<[Range<DocId>]>>>,
     visibility_stats: Option<Arc<Mutex<VisibilityStats>>>,
+    topk_retry_state: Option<TopKRetryState>,
 }
 
 // TODO: Use of clone results in new metrics in the clone. Should put them in `Rc<RefCell<usize>>`.
@@ -277,6 +312,7 @@ impl Clone for VisibilityChecker {
         checker.check_visibility = self.check_visibility;
         checker.ffhelper = self.ffhelper.clone();
         checker.visibility_stats = self.visibility_stats.clone();
+        checker.topk_retry_state = self.topk_retry_state.clone();
         checker
     }
 }
@@ -458,6 +494,7 @@ impl VisibilityChecker {
                 segment_visibility: HashMap::default(),
                 segment_checks: HashMap::default(),
                 visibility_stats: None,
+                topk_retry_state: None,
             }
         }
     }
@@ -468,6 +505,10 @@ impl VisibilityChecker {
         }
         self.visibility_stats = stats;
         self
+    }
+
+    pub fn set_topk_retry_state(&mut self, retry_state: Option<TopKRetryState>) {
+        self.topk_retry_state = retry_state;
     }
 
     /// Attaches an [`FFHelper`] for resolving segment `DocId`s to ctids directly.
@@ -1028,6 +1069,9 @@ impl VisibilityChecker {
         results.resize(docs.len(), None);
         let all_visible = self.check_raw_ctids_impl(&raw_ctids, results, false);
         self.raw_ctids_scratch = raw_ctids;
+        if !all_visible && let Some(retry_state) = &self.topk_retry_state {
+            retry_state.record_invisible_docs(segment_ord, &docs, results);
+        }
         all_visible
     }
 
@@ -1267,6 +1311,9 @@ impl VisibilityChecker {
 
         self.raw_ctids_scratch = raw_ctids;
         debug_assert_eq!(all_visible, results.iter().all(|r| r.is_some()));
+        if !all_visible && let Some(retry_state) = &self.topk_retry_state {
+            retry_state.record_invisible_docs(segment_ord, doc_ids, results);
+        }
         if all_visible {
             VisibilityCtids::All(results.as_slice())
         } else {

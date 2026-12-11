@@ -91,7 +91,7 @@ CI pulls the setup files, k6 scripts, and corpus manifests anonymously from
 The ParadeDB CI GitHub App needs read access to `paradedb/pdbench` and
 `paradedb/website` to build the Cohere tools and generate the website patch.
 
-The workflow writes three artifacts.
+The workflow uploads these artifacts.
 
 - `website-cohere-pdbench` contains the Cohere load, sweep, and plan reports.
 - Each `website-benchmark-captures-*` artifact contains one job's raw k6

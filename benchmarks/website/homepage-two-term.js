@@ -5,24 +5,6 @@ import {
   matchesHomepageBackend,
 } from "./homepage-scenarios.js";
 
-// Fixed workload used for the homepage performance comparison.
-//
-// Hardware: 4 CPU cores and 8 GB per backend.
-// Dataset: 28,737,557 Hacker News rows/documents.
-// Model: one client, closed loop, direct backend connections.
-// Search field: title. Search terms: rotating two-term pairs for every workload.
-// Results: p95 from the measured scenario for each workload.
-//
-// Default benchmark containers:
-//   paradedb-hn       localhost:5432
-//   postgres-hn       localhost:5433
-//   elasticsearch-hn  localhost:9200
-//
-// All scenarios are sequential. Keep PgBouncer and unrelated containers
-// stopped during the benchmark.
-//
-// Run with benchmarks/website/run-website.sh website-home.
-
 const backends = db.backends({
   datasetPath: "../datasets/hn",
   backends: [
@@ -97,13 +79,11 @@ function nextTerm() {
   return terms[exec.scenario.iterationInTest % terms.length];
 }
 
-// PostgreSQL's websearch parser treats whitespace as AND. Use OR so its
-// two-term query has the same any-term semantics as ParadeDB and ES match.
+// websearch_to_tsquery requires explicit OR to match either term.
 function nextPostgresTerm() {
   return nextTerm().split(/\s+/).join(" or ");
 }
 
-// ParadeDB
 export function pdbTopk() {
   backends.get("paradedb").query(
     `SELECT id, title, by, score
@@ -139,7 +119,6 @@ export function pdbFacetHistogram() {
   );
 }
 
-// Elasticsearch
 export function esTopk() {
   backends.get("elasticsearch").query("hn_items", {
     query: { match: { title: { query: nextTerm(), operator: "or" } } },
@@ -170,7 +149,6 @@ export function esFacetHistogram() {
   });
 }
 
-// Vanilla PostgreSQL full-text search
 export function ftsTopk() {
   backends.get("fts").query(
     `SELECT id, title, by, score

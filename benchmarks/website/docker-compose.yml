@@ -1,6 +1,5 @@
 name: homepage-hn
 
-# CI builds ParadeDB at the selected ref and loads these containers before k6.
 x-resources: &resources
   cpus: 4
   mem_limit: 8g

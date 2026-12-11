@@ -8,9 +8,6 @@ import {
 } from "./homepage-scenarios.js";
 import { comparisonWorkload } from "./website-comparison.js";
 
-// Cohere 10M top 10 with the `battle` filter at the 95% recall operating point.
-// The calibrated k6 ParadeDB index achieved 95.0%. Elasticsearch Serverless
-// achieved 95.8% at the blog's num_candidates setting.
 const paradedbQuery = open("./cohere-paradedb.sql").trim();
 const probe = Number(__ENV.PARADEDB_VECTOR_PROBE || 124);
 const candidates = Number(__ENV.ES_VECTOR_CANDIDATES || 2562);

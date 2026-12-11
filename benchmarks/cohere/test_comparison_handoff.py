@@ -137,7 +137,7 @@ class ComparisonHandoffTest(unittest.TestCase):
             operating_points(reports)
 
     def test_single_query_handoff_preserves_r95_selection(self):
-        """Website calibration can select the filtered run on its own."""
+        """Check R95 selection for a single filtered workload."""
         query = "knn_top10_1pct"
         reports = reports_for("vectorchord-prefilter")
         report = next(

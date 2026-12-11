@@ -13,6 +13,7 @@ on:
       - ".github/actions/setup-pg-search-toolchain/**"
       - ".github/actions/setup-postgres/**"
       - ".github/scripts/*snippet*"
+      - ".github/scripts/generate_docs_llms.py"
       - ".github/scripts/release.py"
       - ".github/scripts/smoke_test_getting_started.py"
       - ".github/workflows/test-paradedb-docs.yml"
@@ -68,6 +69,9 @@ jobs:
     steps:
       - name: Checkout Git Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Check Generated Documentation Index
+        run: python3 .github/scripts/generate_docs_llms.py --check
 
       - name: Install Mintlify CLI
         run: npm install -g mintlify@4.2.1039

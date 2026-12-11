@@ -17,6 +17,12 @@ Run the following command from `docs/`, where `docs.json` is located:
 mint dev
 ```
 
+Regenerate the docs index from the repository root after changing navigation or page metadata:
+
+```bash
+python3 .github/scripts/generate_docs_llms.py
+```
+
 ## 😎 Publishing Changes
 
 Production documentation updates are deployed manually through the

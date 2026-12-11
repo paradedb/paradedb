@@ -48,7 +48,7 @@ SELECT 'Running Shoes.  olé'::pdb.literal('alias=foo')::text[];  -- only option
 (1 row)
 
 SELECT 'Running Shoes.  olé'::pdb.literal('lowercase=false', 'stemmer=english', 'ascii_folding=true')::text[];
-ERROR:  type modifier is not allowed for type "literal" at character 31
+ERROR:  type "literal" only accepts one alias and one boolean expand_dots option at character 31
 SELECT 'Running Shoes.  olé'::pdb.chinese_compatible::text[];
         text         
 ---------------------

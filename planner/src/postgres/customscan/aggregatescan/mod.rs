@@ -45,7 +45,6 @@ pub enum GroupingPushdownDeclineReason {
     GroupingSets,
     MissingPathKeys,
     NondeterministicCollation,
-    NondeterministicAggregateKey,
 }
 
 impl GroupingPushdownDeclineReason {
@@ -54,9 +53,6 @@ impl GroupingPushdownDeclineReason {
             Self::GroupingSets => "GROUPING SETS are not supported",
             Self::MissingPathKeys => "could not verify GROUP BY semantics",
             Self::NondeterministicCollation => "GROUP BY uses a nondeterministic collation",
-            Self::NondeterministicAggregateKey => {
-                "an aggregate has a DISTINCT or ORDER BY key with a nondeterministic collation"
-            }
         }
     }
 }

@@ -325,12 +325,10 @@ unsafe fn validate_grouping_pushdown(
         return Err(GroupingPushdownDeclineReason::GroupingSets);
     }
 
-    // On PG16 and later, the sort keys of ordered and DISTINCT aggregates follow
-    // the GROUP BY keys in `group_pathkeys`. This checks them too: the DataFusion
-    // backend compares them by their bytes, like the GROUP BY keys.
-    let num_group_by_keys = args.group_by_pathkeys().len();
-    let pathkeys = PgList::<pg_sys::PathKey>::from_pg(args.root().group_pathkeys);
-    for (i, pathkey) in pathkeys.iter_ptr().enumerate() {
+    // DataFusion checks aggregate keys when it extracts each aggregate.
+    // Tantivy rejects aggregate DISTINCT and ignores aggregate ORDER BY because
+    // its supported aggregates do not depend on input order.
+    for pathkey in args.group_by_pathkeys() {
         let equivalence_class = (*pathkey).pk_eclass;
         if equivalence_class.is_null() {
             return Err(GroupingPushdownDeclineReason::MissingPathKeys);
@@ -340,11 +338,7 @@ unsafe fn validate_grouping_pushdown(
         if assess_collation(collation, CollationOperation::Equality)
             == CollationSafety::NondeterministicEquality
         {
-            return Err(if i < num_group_by_keys {
-                GroupingPushdownDeclineReason::NondeterministicCollation
-            } else {
-                GroupingPushdownDeclineReason::NondeterministicAggregateKey
-            });
+            return Err(GroupingPushdownDeclineReason::NondeterministicCollation);
         }
     }
 

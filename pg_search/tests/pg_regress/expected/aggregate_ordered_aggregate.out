@@ -202,7 +202,7 @@ FROM ordered_agg_items
 WHERE id <= 12 AND id @@@ pdb.all()
 GROUP BY account_id
 ORDER BY account_id;
-WARNING:  Aggregate Scan not used: an aggregate has a DISTINCT or ORDER BY key with a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate ORDER BY uses a collation whose ordering cannot be pushed down (table: ordered_agg_items)
                                                                                   QUERY PLAN                                                                                   
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -222,7 +222,7 @@ FROM ordered_agg_items
 WHERE id <= 12 AND id @@@ pdb.all()
 GROUP BY account_id
 ORDER BY account_id;
-WARNING:  Aggregate Scan not used: an aggregate has a DISTINCT or ORDER BY key with a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate ORDER BY uses a collation whose ordering cannot be pushed down (table: ordered_agg_items)
  account_id |  sum  | string_agg 
 ------------+-------+------------
           1 | 12.00 | a,b,c,d
@@ -234,7 +234,7 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT SUM(amount), COUNT(DISTINCT kind COLLATE ordered_agg_case_insensitive)
 FROM ordered_agg_items
 WHERE id @@@ pdb.all();
-WARNING:  Aggregate Scan not used: an aggregate has a DISTINCT or ORDER BY key with a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate DISTINCT uses a collation whose equality cannot be pushed down (table: ordered_agg_items)
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Aggregate
@@ -253,10 +253,62 @@ WARNING:  Aggregate Scan not used: an aggregate has a DISTINCT or ORDER BY key w
 SELECT SUM(amount), COUNT(DISTINCT kind COLLATE ordered_agg_case_insensitive)
 FROM ordered_agg_items
 WHERE id @@@ pdb.all();
-WARNING:  Aggregate Scan not used: an aggregate has a DISTINCT or ORDER BY key with a nondeterministic collation. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate DISTINCT uses a collation whose equality cannot be pushed down (table: ordered_agg_items)
   sum   | count 
 --------+-------
  300.00 |     4
+(1 row)
+
+\echo 'Test 8: Tantivy count ignores the collation of its sort key'
+Test 8: Tantivy count ignores the collation of its sort key
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT COUNT(id ORDER BY kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+                                  QUERY PLAN                                   
+-------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on public.ordered_agg_items
+   Output: pdb.agg_fn('COUNT'::text)
+   Index: ordered_agg_items_idx
+   Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+     Applies to Aggregates: COUNT(id)
+     Aggregate Definition: {"0":{"value_count":{"field":"id","missing":null}}}
+(6 rows)
+
+SELECT COUNT(id ORDER BY kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+ count 
+-------
+   120
+(1 row)
+
+\echo 'Test 9: DataFusion does not take the argument type from the sort key'
+Test 9: DataFusion does not take the argument type from the sort key
+-- SUM(amount) routes to DataFusion. SUM(price) reads FLOAT8.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT SUM(price ORDER BY amount), SUM(amount)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+                                                                   QUERY PLAN                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Output: (sum(price ORDER BY amount)), (sum(amount))
+   Backend: DataFusion
+   Indexes: ordered_agg_items_idx (ordered_agg_items)
+   Aggregates: SUM(price), SUM(amount)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[sum(ordered_agg_items_0.price) as agg_0, numeric64_sum(ordered_agg_items_0.amount, 2) as agg_1]
+     :   CooperativeExec
+     :     PgSearchScan: table=ordered_agg_items, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(9 rows)
+
+SELECT SUM(price ORDER BY amount), SUM(amount)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+ sum |  sum   
+-----+--------
+ 240 | 300.00
 (1 row)
 
 \echo 'Same results from PostgreSQL'
@@ -325,6 +377,22 @@ WHERE id @@@ pdb.all();
   sum   | count 
 --------+-------
  300.00 |     4
+(1 row)
+
+SELECT COUNT(id ORDER BY kind COLLATE ordered_agg_case_insensitive)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+ count 
+-------
+   120
+(1 row)
+
+SELECT SUM(price ORDER BY amount), SUM(amount)
+FROM ordered_agg_items
+WHERE id @@@ pdb.all();
+ sum |  sum   
+-----+--------
+ 240 | 300.00
 (1 row)
 
 RESET paradedb.enable_aggregate_custom_scan;

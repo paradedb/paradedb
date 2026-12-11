@@ -169,7 +169,7 @@ impl CountLimit {
     /// The aggregations whose result is a single count.
     const COUNTS: [&'static str; 2] = ["filter", "value_count"];
 
-    pub fn get(self) -> u64 {
+    fn get(self) -> u64 {
         self.0.get()
     }
 

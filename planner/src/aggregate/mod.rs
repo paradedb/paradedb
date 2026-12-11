@@ -507,7 +507,7 @@ impl<'a> ParallelAggregationWorker<'a> {
                     && matches!(clause.aggregates().next(), Some(AggregateType::CountAny { .. })));
         let capped_rows = match self.aggregation.as_ref() {
             Some(AggregateRequest::Sql(clause)) => clause.capped_rows(),
-            _ => None,
+            Some(AggregateRequest::Json(_)) | None => None,
         };
         let mut aggregations: Aggregations = self.aggregation.take().unwrap().try_into()?;
         let include_doc_count = aggregations.contains_key(DocCountKey::NAME);

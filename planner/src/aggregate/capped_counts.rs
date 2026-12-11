@@ -55,7 +55,7 @@ pub(super) fn totals_in(request: &AggregateRequest) -> anyhow::Result<usize> {
         AggregateRequest::Sql(clause) if clause.capped_rows().is_some() => {
             Ok(counts_in(&clause.collect()?).unwrap_or(0))
         }
-        _ => Ok(0),
+        AggregateRequest::Sql(_) | AggregateRequest::Json(_) => Ok(0),
     }
 }
 

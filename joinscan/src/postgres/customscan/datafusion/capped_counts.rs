@@ -126,6 +126,13 @@ impl CappedCountsExec {
     }
 
     fn totals(&self) -> StreamTotals {
+        debug_assert!(
+            self.shared
+                .get()
+                .is_none_or(|shared| shared.holds(self.counts.len())),
+            "shared totals reserved for fewer than {} capped counts",
+            self.counts.len()
+        );
         match self.shared.get() {
             // A region sized for another plan's counts is not this plan's.
             Some(shared) if shared.holds(self.counts.len()) => StreamTotals::Leased {

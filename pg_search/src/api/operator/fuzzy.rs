@@ -136,6 +136,10 @@ mod typedef {
 
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn fuzzy_out(input: FuzzyType) -> CString {
+        // Print what `fuzzy_in` read, so a dumped view reads back the same query.
+        if let Some(string) = input.0.plain_string() {
+            return CString::new(string).expect("fuzzy input must not contain NUL");
+        }
         query_out(input.0)
     }
 
@@ -181,7 +185,7 @@ mod typedef {
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn fuzzy_typmod_out(typmod: i32) -> CString {
         let fuzzy_data: FuzzyData = typmod.into();
-        CString::from_str(&fuzzy_data.to_string()).unwrap()
+        CString::from_str(&format!("({fuzzy_data})")).unwrap()
     }
 
     extension_sql!(

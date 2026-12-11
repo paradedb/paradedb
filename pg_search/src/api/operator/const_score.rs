@@ -157,6 +157,12 @@ mod typedef {
 
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn const_out(input: ConstType) -> CString {
+        // Print what `const_in` read, so a dumped view reads back the same query.
+        if let pdb::Query::ScoreAdjusted { query, score: None } = &input.0
+            && let Some(string) = query.plain_string()
+        {
+            return CString::new(string).expect("const input must not contain NUL");
+        }
         query_out(input.0)
     }
 
@@ -183,7 +189,7 @@ mod typedef {
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn const_typmod_out(typmod: i32) -> CString {
         let const_ = deserialize_i32_to_f32(typmod);
-        CString::from_str(&const_.to_string()).unwrap()
+        CString::from_str(&format!("({const_})")).unwrap()
     }
 
     extension_sql!(

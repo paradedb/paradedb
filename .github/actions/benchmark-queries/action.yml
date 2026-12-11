@@ -210,7 +210,7 @@ runs:
         extra_args=()
         if [ -n "${QUERY_FILTER}" ]; then extra_args+=(--query-filter "${QUERY_FILTER}"); fi
         if [ "$CACHE_ACTIVE" = "true" ]; then
-          extra_args+=(--skip-index)
+          extra_args+=(--skip-index --require-clean-vm)
           if [ "$CACHE_HIT" != "true" ]; then
             extra_args+=(--merge-build-metrics "$BUILD_METRICS_FILE")
           fi

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Views, policies, column defaults and SQL function bodies that cast a string to `pdb.boost`, `pdb.const`, `pdb.fuzzy` or `pdb.slop` now restore from `pg_dump` with the same query. A dump from an older version still doesn't restore correctly, so upgrade `pg_search` before you run `pg_dump` or `pg_upgrade`.

@@ -32,7 +32,6 @@ use std::slice::from_raw_parts;
 pub const MAX_VECTOR_DIMENSIONS: usize = 16_000;
 const VECTOR_METADATA_SIZE: usize = 2 * size_of::<i16>();
 const VECTOR_HEADER_SIZE: usize = size_of::<i32>() + VECTOR_METADATA_SIZE;
-const DOT_PRODUCT_LANES: usize = 8;
 
 /// An owned vector using the binary-compatible `pdb.vector` / pgvector datum layout:
 /// varlena header, int16 dimensions, int16 reserved (zero), then float32 elements.
@@ -52,7 +51,10 @@ crate::impl_safe_drop!(DetoastedVector, |self| {
 });
 
 impl PgVectorRef<'_> {
-    unsafe fn from_datum(datum: pg_sys::Datum) -> Self {
+    /// # Safety
+    ///
+    /// `datum` must be a non-null vector datum that stays valid for the returned lifetime.
+    pub unsafe fn from_datum(datum: pg_sys::Datum) -> Self {
         let original = datum.cast_mut_ptr::<pg_sys::varlena>();
         let detoasted = if pgrx::VARATT_IS_EXTENDED!(original) {
             pg_sys::pg_detoast_datum(original)
@@ -123,20 +125,6 @@ impl PgVector {
         if self.0.iter().any(|value| !value.is_finite()) {
             invalid_vector("vector elements must be finite");
         }
-    }
-
-    pub fn dot(&self, other: &[f32]) -> f32 {
-        assert_eq!(self.0.len(), other.len(), "vector dimension mismatch");
-        let mut sums = [0.0; DOT_PRODUCT_LANES];
-        let (rows, row_tail) = self.0.as_chunks::<DOT_PRODUCT_LANES>();
-        let (others, other_tail) = other.as_chunks::<DOT_PRODUCT_LANES>();
-        for (row, other) in rows.iter().zip(others) {
-            for lane in 0..DOT_PRODUCT_LANES {
-                sums[lane] += row[lane] * other[lane];
-            }
-        }
-        let tail: f32 = row_tail.iter().zip(other_tail).map(|(a, b)| a * b).sum();
-        sums.iter().sum::<f32>() + tail
     }
 }
 
@@ -300,21 +288,5 @@ mod tests {
                 assert_eq!(vector.0, values);
             }
         }
-    }
-
-    #[test]
-    fn dot_covers_chunk_boundaries() {
-        for len in [0, 1, 7, 8, 9, 16, 19] {
-            let vector = PgVector((0..len).map(|i| i as f32 - 5.0).collect());
-            let other: Vec<_> = (0..len).map(|i| 2.0 * i as f32 + 1.0).collect();
-            let expected: f32 = vector.0.iter().zip(&other).map(|(a, b)| a * b).sum();
-            assert_eq!(vector.dot(&other), expected, "length {len}");
-        }
-    }
-
-    #[test]
-    #[should_panic(expected = "vector dimension mismatch")]
-    fn dot_rejects_mismatched_dimensions() {
-        PgVector(vec![1.0, 2.0]).dot(&[3.0]);
     }
 }

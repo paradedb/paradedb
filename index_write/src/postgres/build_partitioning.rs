@@ -36,12 +36,11 @@ use crate::postgres::build::BuildPhase;
 use crate::postgres::build_status::BuildStatus;
 use crate::postgres::utils::item_pointer_set_all;
 use pgrx::cmacros::c::Pointer;
-use pgrx::{FromDatum, PgMemoryContexts, check_for_interrupts, pg_sys};
+use pgrx::{PgMemoryContexts, check_for_interrupts, pg_sys};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 use superkmeans::common::Y_BATCH_SIZE;
-use superkmeans::distance::l2_squared;
 use superkmeans::{SuperKMeans, SuperKMeansConfig};
 use tantivy::schema::{Field, FieldType, Schema, VectorOptions};
 
@@ -60,8 +59,9 @@ use crate::postgres::utils::{
     unwrap_alias_datum,
 };
 use crate::schema::{CategorizedFieldData, SearchField};
+use crate::vector::distance::CentroidTable;
 use crate::vector::metric::VectorMetric;
-use crate::vector::{PgVector, normalize_for_metric};
+use crate::vector::{PgVectorRef, normalize_for_metric};
 
 /// Upper bound on the heap blocks read for the sample. Blocks are chosen uniformly at random,
 /// so a table physically ordered by a `partition_by` field still yields a spread of positions
@@ -114,6 +114,7 @@ impl BuildPartitioning {
                     &model.field,
                     categorized_fields,
                 )?),
+                table: CentroidTable::new(&model.centroids, model.dimensions, model.metric),
                 model,
             }),
         }
@@ -151,6 +152,7 @@ pub(super) enum PartitionRouter {
     },
     Vector {
         model: VectorPartitioning,
+        table: CentroidTable,
         projection: Box<CategorizedPartitionField>,
     },
 }
@@ -171,9 +173,11 @@ impl PartitionRouter {
                 };
                 Ok(model.route(&point, ctid))
             }
-            Self::Vector { model, projection } => {
+            Self::Vector {
+                table, projection, ..
+            } => {
                 let vector = unsafe { projection.project(ctid, created_by_version, get_field)? };
-                Ok(model.route(vector.as_ref()))
+                Ok(vector.map_or(0, |vector| table.nearest(vector.as_slice())))
             }
         }
     }
@@ -210,7 +214,7 @@ impl VectorSample {
         }
     }
 
-    fn insert(&mut self, row: usize, vector: Option<PgVector>) -> Result<()> {
+    fn insert(&mut self, row: usize, vector: Option<&[f32]>) -> Result<()> {
         if row == self.present.len() {
             self.present.push(false);
             self.data.resize(self.data.len() + self.dimensions, 0.0);
@@ -218,11 +222,11 @@ impl VectorSample {
         self.present[row] = vector.is_some();
         if let Some(vector) = vector {
             anyhow::ensure!(
-                vector.0.len() == self.dimensions,
+                vector.len() == self.dimensions,
                 "partition vector dimension mismatch"
             );
             let offset = row * self.dimensions;
-            self.data[offset..offset + self.dimensions].copy_from_slice(&vector.0);
+            self.data[offset..offset + self.dimensions].copy_from_slice(vector);
         }
         Ok(())
     }
@@ -301,25 +305,6 @@ impl VectorPartitioning {
             centroids,
         })
     }
-
-    fn route(&self, vector: Option<&PgVector>) -> usize {
-        let Some(vector) = vector else { return 0 };
-        assert_eq!(vector.0.len(), self.dimensions);
-        self.centroids
-            .chunks_exact(self.dimensions)
-            .enumerate()
-            .map(|(partition, centroid)| {
-                let distance = match self.metric {
-                    VectorMetric::L2 => l2_squared(&vector.0, centroid),
-                    // Angular training keeps centroids on the unit sphere; the row norm
-                    // is constant across centroids and does not affect its assignment.
-                    VectorMetric::Cosine | VectorMetric::InnerProduct => -vector.dot(centroid),
-                };
-                (partition, distance)
-            })
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map_or(0, |(partition, _)| partition)
-    }
 }
 
 /// Computes the global partition boundaries for a build of `indexrel`, or `None` when the
@@ -371,7 +356,7 @@ pub(super) fn plan_partition_boundaries(
                 snapshot,
                 &projection,
                 sample_rows,
-                |row, vector, _| sample.insert(row, vector),
+                |row, vector, _| sample.insert(row, vector.as_ref().map(PgVectorRef::as_slice)),
             )?
         };
         status.enter(BuildPhase::Training);
@@ -545,16 +530,16 @@ impl CategorizedPartitionField {
             .ok_or_else(|| anyhow::anyhow!("partition_by field `{dim}` is not indexed"))
     }
 
-    pub(super) unsafe fn datum_to_vector(
+    pub(super) unsafe fn datum_to_vector<'a>(
         &self,
         datum: pg_sys::Datum,
         is_null: bool,
-    ) -> Option<PgVector> {
+    ) -> Option<PgVectorRef<'a>> {
         if is_null {
             return None;
         }
         let datum = unsafe { unwrap_alias_datum(datum, self.categorized.pg_type) };
-        unsafe { PgVector::from_datum(datum, false) }
+        Some(unsafe { PgVectorRef::from_datum(datum) })
     }
 
     pub unsafe fn datum_to_value(
@@ -610,20 +595,21 @@ impl PartitionField {
 }
 
 trait PartitionProjection {
-    type Point;
+    /// May borrow the projected datums, so it must not outlive the tuple they came from.
+    type Point<'a>;
 
     fn fields(&self) -> impl Iterator<Item = &CategorizedPartitionField>;
 
-    unsafe fn project(
+    unsafe fn project<'a>(
         &self,
         ctid: u64,
         created_by_version: Option<Version>,
         get_field: impl FnMut(&CategorizedFieldData) -> (pg_sys::Datum, bool),
-    ) -> Result<Self::Point>;
+    ) -> Result<Self::Point<'a>>;
 }
 
 impl PartitionProjection for [PartitionField] {
-    type Point = Point;
+    type Point<'a> = Point;
 
     fn fields(&self) -> impl Iterator<Item = &CategorizedPartitionField> {
         self.iter().filter_map(|field| match field {
@@ -632,12 +618,12 @@ impl PartitionProjection for [PartitionField] {
         })
     }
 
-    unsafe fn project(
+    unsafe fn project<'a>(
         &self,
         ctid: u64,
         created_by_version: Option<Version>,
         mut get_field: impl FnMut(&CategorizedFieldData) -> (pg_sys::Datum, bool),
-    ) -> Result<Point> {
+    ) -> Result<Self::Point<'a>> {
         self.iter()
             .map(|field| match field {
                 PartitionField::Ctid => Ok(PdbOwnedValue::U64(ctid)),
@@ -651,18 +637,18 @@ impl PartitionProjection for [PartitionField] {
 }
 
 impl PartitionProjection for CategorizedPartitionField {
-    type Point = Option<PgVector>;
+    type Point<'a> = Option<PgVectorRef<'a>>;
 
     fn fields(&self) -> impl Iterator<Item = &CategorizedPartitionField> {
         std::iter::once(self)
     }
 
-    unsafe fn project(
+    unsafe fn project<'a>(
         &self,
         _ctid: u64,
         _created_by_version: Option<Version>,
         mut get_field: impl FnMut(&CategorizedFieldData) -> (pg_sys::Datum, bool),
-    ) -> Result<Option<PgVector>> {
+    ) -> Result<Self::Point<'a>> {
         let (datum, is_null) = get_field(&self.categorized);
         Ok(unsafe { self.datum_to_vector(datum, is_null) })
     }
@@ -676,7 +662,7 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
     snapshot: pg_sys::Snapshot,
     projection: &P,
     sample_rows: usize,
-    mut collect: impl FnMut(usize, P::Point, u64) -> Result<()>,
+    mut collect: impl for<'a> FnMut(usize, P::Point<'a>, u64) -> Result<()>,
 ) -> anyhow::Result<()> {
     let nblocks = unsafe {
         pg_sys::RelationGetNumberOfBlocksInFork(heaprel.as_ptr(), pg_sys::ForkNumber::MAIN_FORKNUM)
@@ -810,20 +796,20 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
                     // The sample uses the tuple's own physical ctid, whereas `build_callback`
                     // routes the HOT root.
                     let ctid_u64 = item_pointer_to_u64(t_self);
-                    let point = project_row(
+                    let collected = project_row(
                         projection,
                         values,
                         isnull,
                         ctid_u64,
                         &expr_results,
                         created_by_version,
-                    );
-                    // The stored pointer targets this iteration's `tuple`; clear it before that
-                    // goes out of scope, on the error path too.
+                    )
+                    .and_then(|point| collect(target_slot, point, ctid_u64));
+                    // The point may borrow the tuple, so it is collected first. The stored pointer
+                    // targets this iteration's `tuple`; clear it before that goes out of scope, on
+                    // the error path too.
                     pg_sys::ExecClearTuple(slot);
-                    let point = point?;
-
-                    collect(target_slot, point, ctid_u64)?;
+                    collected?;
                 }
                 anyhow::Ok(())
             });
@@ -848,14 +834,14 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
 
 /// Projects one deformed heap row (plus its evaluated index expressions) onto the sampled
 /// fields, converting each datum the same way the index writer does.
-unsafe fn project_row<P: PartitionProjection + ?Sized>(
+unsafe fn project_row<'a, P: PartitionProjection + ?Sized>(
     projection: &P,
     values: &[pg_sys::Datum],
     isnull: &[bool],
     ctid: u64,
     expr_results: &[(pg_sys::Datum, bool)],
     created_by_version: Option<Version>,
-) -> anyhow::Result<P::Point> {
+) -> anyhow::Result<P::Point<'a>> {
     let unpacked_composites = unsafe {
         CompositeSlotValues::from_composites(projection.fields().filter_map(|field| {
             if let FieldSource::CompositeField {
@@ -897,12 +883,15 @@ mod tests {
 
     #[pg_test]
     fn vector_partition_training_and_transport() {
-        let train = |metric, vectors: Vec<Option<PgVector>>, target| {
+        let train = |metric, vectors: Vec<Option<Vec<f32>>>, target| {
             let mut sample = VectorSample::new(2, vectors.len());
-            for (row, vector) in vectors.into_iter().enumerate() {
-                sample.insert(row, vector).unwrap();
+            for (row, vector) in vectors.iter().enumerate() {
+                sample.insert(row, vector.as_deref()).unwrap();
             }
             VectorPartitioning::train(FieldName::from("emb"), metric, sample, target).unwrap()
+        };
+        let route = |model: &VectorPartitioning, vector: &[f32]| {
+            CentroidTable::new(&model.centroids, model.dimensions, model.metric).nearest(vector)
         };
         for metric in [
             VectorMetric::L2,
@@ -913,22 +902,18 @@ mod tests {
                 metric,
                 (0..200)
                     .map(|i| {
-                        Some(PgVector(vec![
+                        Some(vec![
                             if i % 2 == 0 { -10.0 } else { 10.0 },
                             (i % 7) as f32 * 0.01,
-                        ]))
+                        ])
                     })
                     .collect(),
                 2,
             );
             assert_eq!(model.centroids.len(), 4);
-            assert_ne!(
-                model.route(Some(&PgVector(vec![-10.0, 0.0]))),
-                model.route(Some(&PgVector(vec![10.0, 0.0])))
-            );
-            assert_eq!(model.route(None), 0);
+            assert_ne!(route(&model, &[-10.0, 0.0]), route(&model, &[10.0, 0.0]));
             if metric != VectorMetric::L2 {
-                assert_eq!(model.route(Some(&PgVector(vec![0.0, 0.0]))), 0);
+                assert_eq!(route(&model, &[0.0, 0.0]), 0);
             }
             let model = BuildPartitioning::Vector(model);
             let bytes = postcard::to_allocvec(&model).unwrap();
@@ -937,14 +922,14 @@ mod tests {
                 model
             );
         }
-        for sample in [vec![], vec![None], vec![Some(PgVector(vec![0.0, 0.0]))]] {
+        for sample in [vec![], vec![None], vec![Some(vec![0.0, 0.0])]] {
             let model = train(VectorMetric::Cosine, sample, 8);
-            assert_eq!(model.route(Some(&PgVector(vec![1.0, 0.0]))), 0);
+            assert_eq!(route(&model, &[1.0, 0.0]), 0);
             assert_eq!(BuildPartitioning::Vector(model).partition_count(), 1);
         }
         let model = train(
             VectorMetric::L2,
-            (0..100).map(|_| Some(PgVector(vec![1.0, 2.0]))).collect(),
+            (0..100).map(|_| Some(vec![1.0, 2.0])).collect(),
             8,
         );
         assert_eq!(BuildPartitioning::Vector(model).partition_count(), 1);

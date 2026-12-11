@@ -48,6 +48,11 @@ tokenizers = { path = "../tokenizers" }
 uuid.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 pgrx-tests.workspace = true
 proptest.workspace = true
 rstest.workspace = true
+
+[[bench]]
+name = "vector_distance"
+harness = false

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- The warning for a search that runs as a filter on each row now has a `HINT`. It names the table and the ParadeDB index to look for in `EXPLAIN`, and the causes to check: a column missing from the index, a `Join Filter` across tables, and a partial index that may not have the rows. The warning also says when `paradedb.enable_custom_scan` is off. The `work_mem` spill warning now says which rows the filter collects before the other conditions apply.
+- The warning for a search that runs as a filter on each row now names the table and the ParadeDB index to look for in `EXPLAIN`, and the causes to check: a column missing from the index, a `Join Filter` across tables, and a partial index that may not have the rows. The warning also says when `paradedb.enable_custom_scan` is off. The `work_mem` spill warning now says which rows the filter collects before the other conditions apply.

@@ -83,6 +83,11 @@ SELECT explain_redact_oid($$SELECT id FROM fallback_items WHERE body ||| 'couch'
 
 SELECT id FROM fallback_items WHERE body ||| 'couch' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "fallback_items" is read. A ParadeDB Custom Scan would run the search through index "fallback_items_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "fallback_items_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "fallback_items_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id 
 ----
   1

@@ -79,6 +79,10 @@ SELECT id, count(*) OVER () FROM issue_7673_items
 WHERE doc ||| 'doc1' AND (doc, edition, seq) IN (:issue_7673_rows)
 ORDER BY id LIMIT 3;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+Run EXPLAIN on the query and find where table "issue_7673_items" is read. A ParadeDB Custom Scan would run the search through index "issue_7673_items_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id | count 
 ----+-------
   1 |   100

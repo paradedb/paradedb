@@ -39,6 +39,7 @@ WHERE EXISTS (SELECT 1 FROM orders
               WHERE orders.name = products.name AND NOT (orders.name === 'bob'))
       AND products.rating = 4 OR products.color === 'blue';
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  count 
 -------
      2
@@ -95,6 +96,7 @@ WHERE EXISTS (SELECT 1 FROM orders
       AND products.rating = 4 OR products.color === 'blue';
 EXECUTE lookup('bob');
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  count 
 -------
      2
@@ -102,6 +104,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 
 EXECUTE lookup('alice');
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  count 
 -------
      1
@@ -119,6 +122,7 @@ WHERE id @@@ paradedb.with_index(
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
 WARNING:  paradedb.with_index() uses the deprecated ParadeDB V1 API. Apply the predicate to the indexed table or column as shown in the HINT.
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  count 
 -------
      1
@@ -197,6 +201,7 @@ INSERT INTO products (id, name) VALUES (3, NULL);
 SELECT id, name @@@ pdb.exists() AS present, (SELECT 1) AS subquery
 FROM products ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | present | subquery 
 ----+---------+----------
   1 | t       |        1

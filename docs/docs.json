@@ -353,6 +353,7 @@
                       {
                         "group": "v0.27",
                         "pages": [
+                          "project/changelog/0.27.2",
                           "project/changelog/0.27.1",
                           "project/changelog/0.27.0"
                         ],
@@ -659,7 +660,7 @@
       "github": "https://github.com/paradedb/paradedb",
       "twitter": "https://x.com/paradedb",
       "linkedin": "https://www.linkedin.com/company/paradedb",
-      "slack": "https://paradedb.com/slack"
+      "slack": "https://www.paradedb.com/slack"
     }
   },
   "seo": {

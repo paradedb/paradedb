@@ -6957,12 +6957,12 @@ spec:
                 - metadata
                 type: object
               smartShutdownTimeout:
-                default: 0
                 description: |-
                   The time in seconds that controls the window of time reserved for the smart shutdown of Postgres to complete.
                   Make sure you reserve enough time for the operator to request a fast shutdown of Postgres
-                  (that is: `stopDelay` - `smartShutdownTimeout`). Default is 0 seconds, which
+                  (that is: `stopDelay` - `smartShutdownTimeout`). The default is 0 seconds, which
                   skips the smart shutdown and requests a fast shutdown right away.
+                  Before version 1.31, the default was 180 seconds.
                 format: int32
                 type: integer
               startDelay:
@@ -22006,14 +22006,14 @@ spec:
         - /manager
         env:
         - name: OPERATOR_IMAGE_NAME
-          value: ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0-rc1
+          value: ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
         - name: OPERATOR_NAMESPACE
           valueFrom:
             fieldRef:
               fieldPath: metadata.namespace
         - name: MONITORING_QUERIES_CONFIGMAP
           value: cnpg-default-monitoring
-        image: ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0-rc1
+        image: ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
         imagePullPolicy: IfNotPresent
         livenessProbe:
           httpGet:

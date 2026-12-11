@@ -33,7 +33,7 @@ postgresql:
 
 ## Manifests
 
-`manifests/cnpg.yaml` bundles the CloudNativePG operator into the Stressgres and property-test DST config images. It is based on the [upstream CloudNativePG 1.31.0-rc1 install manifest](https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0-rc1/cnpg-1.31.0-rc1.yaml).
+`manifests/cnpg.yaml` bundles the CloudNativePG operator into the Stressgres and property-test DST config images. It is based on the [upstream CloudNativePG 1.31.0 install manifest](https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml).
 
 To upgrade, download the install manifest for the target release and carry forward the Antithesis Deployment settings: two replicas with leader election enabled, `imagePullPolicy: IfNotPresent`, and `resources: {}`.
 

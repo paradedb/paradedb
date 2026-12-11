@@ -1030,6 +1030,8 @@ impl Mergeable for SearchIndexMerger {
             if entirely_deferred
                 && deferred_count.div_ceil(mutable_segment_rows) >= segment_ids.len()
             {
+                drop(entries);
+                self.directory.drop_materialized(segment_ids);
                 return Ok(false);
             }
         }
@@ -1101,29 +1103,35 @@ mod tests {
 
     fn get_relation_oid(with_vector: bool) -> pg_sys::Oid {
         Spi::run("SET client_min_messages = 'debug1';").unwrap();
+        // Tests that create the same table wait for each other's transaction, so the table
+        // name includes the backend pid.
+        let table = format!("t_{}", unsafe { pg_sys::MyProcPid });
         if with_vector {
-            Spi::run("CREATE TABLE t_vec (id SERIAL, data TEXT, embedding pdb.vector(3));")
-                .unwrap();
-            Spi::run("INSERT INTO t_vec (data, embedding) VALUES ('test', '[1,0,0]');").unwrap();
-            Spi::run(
-                "CREATE INDEX t_vec_idx ON t_vec USING paradedb (id, data, embedding pdb.vector_l2_ops)",
-            )
+            Spi::run(&format!(
+                "CREATE TABLE {table} (id SERIAL, data TEXT, embedding pdb.vector(3));"
+            ))
             .unwrap();
-            Spi::get_one::<pg_sys::Oid>(
-                "SELECT oid FROM pg_class WHERE relname = 't_vec_idx' AND relkind = 'i';",
-            )
-            .expect("spi should succeed")
-            .unwrap()
+            Spi::run(&format!(
+                "INSERT INTO {table} (data, embedding) VALUES ('test', '[1,0,0]');"
+            ))
+            .unwrap();
+            Spi::run(&format!(
+                "CREATE INDEX {table}_idx ON {table} USING paradedb (id, data, embedding pdb.vector_l2_ops)"
+            ))
+            .unwrap();
         } else {
-            Spi::run("CREATE TABLE t (id SERIAL, data TEXT);").unwrap();
-            Spi::run("INSERT INTO t (data) VALUES ('test');").unwrap();
-            Spi::run("CREATE INDEX t_idx ON t USING paradedb (id, (data::pdb.simple))").unwrap();
-            Spi::get_one::<pg_sys::Oid>(
-                "SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';",
-            )
-            .expect("spi should succeed")
-            .unwrap()
+            Spi::run(&format!("CREATE TABLE {table} (id SERIAL, data TEXT);")).unwrap();
+            Spi::run(&format!("INSERT INTO {table} (data) VALUES ('test');")).unwrap();
+            Spi::run(&format!(
+                "CREATE INDEX {table}_idx ON {table} USING paradedb (id, (data::pdb.simple))"
+            ))
+            .unwrap();
         }
+        Spi::get_one::<pg_sys::Oid>(&format!(
+            "SELECT oid FROM pg_class WHERE relname = '{table}_idx' AND relkind = 'i';"
+        ))
+        .expect("spi should succeed")
+        .unwrap()
     }
 
     fn simulate_index_writer(
@@ -1370,5 +1378,80 @@ mod tests {
         let config = IndexWriterConfig::new(NonZeroUsize::new(15 * 1024 * 1024).unwrap());
         let segment_ids = simulate_index_writer(config, relation_oid, 25000);
         assert_eq!(segment_ids.len(), 2);
+    }
+
+    #[pg_test]
+    fn test_merge_drops_mutable_ramdirs_between_batches() {
+        Spi::run(
+            r#"
+            CREATE TABLE drop_ramdir (id BIGINT, body TEXT);
+            CREATE INDEX drop_ramdir_idx ON drop_ramdir USING paradedb (id, body)
+                WITH (mutable_segment_rows = 5, layer_sizes = '0', background_layer_sizes = '0');
+            "#,
+        )
+        .unwrap();
+        for batch in 0..4 {
+            Spi::run(&format!(
+                "INSERT INTO drop_ramdir SELECT g, 'doc ' || g FROM generate_series({}, {}) g;",
+                batch * 5 + 1,
+                (batch + 1) * 5
+            ))
+            .unwrap();
+        }
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'drop_ramdir_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let indexrel = PgSearchRelation::open(oid);
+        let mutable_ids: Vec<_> = unsafe { MetaPage::open(&indexrel).segment_metas().list(None) }
+            .into_iter()
+            .filter(|entry| entry.is_mutable() && !entry.is_deleted())
+            .map(|entry| entry.segment_id())
+            .collect();
+        assert_eq!(mutable_ids.len(), 2);
+
+        let mut merger = SearchIndexMerger::open(&indexrel, MvccSatisfies::Mergeable).unwrap();
+        assert!(merger.merge_segments(&mutable_ids[..1]).unwrap());
+
+        assert_ne!(
+            merger
+                .directory
+                .mutable_segment_materialized(&mutable_ids[0]),
+            Some(true),
+            "merged mutable segment {} must not retain its RamDirectory after batch 1",
+            mutable_ids[0]
+        );
+        assert_eq!(
+            merger
+                .directory
+                .cached_reader_count_for_segment(&mutable_ids[0]),
+            0,
+            "merged mutable segment {} must evict cached readers after batch 1",
+            mutable_ids[0]
+        );
+        assert_eq!(
+            merger
+                .directory
+                .mutable_segment_materialized(&mutable_ids[1]),
+            Some(false),
+            "pending mutable segment {} must not be materialized before batch 2",
+            mutable_ids[1]
+        );
+
+        assert!(merger.merge_segments(&mutable_ids[1..]).unwrap());
+        drop(merger);
+        drop(indexrel);
+
+        assert_eq!(
+            Spi::get_one::<i64>("SELECT count(*) FROM drop_ramdir WHERE id @@@ pdb.all();")
+                .unwrap(),
+            Some(20)
+        );
+        assert_eq!(
+            Spi::get_one::<bool>(
+                "SELECT bool_and(passed) FROM pdb.verify_index('drop_ramdir_idx', heapallindexed => true);"
+            )
+            .unwrap(),
+            Some(true)
+        );
     }
 }

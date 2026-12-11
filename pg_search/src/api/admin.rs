@@ -43,7 +43,7 @@ use tantivy::schema::FieldType;
 use tantivy::vector::diagnostics::VectorStorageFormat;
 
 #[allow(clippy::type_complexity)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub fn schema(
     index: IndexOid,
 ) -> TableIterator<
@@ -134,7 +134,7 @@ pub fn schema(
     TableIterator::new(field_rows)
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub unsafe fn index_fields(index: IndexOid) -> anyhow::Result<JsonB> {
     let index = index.read_metadata();
     let schema = index.schema()?;
@@ -151,7 +151,7 @@ pub unsafe fn index_fields(index: IndexOid) -> anyhow::Result<JsonB> {
     Ok(JsonB(serde_json::to_value(name_and_config)?))
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub unsafe fn layer_sizes(index: IndexOid) -> Vec<AnyNumeric> {
     let index = index.read_metadata();
     index
@@ -162,7 +162,7 @@ pub unsafe fn layer_sizes(index: IndexOid) -> Vec<AnyNumeric> {
         .collect()
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub unsafe fn background_layer_sizes(index: IndexOid) -> Vec<AnyNumeric> {
     let index = index.read_metadata();
     index
@@ -173,7 +173,7 @@ pub unsafe fn background_layer_sizes(index: IndexOid) -> Vec<AnyNumeric> {
         .collect()
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub unsafe fn combined_layer_sizes(index: IndexOid) -> Vec<AnyNumeric> {
     let index = index.read_metadata();
     let mut sizes: Vec<_> = index
@@ -191,7 +191,7 @@ pub unsafe fn combined_layer_sizes(index: IndexOid) -> Vec<AnyNumeric> {
 
 /// Returns the wall-clock time the given ParadeDB index was built, or NULL for indices created
 /// before build-time stamping was added.
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub fn index_created_at(index: IndexOid) -> Option<pgrx::datum::TimestampWithTimeZone> {
     let index = index.read_metadata();
     MetaPage::open(&index)
@@ -201,7 +201,7 @@ pub fn index_created_at(index: IndexOid) -> Option<pgrx::datum::TimestampWithTim
 
 /// Returns the pg_search version that created the given ParadeDB index, or NULL for indices
 /// created before version stamping was added.
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 pub fn index_created_by(index: IndexOid) -> Option<String> {
     let index = index.read_metadata();
     MetaPage::open(&index)
@@ -209,7 +209,7 @@ pub fn index_created_by(index: IndexOid) -> Option<String> {
         .map(|version| version.to_string())
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn merge_info(
     index: IndexOid,
 ) -> TableIterator<
@@ -247,13 +247,13 @@ unsafe fn merge_info(
     TableIterator::new(result)
 }
 
-/// Deprecated: Use `paradedb.merge_info` instead.
+/// Deprecated: Use `pdb.merge_info` instead.
 #[pg_extern]
 fn is_merging(index: IndexOid) -> bool {
     unsafe { merge_info(index).next().is_some() }
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn vacuum_info(
     index: IndexOid,
 ) -> TableIterator<'static, (name!(index_name, String), name!(segno, String))> {
@@ -274,7 +274,7 @@ unsafe fn vacuum_info(
 }
 
 #[allow(clippy::type_complexity)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn index_info(
     index: IndexOid,
     show_invisible: default!(bool, false),
@@ -384,7 +384,7 @@ fn index_info(
 /// `vector_router_levels` counts centroids per router level, bottom to top;
 /// the exact router has none.
 #[allow(clippy::type_complexity)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn vector_info(
     index: IndexOid,
     field: String,
@@ -483,7 +483,7 @@ fn vector_info(
 }
 
 /// The field's quantization build target. The format version describes settings serialization.
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 #[allow(clippy::type_complexity)]
 fn vector_config(
     index: IndexOid,
@@ -547,7 +547,7 @@ fn vector_config(
 /// Per-cluster posting-list sizes for a single vector
 /// `field` of `index`, one row per segment that stores that field, in cluster
 /// order.
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 #[allow(clippy::type_complexity)]
 fn vector_clusters(
     index: IndexOid,
@@ -590,7 +590,7 @@ fn vector_clusters(
 ///
 /// Otherwise, if this function returns NULL that is likely indicative of a pg_search bug.  We wish
 /// you luck in determining which is which.
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn find_ctid(index: IndexOid, ctid: pg_sys::ItemPointerData) -> Result<Option<Vec<String>>> {
     let index = index.read();
     let ctid_u64 = item_pointer_to_u64(ctid);
@@ -882,7 +882,7 @@ fn verify_heap_references(
 fn create_bm25_jsonb() {}
 
 #[allow(clippy::type_complexity)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn storage_info(
     index: IndexOid,
 ) -> TableIterator<'static, (name!(block, i64), name!(max_offset, i32))> {
@@ -904,7 +904,7 @@ fn storage_info(
 }
 
 #[allow(clippy::type_complexity)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn page_info(
     index: IndexOid,
     blockno: i64,
@@ -952,7 +952,7 @@ fn page_info(
     Ok(TableIterator::new(data))
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn version_info() -> TableIterator<'static, (name!(version, String), name!(build_mode, String))> {
     let version = option_env!("CARGO_PKG_VERSION")
         .unwrap_or("unknown")
@@ -985,7 +985,7 @@ fn force_merge_raw_bytes(
     anyhow::bail!("force_merge is deprecated, run `VACUUM` instead");
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 fn merge_lock_garbage_collect(index: IndexOid) -> SetOfIterator<'static, i32> {
     unsafe {
         let index = index.maintain();
@@ -1014,6 +1014,285 @@ fn merge_lock_garbage_collect(index: IndexOid) -> SetOfIterator<'static, i32> {
     }
 }
 
+// The V1 API has these functions in the `paradedb` schema. Each one runs the same C function as
+// the `pdb` function of that name.
+extension_sql!(
+    r#"
+CREATE FUNCTION "schema"(
+    "index" regclass
+) RETURNS TABLE (
+    "name" TEXT,
+    "field_type" TEXT,
+    "stored" bool,
+    "indexed" bool,
+    "fast" bool,
+    "fieldnorms" bool,
+    "expand_dots" bool,
+    "tokenizer" TEXT,
+    "record" TEXT,
+    "normalizer" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'schema_wrapper';
+
+CREATE FUNCTION "index_fields"(
+    "index" regclass
+) RETURNS jsonb
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'index_fields_wrapper';
+
+CREATE FUNCTION "layer_sizes"(
+    "index" regclass
+) RETURNS NUMERIC[]
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'layer_sizes_wrapper';
+
+CREATE FUNCTION "background_layer_sizes"(
+    "index" regclass
+) RETURNS NUMERIC[]
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'background_layer_sizes_wrapper';
+
+CREATE FUNCTION "combined_layer_sizes"(
+    "index" regclass
+) RETURNS NUMERIC[]
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'combined_layer_sizes_wrapper';
+
+CREATE FUNCTION "index_created_at"(
+    "index" regclass
+) RETURNS timestamp with time zone
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'index_created_at_wrapper';
+
+CREATE FUNCTION "index_created_by"(
+    "index" regclass
+) RETURNS TEXT
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'index_created_by_wrapper';
+
+CREATE FUNCTION "merge_info"(
+    "index" regclass
+) RETURNS TABLE (
+    "index_name" TEXT,
+    "pid" INT,
+    "xmin" xid,
+    "segno" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'merge_info_wrapper';
+
+CREATE FUNCTION "vacuum_info"(
+    "index" regclass
+) RETURNS TABLE (
+    "index_name" TEXT,
+    "segno" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'vacuum_info_wrapper';
+
+CREATE FUNCTION "index_info"(
+    "index" regclass,
+    "show_invisible" bool DEFAULT false
+) RETURNS TABLE (
+    "index_name" TEXT,
+    "visible" bool,
+    "recyclable" bool,
+    "xmax" xid,
+    "segno" TEXT,
+    "mutable" bool,
+    "byte_size" NUMERIC,
+    "num_docs" NUMERIC,
+    "num_deleted" NUMERIC,
+    "termdict_bytes" NUMERIC,
+    "postings_bytes" NUMERIC,
+    "positions_bytes" NUMERIC,
+    "columnar_bytes" NUMERIC,
+    "fieldnorms_bytes" NUMERIC,
+    "store_bytes" NUMERIC,
+    "deletes_bytes" NUMERIC,
+    "posting_bitmaps_bytes" NUMERIC
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'index_info_wrapper';
+
+CREATE FUNCTION "vector_info"(
+    "index" regclass,
+    "field" TEXT
+) RETURNS TABLE (
+    "segno" TEXT,
+    "vector_field" TEXT,
+    "vector_format" TEXT,
+    "vector_num_vectors" NUMERIC,
+    "vector_num_centroids" NUMERIC,
+    "vector_min_cluster_size" NUMERIC,
+    "vector_max_cluster_size" NUMERIC,
+    "vector_avg_cluster_size" double precision,
+    "vector_empty_clusters" NUMERIC,
+    "vector_total_rows" NUMERIC,
+    "vector_router" TEXT,
+    "vector_router_levels" INT[],
+    "quantized" bool,
+    "layers" INT[],
+    "quantizer_kinds" TEXT[],
+    "bytes_per_row" INT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'vector_info_wrapper';
+
+CREATE FUNCTION "vector_config"(
+    "index" regclass,
+    "field" TEXT
+) RETURNS TABLE (
+    "index_oid" oid,
+    "quantized" bool,
+    "layers" INT[],
+    "bytes_per_row" INT,
+    "settings_version" INT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'vector_config_wrapper';
+
+CREATE FUNCTION "vector_clusters"(
+    "index" regclass,
+    "field" TEXT
+) RETURNS TABLE (
+    "segno" TEXT,
+    "cluster_sizes" bigint[]
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'vector_clusters_wrapper';
+
+CREATE FUNCTION "find_ctid"(
+    "index" regclass,
+    "ctid" tid
+) RETURNS TEXT[]
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'find_ctid_wrapper';
+
+CREATE FUNCTION "storage_info"(
+    "index" regclass
+) RETURNS TABLE (
+    "block" bigint,
+    "max_offset" INT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'storage_info_wrapper';
+
+CREATE FUNCTION "page_info"(
+    "index" regclass,
+    "blockno" bigint
+) RETURNS TABLE (
+    "offsetno" INT,
+    "size" INT,
+    "visible" bool,
+    "recyclable" bool,
+    "contents" jsonb
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'page_info_wrapper';
+
+CREATE FUNCTION "version_info"() RETURNS TABLE (
+    "version" TEXT,
+    "build_mode" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'version_info_wrapper';
+
+CREATE FUNCTION "merge_lock_garbage_collect"(
+    "index" regclass
+) RETURNS SETOF INT
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'merge_lock_garbage_collect_wrapper';
+
+CREATE FUNCTION "vector_dims"(
+    "input" pdb.vector
+) RETURNS INT
+IMMUTABLE STRICT PARALLEL SAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'vector_dims_wrapper';
+
+CREATE FUNCTION "fsm_info"(
+    "index" regclass
+) RETURNS TABLE (
+    "xid" xid,
+    "fsm_blockno" bigint,
+    "tag" bigint,
+    "free_blockno" bigint
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'fsm_info_wrapper';
+
+CREATE FUNCTION "fsm_size"(
+    "index" regclass
+) RETURNS bigint
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'fsm_size_wrapper';
+
+CREATE FUNCTION "reset_bgworker_state"(
+    "index" regclass
+) RETURNS void
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'reset_bgworker_state_wrapper';
+
+CREATE FUNCTION "bgmerger_state"(
+    "index" regclass
+) RETURNS TABLE (
+    "pid" INT,
+    "state" TEXT
+)
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'bgmerger_state_wrapper';
+
+CREATE FUNCTION "random_words"(
+    "num_words" INT
+) RETURNS TEXT
+STRICT
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'random_words_wrapper';
+
+CREATE FUNCTION paradedb.vector_estimator_info(
+    index regclass,
+    field text,
+    queries pdb.vector[] DEFAULT NULL
+) RETURNS TABLE(
+    depth integer,
+    bias real,
+    spread real,
+    sample_rows integer,
+    query_count integer,
+    query_source text
+)
+STABLE PARALLEL UNSAFE
+LANGUAGE c
+AS 'MODULE_PATHNAME', 'vector_estimator_info_internal_wrapper';
+"#,
+    name = "v1_admin_functions",
+    requires = ["pdb_vector_type"]
+);
+
 // Deprecated: Use `pdb.index_layer_info` instead.
 extension_sql!(
     r#"create view paradedb.index_layer_info as
@@ -1035,16 +1314,16 @@ from (select relname,
       from (with indexes as (select c.oid::regclass as relname
                              from pg_class c
                                       join pg_index i on i.indexrelid = c.oid
-                             where c.relam IN (select oid from pg_am where amhandler = 'paradedb.bm25_handler'::regproc)
+                             where c.relam IN (select oid from pg_am where amhandler = 'pdb.bm25_handler'::regproc)
                                and i.indisvalid
                                and i.indisready
                                and i.indislive),
                  segments as (select relname, index_info.*
                               from indexes
-                                       inner join paradedb.index_info(indexes.relname, true) on true),
+                                       inner join pdb.index_info(indexes.relname, true) on true),
                  layer_sizes as (select relname, coalesce(lead(unnest) over (), 0) low, unnest as high
                                  from indexes
-                                          inner join lateral (select unnest(0 || paradedb.layer_sizes(indexes.relname) || 9223372036854775807)
+                                          inner join lateral (select unnest(0 || pdb.layer_sizes(indexes.relname) || 9223372036854775807)
                                                               order by 1 desc) x on true)
             select layer_sizes.relname, layer_sizes.low, layer_sizes.high, segments.segno, segments.byte_size
             from layer_sizes
@@ -1083,16 +1362,16 @@ from (select relname,
       from (with indexes as (select c.oid::regclass as relname
                              from pg_class c
                                       join pg_index i on i.indexrelid = c.oid
-                             where c.relam IN (select oid from pg_am where amhandler = 'paradedb.bm25_handler'::regproc)
+                             where c.relam IN (select oid from pg_am where amhandler = 'pdb.bm25_handler'::regproc)
                                and i.indisvalid
                                and i.indisready
                                and i.indislive),
                  segments as (select relname, index_info.*
                               from indexes
-                                       inner join paradedb.index_info(indexes.relname, true) on true),
+                                       inner join pdb.index_info(indexes.relname, true) on true),
                  layer_sizes as (select relname, coalesce(lead(unnest) over (), 0) low, unnest as high
                                  from indexes
-                                          inner join lateral (select unnest(0 || paradedb.combined_layer_sizes(indexes.relname) || 9223372036854775807)
+                                          inner join lateral (select unnest(0 || pdb.combined_layer_sizes(indexes.relname) || 9223372036854775807)
                                                               order by 1 desc) x on true)
             select layer_sizes.relname, layer_sizes.low, layer_sizes.high, segments.segno, segments.byte_size
             from layer_sizes
@@ -1751,6 +2030,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Query pg_index joined with pg_class to find all ParadeDB indexes
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let query = r#"
         SELECT
             n.nspname::text AS schemaname,
@@ -1762,7 +2042,7 @@ pub mod pdb {
         JOIN pg_class t ON idx.indrelid = t.oid
         JOIN pg_namespace n ON i.relnamespace = n.oid
         JOIN pg_am am ON i.relam = am.oid
-        WHERE am.amhandler = 'paradedb.bm25_handler'::regproc
+        WHERE am.amname IN ('paradedb', 'bm25')
         ORDER BY n.nspname, t.relname, i.relname
     "#;
 
@@ -1898,6 +2178,7 @@ pub mod pdb {
         let mut results = Vec::new();
 
         // Build query with optional pattern filters
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let mut query = String::from(
             r#"
         SELECT
@@ -1909,7 +2190,7 @@ pub mod pdb {
         JOIN pg_class t ON idx.indrelid = t.oid
         JOIN pg_namespace n ON i.relnamespace = n.oid
         JOIN pg_am am ON i.relam = am.oid
-        WHERE am.amhandler = 'paradedb.bm25_handler'::regproc
+        WHERE am.amname IN ('paradedb', 'bm25')
     "#,
         );
 

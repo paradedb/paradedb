@@ -2,7 +2,7 @@
 #
 # Generate Benchmark Heap Snapshots
 #
-# Run manually on main. Stack Overflow, Cohere and MS MARCO read sampled data from
+# Run manually on main. Stack Overflow, Cohere, Hacker News vector, and MS MARCO read sampled data from
 # sampled/{size}/{csv|parquet}/ under the s3_base_path of the dataset config.
 # Native heaps use snapshots/pg{major}/{dataset}/{version}/{size}/pg_backrest/, where {version}
 # is the last segment of that s3_base_path.
@@ -14,19 +14,20 @@ on:
   workflow_dispatch:
     inputs:
       dataset:
-        description: "Which dataset(s) to snapshot. MS MARCO requires explicit selection; it is excluded from all."
+        description: "Which dataset(s) to snapshot. Hacker News and MS MARCO require explicit selection."
         required: false
         type: choice
         options:
           - all
           - stackoverflow
           - cohere
+          - hackernews
           - msmarco
           - stackexchange
           - wikipedia
         default: all
       size:
-        description: "Optional size for stackoverflow/cohere/msmarco (e.g. 100k, 1m, 20m, 113m). Blank = all sizes. Not supported for stackexchange/wikipedia."
+        description: "Optional size for stackoverflow/cohere/hackernews/msmarco (e.g. 100k, 1m, 20m, 113m). Blank = all sizes. Not supported for stackexchange/wikipedia."
         required: false
         default: ""
       load_workers:
@@ -85,11 +86,15 @@ jobs:
           if [ "$DATASET" = msmarco ]; then
             all='[{"dataset":"msmarco","size":"113m"}]'
           fi
+          if [ "$DATASET" = hackernews ]; then
+            all='[{"dataset":"hackernews/vector","size":"28m","snapshot_size":"28m/39152428323-1"}]'
+            DATASET=hackernews/vector
+          fi
           include=$(echo "$all" | jq -c \
-            --arg ds "${DATASET:-all}" --arg sz "${SIZE}" \
+            --arg ds "${DATASET}" --arg sz "${SIZE}" \
             '[ .[] | select(($ds=="all" or .dataset==$ds) and ($sz=="" or .size==$sz)) ]')
           echo "Selected entries: $include"
-          docker=$(jq -cn --arg ds "${DATASET:-all}" --arg sz "$SIZE" \
+          docker=$(jq -cn --arg ds "${DATASET}" --arg sz "$SIZE" \
             '["stackexchange", "wikipedia"] | map(select(($ds=="all" or .==$ds) and $sz==""))')
           if [ "$include" = '[]' ] && [ "$docker" = '[]' ]; then
             echo "No snapshot matches dataset=$DATASET size=$SIZE" >&2
@@ -118,7 +123,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prep.outputs.native) }}
     env:
-      pg_version: ${{ matrix.dataset == 'stackoverflow' && '19' || '18' }}
+      pg_version: "19"
+      SNAPSHOT_SIZE: ${{ matrix.snapshot_size || matrix.size }}
       BACKREST_STANZA: bench
       BACKREST_REPO_BUCKET: paradedb-benchmark
       BACKREST_REPO_REGION: us-east-1
@@ -160,7 +166,9 @@ jobs:
           unset-current-credentials: true
           aws-region: us-east-1
 
-      # Load the heap only (no index, no queries) so the cluster can be captured as a snapshot.
+      # Load the heap only (no index, no queries); `load-heap` also compacts with `VACUUM FULL`,
+      # runs `VACUUM (FREEZE, ANALYZE)` + `CHECKPOINT`, and verifies 100% visibility-map coverage
+      # before the cluster is snapshotted.
       - name: Load Heap
         timeout-minutes: ${{ matrix.dataset == 'msmarco' && 300 || 360 }}
         working-directory: benchmarks/
@@ -178,11 +186,27 @@ jobs:
             --url "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
             "${load_args[@]}"
 
-      - name: Verify and vacuum MS MARCO heap
+      - name: Verify MS MARCO heap
         if: matrix.dataset == 'msmarco'
         run: |
           psql "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
             -X -v ON_ERROR_STOP=1 -f benchmarks/datasets/msmarco/verify_heap.sql
+
+      - name: Set Up Hacker News Fixture Reader
+        if: matrix.dataset == 'hackernews/vector'
+        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          packages: python3-venv
+
+      - name: Verify Hacker News Heap
+        if: matrix.dataset == 'hackernews/vector'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/hn-fixtures"
+          "$RUNNER_TEMP/hn-fixtures/bin/pip" install --only-binary=:all: duckdb==2.0.0
+          "$RUNNER_TEMP/hn-fixtures/bin/python" benchmarks/hn/prepare.py --output "$RUNNER_TEMP/hn-fixtures/data"
+          psql "postgresql://$(whoami)@localhost:288${{ env.pg_version }}/postgres" \
+            -X -v ON_ERROR_STOP=1 --single-transaction -f "$RUNNER_TEMP/hn-fixtures/data/verify_heap.sql"
 
       - name: Refresh AWS credentials for MS MARCO backup
         if: matrix.dataset == 'msmarco'
@@ -204,7 +228,7 @@ jobs:
         run: |
           set -euo pipefail
           repo_path=$(cargo run --release -- snapshot-heap --print-repo-path \
-            --dataset "${{ matrix.dataset }}" --size "${{ matrix.size }}" --pg-major "${{ env.pg_version }}")
+            --dataset "${{ matrix.dataset }}" --size "$SNAPSHOT_SIZE" --pg-major "${{ env.pg_version }}")
           prefix="${repo_path#/}/"
           aws s3api list-multipart-uploads --bucket "${BACKREST_REPO_BUCKET}" --prefix "$prefix" \
             --query 'Uploads[].{Key:Key,UploadId:UploadId}' --output text 2>/dev/null \
@@ -225,7 +249,7 @@ jobs:
           set -euo pipefail
           cargo run --release -- snapshot-heap \
             --dataset "${{ matrix.dataset }}" \
-            --size "${{ matrix.size }}" \
+            --size "$SNAPSHOT_SIZE" \
             --pgdata "/home/runner/.pgrx/data-${{ env.pg_version }}" \
             --stanza "${BACKREST_STANZA}" \
             --repo-bucket "${BACKREST_REPO_BUCKET}" \
@@ -257,7 +281,7 @@ jobs:
       SNAPSHOT_SIZE: ${{ matrix.dataset == 'stackexchange' && '150m' || '5m' }}
       DATASET: ${{ matrix.dataset }}
       DATASET_SOURCE: ${{ inputs.dataset_source || format('s3://paradedb-benchmark/benchmarker/{0}/', matrix.dataset) }}
-      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
+      PARADEDB_IMAGE: ${{ inputs.base_paradedb_image }}
 
     steps:
       - name: Initialize Environment
@@ -285,7 +309,7 @@ jobs:
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker
         with:
-          ref: ${{ inputs.benchmarker_ref || 'main' }}
+          ref: ${{ inputs.benchmarker_ref }}
 
       - name: Load Heap (no index)
         working-directory: benchmarker
@@ -323,6 +347,9 @@ jobs:
           ./bin/loader load --backend paradedb --pre-only "${source_dataset}"
           (
             cd "${source_dataset}"
+            docker compose exec -T paradedb \
+              psql -X -U postgres -d benchmark -v ON_ERROR_STOP=1 \
+              -c 'VACUUM (FREEZE, ANALYZE);' -c 'CHECKPOINT;'
             docker compose stop -t 600 paradedb
           )
 

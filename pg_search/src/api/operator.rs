@@ -34,7 +34,7 @@ use crate::api::operator::slop::{SlopType, slop_to_slop};
 use crate::api::tokenizers::{type_can_be_tokenized, type_is_alias, type_is_tokenizer};
 use crate::gucs::per_tuple_cost;
 use crate::nodecast;
-use crate::postgres::catalog::{is_citext_oid, lookup_type_name};
+use crate::postgres::catalog::{is_citext_oid, lookup_internal_function, lookup_type_name};
 use crate::postgres::customscan::opexpr::expr_matches_node;
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::NodeExt;
@@ -52,7 +52,7 @@ use pgrx::*;
 
 macro_rules! operator_support {
     ($vis:vis fn $name:ident, $operator:ident) => {
-        #[pgrx::pg_extern(immutable, parallel_safe)]
+        #[pgrx::pg_extern(schema = "pdb", immutable, parallel_safe)]
         $vis fn $name(arg: pgrx::Internal) -> ReturnedNodePointer {
             use crate::api::operator::ReturnedNodePointerSupport;
             unsafe {
@@ -774,13 +774,13 @@ impl PdbQueryRhs {
 
     /// The `*_to_query` cast that lifts this type to `pdb.query`, or `None` when the value
     /// already is one.
-    fn cast_sig(self) -> Option<&'static std::ffi::CStr> {
+    fn cast_sig(self) -> Option<&'static str> {
         match self {
             Self::Query => None,
-            Self::Fuzzy => Some(c"paradedb.fuzzy_to_query(pdb.fuzzy)"),
-            Self::Boost => Some(c"paradedb.boost_to_query(pdb.boost)"),
-            Self::Slop => Some(c"paradedb.slop_to_query(pdb.slop)"),
-            Self::Const => Some(c"paradedb.const_to_query(pdb.const)"),
+            Self::Fuzzy => Some("fuzzy_to_query(pdb.fuzzy)"),
+            Self::Boost => Some("boost_to_query(pdb.boost)"),
+            Self::Slop => Some("slop_to_query(pdb.slop)"),
+            Self::Const => Some("const_to_query(pdb.const)"),
         }
     }
 }
@@ -791,12 +791,11 @@ pub(crate) unsafe fn build_pdb_query_funcexpr(
     field: FieldName,
     rhs: *mut pg_sys::Node,
     rhs_kind: PdbQueryRhs,
-    outer_sig: &std::ffi::CStr,
+    outer_sig: &str,
 ) -> *mut pg_sys::FuncExpr {
     let coerced_rhs: *mut pg_sys::Node = if let Some(cast_sig) = rhs_kind.cast_sig() {
-        let cast_funcid =
-            direct_function_call::<pg_sys::Oid>(pg_sys::regprocedurein, &[cast_sig.into_datum()])
-                .unwrap_or_else(|| panic!("`{}` should exist", cast_sig.to_str().unwrap()));
+        let (_, cast_funcid) = lookup_internal_function(cast_sig)
+            .unwrap_or_else(|| panic!("`pdb.{cast_sig}` should exist"));
 
         let mut cast_args = PgList::<pg_sys::Node>::new();
         cast_args.push(rhs);
@@ -813,9 +812,8 @@ pub(crate) unsafe fn build_pdb_query_funcexpr(
         rhs
     };
 
-    let outer_funcid =
-        direct_function_call::<pg_sys::Oid>(pg_sys::regprocedurein, &[outer_sig.into_datum()])
-            .unwrap_or_else(|| panic!("`{}` should exist", outer_sig.to_str().unwrap()));
+    let (_, outer_funcid) = lookup_internal_function(outer_sig)
+        .unwrap_or_else(|| panic!("`pdb.{outer_sig}` should exist"));
 
     let mut args = PgList::<pg_sys::Node>::new();
     args.push(field.into_const().cast());
@@ -861,12 +859,12 @@ CREATE OPERATOR pg_catalog.@@@ (
     RESTRICT = query_input_restrict
 );
 
-CREATE OPERATOR CLASS anyelement_paradedb_ops DEFAULT FOR TYPE anyelement USING paradedb AS
+CREATE OPERATOR CLASS pdb.anyelement_paradedb_ops DEFAULT FOR TYPE anyelement USING paradedb AS
     OPERATOR 1 pg_catalog.@@@(anyelement, text),                         /* for querying with a tantivy-compatible text query */
     OPERATOR 2 pg_catalog.@@@(anyelement, paradedb.searchqueryinput),    /* for querying with a paradedb.searchqueryinput structure */
     STORAGE anyelement;
 
-CREATE OPERATOR CLASS anyelement_bm25_ops DEFAULT FOR TYPE anyelement USING bm25 AS
+CREATE OPERATOR CLASS pdb.anyelement_bm25_ops DEFAULT FOR TYPE anyelement USING bm25 AS
     OPERATOR 1 pg_catalog.@@@(anyelement, text),                         /* for querying with a tantivy-compatible text query */
     OPERATOR 2 pg_catalog.@@@(anyelement, paradedb.searchqueryinput),    /* for querying with a paradedb.searchqueryinput structure */
     STORAGE anyelement;
@@ -875,7 +873,7 @@ CREATE OPERATOR CLASS anyelement_bm25_ops DEFAULT FOR TYPE anyelement USING bm25
     name = "bm25_ops_anyelement_operator",
     requires = [
         // for using plain text on the rhs
-        atatat::search_with_parse,
+        "atatat_support_fn",
         // for using SearchQueryInput on the rhs
         sequentialscan::search_with_query_input,
         sequentialscan::search_with_query_input_ctid,

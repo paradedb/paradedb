@@ -67,9 +67,16 @@ Diagnostics include fixtures, plans, raw reports, k6 dashboards, and database lo
 
 ## Fixtures
 
-- Heap: `s3://paradedb-benchmark/snapshots/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
+- Heap: `s3://paradedb-benchmark/snapshots/pg18/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
   (stanza `bench`, backup `20261018-214625F`).
 - Queries and ground truth: `s3://paradedb-benchmark/datasets/hackernews/vector/v1/`.
+
+`prepare.py` compares the SHA-256 of each file in `benchmarks/assets/hn/queries/`
+with the published ground-truth query, so those files must stay byte-identical
+to the published ones. The manifest and query SQL live under `ground_truth/v2/`
+within the dataset prefix. The manifest also references the existing Parquet
+fixtures. Publish future query changes under a new prefix so older revisions
+can keep using their pinned manifests.
 
 To check fixtures locally, use Python 3.11+ with `duckdb==2.0.0`:
 

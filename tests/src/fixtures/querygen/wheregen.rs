@@ -198,13 +198,16 @@ impl Expr {
         }
     }
 
-    /// Upper bound on BM25 `must_sum` matching `SearchQueryInput::estimate_max_score` for a
-    /// positive indexed search expression (`is_positive_indexed_search`).
-    pub fn positive_score_clauses(&self) -> usize {
+    /// Upper bound on the planner's score estimate for a positive search predicate or a
+    /// scalar filter pushed into the same index query.
+    pub fn rank_join_score_bound(&self) -> usize {
         match self {
-            Expr::Atom { is_indexed, .. } if *is_indexed && self.has_search_operator() => 1,
-            Expr::And(l, r) => l.positive_score_clauses() + r.positive_score_clauses(),
-            Expr::Or(l, r) => l.positive_score_clauses().max(r.positive_score_clauses()),
+            Expr::Atom {
+                is_indexed: true, ..
+            }
+            | Expr::IsNotNull(_) => 1,
+            Expr::And(l, r) => l.rank_join_score_bound() + r.rank_join_score_bound(),
+            Expr::Or(l, r) => l.rank_join_score_bound().max(r.rank_join_score_bound()),
             _ => 0,
         }
     }
@@ -227,6 +230,23 @@ impl Expr {
             Expr::Atom { name, .. } => name == column,
             Expr::And(l, r) => l.requires_atom_on(column) || r.requires_atom_on(column),
             _ => false,
+        }
+    }
+
+    /// The indexed `Atom`s, as `table.column`, that every row matching `self` must match.
+    pub fn required_indexed_atoms(&self) -> Vec<&str> {
+        match self {
+            Expr::Atom {
+                name,
+                is_indexed: true,
+                ..
+            } => vec![name.as_str()],
+            Expr::And(l, r) => {
+                let mut atoms = l.required_indexed_atoms();
+                atoms.extend(r.required_indexed_atoms());
+                atoms
+            }
+            _ => vec![],
         }
     }
 

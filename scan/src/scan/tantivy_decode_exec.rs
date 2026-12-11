@@ -36,9 +36,7 @@
 use std::sync::Arc;
 
 use crate::api::HashMap;
-use crate::index::fast_fields_helper::{
-    FFHelper, FFType, FieldCardinality, for_each_segment, ords_to_bytes_array, ords_to_string_array,
-};
+use crate::index::fast_fields_helper::{FFHelper, FieldCardinality, for_each_segment};
 use crate::scan::deferred_encode::{DeferredColumn, DeferredValue};
 use crate::scan::deferred_lookup::{
     DecodeTarget, LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
@@ -418,7 +416,7 @@ fn decode_batch(
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
-/// Decodes a State 1 deferred column into a `Utf8View` / `BinaryView` array.
+/// Decodes a State 1 deferred column into the array its term kind reads as.
 ///
 /// Rows are grouped by segment for one bulk dictionary lookup per segment, and
 /// [`interleave_rows`] puts them back in their original order.
@@ -462,21 +460,13 @@ pub(crate) fn decode_term_ordinals(
             continue;
         }
         let ords_array = UInt64Array::from_iter_values(rows.iter().map(|(_, ord)| *ord));
-        let array = match (
-            field.is_bytes,
-            ffhelper.column(segment_ord as SegmentOrdinal, field.canonical.ff_index),
-        ) {
-            (true, FFType::Bytes(col)) => ords_to_bytes_array(col.clone(), &ords_array)?,
-            (false, FFType::Text(col)) => ords_to_string_array(col.clone(), &ords_array)?,
-            (is_bytes, _) => {
-                return Err(DataFusionError::Execution(format!(
-                    "TantivyDecodeExec: column '{}' at fast-field index {} is not a {} column",
-                    field.display_name,
-                    field.canonical.ff_index,
-                    if is_bytes { "Bytes" } else { "Text" }
-                )));
-            }
-        };
+        let column = ffhelper.column(segment_ord as SegmentOrdinal, field.canonical.ff_index);
+        let array = field.terms.decode(column, &ords_array).map_err(|e| {
+            DataFusionError::Execution(format!(
+                "TantivyDecodeExec: column '{}' at fast-field index {}: {e}",
+                field.display_name, field.canonical.ff_index
+            ))
+        })?;
         segments.push((array, rows.into_iter().map(|(row, _)| row).collect()));
     }
     interleave_rows(&field.output_data_type(), num_rows, null_rows, segments)

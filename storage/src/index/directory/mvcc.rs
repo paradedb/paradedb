@@ -614,6 +614,15 @@ impl MVCCDirectory {
             })
     }
 
+    #[cfg(any(test, feature = "pg_test"))]
+    pub fn cached_reader_count_for_segment(&self, segment_id: &SegmentId) -> usize {
+        self.readers
+            .lock()
+            .keys()
+            .filter(|path| path.segment_id() == Some(*segment_id))
+            .count()
+    }
+
     pub(crate) fn memory_directory(
         &self,
         segment_id: &SegmentId,
@@ -778,25 +787,61 @@ impl MVCCDirectory {
     pub unsafe fn drop_pins(&mut self, segment_ids: &[SegmentId]) -> tantivy::Result<()> {
         // Lock `readers` first, as `get_file_handle` does.
         let mut readers = self.readers.lock();
-        let all_entries = self.all_entries.lock();
+        let mut all_entries = self.all_entries.lock();
         let mut pin_cushion = self.pin_cushion.lock();
         let pin_cushion = pin_cushion
             .as_mut()
             .expect("pin_cushion should have been initialized by now");
+        let mut dropped_mutable_ids = HashSet::default();
         for segment_id in segment_ids {
-            let entry = all_entries.get(segment_id).ok_or_else(|| {
+            let entry = all_entries.remove(segment_id).ok_or_else(|| {
                 TantivyError::SystemError(format!("segment {segment_id} not found in pin cushion"))
             })?;
             pin_cushion.remove(entry.pintest_blockno());
 
-            let (LoadedSegmentMetaEntry::Persisted { meta, .. }
-            | LoadedSegmentMetaEntry::Memory { meta, .. }) = entry;
-            for path in meta.get_component_paths() {
-                readers.remove(&path);
+            match entry {
+                LoadedSegmentMetaEntry::Persisted { meta, .. } => {
+                    for path in meta.get_component_paths() {
+                        readers.remove(&path);
+                    }
+                }
+                LoadedSegmentMetaEntry::Memory { .. } => {
+                    dropped_mutable_ids.insert(*segment_id);
+                }
             }
+        }
+        if !dropped_mutable_ids.is_empty() {
+            readers.retain(|path, _| {
+                !path
+                    .segment_id()
+                    .is_some_and(|id| dropped_mutable_ids.contains(&id))
+            });
         }
 
         Ok(())
+    }
+
+    /// Release materialized in-memory directories and cached file handles for skipped mutable
+    /// segments while keeping their buffer pins intact.
+    pub fn drop_materialized(&mut self, segment_ids: &[SegmentId]) {
+        let mut readers = self.readers.lock();
+        let mut all_entries = self.all_entries.lock();
+        let mut evicted_ids = HashSet::default();
+        for segment_id in segment_ids {
+            if let Some(LoadedSegmentMetaEntry::Memory { directory, .. }) =
+                all_entries.get_mut(segment_id)
+            {
+                *directory = Arc::new(OnceLock::new());
+                evicted_ids.insert(*segment_id);
+            }
+        }
+        if !evicted_ids.is_empty() {
+            readers.retain(|path, _| {
+                !path
+                    .segment_id()
+                    .is_some_and(|id| evicted_ids.contains(&id))
+            });
+        }
     }
 
     pub unsafe fn drop_pin(&mut self, segment_id: &SegmentId) -> Option<()> {
@@ -1693,7 +1738,7 @@ mod tests {
         let free: HashSet<pg_sys::BlockNumber> = Spi::connect(|client| {
             client
                 .select(
-                    "SELECT free_blockno FROM paradedb.fsm_info('checkpointed_idx')",
+                    "SELECT free_blockno FROM pdb.fsm_info('checkpointed_idx')",
                     None,
                     &[],
                 )

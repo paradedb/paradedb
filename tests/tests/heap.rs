@@ -25,7 +25,7 @@ use tests::fixtures::*;
 #[rstest]
 fn mvcc_heap_filter(mut conn: PgConnection) {
     r#"
-        CALL paradedb.create_paradedb_test_table(table_name => 'heap_and_clauses_table', schema_name => 'public');
+        CALL pdb.create_paradedb_test_table(table_name => 'heap_and_clauses_table', schema_name => 'public');
 
         CREATE INDEX heap_and_clauses_idx ON heap_and_clauses_table
         USING paradedb (id, description);
@@ -55,7 +55,7 @@ fn mvcc_heap_filter(mut conn: PgConnection) {
 #[rstest]
 fn mvcc_snippet(mut conn: PgConnection) {
     r#"
-        CALL paradedb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
+        CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
         
         CREATE INDEX mock_items_idx ON mock_items
         USING paradedb (id, description);
@@ -134,7 +134,7 @@ fn read_only_scan_sets_visibility_map(mut conn: PgConnection) {
 
 #[rstest]
 #[tokio::test]
-async fn visibility_map_shortcuts(database: Db) {
+async fn visibility_map_shortcuts(database: Db, #[values(1, 2)] _part: u32) {
     let pool = MutexObjectPool::<PgConnection>::new(
         move || block_on(async { database.connection().await }),
         |_| {},
@@ -144,7 +144,8 @@ async fn visibility_map_shortcuts(database: Db) {
         "SHOW paradedb.enable_visibility_map_shortcuts".fetch_one(&mut pool.pull());
     assert_eq!(default.0, "on");
 
-    proptest!(ProptestConfig::with_cases(32), |(
+    // The two parts run as parallel tests, 32 cases in total.
+    proptest!(ProptestConfig::with_cases(16), |(
         num_docs in 256u32..2048,
         padding in 32u32..600,
         fillfactor in 50u32..100,

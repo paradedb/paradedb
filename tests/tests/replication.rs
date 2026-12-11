@@ -667,7 +667,7 @@ async fn test_wal_streaming_replication_with_pg_search() -> Result<()> {
     // refuses it.
     assert_feature_not_supported(
         &mut standby_conn,
-        "SELECT name FROM paradedb.schema('items_search_idx')",
+        "SELECT name FROM pdb.schema('items_search_idx')",
         "Serving reads from a standby requires write-ahead log (WAL) integration",
     );
 
@@ -713,7 +713,7 @@ async fn test_wal_streaming_replication_with_pg_search() -> Result<()> {
     let count: Vec<(i64,)> = "SELECT count(*) FROM items".fetch(&mut standby_conn);
     assert_eq!(count[0].0, 6);
     let fields: Vec<(String,)> =
-        "SELECT name FROM paradedb.schema('items_search_idx')".fetch(&mut standby_conn);
+        "SELECT name FROM pdb.schema('items_search_idx')".fetch(&mut standby_conn);
     assert!(!fields.is_empty());
     "INSERT INTO items (description, category, created_at) VALUES
         ('Promoted insert', 'Misc', NOW())"
@@ -804,7 +804,7 @@ async fn test_background_merge_commits_without_synchronous_replication_standby()
             "INSERT INTO merge_die SELECT i, 'beer wine cheese ' || i FROM generate_series(1, 1000) s(i)",
         ).await?;
     }
-    let segments = "SELECT count(*) FROM paradedb.index_info('merge_die_idx') WHERE visible";
+    let segments = "SELECT count(*) FROM pdb.index_info('merge_die_idx') WHERE visible";
     let (before,): (i64,) = sqlx::query_as(segments).fetch_one(&mut conn).await?;
     conn.execute("ALTER INDEX merge_die_idx SET (background_layer_sizes = '1kb,10kb,64kb')")
         .await?;
@@ -900,7 +900,7 @@ async fn test_ephemeral_background_merge_releases_merged_segment_pins() -> Resul
             .execute(&mut conn)
             .await?;
     }
-    let segments = "SELECT count(*) FROM paradedb.index_info('merge_pins_idx')";
+    let segments = "SELECT count(*) FROM pdb.index_info('merge_pins_idx')";
     let (before,): (i64,) = sqlx::query_as(segments).fetch_one(&mut conn).await?;
     conn.execute("ALTER INDEX merge_pins_idx SET (background_layer_sizes = '1kb,10kb,64kb')")
         .await?;
@@ -964,8 +964,7 @@ async fn test_ephemeral_insert_under_backpressure_launches_background_merger() -
             .execute(&mut conn)
             .await?;
     }
-    let immutable =
-        "SELECT count(*) FROM paradedb.index_info('merge_launch_idx') WHERE NOT mutable";
+    let immutable = "SELECT count(*) FROM pdb.index_info('merge_launch_idx') WHERE NOT mutable";
     let (before,): (i64,) = sqlx::query_as(immutable).fetch_one(&mut conn).await?;
     conn.execute("ALTER INDEX merge_launch_idx SET (background_layer_sizes = '1mb')")
         .await?;
@@ -1014,7 +1013,7 @@ async fn test_ephemeral_mutable_backpressure_preserves_immutable_segments() -> R
             .execute(&mut conn)
             .await?;
     }
-    let immutable = "SELECT segno FROM paradedb.index_info('backpressure_idx') WHERE NOT mutable";
+    let immutable = "SELECT segno FROM pdb.index_info('backpressure_idx') WHERE NOT mutable";
     let before: Vec<String> = sqlx::query_scalar(immutable).fetch_all(&mut conn).await?;
     anyhow::ensure!(before.len() == 12, "expected 12 immutable segments");
     conn.execute("ALTER INDEX backpressure_idx SET (mutable_segment_rows=1)")
@@ -1025,7 +1024,7 @@ async fn test_ephemeral_mutable_backpressure_preserves_immutable_segments() -> R
             .execute(&mut conn)
             .await?;
     }
-    let mutable = "SELECT count(*) FROM paradedb.index_info('backpressure_idx') WHERE mutable";
+    let mutable = "SELECT count(*) FROM pdb.index_info('backpressure_idx') WHERE mutable";
     let mutable_before: i64 = sqlx::query_scalar(mutable).fetch_one(&mut conn).await?;
     anyhow::ensure!(mutable_before == 2, "expected two mutable segments");
     // Use a layer larger than this fixture so target-size clamping groups enough
@@ -1095,7 +1094,7 @@ async fn test_ephemeral_immutable_backpressure_with_one_mutable_segment() -> Res
         INSERT INTO backpressure VALUES (13, 'beer wine cheese')",
     )
     .await?;
-    let segments = "SELECT count(*) FROM paradedb.index_info('backpressure_idx') WHERE visible";
+    let segments = "SELECT count(*) FROM pdb.index_info('backpressure_idx') WHERE visible";
     let before: i64 = sqlx::query_scalar(segments).fetch_one(&mut conn).await?;
     anyhow::ensure!(
         before == 13,
@@ -1145,7 +1144,7 @@ async fn test_ephemeral_backpressure_merges_each_statement_in_transaction() -> R
     }
     conn.execute("ALTER INDEX backpressure_idx SET (background_layer_sizes='1kb,10kb,100kb')")
         .await?;
-    let count_segments = "SELECT count(*) FROM paradedb.index_info('backpressure_idx')";
+    let count_segments = "SELECT count(*) FROM pdb.index_info('backpressure_idx')";
     conn.execute("BEGIN; INSERT INTO backpressure VALUES (40, 'beer wine cheese')")
         .await?;
     let first: i64 = sqlx::query_scalar(count_segments)
@@ -1227,7 +1226,7 @@ async fn test_ephemeral_small_immutable_backpressure_merges_concurrent_writes() 
             SELECT byte_size,
                    CASE WHEN byte_size <= 1024 THEN 1024
                         WHEN byte_size <= 10240 THEN 10240 ELSE 102400 END AS layer_size
-            FROM paradedb.index_info('backpressure_idx') WHERE NOT mutable
+            FROM pdb.index_info('backpressure_idx') WHERE NOT mutable
          )
          SELECT count(*), floor((layer_size + layer_size / 3 - 1) / min(byte_size))::bigint
          FROM segments GROUP BY layer_size",
@@ -1292,7 +1291,7 @@ async fn test_replica_snapshot_conflicts_with_dead_mutable_content() -> Result<(
     .execute(&mut source)
     .await?;
     let mutable_id: String =
-        sqlx::query_scalar("SELECT segno::text FROM paradedb.index_info('idxtest') WHERE mutable")
+        sqlx::query_scalar("SELECT segno::text FROM pdb.index_info('idxtest') WHERE mutable")
             .fetch_one(&mut source)
             .await?;
 
@@ -1358,7 +1357,7 @@ async fn test_replica_snapshot_conflicts_with_dead_mutable_content() -> Result<(
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let old_visible: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM paradedb.index_info('idxtest') WHERE segno::text=$1",
+            "SELECT count(*) FROM pdb.index_info('idxtest') WHERE segno::text=$1",
         )
         .bind(&mutable_id)
         .fetch_one(&mut promoted)

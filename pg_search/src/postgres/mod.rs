@@ -39,9 +39,9 @@ mod scan;
 pub(crate) mod sequentialscan;
 
 #[pg_extern(sql = "
-CREATE FUNCTION bm25_handler(internal) RETURNS index_am_handler PARALLEL SAFE IMMUTABLE STRICT COST 0.0001 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
-CREATE ACCESS METHOD paradedb TYPE INDEX HANDLER bm25_handler;
-CREATE ACCESS METHOD bm25 TYPE INDEX HANDLER bm25_handler;
+CREATE FUNCTION pdb.bm25_handler(internal) RETURNS index_am_handler PARALLEL SAFE IMMUTABLE STRICT COST 0.0001 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
+CREATE ACCESS METHOD paradedb TYPE INDEX HANDLER pdb.bm25_handler;
+CREATE ACCESS METHOD bm25 TYPE INDEX HANDLER pdb.bm25_handler;
 COMMENT ON ACCESS METHOD bm25 IS 'backwards-compatible alias for the paradedb index access method';
 ")]
 fn bm25_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<pg_sys::IndexAmRoutine> {
@@ -105,7 +105,7 @@ fn build_amroutine() -> PgBox<pg_sys::IndexAmRoutine> {
     amroutine
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn fsm_info(
     index: access::IndexOid,
 ) -> iter::TableIterator<
@@ -120,19 +120,19 @@ unsafe fn fsm_info(
     storage::fsm::fsm_info(index)
 }
 
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn fsm_size(index: access::IndexOid) -> i64 {
     storage::fsm::fsm_size(index)
 }
 
 #[allow(unused_variables)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn reset_bgworker_state(index: PgRelation) {
     storage::metadata::reset_bgworker_state(index)
 }
 
 #[allow(unused_variables)]
-#[pg_extern]
+#[pg_extern(schema = "pdb")]
 unsafe fn bgmerger_state(
     index: PgRelation,
 ) -> iter::TableIterator<'static, (name!(pid, i32), name!(state, String))> {

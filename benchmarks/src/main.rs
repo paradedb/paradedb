@@ -37,6 +37,7 @@ mod convert;
 mod fingerprint;
 mod sample;
 mod utils;
+mod visibility;
 
 use config::{DEFAULT_QUERY_SET, LoadFormat, load_dataset_config};
 
@@ -80,6 +81,8 @@ enum Commands {
     SnapshotIndex(backrest::SnapshotIndexArgs),
     /// Refresh and verify the `pg_search` extension after restoring a heap or indexed snapshot.
     RefreshExtension(RefreshExtensionArgs),
+    /// Inspect actual visibility-map pages (`pg_visibility_map_summary`) and catalog stats for a dataset.
+    CheckVisibilityMap(visibility::CheckVisibilityMapArgs),
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,11 +122,16 @@ struct BenchmarkArgs {
     #[arg(long)]
     size: Option<String>,
 
-    /// Whether to vacuum before queries (`VACUUM FULL ANALYZE` before index creation on full
-    /// builds, `VACUUM (FREEZE, ANALYZE)` in `--build-only`, and visibility-map check +
-    /// `VACUUM ANALYZE` before running queries).
+    /// Whether to run vacuum/freeze steps (`VACUUM (FREEZE, ANALYZE)` before index creation only
+    /// when a restored heap has a stale VM or missing stats, `VACUUM (FREEZE, ANALYZE)` after index
+    /// creation, and `VACUUM ANALYZE` under `--skip-index` only when the VM is stale).
     #[arg(long, default_value_t = true, num_args = 1)]
     vacuum: bool,
+
+    /// Fail instead of repairing with `VACUUM` if `--skip-index` observes stale visibility-map
+    /// coverage or missing catalog stats. Used in CI after restoring a cached index snapshot.
+    #[arg(long, default_value_t = false)]
+    require_clean_vm: bool,
 
     /// Whether to run dirty MVCC variants for queries marked sensitive.
     #[arg(long, default_value_t = true, num_args = 1)]
@@ -134,8 +142,8 @@ struct BenchmarkArgs {
     dirty_fraction: f64,
 
     /// Skip index creation (and the after-create-index hook). Assumes the index already exists;
-    /// useful for iterating on queries against an already-indexed database or running against a
-    /// restored index snapshot.
+    /// verifies visibility-map coverage directly via `pg_visibility_map_summary` and skips
+    /// `VACUUM ANALYZE` when all tables are already clean.
     #[arg(long, default_value_t = false)]
     skip_index: bool,
 
@@ -217,18 +225,22 @@ async fn main() -> anyhow::Result<()> {
         // Load the heap without building the index or running queries, leaving a heap-only cluster
         // ready to be captured as a snapshot. Benchmark jobs restore a cached index snapshot on a
         // cache hit, or rebuild the index from the heap snapshot on a miss.
-        Commands::LoadHeap(args) => load_external_data(
-            &args.url,
-            &args.dataset,
-            &args.size,
-            args.data_source.as_deref(),
-            args.parquet_load_workers,
-        ),
+        Commands::LoadHeap(args) => {
+            load_external_data(
+                &args.url,
+                &args.dataset,
+                &args.size,
+                args.data_source.as_deref(),
+                args.parquet_load_workers,
+            )
+            .await
+        }
         Commands::SnapshotHeap(args) => backrest::run_snapshot_heap(args),
         Commands::RestoreSnapshot(args) => backrest::run_restore_snapshot(*args),
         Commands::IndexFingerprint(args) => fingerprint::run_index_fingerprint(args),
         Commands::SnapshotIndex(args) => backrest::run_snapshot_index(args),
         Commands::RefreshExtension(args) => run_refresh_extension(&args).await,
+        Commands::CheckVisibilityMap(args) => visibility::run_check_visibility_map(&args).await,
     }
 }
 
@@ -297,19 +309,20 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
     }
 
     let (version, build_mode): (String, String) =
-        sqlx::query_as("SELECT version, build_mode FROM paradedb.version_info()")
+        sqlx::query_as("SELECT version, build_mode FROM pdb.version_info()")
             .fetch_one(&mut conn)
             .await
-            .with_context(|| "Failed to verify paradedb.version_info()")?;
+            .with_context(|| "Failed to verify pdb.version_info()")?;
     println!("Verified pg_search shared library: version={version}, build_mode={build_mode}");
 
     if args.mode == RefreshMode::Index {
+        // TODO(#4391): Remove `'bm25'`, the V1 access method.
         let indexes: Vec<String> = sqlx::query_scalar(
             "SELECT c.oid::regclass::text \
              FROM pg_class c \
              JOIN pg_index i ON i.indexrelid = c.oid \
              JOIN pg_am am ON am.oid = c.relam \
-             WHERE am.amhandler = 'paradedb.bm25_handler'::regproc \
+             WHERE am.amname IN ('paradedb', 'bm25') \
                AND i.indisvalid AND i.indisready AND i.indislive \
              ORDER BY 1",
         )
@@ -322,7 +335,7 @@ async fn run_refresh_extension(args: &RefreshExtensionArgs) -> anyhow::Result<()
         }
         for idx in &indexes {
             let seg_count: i64 =
-                sqlx::query_scalar("SELECT count(*) FROM paradedb.index_info($1::regclass)")
+                sqlx::query_scalar("SELECT count(*) FROM pdb.index_info($1::regclass)")
                     .bind(idx)
                     .fetch_one(&mut conn)
                     .await
@@ -370,14 +383,30 @@ async fn run_build_only(args: &BenchmarkArgs) -> anyhow::Result<()> {
         .await
         .with_context(|| "Failed to connect to database")?;
     if args.vacuum {
-        // Freeze and populate visibility map bits before snapshotting so subsequent cache-hit
-        // restores start all-visible without running VACUUM FULL.
+        // Freeze and populate visibility-map bits (fast on already-frozen heaps, plus new tables
+        // created by `after_create_index.sql`), update expression-index stats, and run
+        // `amvacuumcleanup` before snapshotting.
         vacuum(&mut conn, "VACUUM (FREEZE, ANALYZE)").await?;
     }
     sqlx::raw_sql("CHECKPOINT;")
         .execute(&mut conn)
         .await
         .with_context(|| "Failed to execute checkpoint after index build")?;
+    if args.vacuum {
+        let report = visibility::inspect_visibility_map(
+            &mut conn,
+            &args.dataset,
+            visibility::TableScope::DatasetAndParadeDbIndexed,
+            visibility::VmLevel::AllFrozen,
+            visibility::NewPagesPolicy::Disallow,
+        )
+        .await?;
+        visibility::enforce_vm_report(
+            &report,
+            visibility::StaleVmPolicy::Fail,
+            "build-only before snapshot",
+        )?;
+    }
 
     let json_metrics: Vec<JSONBenchmarkResult> = build_results
         .iter()
@@ -691,10 +720,44 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database")?;
-    // `VACUUM FULL` rebuilds every index of a table, so it runs before the indexes exist.
-    // It also sets `reltuples`, and the `pg_search` build sizes its segments from it.
+    // Newly generated heap snapshots are already compacted (`VACUUM FULL`), frozen, and analyzed
+    // by `load-heap`. Check the actual `_vm` fork and `reltuples` (used by `pg_search` to size
+    // segments).
+    // TODO: After regenerating the `stackoverflow` heap snapshots via
+    // `.github/workflows/generate-benchmark-snapshots.yml`, replace this warn-and-repair fallback
+    // with `StaleVmPolicy::Fail` (remove the `if !report.is_clean()` repair branch below).
     if args.vacuum {
-        vacuum(&mut conn, "VACUUM FULL ANALYZE").await?;
+        let report = visibility::inspect_visibility_map(
+            &mut conn,
+            &args.dataset,
+            visibility::TableScope::DatasetOnly,
+            visibility::VmLevel::AllFrozen,
+            visibility::NewPagesPolicy::Disallow,
+        )
+        .await?;
+        visibility::enforce_vm_report(&report, visibility::StaleVmPolicy::Warn, "pre-index heap")?;
+        if !report.is_clean() {
+            println!(
+                "Restored heap has stale visibility map, PageIsNew holes, or missing stats; running VACUUM FULL + VACUUM (FREEZE, ANALYZE) before index creation..."
+            );
+            // `VACUUM FULL` eliminates bulk-extended all-zero (`PageIsNew`) pages that regular
+            // `VACUUM` intentionally never enters into `_vm`.
+            vacuum(&mut conn, "VACUUM FULL").await?;
+            vacuum(&mut conn, "VACUUM (FREEZE, ANALYZE)").await?;
+            let post_report = visibility::inspect_visibility_map(
+                &mut conn,
+                &args.dataset,
+                visibility::TableScope::DatasetOnly,
+                visibility::VmLevel::AllFrozen,
+                visibility::NewPagesPolicy::Disallow,
+            )
+            .await?;
+            visibility::enforce_vm_report(
+                &post_report,
+                visibility::StaleVmPolicy::Fail,
+                "pre-index heap after vacuum",
+            )?;
+        }
     }
 
     let index_sql = format!("datasets/{}/indexes/{}.sql", args.dataset, args.index);
@@ -985,38 +1048,6 @@ async fn vacuum(conn: &mut PgConnection, statement: &'static str) -> anyhow::Res
     Ok(())
 }
 
-async fn check_visibility_map(conn: &mut PgConnection, dataset: &str) -> anyhow::Result<()> {
-    let config_path = format!("datasets/{dataset}/config.toml");
-    let Ok((config, _)) = load_dataset_config(&config_path) else {
-        return Ok(());
-    };
-    let tables: Vec<String> = config.all_table_names().map(ToOwned::to_owned).collect();
-    let rows = sqlx::query_as::<_, (String, i32, i32)>(
-        "SELECT relname, relpages, relallvisible FROM pg_class WHERE relname = ANY($1) ORDER BY relname",
-    )
-    .bind(&tables)
-    .fetch_all(&mut *conn)
-    .await
-    .with_context(|| "Failed to inspect visibility map coverage")?;
-
-    let mut not_all_visible = Vec::new();
-    for (name, pages, all_visible) in rows {
-        if pages > 0 && all_visible < pages {
-            not_all_visible.push(format!("{name} ({all_visible}/{pages} pages visible)"));
-        }
-    }
-    if not_all_visible.is_empty() {
-        println!("Visibility map check: all dataset tables are 100% all-visible.");
-    } else {
-        println!(
-            "Visibility map check: {} table(s) not fully all-visible: {}; running VACUUM ANALYZE.",
-            not_all_visible.len(),
-            not_all_visible.join(", ")
-        );
-    }
-    Ok(())
-}
-
 async fn collect_existing_index_sizes(
     args: &BenchmarkArgs,
 ) -> anyhow::Result<Vec<JSONBenchmarkResult>> {
@@ -1052,7 +1083,7 @@ async fn collect_existing_index_sizes(
     Ok(metrics)
 }
 
-/// `paradedb.index_info()` only applies to `pg_search` indexes, under either name of the access
+/// `pdb.index_info()` only applies to `pg_search` indexes, under either name of the access
 /// method. Other access methods (e.g. pgvector's hnsw/ivfflat) have no segments.
 async fn segment_count(
     conn: &mut PgConnection,
@@ -1063,7 +1094,7 @@ async fn segment_count(
         return Ok(None);
     }
     let count = sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT count(*) FROM paradedb.index_info('{index_name}')"
+        "SELECT count(*) FROM pdb.index_info('{index_name}')"
     )))
     .fetch_one(conn)
     .await
@@ -1079,16 +1110,67 @@ async fn run_benchmarks(
         .await
         .with_context(|| "Failed to connect to database")?;
 
-    if args.vacuum {
-        if args.skip_index {
-            // Never run `VACUUM FULL` when `--skip-index` is set: `VACUUM FULL` rewrites the heap
-            // and rebuilds every restored index. Check visibility-map coverage and run a
-            // lightweight `VACUUM ANALYZE` (a fast no-op on already-frozen snapshot pages).
-            check_visibility_map(&mut utility_conn, &args.dataset).await?;
+    if args.skip_index {
+        let level = if args.require_clean_vm {
+            visibility::VmLevel::AllFrozen
+        } else {
+            visibility::VmLevel::AllVisible
+        };
+        let report = visibility::inspect_visibility_map(
+            &mut utility_conn,
+            &args.dataset,
+            visibility::TableScope::DatasetAndParadeDbIndexed,
+            level,
+            visibility::NewPagesPolicy::AllowWithInteriorWarning,
+        )
+        .await?;
+        let policy = if args.require_clean_vm {
+            visibility::StaleVmPolicy::Fail
+        } else {
+            visibility::StaleVmPolicy::Warn
+        };
+        visibility::enforce_vm_report(&report, policy, "pre-query")?;
+        if !report.is_clean() && args.vacuum {
+            println!("Repairing stale visibility map with VACUUM ANALYZE...");
+            vacuum(&mut utility_conn, "VACUUM ANALYZE").await?;
+            let post_report = visibility::inspect_visibility_map(
+                &mut utility_conn,
+                &args.dataset,
+                visibility::TableScope::DatasetAndParadeDbIndexed,
+                visibility::VmLevel::AllVisible,
+                visibility::NewPagesPolicy::AllowWithInteriorWarning,
+            )
+            .await?;
+            visibility::enforce_vm_report(
+                &post_report,
+                visibility::StaleVmPolicy::Fail,
+                "pre-query after vacuum",
+            )?;
         }
-        // `VACUUM FULL` (which runs before index creation when `!skip_index`) does not update the
-        // visibility map, so run `VACUUM ANALYZE` to ensure planner stats and VM bits are current.
-        vacuum(&mut utility_conn, "VACUUM ANALYZE").await?;
+    } else if args.vacuum {
+        // Indexes and `after_create_index.sql` just ran in this invocation: freeze any newly
+        // created tables, update expression-index stats, and run `amvacuumcleanup`. Already-frozen
+        // heap pages are skipped by Postgres.
+        vacuum(&mut utility_conn, "VACUUM (FREEZE, ANALYZE)").await?;
+        let report = visibility::inspect_visibility_map(
+            &mut utility_conn,
+            &args.dataset,
+            visibility::TableScope::DatasetAndParadeDbIndexed,
+            visibility::VmLevel::AllFrozen,
+            visibility::NewPagesPolicy::Disallow,
+        )
+        .await?;
+        visibility::enforce_vm_report(&report, visibility::StaleVmPolicy::Fail, "post-index")?;
+    } else if args.require_clean_vm {
+        let report = visibility::inspect_visibility_map(
+            &mut utility_conn,
+            &args.dataset,
+            visibility::TableScope::DatasetAndParadeDbIndexed,
+            visibility::VmLevel::AllFrozen,
+            visibility::NewPagesPolicy::AllowWithInteriorWarning,
+        )
+        .await?;
+        visibility::enforce_vm_report(&report, visibility::StaleVmPolicy::Fail, "post-index")?;
     }
 
     let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
@@ -1273,10 +1355,10 @@ async fn write_test_info_csv(args: &BenchmarkArgs) -> anyhow::Result<()> {
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database for version info")?;
-    let row = sqlx::query("SELECT version, build_mode FROM paradedb.version_info()")
+    let row = sqlx::query("SELECT version, build_mode FROM pdb.version_info()")
         .fetch_one(&mut conn)
         .await
-        .with_context(|| "Failed to fetch paradedb.version_info()")?;
+        .with_context(|| "Failed to fetch pdb.version_info()")?;
     let version: String = row.get(0);
     let build_mode: String = row.get(1);
     writeln!(file, "pg_search Version,{version}")?;
@@ -1400,10 +1482,10 @@ async fn write_test_info(file: &mut File, args: &BenchmarkArgs) -> anyhow::Resul
     let mut conn = PgConnection::connect(&args.url)
         .await
         .with_context(|| "Failed to connect to database for version info")?;
-    let row = sqlx::query("SELECT version, build_mode FROM paradedb.version_info()")
+    let row = sqlx::query("SELECT version, build_mode FROM pdb.version_info()")
         .fetch_one(&mut conn)
         .await
-        .with_context(|| "Failed to fetch paradedb.version_info()")?;
+        .with_context(|| "Failed to fetch pdb.version_info()")?;
     let version: String = row.get(0);
     let build_mode: String = row.get(1);
     writeln!(file, "| pg_search Version | {version} |")?;
@@ -1438,7 +1520,7 @@ async fn write_postgres_settings(file: &mut File, url: &str) -> anyhow::Result<(
     Ok(())
 }
 
-fn load_external_data(
+async fn load_external_data(
     url: &str,
     dataset: &str,
     size_label: &str,
@@ -1495,6 +1577,29 @@ fn load_external_data(
         LoadFormat::Csv => load_tables_csv(url, dataset, &config, &source_path)?,
         LoadFormat::Parquet => load_tables_parquet(url, &config, &source_path)?,
     }
+
+    // Compact with `VACUUM FULL` first to eliminate bulk-extended all-zero (`PageIsNew`) pages
+    // that regular `VACUUM` intentionally never enters into `_vm` (including interior holes from
+    // parallel Parquet loaders), then freeze tuples, populate `_vm`, and collect planner stats
+    // before snapshotting.
+    let mut conn = PgConnection::connect(url)
+        .await
+        .with_context(|| "Failed to connect to database after loading heap")?;
+    vacuum(&mut conn, "VACUUM FULL").await?;
+    vacuum(&mut conn, "VACUUM (FREEZE, ANALYZE)").await?;
+    sqlx::raw_sql("CHECKPOINT;")
+        .execute(&mut conn)
+        .await
+        .with_context(|| "Failed to execute checkpoint after loading heap")?;
+    let report = visibility::inspect_visibility_map(
+        &mut conn,
+        dataset,
+        visibility::TableScope::DatasetOnly,
+        visibility::VmLevel::AllFrozen,
+        visibility::NewPagesPolicy::Disallow,
+    )
+    .await?;
+    visibility::enforce_vm_report(&report, visibility::StaleVmPolicy::Fail, "load-heap")?;
 
     println!("External data loaded successfully.");
     Ok(())
@@ -2725,6 +2830,46 @@ SELECT * FROM table;
                 assert_eq!(args.mode, RefreshMode::Index);
             }
             _ => panic!("Expected Commands::RefreshExtension"),
+        }
+
+        let check_vm = Cli::try_parse_from([
+            "benchmarks",
+            "check-visibility-map",
+            "--url",
+            "postgresql://localhost/postgres",
+            "--dataset",
+            "cohere",
+            "--level",
+            "all-visible",
+            "--fail-on-stale",
+        ])
+        .unwrap();
+        match check_vm.command {
+            Commands::CheckVisibilityMap(args) => {
+                assert_eq!(args.dataset, "cohere");
+                assert_eq!(args.level, visibility::VmLevel::AllVisible);
+                assert!(args.fail_on_stale);
+            }
+            _ => panic!("Expected Commands::CheckVisibilityMap"),
+        }
+
+        let clean_vm = Cli::try_parse_from([
+            "benchmarks",
+            "benchmark",
+            "--url",
+            "postgresql://localhost/postgres",
+            "--index",
+            "bm25",
+            "--skip-index",
+            "--require-clean-vm",
+        ])
+        .unwrap();
+        match clean_vm.command {
+            Commands::Benchmark(args) => {
+                assert!(args.skip_index);
+                assert!(args.require_clean_vm);
+            }
+            _ => panic!("Expected Commands::Benchmark"),
         }
     }
 }

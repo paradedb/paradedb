@@ -26,6 +26,7 @@ use super::{
 use crate::api::FieldName;
 use crate::nodecast;
 use crate::postgres::access::IndexOid;
+use crate::postgres::catalog::lookup_internal_function;
 use crate::postgres::node::NodeExt;
 use crate::postgres::planner_warnings::{add_planner_warning, with_nested_planning};
 use crate::postgres::rel::PgSearchRelation;
@@ -37,7 +38,7 @@ use std::sync::Arc;
 
 /// The planner calls this function in place of a `pdb.expand` subquery that a synonym index
 /// holds. The text of a prepared statement can be a parameter, which has a value only at run time.
-#[pg_extern(immutable, parallel_safe, strict)]
+#[pg_extern(schema = "pdb", immutable, parallel_safe, strict)]
 pub fn expand_with_index(query: String, index: IndexOid) -> pdb::Query {
     pdb::Query::UnclassifiedString {
         string: query,
@@ -311,11 +312,9 @@ unsafe fn synonym_index_query(
     }
     (*(*root).glob).dependsOnRole = true;
 
-    let expand_with_index = direct_function_call::<pg_sys::Oid>(
-        pg_sys::regprocedurein,
-        &[c"paradedb.expand_with_index(pg_catalog.text, pg_catalog.regclass)".into_datum()],
-    )
-    .ok_or("`paradedb.expand_with_index` does not exist")?;
+    let (_, expand_with_index) =
+        lookup_internal_function("expand_with_index(pg_catalog.text, pg_catalog.regclass)")
+            .ok_or("`pdb.expand_with_index` does not exist")?;
     let mut args = PgList::<pg_sys::Node>::new();
     args.push(rules.text);
     args.push(

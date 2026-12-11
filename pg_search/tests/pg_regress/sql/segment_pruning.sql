@@ -31,7 +31,7 @@ RESET paradedb.global_mutable_segment_rows;
 
 SELECT count(*) = 4 AS has_four_segments,
        sum(num_docs) = 64 AS has_all_docs
-FROM paradedb.index_info('segment_pruning_items_idx');
+FROM pdb.index_info('segment_pruning_items_idx');
 
 -- A narrow range intersects one segment; a gap between segment bounds intersects none.
 SELECT array_agg(id ORDER BY id) AS one_segment

@@ -119,6 +119,8 @@ WHERE id @@@ paradedb.with_index(
          THEN 'products_search'::regclass ELSE 'orders_search'::regclass END,
     paradedb.term('color', 'blue')
 );
+WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
+WARNING:  paradedb.with_index() uses the deprecated ParadeDB V1 API. Apply the predicate to the indexed table or column as shown in the HINT.
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
  count 

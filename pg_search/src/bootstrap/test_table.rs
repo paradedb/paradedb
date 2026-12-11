@@ -20,17 +20,24 @@ use std::str::FromStr;
 use anyhow::Result;
 use pgrx::spi::Spi;
 use pgrx::{JsonB, datum::RangeBound, prelude::*};
-use serde::Serialize;
 use serde_json::json;
 use std::fmt::{Display, Formatter};
 
-#[derive(PostgresEnum, Serialize)]
-pub enum TestTable {
-    Items,
-    Orders,
-    Parts,
-    Deliveries,
-    Customers,
+pub use pdb::TestTable;
+
+#[pgrx::pg_schema]
+mod pdb {
+    use pgrx::PostgresEnum;
+    use serde::Serialize;
+
+    #[derive(PostgresEnum, Serialize)]
+    pub enum TestTable {
+        Items,
+        Orders,
+        Parts,
+        Deliveries,
+        Customers,
+    }
 }
 
 impl Display for TestTable {
@@ -55,8 +62,11 @@ type MockDeliveryRow = (
     Range<TimestampWithTimeZone>,
 );
 
+// The V1 API has this procedure in the `paradedb` schema. The second statement keeps that name.
 #[pg_extern(sql = "
-CREATE OR REPLACE PROCEDURE paradedb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'bm25_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type paradedb.TestTable DEFAULT 'Items')
+CREATE OR REPLACE PROCEDURE pdb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'bm25_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
+LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
+CREATE OR REPLACE PROCEDURE paradedb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'bm25_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
 ", requires = [ TestTable ])]
 fn create_paradedb_test_table(

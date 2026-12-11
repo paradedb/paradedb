@@ -667,7 +667,7 @@ mod tests {
         assert_eq!(stamped, expected);
 
         // The UDF should surface the same version.
-        let via_udf: String = Spi::get_one("SELECT paradedb.index_created_by('t_idx')")
+        let via_udf: String = Spi::get_one("SELECT pdb.index_created_by('t_idx')")
             .expect("spi should succeed")
             .unwrap();
         assert_eq!(via_udf, stamped.to_string());
@@ -708,10 +708,9 @@ mod tests {
         );
 
         // The UDF should surface the same instant.
-        let via_udf: TimestampWithTimeZone =
-            Spi::get_one("SELECT paradedb.index_created_at('t_idx')")
-                .expect("spi should succeed")
-                .unwrap();
+        let via_udf: TimestampWithTimeZone = Spi::get_one("SELECT pdb.index_created_at('t_idx')")
+            .expect("spi should succeed")
+            .unwrap();
         assert_eq!(via_udf, created_at);
     }
 }

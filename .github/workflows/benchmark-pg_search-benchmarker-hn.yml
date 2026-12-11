@@ -258,6 +258,8 @@ jobs:
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
             -c 'VACUUM (FREEZE, ANALYZE) hn_items;' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+          (cd benchmarks && cargo run --release -- check-visibility-map \
+            --url "$PARADEDB_URL" --dataset hackernews/vector --level all-frozen --fail-on-stale)
 
       - name: Build Comparison Index
         if: matrix.engine != 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
@@ -283,6 +285,8 @@ jobs:
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
             -c 'VACUUM (FREEZE, ANALYZE) hn_items;' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+          (cd benchmarks && cargo run --release -- check-visibility-map \
+            --url "$PARADEDB_URL" --dataset hackernews/vector --level all-frozen --fail-on-stale)
 
       - name: Publish Index Snapshot to S3 Cache
         if: steps.cluster.outputs.needs_snapshot == 'true'
@@ -301,7 +305,7 @@ jobs:
         run: |
           set -euo pipefail
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
-            -c "SELECT json_agg(v) FROM paradedb.vector_info('hn_items_bm25_idx', 'emb') AS v" \
+            -c "SELECT json_agg(v) FROM pdb.vector_info('hn_items_bm25_idx', 'emb') AS v" \
             > benchmark-artifacts/vector-info.json
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
             -c "SELECT to_json(reloptions) FROM pg_class WHERE oid = 'hn_items_bm25_idx'::regclass" \

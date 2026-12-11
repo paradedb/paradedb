@@ -15,14 +15,16 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use crate::api::HashMap;
 use crate::api::version::Version;
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::TantivyValue;
 use crate::postgres::utils::{FieldSource, unwrap_alias_datum};
+use crate::query::QueryError;
 use crate::query::numeric::convert_value_for_field;
-use crate::schema::SearchFieldType;
+use crate::schema::{SearchFieldType, SearchIndexSchema};
 use pgrx::spi::SpiError;
 use serde::{Deserialize, Serialize};
 use tantivy::query::{
@@ -306,11 +308,26 @@ impl MoreLikeThisQueryBuilder {
         }
     }
 
-    pub fn with_document(self, doc_fields: Vec<(Field, Vec<PdbOwnedValue>)>) -> MoreLikeThisQuery {
-        MoreLikeThisQuery {
-            mlt: self.mlt,
-            doc_fields,
-            index_created_by_version: self.index_created_by_version,
+    pub fn with_named_document(
+        self,
+        document: Vec<(String, PdbOwnedValue)>,
+        schema: &SearchIndexSchema,
+    ) -> anyhow::Result<MoreLikeThisQuery> {
+        let mut doc_fields = HashMap::<Field, Vec<PdbOwnedValue>>::default();
+        for (field, mut value) in document {
+            let search_field = schema
+                .search_field(&field)
+                .ok_or(QueryError::NonIndexedField(field.into()))?;
+            search_field.try_coerce(&mut value)?;
+            doc_fields
+                .entry(search_field.field())
+                .or_default()
+                .push(value);
         }
+        Ok(MoreLikeThisQuery {
+            mlt: self.mlt,
+            doc_fields: doc_fields.into_iter().collect(),
+            index_created_by_version: self.index_created_by_version,
+        })
     }
 }

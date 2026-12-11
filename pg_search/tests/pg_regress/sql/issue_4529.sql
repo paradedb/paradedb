@@ -32,8 +32,8 @@ CREATE INDEX typmod_suppliers_idx ON typmod_suppliers
 
 SET paradedb.enable_join_custom_scan = on;
 
-SELECT name, fast FROM paradedb.schema('typmod_products_idx') WHERE name = 'name';
-SELECT name, fast FROM paradedb.schema('typmod_suppliers_idx') WHERE name = 'name';
+SELECT name, fast FROM pdb.schema('typmod_products_idx') WHERE name = 'name';
+SELECT name, fast FROM pdb.schema('typmod_suppliers_idx') WHERE name = 'name';
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT DISTINCT s.name

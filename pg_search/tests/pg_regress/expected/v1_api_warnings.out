@@ -1,0 +1,270 @@
+-- Check V1 diagnostics before planner rewrites.
+\set VERBOSITY default
+\pset format unaligned
+-- pg_search looks up the citext type once per backend. Create citext before the first index.
+CREATE EXTENSION IF NOT EXISTS citext;
+SHOW paradedb.planner_warnings;
+paradedb.planner_warnings
+Warning
+(1 row)
+CREATE TABLE v1_api_items (id integer PRIMARY KEY, body text);
+INSERT INTO v1_api_items VALUES (1, 'running shoes'), (2, 'walking boots');
+CREATE INDEX v1_api_idx ON v1_api_items USING bm25 (id, body)
+WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default"}}}');
+WARNING:  USING bm25 uses the deprecated ParadeDB V1 API. Replace USING bm25 with USING paradedb in the index definition.
+HINT:  Use USING paradedb.
+WARNING:  key_field is deprecated and has no effect. Remove key_field from the WITH clause.
+HINT:  Indexed columns can appear in any order. A primary key is optional.
+WARNING:  text_fields uses the deprecated ParadeDB V1 API. Move the supported field settings into the index column list as shown in the HINT.
+HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+-- key_field and datetime_fields no longer have an effect. An index with them is still built.
+CREATE TABLE v1_api_noop (id integer, body text, created_at timestamptz);
+INSERT INTO v1_api_noop VALUES (NULL, 'running shoes', '2026-01-01');
+CREATE INDEX v1_api_noop_idx ON v1_api_noop USING paradedb (body, created_at)
+WITH (key_field = 'nonexistent', datetime_fields = '{"created_at": {"fast": true}}');
+WARNING:  key_field is deprecated and has no effect. Remove key_field from the WITH clause.
+HINT:  Indexed columns can appear in any order. A primary key is optional.
+WARNING:  datetime_fields is deprecated. Remove datetime_fields from the WITH clause.
+HINT:  List date and timestamp columns directly in the index column list.
+SELECT body FROM v1_api_noop WHERE body ||| 'shoes' AND created_at >= '2026-01-01';
+body
+running shoes
+(1 row)
+DROP TABLE v1_api_noop;
+SELECT id, pdb.score(id) = paradedb.score(id) AS same_score,
+       paradedb.snippet(body) AS snippet
+FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
+WARNING:  paradedb.score() uses the deprecated ParadeDB V1 API. Replace this call with the pdb function shown in the HINT.
+HINT:  Use pdb.score(...) with the same arguments.
+WARNING:  paradedb.snippet() uses the deprecated ParadeDB V1 API. Replace this call with the pdb function shown in the HINT.
+HINT:  Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).
+WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
+HINT:  Use field === value for an indexed text token. For other column types, use field = value.
+id|same_score|snippet
+1|t|running <b>shoes</b>
+(1 row)
+WITH matches AS (
+    SELECT id FROM v1_api_items WHERE body @@@ pdb.match('shoes')
+)
+SELECT id FROM matches;
+id
+1
+(1 row)
+SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::text);
+WARNING:  paradedb.term_with_operator() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
+HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.
+id
+1
+(1 row)
+-- A citext value has its own branch in this function, and no pdb form reaches it.
+SELECT id FROM v1_api_items WHERE id @@@ paradedb.term_with_operator('body', '=', 'shoes'::citext);
+WARNING:  paradedb.term_with_operator() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
+HINT:  Use the SQL comparison operators =, <>, <, <=, > and >= on the column. To match an indexed text token, use field === value.
+id
+1
+(1 row)
+-- Check V1 literals and builders.
+SELECT '{"all":null}'::paradedb.searchqueryinput;
+WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API. Rewrite this query value using the search operators or query builder shown in the HINT.
+HINT:  Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.
+searchqueryinput
+"all"
+(1 row)
+SELECT '{"all":null}'::jsonb::paradedb.searchqueryinput;
+WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API. Rewrite this query value using the search operators or query builder shown in the HINT.
+HINT:  Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.
+searchqueryinput
+"all"
+(1 row)
+SELECT paradedb.searchqueryinput_in('"all"');
+WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API. Rewrite this query value using the search operators or query builder shown in the HINT.
+HINT:  Rewrite the query using search operators such as ||| (any token), &&& (all tokens), === (exact token), or ### (phrase). Use a pdb query builder where no operator fits.
+searchqueryinput_in
+"all"
+(1 row)
+SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
+WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
+WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API. Check whether this query requires DisMax scoring before using the alternative in the HINT.
+HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+disjunction_max
+{"disjunction_max":{"disjuncts":["all"],"tie_breaker":null}}
+(1 row)
+-- DisMax and its tie_breaker have no pdb form.
+SELECT id, pdb.score(id) FROM v1_api_items
+WHERE id @@@ paradedb.disjunction_max(
+    tie_breaker => 0.75,
+    disjuncts => ARRAY[
+        paradedb.boost(2.0, paradedb.match('body', 'shoes')),
+        paradedb.match('body', 'running')
+    ]
+);
+WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
+HINT:  Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API. Check whether this query requires DisMax scoring before using the alternative in the HINT.
+HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  paradedb.match() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
+HINT:  Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.
+id|score
+1|1.9061548
+(1 row)
+-- Check the V1 name of a diagnostic function.
+SELECT count(*) AS segments FROM paradedb.index_info('v1_api_idx');
+WARNING:  paradedb.index_info() uses the deprecated ParadeDB V1 API. Replace this call with the pdb function shown in the HINT.
+HINT:  Use pdb.index_info(...) with the same arguments.
+segments
+1
+(1 row)
+-- The planner does not run for the procedure of a CALL. Check the V1 name of a procedure.
+CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'v1_api_test_table');
+WARNING:  paradedb.create_paradedb_test_table() uses the deprecated ParadeDB V1 API. Use the pdb procedure shown in the HINT.
+HINT:  Use CALL pdb.create_paradedb_test_table(...) with the same arguments.
+DROP TABLE v1_api_test_table;
+-- Citus sends the planner's scan filter to a worker. The paradedb.* calls in it are not V1 usage.
+DO $$
+DECLARE
+    plan json;
+    ids integer[];
+BEGIN
+    SET LOCAL paradedb.enable_custom_scan = off;
+    EXECUTE 'EXPLAIN (FORMAT JSON) SELECT id FROM v1_api_items WHERE body ||| body' INTO plan;
+    EXECUTE format('SELECT ARRAY(SELECT id FROM v1_api_items WHERE %s ORDER BY id)',
+                   plan #>> '{0,Plan,Filter}') INTO ids;
+    ASSERT ids = ARRAY[1, 2], 'the replayed filter must match both rows';
+END;
+$$;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+-- Legacy indexes remain usable in error mode.
+SET paradedb.planner_warnings = 'off';
+SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
+id
+1
+(1 row)
+SET plan_cache_mode = force_generic_plan;
+PREPARE v1_api_search(text) AS
+SELECT id FROM v1_api_items WHERE id @@@ paradedb.term('body', $1);
+EXECUTE v1_api_search('shoes');
+id
+1
+(1 row)
+SET paradedb.planner_warnings = 'error';
+EXECUTE v1_api_search('shoes');
+ERROR:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
+HINT:  Use field === value for an indexed text token. For other column types, use field = value.
+PREPARE v1_api_literal AS SELECT paradedb.all();
+EXPLAIN (COSTS OFF) EXECUTE v1_api_literal;
+WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
+QUERY PLAN
+Result
+(1 row)
+EXECUTE v1_api_literal;
+ERROR:  paradedb.all() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
+DEALLOCATE v1_api_literal;
+EXPLAIN (ANALYZE, COSTS OFF) SELECT paradedb.all();
+ERROR:  paradedb.all() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
+HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
+-- One error lists every deprecated feature of the statement.
+SELECT id, paradedb.score(id), paradedb.snippet(body)
+FROM v1_api_items WHERE id @@@ paradedb.term('body', 'shoes');
+ERROR:  This statement uses deprecated ParadeDB V1 features: paradedb.score(), paradedb.snippet(), paradedb.term(). Review each feature and apply the migration guidance in the HINT.
+HINT:  paradedb.score(): Use pdb.score(...) with the same arguments.
+paradedb.snippet(): Use pdb.snippet(...) with the same arguments. For multiple snippets, use pdb.snippets(...).
+paradedb.term(): Use field === value for an indexed text token. For other column types, use field = value.
+-- Each diagnostic function has a V1 name in the paradedb schema.
+SELECT paradedb.schema('v1_api_idx'), paradedb.index_fields('v1_api_idx'),
+       paradedb.index_info('v1_api_idx'), paradedb.vector_info('v1_api_idx', 'body'),
+       paradedb.vector_config('v1_api_idx', 'body'), paradedb.vector_clusters('v1_api_idx', 'body'),
+       paradedb.vector_estimator_info('v1_api_idx', 'body'), paradedb.vector_dims('[1,2]'),
+       paradedb.merge_info('v1_api_idx'), paradedb.vacuum_info('v1_api_idx'),
+       paradedb.layer_sizes('v1_api_idx'), paradedb.background_layer_sizes('v1_api_idx'),
+       paradedb.combined_layer_sizes('v1_api_idx'), paradedb.storage_info('v1_api_idx'),
+       paradedb.page_info('v1_api_idx', 0), paradedb.find_ctid('v1_api_idx', '(0,1)'),
+       paradedb.index_created_at('v1_api_idx'), paradedb.index_created_by('v1_api_idx'),
+       paradedb.version_info(), paradedb.merge_lock_garbage_collect('v1_api_idx'),
+       paradedb.is_merging('v1_api_idx'), paradedb.validate_checksum('v1_api_idx'),
+       paradedb.force_merge('v1_api_idx', 1), paradedb.fsm_info('v1_api_idx'),
+       paradedb.fsm_size('v1_api_idx'), paradedb.reset_bgworker_state('v1_api_idx'),
+       paradedb.bgmerger_state('v1_api_idx'), paradedb.random_words(1);
+ERROR:  This statement uses deprecated ParadeDB V1 features: paradedb.background_layer_sizes(), paradedb.bgmerger_state(), paradedb.combined_layer_sizes(), paradedb.find_ctid(), paradedb.force_merge(), paradedb.fsm_info(), paradedb.fsm_size(), paradedb.index_created_at(), paradedb.index_created_by(), paradedb.index_fields(), paradedb.index_info(), paradedb.is_merging(), paradedb.layer_sizes(), paradedb.merge_info(), paradedb.merge_lock_garbage_collect(), paradedb.page_info(), paradedb.random_words(), paradedb.reset_bgworker_state(), paradedb.schema(), paradedb.storage_info(), paradedb.vacuum_info(), paradedb.validate_checksum(), paradedb.vector_clusters(), paradedb.vector_config(), paradedb.vector_dims(), paradedb.vector_estimator_info(), paradedb.vector_info(), paradedb.version_info(). Review each feature and apply the migration guidance in the HINT.
+HINT:  paradedb.background_layer_sizes(): Use pdb.background_layer_sizes(...) with the same arguments.
+paradedb.bgmerger_state(): Use pdb.bgmerger_state(...) with the same arguments.
+paradedb.combined_layer_sizes(): Use pdb.combined_layer_sizes(...) with the same arguments.
+paradedb.find_ctid(): Use pdb.find_ctid(...) with the same arguments.
+paradedb.force_merge(): Run VACUUM on the table.
+paradedb.fsm_info(): Use pdb.fsm_info(...) with the same arguments.
+paradedb.fsm_size(): Use pdb.fsm_size(...) with the same arguments.
+paradedb.index_created_at(): Use pdb.index_created_at(...) with the same arguments.
+paradedb.index_created_by(): Use pdb.index_created_by(...) with the same arguments.
+paradedb.index_fields(): Use pdb.index_fields(...) with the same arguments.
+paradedb.index_info(): Use pdb.index_info(...) with the same arguments.
+paradedb.is_merging(): Use EXISTS (SELECT 1 FROM pdb.merge_info(index)).
+paradedb.layer_sizes(): Use pdb.layer_sizes(...) with the same arguments.
+paradedb.merge_info(): Use pdb.merge_info(...) with the same arguments.
+paradedb.merge_lock_garbage_collect(): Use pdb.merge_lock_garbage_collect(...) with the same arguments.
+paradedb.page_info(): Use pdb.page_info(...) with the same arguments.
+paradedb.random_words(): Use pdb.random_words(...) with the same arguments.
+paradedb.reset_bgworker_state(): Use pdb.reset_bgworker_state(...) with the same arguments.
+paradedb.schema(): Use pdb.schema(...) with the same arguments.
+paradedb.storage_info(): Use pdb.storage_info(...) with the same arguments.
+paradedb.vacuum_info(): Use pdb.vacuum_info(...) with the same arguments.
+paradedb.validate_checksum(): Use pdb.verify_index(index).
+paradedb.vector_clusters(): Use pdb.vector_clusters(...) with the same arguments.
+paradedb.vector_config(): Use pdb.vector_config(...) with the same arguments.
+paradedb.vector_dims(): Use pdb.vector_dims(...) with the same arguments.
+paradedb.vector_estimator_info(): Use pdb.vector_estimator_info(...) with the same arguments.
+paradedb.vector_info(): Use pdb.vector_info(...) with the same arguments.
+paradedb.version_info(): Use pdb.version_info().
+CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'v1_api_test_table');
+ERROR:  paradedb.create_paradedb_test_table() uses the deprecated ParadeDB V1 API. Use the pdb procedure shown in the HINT.
+HINT:  Use CALL pdb.create_paradedb_test_table(...) with the same arguments.
+ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
+ERROR:  This statement uses deprecated ParadeDB V1 features: key_field, text_fields. Review each feature and apply the migration guidance in the HINT.
+HINT:  key_field: Remove key_field from the WITH clause. Indexed columns can appear in any order. A primary key is optional.
+text_fields: Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.
+To request support for text_fields, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+ALTER INDEX v1_api_idx SET (text_fields = '{}');
+ERROR:  text_fields uses the deprecated ParadeDB V1 API. Move the supported field settings into the index column list as shown in the HINT.
+HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+ALTER INDEX v1_api_idx SET (mutable_segment_rows = 0);
+REINDEX INDEX v1_api_idx;
+SELECT id FROM v1_api_items WHERE body ||| 'shoes' AND id = 1;
+id
+1
+(1 row)
+SELECT id FROM v1_api_items WHERE v1_api_items @@@ pdb.parse('body:shoes');
+id
+1
+(1 row)
+SELECT id, pdb.score(id) FROM v1_api_items
+WHERE v1_api_items @@@ pdb.all()::pdb.const(0) ORDER BY id;
+id|score
+1|0
+2|0
+(2 rows)
+SELECT pdb.more_like_this(document => '{"body": "running shoes"}') IS NOT NULL AS has_query;
+has_query
+t
+(1 row)
+SELECT pdb.index_fields('v1_api_idx') IS NOT NULL AS has_fields;
+has_fields
+t
+(1 row)
+CREATE FUNCTION public.all() RETURNS integer LANGUAGE sql IMMUTABLE RETURN 1;
+SELECT public.all();
+all
+1
+(1 row)
+DROP FUNCTION public.all();
+SET paradedb.planner_warnings = 'off';
+ALTER INDEX v1_api_idx SET (key_field = 'id');
+SELECT paradedb.all();
+all
+"all"
+(1 row)
+DEALLOCATE v1_api_search;
+DROP TABLE v1_api_items;
+RESET plan_cache_mode;
+RESET paradedb.planner_warnings;

@@ -35,7 +35,6 @@ use estimate_tree::QueryWithEstimates;
 use heap_field_filter::HeapFieldFilter;
 
 use crate::api::FieldName;
-use crate::api::HashMap;
 use crate::api::operator::searchqueryinput_typoid;
 use crate::api::version::{Version, VersionInfo};
 use crate::postgres::customscan::explain::{ExplainFormat, format_for_explain};
@@ -361,8 +360,9 @@ fn is_plain_single_term(s: &str) -> bool {
 impl SearchQueryInput {
     /// Whole-row searches accept queries that do not require an implicit field.
     /// Keep these variants aligned with the field-independent arms of
-    /// [`pdb::Query::into_tantivy_query`]: `All`, `Empty`, and `Parse`, plus
-    /// `ScoreAdjusted` when its inner query is also field-independent.
+    /// [`pdb::Query::into_tantivy_query`]: `All`, `Empty`, `Parse`, and
+    /// `MoreLikeThisDocument`, plus `ScoreAdjusted` when its inner query is also
+    /// field-independent.
     /// Unclassified strings without modifiers are parsed across the index.
     pub fn from_unfielded(query: pdb::Query) -> Self {
         match query {
@@ -391,6 +391,9 @@ impl SearchQueryInput {
                 lenient: None,
                 conjunction_mode: None,
             },
+            pdb::Query::MoreLikeThisDocument { document, options } => {
+                Self::MoreLikeThis { options, document }
+            }
             pdb::Query::ScoreAdjusted { query, score } => {
                 Self::score_adjusted(Self::from_unfielded(*query), score)
             }
@@ -1062,6 +1065,14 @@ impl SearchQueryInput {
                         } else {
                             complete = false;
                         }
+                        None
+                    }
+                    pdb::Query::MoreLikeThisDocument { document, .. } => {
+                        field_names.extend(
+                            document
+                                .iter()
+                                .map(|(field, _)| FieldName::from(field).root()),
+                        );
                         None
                     }
                     pdb::Query::All | pdb::Query::Empty => None,
@@ -1879,19 +1890,8 @@ impl SearchQueryInput {
                 Ok(builder.build_leaf(query, || "Null Query".to_string(), cloned_for_estimate))
             }
             SearchQueryInput::MoreLikeThis { options, document } => {
-                let mlt_builder = MoreLikeThisQueryBuilder::new(options, index_created_by_version);
-                let mut fields_map = HashMap::default();
-                for (field, mut value) in document {
-                    let search_field = schema
-                        .search_field(&field)
-                        .ok_or(QueryError::NonIndexedField(field.into()))?;
-                    search_field.try_coerce(&mut value)?;
-                    fields_map
-                        .entry(search_field.field())
-                        .or_insert_with(Vec::new)
-                        .push(value);
-                }
-                let query = mlt_builder.with_document(fields_map.into_iter().collect());
+                let query = MoreLikeThisQueryBuilder::new(options, index_created_by_version)
+                    .with_named_document(document, schema)?;
                 Ok(builder.build_leaf(
                     Box::new(query),
                     || "MoreLikeThis Query".to_string(),

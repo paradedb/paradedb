@@ -84,7 +84,7 @@ fn bulk_insert_segments_behavior(mut conn: PgConnection) {
         1
     )
     .execute(&mut conn);
-    let nsegments = "SELECT COUNT(*) FROM paradedb.index_info('idxtest_table');"
+    let nsegments = "SELECT COUNT(*) FROM pdb.index_info('idxtest_table');"
         .fetch_one::<(i64,)>(&mut conn)
         .0 as usize;
     assert_eq!(nsegments, 1);
@@ -96,7 +96,7 @@ fn bulk_insert_segments_behavior(mut conn: PgConnection) {
         4 * mutable_segment_rows
     )
     .execute(&mut conn);
-    let nsegments = "SELECT COUNT(*) FROM paradedb.index_info('idxtest_table');"
+    let nsegments = "SELECT COUNT(*) FROM pdb.index_info('idxtest_table');"
         .fetch_one::<(i64,)>(&mut conn)
         .0 as usize;
     assert_eq!(nsegments, 2);

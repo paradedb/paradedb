@@ -584,7 +584,7 @@ fn test_ordered_aggregate_is_not_a_group_key(mut conn: PgConnection) {
 
 #[rstest]
 fn test_no_paradedb_index(mut conn: PgConnection) {
-    "CALL paradedb.create_paradedb_test_table(table_name => 'no_bm25', schema_name => 'paradedb');"
+    "CALL pdb.create_paradedb_test_table(table_name => 'no_bm25', schema_name => 'paradedb');"
         .execute(&mut conn);
 
     "SET paradedb.enable_aggregate_custom_scan TO on;".execute(&mut conn);

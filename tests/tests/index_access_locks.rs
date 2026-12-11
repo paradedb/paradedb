@@ -25,7 +25,7 @@ use tests::fixtures::*;
 #[async_std::test]
 async fn direct_metadata_locks_heap_before_index(
     database: Db,
-    #[values("pdb.index_segments", "paradedb.fsm_info", "paradedb.fsm_size")] function: &str,
+    #[values("pdb.index_segments", "pdb.fsm_info", "pdb.fsm_size")] function: &str,
 ) -> Result<()> {
     let mut writer = database.connection().await;
     "CREATE EXTENSION pg_search;

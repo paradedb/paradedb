@@ -439,7 +439,7 @@ pub fn paradedb_snippet_positions_from_relation(
 
 extension_sql!(
     r#"
-    ALTER FUNCTION pdb.snippet SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION pdb.snippet SUPPORT pdb.placeholder_support;
     "#,
     name = "snippet_placeholder",
     requires = [pdb::snippet_from_relation, placeholder_support]
@@ -447,7 +447,7 @@ extension_sql!(
 
 extension_sql!(
     r#"
-    ALTER FUNCTION pdb.snippet_positions SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION pdb.snippet_positions SUPPORT pdb.placeholder_support;
     "#,
     name = "snippet_positions_placeholder",
     requires = [pdb::snippet_positions_from_relation, placeholder_support]
@@ -455,7 +455,7 @@ extension_sql!(
 
 extension_sql!(
     r#"
-    ALTER FUNCTION paradedb.snippet SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION paradedb.snippet SUPPORT pdb.placeholder_support;
     "#,
     name = "paradedb_snippet_placeholder",
     requires = [paradedb_snippet_from_relation, placeholder_support]
@@ -463,7 +463,7 @@ extension_sql!(
 
 extension_sql!(
     r#"
-    ALTER FUNCTION paradedb.snippet_positions SUPPORT paradedb.placeholder_support;
+    ALTER FUNCTION paradedb.snippet_positions SUPPORT pdb.placeholder_support;
     "#,
     name = "paradedb_snippet_positions_placeholder",
     requires = [

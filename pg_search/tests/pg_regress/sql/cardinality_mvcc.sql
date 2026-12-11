@@ -95,7 +95,7 @@ USING paradedb (id, (val::pdb.unicode_words('columnar=true')), batch) WITH (muta
 -- two inserts -> separate segments over the same five values
 INSERT INTO card_mvcc_seg (val, batch) SELECT 'v' || (x % 5), 1 FROM generate_series(1, 1000) x;
 INSERT INTO card_mvcc_seg (val, batch) SELECT 'v' || (x % 5), 2 FROM generate_series(1, 1000) x;
-SELECT count(*) >= 2 AS multiple_segments FROM paradedb.index_info('idx_card_mvcc_seg');
+SELECT count(*) >= 2 AS multiple_segments FROM pdb.index_info('idx_card_mvcc_seg');
 
 -- v0: dead in the first batch's segment, live in the second's. v1: dead everywhere.
 DELETE FROM card_mvcc_seg WHERE batch = 1 AND val = 'v0';

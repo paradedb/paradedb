@@ -82,7 +82,7 @@ SELECT
     pg_relation_size('idxtest') / current_setting('block_size')::int AS block_count,
     (
       SELECT COUNT(*)::bigint
-      FROM paradedb.index_info('idxtest')
+      FROM pdb.index_info('idxtest')
     ) AS segment_count
 """
 

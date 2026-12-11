@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796958982036,
+  "lastUpdate": 1796959011453,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -114175,6 +114175,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16244671831-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796959009338,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 1670.8062859894492,
+            "unit": "median tps",
+            "extra": "avg tps: 1680.040456430433, max tps: 1865.06829711797, count: 59233"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - tps",
+            "value": 7.067936514895803,
+            "unit": "median tps",
+            "extra": "avg tps: 7.115135494306014, max tps: 7.635958913123681, count: 59233"
+          },
+          {
+            "name": "Single Insert - Primary - tps",
+            "value": 1800.5339243872456,
+            "unit": "median tps",
+            "extra": "avg tps: 1790.3643082013552, max tps: 1803.89243930867, count: 59233"
+          },
+          {
+            "name": "Single Update - Primary - tps",
+            "value": 2651.4143576311294,
+            "unit": "median tps",
+            "extra": "avg tps: 2596.6122161514654, max tps: 2846.632482920712, count: 59233"
+          }
+        ],
+        "publication_id": "16483061555-tps"
       }
     ],
     "pg_search wide-table.toml Performance - Other Metrics": [
@@ -161770,6 +161817,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16244671831-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796959011358,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Background Merger - Primary - background_merging",
+            "value": 0,
+            "unit": "median background_merging",
+            "extra": "avg background_merging: 0.0005233569125318657, max background_merging: 1.0, count: 59233"
+          },
+          {
+            "name": "Background Merger - Primary - cpu",
+            "value": 4.58891,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.342692672213726, max cpu: 9.790923, count: 59233"
+          },
+          {
+            "name": "Background Merger - Primary - mem",
+            "value": 28.58203125,
+            "unit": "median mem",
+            "extra": "avg mem: 28.58154871439907, max mem: 28.58203125, count: 59233"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 4.6043167,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.568535330752948, max cpu: 9.825998, count: 59233"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 44.984375,
+            "unit": "median mem",
+            "extra": "avg mem: 44.9513760145316, max mem: 44.984375, count: 59233"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 45102,
+            "unit": "median block_count",
+            "extra": "avg block_count: 44857.50269275573, max block_count: 45102.0, count: 59233"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 12,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 12.452737494302163, max segment_count: 19.0, count: 59233"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - cpu",
+            "value": 23.154848,
+            "unit": "median cpu",
+            "extra": "avg cpu: 22.77460962013508, max cpu: 33.650475, count: 59233"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - mem",
+            "value": 40.44140625,
+            "unit": "median mem",
+            "extra": "avg mem: 40.41204794519103, max mem: 40.44140625, count: 59233"
+          },
+          {
+            "name": "Single Insert - Primary - cpu",
+            "value": 4.6065254,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.450514914018184, max cpu: 9.365853, count: 59233"
+          },
+          {
+            "name": "Single Insert - Primary - mem",
+            "value": 43.1484375,
+            "unit": "median mem",
+            "extra": "avg mem: 43.0767088500076, max mem: 43.1484375, count: 59233"
+          },
+          {
+            "name": "Single Update - Primary - cpu",
+            "value": 4.5933013,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.416731300156746, max cpu: 9.81595, count: 59233"
+          },
+          {
+            "name": "Single Update - Primary - mem",
+            "value": 44.921875,
+            "unit": "median mem",
+            "extra": "avg mem: 44.92111660729661, max mem: 44.921875, count: 59233"
+          }
+        ],
+        "publication_id": "16483061555-other"
       }
     ],
     "pg_search background-merge.toml Performance - TPS": [

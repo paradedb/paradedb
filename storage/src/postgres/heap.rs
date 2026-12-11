@@ -26,6 +26,7 @@ use std::panic::AssertUnwindSafe;
 
 use crate::api::version::Version;
 use crate::postgres::composite::CompositeSlotValues;
+use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BorrowedBuffer;
 use crate::postgres::utils;
@@ -300,11 +301,85 @@ impl Drop for HeapFetchState {
     }
 }
 
+/// Heap attributes (0-based) referenced by an index expression, or [`ExprHeapAttrs::All`]
+/// when the expression contains an unknown or whole-row `Var` (`varattno == 0`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExprHeapAttrs {
+    Known(Vec<usize>),
+    All,
+}
+
+fn collect_expr_heap_attrs(expr_node: *mut pg_sys::Node) -> ExprHeapAttrs {
+    let mut attnos = Vec::new();
+    for var in expr_node.collect_nodes::<pg_sys::Var>() {
+        let var = unsafe { &*var };
+        if var.varlevelsup != 0 || var.varattno == 0 {
+            return ExprHeapAttrs::All;
+        }
+        if var.varattno > 0 {
+            let attno = (var.varattno - 1) as usize;
+            if !attnos.contains(&attno) {
+                attnos.push(attno);
+            }
+        }
+    }
+    ExprHeapAttrs::Known(attnos)
+}
+
+/// Precomputes sorted, deduplicated 0-based varlena attribute indices that [`HeapDocFetcher`]
+/// must detoast per row for `sources`.
+///
+/// Falls back to all non-dropped varlena attributes when a referenced expression has
+/// [`ExprHeapAttrs::All`] or an out-of-range expression index.
+fn compute_detoast_attnos<'a>(
+    varlena_attrs: &[bool],
+    sources: impl IntoIterator<Item = &'a FieldSource>,
+    expr_attrs: &[ExprHeapAttrs],
+) -> Vec<usize> {
+    let natts = varlena_attrs.len();
+    let mut required = vec![false; natts];
+    let mut fallback_all = false;
+
+    for source in sources {
+        match *source {
+            FieldSource::Heap { attno } => {
+                if attno < natts {
+                    required[attno] = true;
+                }
+            }
+            FieldSource::Expression { att_idx, .. }
+            | FieldSource::CompositeField {
+                expression_idx: att_idx,
+                ..
+            } => match expr_attrs.get(att_idx) {
+                Some(ExprHeapAttrs::Known(attnos)) => {
+                    for &attno in attnos {
+                        if attno < natts {
+                            required[attno] = true;
+                        }
+                    }
+                }
+                Some(ExprHeapAttrs::All) | None => {
+                    fallback_all = true;
+                    break;
+                }
+            },
+        }
+    }
+
+    varlena_attrs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &is_varlena)| (is_varlena && (fallback_all || required[i])).then_some(i))
+        .collect()
+}
+
 /// A wrapper for expression evaluation state.
 #[derive(Debug)]
 pub struct ExpressionState {
     econtext: *mut pg_sys::ExprContext,
     expr_states: Vec<*mut pg_sys::ExprState>,
+    expr_attrs: Vec<ExprHeapAttrs>,
 }
 
 impl ExpressionState {
@@ -323,12 +398,16 @@ impl ExpressionState {
         memory_context.switch_to(|_| {
             let index_exprs = pg_sys::RelationGetIndexExpressions(indexrel.as_ptr());
             let mut econtext = std::ptr::null_mut();
+            let mut expr_attrs = Vec::new();
             let expr_states = if !index_exprs.is_null() {
                 econtext = pg_sys::CreateStandaloneExprContext();
                 let expr_list: PgList<pg_sys::Node> = PgList::from_pg(index_exprs);
                 expr_list
                     .iter_ptr()
-                    .map(|expr_node| pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut()))
+                    .map(|expr_node| {
+                        expr_attrs.push(collect_expr_heap_attrs(expr_node));
+                        pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut())
+                    })
                     .collect()
             } else {
                 vec![]
@@ -337,6 +416,7 @@ impl ExpressionState {
             Self {
                 econtext,
                 expr_states,
+                expr_attrs,
             }
         })
     }
@@ -399,6 +479,10 @@ pub struct HeapDocFetcher<'a> {
     snapshot_conflict_horizon: pg_sys::TransactionId,
     query_visible: bool,
     root_ctids: bool,
+    detoast_attnos: Vec<usize>,
+    required_exprs: Vec<bool>,
+    has_required_exprs: bool,
+    cached_nblocks: BlockNumber,
     values: Vec<pg_sys::Datum>,
     isnull: Vec<bool>,
 }
@@ -508,6 +592,30 @@ impl<'a> HeapDocFetcher<'a> {
         query_visible: bool,
     ) -> Self {
         let oldest_xmin = unsafe { pg_sys::GetOldestNonRemovableTransactionId(heaprel.as_ptr()) };
+        let varlena_attrs: Vec<bool> = (0..heaptupdesc.len())
+            .map(|i| {
+                let att = heaptupdesc.get(i).expect("valid attribute");
+                !att.is_dropped() && att.attlen == -1
+            })
+            .collect();
+        let detoast_attnos = compute_detoast_attnos(
+            &varlena_attrs,
+            categorized_fields.iter().map(|(_, cat)| &cat.source),
+            &expression_state.expr_attrs,
+        );
+        let mut required_exprs = vec![false; expression_state.expr_states.len()];
+        for (_, cat) in categorized_fields {
+            if let FieldSource::Expression { att_idx, .. }
+            | FieldSource::CompositeField {
+                expression_idx: att_idx,
+                ..
+            } = cat.source
+                && let Some(required) = required_exprs.get_mut(att_idx)
+            {
+                *required = true;
+            }
+        }
+        let has_required_exprs = required_exprs.iter().any(|&required| required);
         Self {
             fetch_state,
             expression_state,
@@ -519,6 +627,10 @@ impl<'a> HeapDocFetcher<'a> {
             snapshot_conflict_horizon: pg_sys::InvalidTransactionId,
             query_visible,
             root_ctids: false,
+            detoast_attnos,
+            required_exprs,
+            has_required_exprs,
+            cached_nblocks: fetch_state.nblocks,
             values: vec![pg_sys::Datum::null(); heaptupdesc.len()],
             isnull: vec![false; heaptupdesc.len()],
         }
@@ -554,12 +666,17 @@ impl<'a> HeapDocFetcher<'a> {
     ) -> Result<Option<TantivyDocument>, RecentlyDeadExternalToast> {
         unsafe {
             // Guard against stale ctids referencing heap blocks truncated by VACUUM.
-            if !utils::ctid_satisfies_nblocks(
-                ctid,
-                self.heaprel.as_ptr(),
-                self.heaprel.fork_number(),
-            ) {
-                return Ok(None);
+            // Reuse HeapFetchState's cached nblocks on the fast path and only re-query
+            // Postgres if blockno >= cached_nblocks (relation grew or stale truncated ctid).
+            let blockno = utils::u64_ctid_block_number(ctid);
+            if blockno >= self.cached_nblocks {
+                self.cached_nblocks = pg_sys::RelationGetNumberOfBlocksInFork(
+                    self.heaprel.as_ptr(),
+                    self.heaprel.fork_number(),
+                );
+                if blockno >= self.cached_nblocks {
+                    return Ok(None);
+                }
             }
 
             let mut ipd = pg_sys::ItemPointerData::default();
@@ -669,25 +786,24 @@ impl<'a> HeapDocFetcher<'a> {
                         self.values.as_mut_ptr(),
                         self.isnull.as_mut_ptr(),
                     );
-                    let mut detoast = || {
-                        for i in 0..self.heaptupdesc.len() {
-                            if !self.isnull[i] {
-                                let att = self.heaptupdesc.get(i).expect("valid attribute");
-                                if att.attlen == -1 {
+                    if !self.detoast_attnos.is_empty() {
+                        let mut detoast = || {
+                            for &i in &self.detoast_attnos {
+                                if !self.isnull[i] {
                                     let ptr = self.values[i].cast_mut_ptr();
                                     self.values[i] =
                                         pg_sys::Datum::from(pg_sys::pg_detoast_datum(ptr));
                                 }
                             }
+                        };
+                        if htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD {
+                            let xmax = heap_tuple_get_update_xid((*htup).t_data);
+                            if !detoast_recently_dead(self.heaprel, xmax, detoast) {
+                                htsv_result = pg_sys::HTSV_Result::HEAPTUPLE_DEAD;
+                            }
+                        } else {
+                            detoast();
                         }
-                    };
-                    if htsv_result == pg_sys::HTSV_Result::HEAPTUPLE_RECENTLY_DEAD {
-                        let xmax = heap_tuple_get_update_xid((*htup).t_data);
-                        if !detoast_recently_dead(self.heaprel, xmax, detoast) {
-                            htsv_result = pg_sys::HTSV_Result::HEAPTUPLE_DEAD;
-                        }
-                    } else {
-                        detoast();
                     }
                 }
 
@@ -729,11 +845,12 @@ impl<'a> HeapDocFetcher<'a> {
                 break;
             }
 
-            let expr_results = if self.expression_state.expr_states.is_empty() {
+            let expr_results = if !self.has_required_exprs {
                 Vec::new()
             } else {
                 let eval_slot = self.fetch_state.eval_slot(&self.values, &self.isnull);
-                self.expression_state.evaluate(eval_slot)
+                self.expression_state
+                    .evaluate_selected(eval_slot, |idx| self.required_exprs[idx])
             };
 
             let mut doc = TantivyDocument::new();
@@ -920,5 +1037,242 @@ mod tests {
                 assert_eq!({ pg_sys::CurrentResourceOwner }, parent);
             }
         });
+    }
+
+    #[pg_test]
+    fn fetch_doc_skips_unindexed_external_toast() {
+        use tantivy::schema::Value;
+
+        Spi::run(
+            "CREATE EXTENSION IF NOT EXISTS pg_surgery;
+             CREATE TABLE selective_detoast (
+                 id int,
+                 unindexed_toast text,
+                 indexed_body text,
+                 expr_part text
+             ) WITH (autovacuum_enabled = false);
+             ALTER TABLE selective_detoast ALTER COLUMN unindexed_toast SET STORAGE EXTERNAL;
+             INSERT INTO selective_detoast VALUES (
+                 42,
+                 repeat(md5('unused') || ' ', 200),
+                 'hello world',
+                 'expr'
+             );
+             CREATE INDEX selective_detoast_idx ON selective_detoast USING paradedb (
+                 id,
+                 indexed_body,
+                 ((expr_part || ' ok')::pdb.literal('alias=combined'))
+             );
+             DO $$
+             DECLARE toast_relation regclass;
+             BEGIN
+                 SELECT reltoastrelid INTO toast_relation FROM pg_class
+                 WHERE oid = 'selective_detoast'::regclass;
+                 EXECUTE format('SELECT heap_force_kill(%L::regclass, array_agg(ctid)) FROM %s',
+                                toast_relation, toast_relation);
+             END $$;",
+        )
+        .unwrap();
+
+        let heap_oid = Spi::get_one::<Oid>("SELECT 'selective_detoast'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let index_oid = Spi::get_one::<Oid>("SELECT 'selective_detoast_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let ctid_ipd =
+            Spi::get_one::<pg_sys::ItemPointerData>("SELECT ctid FROM selective_detoast")
+                .unwrap()
+                .unwrap();
+        let ctid = utils::item_pointer_to_u64(ctid_ipd);
+
+        let heaprel = PgSearchRelation::open(heap_oid);
+        let indexrel = PgSearchRelation::open(index_oid);
+        let heaptupdesc = unsafe { PgTupleDesc::from_pg_unchecked(heaprel.rd_att) };
+        let search_schema = indexrel.schema().unwrap();
+        let categorized_fields = search_schema.categorized_fields();
+        let fetch_state = HeapFetchState::new(&heaprel);
+        let expression_state = ExpressionState::new(&indexrel);
+        let mut fetcher = HeapDocFetcher::new(
+            &fetch_state,
+            &expression_state,
+            &heaprel,
+            &heaptupdesc,
+            categorized_fields.as_slice(),
+            indexrel.created_by_version(),
+            false,
+        );
+
+        assert_eq!(fetcher.detoast_attnos, vec![2, 3]);
+        let doc = unsafe { fetcher.fetch_doc(ctid) }
+            .expect("unindexed external TOAST should not be read")
+            .expect("live row should produce a document");
+
+        let id_field = search_schema.search_field("id").unwrap().field();
+        let body_field = search_schema.search_field("indexed_body").unwrap().field();
+        let combined_field = search_schema.search_field("combined").unwrap().field();
+        assert_eq!(doc.get_first(id_field).and_then(|v| v.as_i64()), Some(42));
+        assert_eq!(
+            doc.get_first(body_field).and_then(|v| v.as_str()),
+            Some("hello world")
+        );
+        assert_eq!(
+            doc.get_first(combined_field).and_then(|v| v.as_str()),
+            Some("expr ok")
+        );
+    }
+
+    #[pg_test]
+    fn fetch_doc_reuses_cached_nblocks_and_refreshes_on_growth() {
+        use tantivy::schema::Value;
+
+        Spi::run(
+            "CREATE TABLE cached_nblocks_test (
+                 id int,
+                 body text
+             ) WITH (fillfactor = 10, autovacuum_enabled = false);
+             INSERT INTO cached_nblocks_test VALUES (1, 'first');
+             CREATE INDEX cached_nblocks_test_idx
+                 ON cached_nblocks_test USING paradedb (id, body);",
+        )
+        .unwrap();
+
+        let heap_oid = Spi::get_one::<Oid>("SELECT 'cached_nblocks_test'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let index_oid = Spi::get_one::<Oid>("SELECT 'cached_nblocks_test_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+
+        let heaprel = PgSearchRelation::open(heap_oid);
+        let indexrel = PgSearchRelation::open(index_oid);
+        let heaptupdesc = unsafe { PgTupleDesc::from_pg_unchecked(heaprel.rd_att) };
+        let search_schema = indexrel.schema().unwrap();
+        let categorized_fields = search_schema.categorized_fields();
+        let fetch_state = HeapFetchState::new(&heaprel);
+        let expression_state = ExpressionState::new(&indexrel);
+        let mut fetcher = HeapDocFetcher::new(
+            &fetch_state,
+            &expression_state,
+            &heaprel,
+            &heaptupdesc,
+            categorized_fields.as_slice(),
+            indexrel.created_by_version(),
+            false,
+        );
+
+        let initial_nblocks = fetcher.cached_nblocks;
+        assert!(initial_nblocks >= 1);
+
+        // Stale ctid far past EOF returns None without crashing.
+        let stale_ctid = ((initial_nblocks as u64 + 100) << 16) | 1;
+        assert!(unsafe { fetcher.fetch_doc(stale_ctid) }.unwrap().is_none());
+        assert_eq!(fetcher.cached_nblocks, initial_nblocks);
+
+        // Grow the table past initial_nblocks after HeapFetchState::new cached nblocks.
+        Spi::run(
+            "INSERT INTO cached_nblocks_test
+             SELECT g, repeat('pad', 100) FROM generate_series(2, 200) g;",
+        )
+        .unwrap();
+
+        let grown_ipd = Spi::get_one::<pg_sys::ItemPointerData>(&format!(
+            "SELECT ctid FROM cached_nblocks_test
+             WHERE (ctid::text::point)[0]::int >= {initial_nblocks}
+             ORDER BY id DESC LIMIT 1;"
+        ))
+        .unwrap()
+        .unwrap();
+        let grown_ctid = utils::item_pointer_to_u64(grown_ipd);
+        let grown_block = utils::u64_ctid_block_number(grown_ctid);
+        assert!(grown_block >= initial_nblocks);
+
+        let doc = unsafe { fetcher.fetch_doc(grown_ctid) }
+            .unwrap()
+            .expect("grown block should refresh cached_nblocks");
+        assert!(fetcher.cached_nblocks > grown_block);
+        let id_field = search_schema.search_field("id").unwrap().field();
+        assert_eq!(doc.get_first(id_field).and_then(|v| v.as_i64()), Some(200));
+    }
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn compute_detoast_attnos_skips_unindexed_and_fixed_columns() {
+        // Columns: 0: id (fixed), 1: _id (varlena), 2: url (varlena), 3: text (varlena), 4: emb (varlena)
+        let varlena_attrs = [false, true, true, true, true];
+        let sources = [
+            FieldSource::Heap { attno: 0 },
+            FieldSource::Heap { attno: 3 },
+            FieldSource::Heap { attno: 4 },
+        ];
+        assert_eq!(
+            compute_detoast_attnos(&varlena_attrs, &sources, &[]),
+            vec![3, 4]
+        );
+    }
+
+    #[test]
+    fn compute_detoast_attnos_includes_expression_and_composite_vars() {
+        let varlena_attrs = [false, true, true, true, true];
+        let sources = [
+            FieldSource::Expression {
+                att_idx: 0,
+                attno: None,
+            },
+            FieldSource::CompositeField {
+                index_attno: 1,
+                expression_idx: 1,
+                field_idx: 0,
+                composite_type_oid: pg_sys::InvalidOid,
+            },
+        ];
+        let expr_attrs = [
+            ExprHeapAttrs::Known(vec![0, 3]),
+            ExprHeapAttrs::Known(vec![2]),
+        ];
+        assert_eq!(
+            compute_detoast_attnos(&varlena_attrs, &sources, &expr_attrs),
+            vec![2, 3]
+        );
+    }
+
+    #[test]
+    fn compute_detoast_attnos_falls_back_on_unknown_or_whole_row_expression() {
+        let varlena_attrs = [false, true, true, false, true];
+        let sources = [FieldSource::Expression {
+            att_idx: 0,
+            attno: None,
+        }];
+        assert_eq!(
+            compute_detoast_attnos(&varlena_attrs, &sources, &[ExprHeapAttrs::All]),
+            vec![1, 2, 4]
+        );
+        // Out-of-range expression index also falls back safely.
+        assert_eq!(
+            compute_detoast_attnos(&varlena_attrs, &sources, &[]),
+            vec![1, 2, 4]
+        );
+    }
+
+    #[test]
+    fn compute_detoast_attnos_respects_partial_sources_and_deduplicates() {
+        let varlena_attrs = [true, true, true];
+        let sources = [
+            FieldSource::Heap { attno: 2 },
+            FieldSource::Expression {
+                att_idx: 0,
+                attno: Some(2),
+            },
+        ];
+        let expr_attrs = [ExprHeapAttrs::Known(vec![2]), ExprHeapAttrs::Known(vec![1])];
+        // Expression 1 (attno 1) is not referenced by `sources`, and attno 2 is deduplicated.
+        assert_eq!(
+            compute_detoast_attnos(&varlena_attrs, &sources, &expr_attrs),
+            vec![2]
+        );
     }
 }

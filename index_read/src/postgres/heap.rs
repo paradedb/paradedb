@@ -193,7 +193,11 @@ impl VisibilityStats {
     }
 }
 
-/// Process-local visibility feedback for one ordered scan and its Tantivy snapshot.
+/// Stores the addresses of rows that failed visibility checks so Tantivy can skip them on retry.
+///
+/// MaxSim picks the best chunk for each document. If a rejected chunk wins again on retry,
+/// it can keep a visible chunk from the same document out of the results.
+/// Eventually, store these addresses in the [retry paging state](https://github.com/paradedb/paradedb/issues/7243).
 #[derive(Clone, Default)]
 pub struct TopKRetryState(Arc<Mutex<HashSet<DocAddress>>>);
 

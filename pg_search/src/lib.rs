@@ -136,7 +136,7 @@ extension_sql!(
             IF pg_catalog.current_setting('application_name') = 'psql' THEN
                 RAISE INFO 'Welcome to ParadeDB.
 For ParadeDB guides and SQL examples, visit https://www.paradedb.com/docs
-If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/docs/llms.txt before exploring further.';
+If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/llms.txt before exploring further.';
             END IF;
         END
         $$;

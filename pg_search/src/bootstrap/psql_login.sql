@@ -8,7 +8,7 @@ BEGIN
        AND current_setting('pdb.enable_connect_banner', true) = 'on' THEN
         RAISE NOTICE 'ParadeDB is enabled in this database
 For ParadeDB guides and SQL examples, visit https://www.paradedb.com/docs
-If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/docs/llms.txt before exploring further.';
+If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/llms.txt before exploring further.';
     END IF;
 END
 $$;

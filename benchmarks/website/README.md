@@ -54,39 +54,35 @@ with the older per-case timed warmups.
 
 ## Website refresh in GitHub Actions
 
-The [**Refresh website benchmarks** workflow](https://github.com/paradedb/paradedb/actions/workflows/refresh-website-benchmarks.yml)
-runs from `paradedb/paradedb` on a dedicated Linux ARM64 runner with the
-`website-benchmarks` label. Use a runner reserved for trusted benchmark jobs.
-The full comparison can take longer than the six-hour GitHub-hosted job
-limit.
+Apply `benchmark-website` to a ParadeDB PR to benchmark its merge revision.
+CI removes the label so it can be reapplied and posts the homepage latency
+table, run, and patch links on the PR. Apply `benchmark-nonspot` first to
+use an on-demand runner. The
+[**Refresh website benchmarks** workflow](https://github.com/paradedb/paradedb/actions/workflows/refresh-website-benchmarks.yml)
+can also be dispatched with a commit or release tag. In **Publish GitHub
+Release**, enable `website_benchmarks` to run it after publication and attach
+the report, patch, and website base revision to the release.
 
-Install Docker, Python 3, and the Linux `taskset` and `flock` utilities on
-the runner. Prepare the three benchmark containers with the published workload
-data and indexes. The launcher uses the existing containers and stops them between
-engines. Keep the database containers at four CPUs and 8 GiB. They need the
-Hacker News dataset in `benchmark`, Stack Overflow posts and comments in
-`benchmark_joins` on ParadeDB and Postgres, and the Cohere 10M vector index in
-the ParadeDB `benchmark` database. The launcher uses the ports and container
-names in the k6 scripts.
+CI provisions the same RunsOn ARM64 runner type as the other benchmark
+workflows. It builds `pg_search` at the selected revision, builds the pinned
+Benchmarker, and uses the benchmark bucket to load the published corpora into
+fresh ParadeDB, PostgreSQL, and Elasticsearch containers. Query measurements
+use four CPUs and 8 GiB per database. CI calibrates the ParadeDB vector
+probe on the held-out Cohere queries and verifies that the measured setting
+reaches at least 95% recall.
 
-In `paradedb/paradedb`, set `WEBSITE_BENCHMARK_DATASETS` to the absolute path
-of the runner's dataset directory. Include `hn`, `stackoverflow-homepage-1m`,
-and `cohere-10m`, including the Cohere held-out vectors and filtered exact
-neighbors in `cohere-10m/k6`. The runner needs write access to this directory
-for the shared lock file. The ParadeDB CI GitHub App needs read access to
-`paradedb/website` so the workflow can generate the data patch against
-website `main`.
+The full HN CSV comes from the legacy archive in the CI benchmark bucket.
+Set `WEBSITE_HN_ARCHIVE` in `paradedb/paradedb` to override its S3 URI if
+the archive moves. The benchmark read role needs access to that object.
+The ParadeDB CI GitHub App needs read access to `paradedb/website` to
+generate the patch against website `main`.
 
-Dispatch the workflow with the installed `pg_search` version. It pins a
-Benchmarker revision with `warmupOnce`. To override it, supply the full commit
-SHA of another revision with that support. The workflow builds k6, checks
-the installed version, and verifies that the selected ParadeDB vector probe
-reaches at least 95% recall. It writes two artifacts.
+The workflow writes two artifacts.
 
 - `website-benchmark-captures` contains the raw k6 dashboards, summaries,
   logs, recall check, and source revisions.
-- `website-benchmark-refresh` contains a patch for the homepage and PostgreSQL
-  comparison data. Review it and apply it to the website checkout with
+- `website-benchmark-refresh` contains the report, website base revision, and
+  patch for the homepage and PostgreSQL comparison data. Apply it with
   `git apply website-benchmark-refresh.patch`.
 
 The patch refreshes text, filters, facets, joins, and ParadeDB vector results.

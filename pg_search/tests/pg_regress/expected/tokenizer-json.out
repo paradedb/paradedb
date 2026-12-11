@@ -249,9 +249,9 @@ SELECT * FROM index_json WHERE j->'key1' ||| 'value1';
 (1 row)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM index_json WHERE j->'key1' ### 'value1';
-ERROR:  field 'j' was tokenized with 'Some("ngram_mingram:2_maxgram:3_prefixonly:false")' which does not support this query type
+ERROR:  this query requires token positions, but field 'j' is indexed without them. pdb.ngram(2,3) cannot record positions because its grams have different sizes. A fixed-size ngram such as pdb.ngram(3,3,'positions=true') can, but it changes which values match
 SELECT * FROM index_json WHERE j->'key1' ### 'value1';
-ERROR:  field 'j' was tokenized with 'Some("ngram_mingram:2_maxgram:3_prefixonly:false")' which does not support this query type
+ERROR:  this query requires token positions, but field 'j' is indexed without them. pdb.ngram(2,3) cannot record positions because its grams have different sizes. A fixed-size ngram such as pdb.ngram(3,3,'positions=true') can, but it changes which values match
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM index_json WHERE j->'key1' === 'value1';
                                        QUERY PLAN                                       
 ----------------------------------------------------------------------------------------

@@ -2243,16 +2243,9 @@ pub enum QueryError {
     #[error("field map json must be an object")]
     FieldMapJsonObject,
     #[error(
-        "field '{field}' was tokenized with '{tokenizer:?}' which does not support this query type"
+        "this query requires token positions, but field '{field}' is indexed without them. {remedy}"
     )]
-    TokenizerDoesNotSupportQueryType {
-        field: FieldName,
-        tokenizer: Option<String>,
-    },
-    #[error(
-        "query requires fields indexed with positions; field '{field}' does not support positions"
-    )]
-    PositionsRequired { field: FieldName },
+    PositionsRequired { field: FieldName, remedy: String },
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
     #[error("wrong type given for field")]
@@ -2260,15 +2253,17 @@ pub enum QueryError {
     #[error("could not build regex with pattern '{1}': {0}")]
     RegexError(#[source] tantivy::TantivyError, String),
     #[error(
-        r#"could not parse query string '{0}'.
-           make sure to use column:term pairs, and to capitalize AND/OR."#
+        "could not parse query string '{0}': the syntax is not valid. Use field:term pairs, and \
+         write AND and OR in uppercase"
     )]
     GrammarParseError(String),
-    #[error(
-        r#"could not parse query string '{1}'.
-           make sure to use column:term pairs, and to capitalize AND/OR."#
-    )]
-    ParseError(#[source] tantivy::query::QueryParserError, String),
+    #[error("could not parse query string '{query}': {cause}")]
+    ParseError {
+        #[source]
+        source: Box<tantivy::query::QueryParserError>,
+        query: String,
+        cause: String,
+    },
     #[error("{0}")]
     TantivyError(#[source] tantivy::TantivyError),
     #[error("{0}")]

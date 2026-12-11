@@ -91,7 +91,7 @@ const DEFAULT_VECTOR_MATCH_FRACTION: f64 = 0.01;
 #[cold]
 #[track_caller]
 fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
-    // Tantivy exposes this failure as a string, not a distinct error variant.
+    // Tantivy exposes these failures as strings, not distinct error variants.
     // Keep its quoted field name and leave unrelated collection errors intact.
     if let tantivy::TantivyError::InvalidArgument(message) = &error
         && let Some(field) = message
@@ -107,6 +107,18 @@ fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
             "Recreate the index with 'columnar=true' on the field's tokenizer, or use \
              pdb.literal or pdb.literal_normalized, which enable columnar storage by default. \
              For a JSON path, configure its parent JSON field.",
+        )
+        .report(pgrx::PgLogLevel::ERROR);
+    }
+    if matches!(&error, tantivy::TantivyError::InvalidArgument(message)
+        if message == "interval must be a positive value")
+    {
+        pgrx::pg_sys::panic::ErrorReport::new(
+            pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            "histogram interval must be greater than zero. Set \"interval\" of each \"histogram\" \
+             aggregation and \"fixed_interval\" of each \"date_histogram\" aggregation to a \
+             positive value, such as 10 or \"1d\"",
+            pgrx::function_name!(),
         )
         .report(pgrx::PgLogLevel::ERROR);
     }

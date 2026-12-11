@@ -25,8 +25,8 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 - `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter, for which `RankJoinRule` picks a different join strategy.
 - `join_hybrid_comments_posts_low_selectivity_uuid` and `join_hybrid_comments_posts_high_selectivity_uuid`: those two queries with UUID keys.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
-- `top_k_vector_chunked`: fetches 400 comment vectors and ranks up to 100 posts by their closest matching comment.
-- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before retrieving the 400 comment candidates.
+- `top_k_vector_chunked`: ranks the top 100 posts by their closest embedded comment.
+- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before ranking the top 100 posts by their closest embedded comment.
 
 A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank fusion.
 
@@ -35,6 +35,27 @@ Each query has a `README.md` that says why it is in the set. It says which workl
 The queries pin the four vector search settings of the HN suite at their defaults, so a new default of those does not change what they measure. `paradedb.vector_cluster_max_probe` is not pinned, so the queries run at its default. The benchmark log has the `EXPLAIN ANALYZE` of each query.
 
 See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings, the query vectors in `query_fixtures/vector.sql`, and how to measure how hard a query is.
+
+## Generate Ground Truth
+
+A `-- @recall <k>` line opts a query into exact ground-truth generation. Set `k` to
+the outer result limit, put the result ID in the first output column, and use one
+named `bench_query_vector(...)` per query. The job runs the tagged SQL with exact
+vector scoring. The grouped queries compute the minimum cosine distance for each
+eligible post, sort by distance and post ID, and take the top 100.
+
+Run **Generate Stack Overflow Ground Truth** on `main` for one heap size:
+
+```sh
+gh workflow run generate-stackoverflow-ground-truth.yml \
+  --repo paradedb/paradedb --ref main -f size=1m
+```
+
+The job writes a versioned bundle under the dataset's S3 prefix at
+`ground-truth/<size>/<run-id>-<attempt>/`. Each workload directory contains
+`queries/stackoverflow_queries.parquet` and `queries/ground_truth_<workload>_<size>.parquet`.
+The job summary reports the S3 path, and `manifest.json` records the heap backup,
+query hashes, and fixture checksums. The manifest is uploaded after the Parquets.
 
 ## Comparison Strategy
 

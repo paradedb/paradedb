@@ -1,0 +1,145 @@
+name: Generate Stack Overflow Ground Truth
+
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: Stack Overflow heap snapshot size
+        type: choice
+        options: [100k, 1m, 20m]
+        default: 1m
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    if: github.ref == 'refs/heads/main'
+    name: Generate Stack Overflow Ground Truth (${{ inputs.size }})
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      id-token: write
+    runs-on:
+      - runs-on=${{ github.run_id }}
+      - retry=when-interrupted
+      - family=c8gd.metal-24xl
+      - image=ubuntu26-full-arm64
+      - extras=s3-cache+git-cache+apt-cache+real-fsync
+    env:
+      DATASET: stackoverflow
+      SIZE: ${{ inputs.size }}
+      PG_VERSION: "19"
+      INDEX: vector_unpartitioned
+      PDBENCH_REF: 4698ed1074d207890cf0a704d254c37f5dd85a6d # pdbench #73
+
+    steps:
+      - name: Checkout ParadeDB
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Configure RunsOn Caching
+        uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
+
+      - name: Create pdbench Checkout Token
+        id: pdbench_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
+          owner: paradedb
+          repositories: pdbench
+          permission-contents: read
+
+      - name: Checkout pdbench
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: paradedb/pdbench
+          ref: ${{ env.PDBENCH_REF }}
+          path: pdbench
+          token: ${{ steps.pdbench_token.outputs.token }}
+          persist-credentials: false
+
+      - name: Set Up Benchmark Cluster
+        uses: ./.github/actions/setup-benchmark-cluster
+        with:
+          pg_version: ${{ env.PG_VERSION }}
+
+      - name: Build pdbench
+        uses: ./.github/actions/build-pdbench
+
+      - name: Install Python Virtual Environment Support
+        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          packages: python3-venv
+
+      - name: Configure AWS Read Credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        with:
+          role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-read
+          role-session-name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          role-duration-seconds: 21600
+          allowed-account-ids: "858265286872"
+          unset-current-credentials: true
+          aws-region: us-east-1
+
+      - name: Restore Stack Overflow Snapshot and Prepare Indexes
+        working-directory: benchmarks
+        run: |
+          set -euo pipefail
+          url="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
+          echo "PDBENCH_URL=$url" >> "$GITHUB_ENV"
+          state="$RUNNER_TEMP/stackoverflow-restore.json"
+          restore_args=(
+            --dataset "$DATASET" --size "$SIZE" --pg-major "$PG_VERSION"
+            --pgdata "$HOME/.pgrx/data-${PG_VERSION}"
+          )
+          (cd ../pg_search && cargo pgrx stop "pg${PG_VERSION}")
+          cargo run --release -- restore-snapshot "${restore_args[@]}" --index "$INDEX" \
+            --runner-class c8gd.metal-24xl --build-setting maintenance_work_mem=12GB \
+            --build-setting max_parallel_maintenance_workers=8 --state-file "$state"
+          (cd ../pg_search && cargo pgrx start "pg${PG_VERSION}")
+
+          if jq -e '.hit' "$state" >/dev/null; then
+            if cargo run --release -- refresh-extension --mode index --url "$url"; then
+              exit 0
+            fi
+            backup=$(jq -er '.manifest.heap_id' "$state")
+            (cd ../pg_search && cargo pgrx stop "pg${PG_VERSION}")
+            cargo run --release -- restore-snapshot "${restore_args[@]}" --heap-only --backup "$backup"
+            (cd ../pg_search && cargo pgrx start "pg${PG_VERSION}")
+          fi
+          cargo run --release -- refresh-extension --mode heap --url "$url"
+          cargo run --release -- benchmark --url "$url" --dataset "$DATASET" \
+            --index "$INDEX" --size "$SIZE" --build-only
+
+      - name: Compute Exact Ground Truth
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/stackoverflow-gt-venv"
+          python="$RUNNER_TEMP/stackoverflow-gt-venv/bin/python"
+          "$python" -m pip install --only-binary=:all: duckdb==2.0.0
+          "$python" benchmarks/stackoverflow/ground_truth.py --url "$PDBENCH_URL" \
+            --snapshot-state "$RUNNER_TEMP/stackoverflow-restore.json" \
+            --work "$RUNNER_TEMP/stackoverflow-gt-work" --output "$RUNNER_TEMP/stackoverflow-gt" \
+            --paradedb-ref "$GITHUB_SHA" --pdbench-ref "$PDBENCH_REF"
+
+      - name: Configure AWS Write Credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        with:
+          role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-write
+          role-session-name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}-gt
+          allowed-account-ids: "858265286872"
+          unset-current-credentials: true
+          aws-region: us-east-1
+
+      - name: Publish Ground Truth
+        run: |
+          set -euo pipefail
+          fixtures="$RUNNER_TEMP/stackoverflow-gt"
+          base=$(python3 -c 'import tomllib; print(tomllib.load(open("benchmarks/datasets/stackoverflow/config.toml", "rb"))["s3_base_path"])')
+          destination="${base%/}/ground-truth/$SIZE/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          aws s3 cp "$fixtures/" "$destination/" --recursive --exclude manifest.json --only-show-errors
+          aws s3 cp "$fixtures/manifest.json" "$destination/manifest.json" --only-show-errors
+          printf 'Ground-truth manifest %s/manifest.json\n' "$destination" >> "$GITHUB_STEP_SUMMARY"

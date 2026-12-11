@@ -1,6 +1,5 @@
 -- Warnings about a partial index name the index and its WHERE clause. Warnings about a source
 -- that the aggregate scan cannot read name it the way the query wrote it.
-\set VERBOSITY default
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -17,9 +16,7 @@ ANALYZE ssd_right;
 SELECT explain_redact_oid($$
 SELECT count(*) FROM ssd_left WHERE category ||| 'a'
 $$, 'COSTS OFF');
-WARNING:  Aggregate Scan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (table: ssd_left)
-HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Aggregate Scan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ssd_left)
                                                                                                                                                                                                                                                                               explain_redact_oid                                                                                                                                                                                                                                                                               
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -28,9 +25,7 @@ To disable this warning: SET paradedb.planner_warnings = 'off'
 (3 rows)
 
 SELECT count(*) FROM ssd_left WHERE category ||| 'a';
-WARNING:  Aggregate Scan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (table: ssd_left)
-HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Aggregate Scan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ssd_left)
  count 
 -------
    300
@@ -40,9 +35,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
 WHERE l.category ||| 'a'
 $$, 'COSTS OFF');
-WARNING:  Aggregate Scan (DataFusion) not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (tables: l, r)
-HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Aggregate Scan (DataFusion) not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause (tables: l, r)
                                                                                                                                                                                                                                                                        explain_redact_oid                                                                                                                                                                                                                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -58,9 +51,7 @@ SELECT explain_redact_oid($$
 SELECT l.id FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
 WHERE l.category ||| 'a' ORDER BY l.id LIMIT 5
 $$, 'COSTS OFF');
-WARNING:  JoinScan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows (tables: l, r)
-HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  JoinScan not used: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause (tables: l, r)
                                                                                                                                                                                                                                                                        explain_redact_oid                                                                                                                                                                                                                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -76,9 +67,8 @@ To disable this warning: SET paradedb.planner_warnings = 'off'
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb)
 FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
 WHERE l.category ||| 'a';
-ERROR:  Cannot execute pdb.agg: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows
-HINT:  If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause.
--- The index from the hint covers every row and gives the same count.
+ERROR:  Cannot execute pdb.agg: partial index "ssd_left_idx" has only the rows where active, and this query may need other rows. If the query needs those rows, recreate index "ssd_left_idx" without its WHERE clause
+-- The index from the remedy covers every row and gives the same count.
 DROP INDEX ssd_left_idx;
 CREATE INDEX ssd_left_idx ON ssd_left USING paradedb (id, category);
 EXPLAIN (COSTS OFF)

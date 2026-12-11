@@ -20,9 +20,9 @@ use crate::postgres::rel::PgSearchRelation;
 use pgrx::pg_sys;
 use std::ffi::{CStr, CString};
 
-/// The reason and the `HINT` for a query that does not imply the WHERE clause of the partial
-/// `index`. The hint never says to add the clause to the query, which would drop rows.
-pub fn partial_index_decline(index: &PgSearchRelation) -> (String, String) {
+/// Why a query that does not imply the WHERE clause of the partial `index` cannot use it, and
+/// what to do. The remedy never says to add the clause to the query, which would drop rows.
+pub fn partial_index_decline(index: &PgSearchRelation) -> String {
     let index_name = root_index_name(index);
     let reason = match index_predicate(index) {
         Some(predicate) => format!(
@@ -31,10 +31,10 @@ pub fn partial_index_decline(index: &PgSearchRelation) -> (String, String) {
         ),
         None => format!("partial index \"{index_name}\" may not have every row this query needs"),
     };
-    let hint = format!(
-        "If the query needs those rows, recreate index \"{index_name}\" without its WHERE clause."
-    );
-    (reason, hint)
+    format!(
+        "{reason}. If the query needs those rows, recreate index \"{index_name}\" without its \
+         WHERE clause"
+    )
 }
 
 /// The WHERE clause of `index` as SQL.

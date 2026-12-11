@@ -497,11 +497,10 @@ impl CustomScanClause for AggregateCSClause {
         // clauses below report a narrower reason for the same decline.
         let (restrict_info, _) = restrict_info(args.input_rel());
         if missing_partial_index_predicate(index.rd_indpred, &restrict_info) {
-            let (message, hint) = partial_index_decline(index);
-            return Err(CustomScanBuildError::IncompatibleWithHint {
-                message,
-                hint: Box::new(move || Some(hint)),
-            });
+            let index = index.clone();
+            return Err(CustomScanBuildError::IncompatibleWithRemedy(Box::new(
+                move || partial_index_decline(&index),
+            )));
         }
 
         let targetlist = TargetList::from_pg(args, context)?;

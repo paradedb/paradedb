@@ -2,5 +2,4 @@
 header: stability
 ---
 
-- When a query does not imply the `WHERE` clause of a partial index, the aggregate scan and join scan warnings now name the index and its `WHERE` clause. A `HINT` says to recreate the index without the clause if the query needs the other rows.
-- When the aggregate scan over a join cannot read a source, the warning now names it as the query wrote it, for example `orders AS o is a partitioned table`, instead of its range table index. The warnings of the aggregate scan over a join list the table aliases instead of `(table: join)`.
+- When a query does not imply the `WHERE` clause of a partial index, the aggregate scan and join scan warnings now name the index and its `WHERE` clause, and say to recreate the index without the clause if the query needs the other rows. When the aggregate scan over a join cannot read a source, the warning now names it as the query wrote it, for example `orders AS o is a partitioned table`, instead of its range table index. The warnings of the aggregate scan over a join list the table aliases instead of `(table: join)`.

@@ -2695,16 +2695,9 @@ impl JoinScan {
         };
 
         // Extract join tree from parse
-        let (mut plan, multi_table_clauses) = datafusion_build::extract_join_tree_from_parse(
-            root, &sources, path_info,
-        )
-        .map_err(|e| {
-            let reason = JoinDeclineReason::new(format!("JoinScan not used: {}", e.reason));
-            warn(match e.hint {
-                Some(hint) => reason.with_hint(hint),
-                None => reason,
-            })
-        })?;
+        let (mut plan, multi_table_clauses) =
+            datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
+                .map_err(|e| warn(JoinDeclineReason::new(format!("JoinScan not used: {e}"))))?;
 
         // Need at least one search predicate in the plan (unless enable_custom_scan_without_operator is set).
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.

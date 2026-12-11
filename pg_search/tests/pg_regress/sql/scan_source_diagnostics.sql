@@ -1,6 +1,5 @@
 -- Warnings about a partial index name the index and its WHERE clause. Warnings about a source
 -- that the aggregate scan cannot read name it the way the query wrote it.
-\set VERBOSITY default
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -32,7 +31,7 @@ SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb)
 FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
 WHERE l.category ||| 'a';
 
--- The index from the hint covers every row and gives the same count.
+-- The index from the remedy covers every row and gives the same count.
 DROP INDEX ssd_left_idx;
 CREATE INDEX ssd_left_idx ON ssd_left USING paradedb (id, category);
 EXPLAIN (COSTS OFF)

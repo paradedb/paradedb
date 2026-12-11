@@ -148,7 +148,7 @@ pub mod planning;
 pub mod predicate;
 pub mod privdat;
 pub mod scan_state;
-mod vector_explain;
+pub(crate) mod vector_explain;
 pub mod window_func;
 
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};

@@ -150,6 +150,12 @@ mod typedef {
 
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn boost_out(input: BoostType) -> CString {
+        // Print what `boost_in` read, so a dumped view reads back the same query.
+        if let pdb::Query::ScoreAdjusted { query, score: None } = &input.0
+            && let Some(string) = query.plain_string()
+        {
+            return CString::new(string).expect("boost input must not contain NUL");
+        }
         query_out(input.0)
     }
 
@@ -176,7 +182,7 @@ mod typedef {
     #[pg_extern(schema = "pdb", immutable, parallel_safe)]
     fn boost_typmod_out(typmod: i32) -> CString {
         let boost = deserialize_i32_to_f32(typmod);
-        CString::from_str(&boost.to_string()).unwrap()
+        CString::from_str(&format!("({boost})")).unwrap()
     }
 
     extension_sql!(

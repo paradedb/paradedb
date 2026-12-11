@@ -440,6 +440,19 @@ impl pdb::Query {
         }
     }
 
+    /// The string of a query that [`Self::unclassified_string`] made, with nothing added since.
+    pub fn plain_string(&self) -> Option<&str> {
+        match self {
+            pdb::Query::UnclassifiedString {
+                string,
+                fuzzy_data: None,
+                slop_data: None,
+                synonyms: None,
+            } => Some(string),
+            _ => None,
+        }
+    }
+
     pub fn unclassified_string_with_fuzz(s: &str, fuzz: FuzzyData) -> pdb::Query {
         pdb::Query::UnclassifiedString {
             string: s.to_string(),

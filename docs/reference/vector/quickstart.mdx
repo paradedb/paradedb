@@ -6,10 +6,14 @@ canonical: https://www.paradedb.com/docs/reference/vector/quickstart
 ---
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements. If you have an existing pgvector column, see [Compatibility with
-  pgvector
-  Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
+  We recommend **`0.28.0`** or later for substantial improvements to vector
+  search. Vector search works best on mostly static datasets while we develop
+  incremental index maintenance.
+
+If you have an existing pgvector column, see [Compatibility with
+pgvector
+Types](/reference/indexing/field-types/vector#compatibility-with-pgvector-types).
+
 </Note>
 
 This quickstart uses `search_idx` to find the nearest neighbors in `mock_items`. See [How Vector Search Works](/concepts/vector/overview) for how ParadeDB runs the search.

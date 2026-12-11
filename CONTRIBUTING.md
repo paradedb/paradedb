@@ -2,30 +2,36 @@
 
 Welcome! We're excited that you're interested in contributing to ParadeDB and want to make the process as smooth as possible.
 
-## Technical Info
+If you have questions, reach out in the [ParadeDB Community Slack](https://www.paradedb.com/slack) or email [support@paradedb.com](mailto:support@paradedb.com).
 
-Before submitting a pull request, please review this document, which outlines what conventions to follow when submitting changes. If you have any questions not covered in this document, please reach out to us in the [ParadeDB Community Slack](https://paradedb.com/slack) or via [email](mailto:support@paradedb.com).
+## Code of Conduct
 
-### Selecting GitHub Issues
+Please follow our [Code of Conduct](CODE_OF_CONDUCT.md). You can report unacceptable behavior to [community@paradedb.com](mailto:community@paradedb.com).
+
+## Reporting a Bug
+
+Search [GitHub Issues](https://github.com/paradedb/paradedb/issues) for an existing report. If you open a new issue, include the ParadeDB and PostgreSQL versions, the expected and actual results, and the smallest SQL script or test that reproduces the problem. For a query planning or performance issue, include the relevant `EXPLAIN` output and enough detail about the data and configuration to reproduce it. For security reports, follow [SECURITY.md](SECURITY.md).
+
+## Selecting GitHub Issues
 
 All external contributions should be associated with a GitHub issue. If there is no open issue for the bug or feature that you'd like to work on, please open one first. When selecting an issue to work on, we recommend focusing on issues labelled `good first issue`.
 
 Ideal issues for external contributors include well-scoped, individual features (e.g. adding support for a new tokenizer), as those are less likely to conflict with our general development process. We welcome small documentation contributions that accompany a feature, correct wrong information or fix typos, but will not accept "general improvement" documentation PRs.
 
-### Claiming GitHub Issues
+## Claiming GitHub Issues
 
 Before claiming an issue, check that it is not already assigned and that nobody else is working on it. Comment `/take` on an unassigned issue to have the workflow automatically assign it to you. If you can no longer work on an assigned issue, let us know in the issue comments and release the assignment.
 
 If you are an external contributor, please work on one pull request at a time. Wait until it is merged or closed before opening another.
 
-### Development Workflow
+## Development Workflow
 
 ParadeDB's `pg_search` Postgres extension is written in Rust and distributed as
 prebuilt extension packages and Docker images. Development is done with `pgrx`.
 For instructions on setting up your development environment, building, and running
-`pg_search` locally, see the [pg_search README](/pg_search/README.md).
+`pg_search` locally, see the [pg_search README](pg_search/README.md).
 
-### Pull Request Workflow
+## Pull Request Workflow
 
 All changes to ParadeDB happen through GitHub pull requests. Here is the recommended flow for making a change:
 
@@ -34,51 +40,7 @@ All changes to ParadeDB happen through GitHub pull requests. Here is the recomme
 3. Fork the ParadeDB repo and branch out from the `main` branch.
 4. Install [prek](https://github.com/j178/prek) hooks within your fork with `prek install` to ensure code quality and consistency with upstream.
 5. Make your changes. If you've added new functionality, please add tests. We will not merge a feature without appropriate tests.
-6. Add release fragments (if applicable):
-   - Changelog fragment: If your PR introduces a user-facing feature, fix, or improvement, add a fragment in `docs/project/changelog/unreleased/<PR_NUMBER>.<category>.mdx` (e.g. `1234.bugfix.mdx` or `1234.feature.mdx`). Include frontmatter specifying the section header:
-
-     ```markdown
-     ---
-     header: stability
-     ---
-
-     Fixed an issue where blocks could get added to the free space map twice.
-     ```
-
-     Available `header` keys in `.changelog_headers.json` include `features`, `performance`, `stability`, `breaking`, and `docs`.
-
-     For significant features spanning multiple paragraphs or including code examples, specify a `title` in frontmatter so the fragment renders as a dedicated subsection (`### <Title>`):
-
-     ```markdown
-     ---
-     header: features
-     title: Window Aggregate Pushdown over Joins
-     ---
-
-     Global window aggregates are now pushed down over joins via the ParadeDB Join Scan.
-     ...
-     ```
-
-     Any fragment that is not formatted as a single bullet point must declare a `title` in its frontmatter (enforced in CI).
-
-   - SQL migration fragment: If your PR modifies the SQL schema/DDL of `pg_search` (such as adding or modifying functions, procedures, types, or opclasses), add a migration fragment in `pg_search/sql/unreleased/<PR_NUMBER>.<short_description>.sql`. SchemaBot enforces this in CI and will suggest the exact SQL statements if missing.
-
-     **Fragment Rules & Dependencies:**
-     - **Atomic & Identical:** Fragments on stable branches (`0.*.x`) must be byte-for-byte identical to their counterpart on `main`.
-     - **Separate Released vs. Unreleased Modifications:** Never modify an object introduced in an unreleased fragment in the same fragment that modifies previously released objects. If a PR touches both (e.g. adding `PARALLEL = SAFE` to an existing function and a newly introduced function), split them into two fragments:
-       1. `<PR_NUMBER>.<desc>.sql`: touches released objects only (can be safely backported to stable branches).
-       2. `<PR_NUMBER>.<desc>_<feature>.sql`: touches the unreleased object, with `-- depends-on: <ORIGINAL_PR>` in the header (remains on `main` only).
-     - **Declare Dependencies:** If a fragment depends on schema introduced in an earlier unreleased fragment, declare it at the top of the file:
-
-       ```sql
-       -- depends-on: 6099
-       CREATE OR REPLACE AGGREGATE ...
-       ```
-
-       Multiple dependencies can be comma-separated: `-- depends-on: 1234, 5678`.
-
-     - **Backport Constraints:** A fragment declaring `-- depends-on: <PR>` cannot be backported to a stable branch unless that dependency PR is already present on the branch.
-
+6. Add any required [release fragments](#release-fragments) and update the [documentation](#documentation).
 7. Open a pull request towards the `main` branch. Ensure that all tests and checks pass. Note that the ParadeDB repository has pull request title linting in place and follows the [Conventional Commits spec](https://github.com/amannn/action-semantic-pull-request).
 8. Keep your pull request focused on the scope of its associated issue. Pull requests that balloon in scope (e.g. bundling unrelated refactors, tangential cleanups, or additional features into a single change) will not be reviewed or merged. If you discover related work that should be done, please open a separate issue and pull request for it.
 9. Include evidence that the change solves the problem:
@@ -87,25 +49,82 @@ All changes to ParadeDB happen through GitHub pull requests. Here is the recomme
    - Features need a clear description of the intended behavior and relevant tests.
    - Explain what you tested, the results, and any limitations. Passing CI alone does not establish correctness or usefulness.
 
-### Review Expectations
+## Formatting and CI
+
+Run `cargo fmt --all -- --check` from the repository root for Rust changes. If it reports differences, run `cargo fmt --all` and review the diff. Run the relevant [tests](#testing) locally before opening the pull request.
+
+If CI fails, start with the failing job's logs and rerun the same command against the PostgreSQL version and features used by that job. If the same failure occurs on `main` or another PR, link the evidence in your PR.
+
+## Release Fragments
+
+### Changelog fragments
+
+If your PR introduces a user-facing feature, fix, or improvement, add a fragment in `docs/project/changelog/unreleased/<PR_NUMBER>.<category>.mdx` (e.g. `1234.bugfix.mdx` or `1234.feature.mdx`). Include frontmatter specifying the section header:
+
+```markdown
+---
+header: stability
+---
+
+Fixed an issue where blocks could get added to the free space map twice.
+```
+
+Available `header` keys in `.changelog_headers.json` include `features`, `performance`, `stability`, `breaking`, and `docs`.
+
+For significant features spanning multiple paragraphs or including code examples, specify a `title` in frontmatter so the fragment renders as a dedicated subsection (`### <Title>`):
+
+```markdown
+---
+header: features
+title: Window Aggregate Pushdown over Joins
+---
+
+Global window aggregates are now pushed down over joins via the ParadeDB Join Scan.
+...
+```
+
+Any fragment that is not formatted as a single bullet point must declare a `title` in its frontmatter (enforced in CI).
+
+### SQL migration fragments
+
+If your PR modifies the SQL schema/DDL of `pg_search` (such as adding or modifying functions, procedures, types, or opclasses), add a migration fragment in `pg_search/sql/unreleased/<PR_NUMBER>.<short_description>.sql`. SchemaBot enforces this in CI and will suggest the exact SQL statements if missing.
+
+**Fragment Rules & Dependencies:**
+
+- **Atomic & Identical:** Fragments on stable branches (`0.*.x`) must be byte-for-byte identical to their counterpart on `main`.
+- **Separate Released vs. Unreleased Modifications:** Never modify an object introduced in an unreleased fragment in the same fragment that modifies previously released objects. If a PR touches both (e.g. adding `PARALLEL = SAFE` to an existing function and a newly introduced function), split them into two fragments:
+  1. `<PR_NUMBER>.<desc>.sql`: touches released objects only (can be safely backported to stable branches).
+  2. `<PR_NUMBER>.<desc>_<feature>.sql`: touches the unreleased object, with `-- depends-on: <ORIGINAL_PR>` in the header (remains on `main` only).
+- **Declare Dependencies:** If a fragment depends on schema introduced in an earlier unreleased fragment, declare it at the top of the file:
+
+  ```sql
+  -- depends-on: 6099
+  CREATE OR REPLACE AGGREGATE ...
+  ```
+
+  Multiple dependencies can be comma-separated: `-- depends-on: 1234, 5678`.
+
+- **Backport Constraints:** A fragment declaring `-- depends-on: <PR>` cannot be backported to a stable branch unless that dependency PR is already present on the branch.
+
+## Review Expectations
 
 Maintainer time is limited, and not every pull request will be reviewed. We may close pull requests that lack tests or evidence, go beyond the scope of the issue, or need substantial work from maintainers before they can be merged. Repeated spam may result in an account being blocked.
 
-### Use of AI Tools
+## Use of AI Tools
 
 We don't care what tools you use to write your code. You are free to use AI agents and assistants to help you write, refactor, or debug your contributions. However, by submitting a pull request, you confirm that you fully understand the code you are submitting and that you stand behind it. AI slop will be rejected.
 
 Write pull request descriptions and review replies in your own words. You should be able to explain your changes and answer questions yourself. Do not use an AI agent to respond to maintainers on your behalf. Pull requests whose authors cannot explain their code or engage in the review themselves will be closed.
 
-### Documentation
+## Documentation
 
 ParadeDB's public-facing documentation is stored in the `docs` folder. If you are adding a new feature that requires new documentation, please include the documentation in your pull request. We will not merge a feature without appropriate documentation.
 
-### Testing
+## Testing
 
 ParadeDB has four main test categories. For a full overview of how and when to use them, please see their respective documentation:
 
-#### 1. pg_regress tests
+### 1. pg_regress tests
 
 Located in `pg_search/tests/pg_regress`.
 
@@ -113,7 +132,7 @@ Located in `pg_search/tests/pg_regress`.
 - **Running:** From `pg_search/`, run them with `cargo pgrx regress --auto`. To run a specific test, pass its name, for example `cargo pgrx regress --auto pg19 PREFIX_your_test`. There is no need to manually install the extension: it is handled automatically.
 - **Details:** See [`pg_search/tests/pg_regress/README.md`](pg_search/tests/pg_regress/README.md) for more details.
 
-#### 2. Integration tests
+### 2. Integration tests
 
 Located in the `tests/` directory.
 
@@ -121,7 +140,7 @@ Located in the `tests/` directory.
 - **Running:** Since these run outside the process, they need the extension to already be installed. Run them with `cargo test -p tests -- a_specific_method_to_run`.
 - **Details:** See [`tests/README.md`](tests/README.md) for more details.
 
-#### 3. Unit tests
+### 3. Unit tests
 
 Located across `pg_search` and its internal workspace crates (see [`pg_search/README.md`](pg_search/README.md#crate-layout)).
 
@@ -132,7 +151,7 @@ Located across `pg_search` and its internal workspace crates (see [`pg_search/RE
 - **Running:** Run them with `cargo test -p <crate> -- a_specific_method_to_run`. There is no need to pre-install the extension for `#[pg_test]` annotated tests (the annotation automatically handles it).
 - **Details:** See [`pg_search/README.md`](pg_search/README.md#testing) for more details.
 
-#### 4. Stress tests (Stressgres)
+### 4. Stress tests (Stressgres)
 
 Located in the `stressgres/` directory.
 
@@ -140,7 +159,7 @@ Located in the `stressgres/` directory.
 - **Running:** Run a suite interactively with `cargo run -p stressgres -- ui stressgres/suites/single-node-planner-paths.toml`, or headlessly with `cargo run -p stressgres -- headless stressgres/suites/single-node-planner-paths.toml --runtime=300000`.
 - **Details:** See [`stressgres/README.md`](stressgres/README.md) for more details.
 
-#### Helper scripts
+### Helper scripts
 
 Two scripts in `scripts/` wrap the install-and-start dance for a throwaway instance, for when you want a psql prompt or a test run against a freshly built extension:
 
@@ -155,7 +174,7 @@ In order for us, ParadeDB, Inc., to accept patches and other contributions from 
 
 ParadeDB uses a tool called CLA Assistant to help us track contributors' CLA status. CLA Assistant will post a comment to your pull request indicating whether you have signed the CLA. If you have not signed the CLA, you must do so before we can accept your contribution. Signing the CLA is a one-time process, is valid for all future contributions to ParadeDB, and can be done in under a minute by signing in with your GitHub account.
 
-If you have any questions about the CLA, please reach out to us in the [ParadeDB Community Slack](https://paradedb.com/slack) or via email at [legal@paradedb.com](mailto:legal@paradedb.com).
+If you have any questions about the CLA, please reach out to us in the [ParadeDB Community Slack](https://www.paradedb.com/slack) or via email at [legal@paradedb.com](mailto:legal@paradedb.com).
 
 ### License
 

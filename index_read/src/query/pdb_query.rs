@@ -23,7 +23,7 @@ use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
 };
 use crate::postgres::catalog::OidExt;
-use crate::postgres::columnar_hint::columnar_hint;
+use crate::postgres::columnar_remedy::columnar_remedy;
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes, root_index_name};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -3145,18 +3145,19 @@ fn exists(field: FieldName, searcher: &Searcher, index_oid: pgrx::pg_sys::Oid) -
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
     if !field_type.is_fast() {
         let index = PgSearchRelation::open(index_oid);
-        let mut report = ErrorReport::new(
-            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-            format!(
-                "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
-                root_index_name(&index)
-            ),
-            pgrx::function_name!(),
+        let mut message = format!(
+            "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
+            root_index_name(&index)
         );
-        if let Some(hint) = columnar_hint(&index, &field) {
-            report = report.set_hint(hint);
+        if let Some(remedy) = columnar_remedy(&index, &field) {
+            message = format!("{message}. {}", remedy.trim_end_matches('.'));
         }
-        report.report(PgLogLevel::ERROR);
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            message,
+            pgrx::function_name!(),
+        )
+        .report(PgLogLevel::ERROR);
     }
     ExistsQuery::new(field.into_inner(), field_type.is_json())
 }

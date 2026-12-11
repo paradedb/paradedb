@@ -3,8 +3,6 @@
 -- queries with LIMIT cannot use Top K scan optimization
 
 \i common/common_setup.sql
--- Show the HINT of each warning, which holds the remedy.
-\set VERBOSITY default
 
 -- Create test table with appropriate data
 CALL pdb.create_paradedb_test_table(

@@ -56,7 +56,7 @@ use crate::postgres::customscan::basescan::exec_methods::{
 };
 use crate::postgres::customscan::basescan::privdat::{PrivateData, VectorFilterPlan};
 
-use crate::postgres::columnar_hint::columnar_hint;
+use crate::postgres::columnar_remedy::columnar_remedy;
 use crate::postgres::customscan::basescan::projections::snippet::{
     SnippetType, snippet_funcoids, snippet_positions_funcoids, snippets_funcoids, uses_snippets,
 };
@@ -2599,22 +2599,21 @@ fn warn_vector_metric_mismatch(
         return;
     }
 
-    BaseScan::add_planner_warning_with_hint(
+    BaseScan::add_planner_warning(
         format!(
             "Query has LIMIT {} but is not using Top K scan (using {} instead). \
              Reason: ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
              the {} opclass ({:?}). \
-             This may cause poor performance on large datasets",
+             This may cause poor performance on large datasets. \
+             Remedies: Either change the ORDER BY operator to {} (matching the index opclass), \
+             or rebuild the index with the {} opclass on the vector column. \
+             To disable this warning: SET paradedb.planner_warnings = 'off'",
             limit_offset.limit,
             method_name,
             op_metric.operator(),
             op_metric,
             field_metric.opclass_name(),
             field_metric,
-        ),
-        format!(
-            "Either change the ORDER BY operator to {} (matching the index opclass), \
-             or rebuild the index with the {} opclass on the vector column.",
             field_metric.operator(),
             op_metric.opclass_name(),
         ),
@@ -2694,7 +2693,7 @@ fn validate_topk_expectation(
                     "ORDER BY column \"{field}\" is not columnar in index \"{}\"",
                     root_index_name(&index)
                 ),
-                columnar_hint(&index, field).unwrap_or_else(|| ORDER_BY_REMEDY.to_string()),
+                columnar_remedy(&index, field).unwrap_or_else(|| ORDER_BY_REMEDY.to_string()),
             )
         }
         PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched, .. }) => (
@@ -2754,14 +2753,15 @@ fn validate_topk_expectation(
         ),
     };
 
-    BaseScan::add_planner_warning_with_hint(
+    BaseScan::add_planner_warning(
         format!(
             "Query has LIMIT {} but is not using Top K scan (using {} instead). \
              Reason: {}. \
-             This may cause poor performance on large datasets",
-            limit, method_name, reason
+             This may cause poor performance on large datasets. \
+             Remedies: {} \
+             To disable this warning: SET paradedb.planner_warnings = 'off'",
+            limit, method_name, reason, remedy
         ),
-        remedy,
         table_name,
     );
 }

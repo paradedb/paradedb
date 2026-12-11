@@ -130,8 +130,7 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
-use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTupleDesc, pg_sys};
+use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
@@ -1696,7 +1695,7 @@ impl AggregateScan {
                 })]
             }
             Err(error) => {
-                let Some((e, hint)) = error.into_reason() else {
+                let Some(reason) = error.into_reason() else {
                     return Vec::new();
                 };
                 if ungrouped_pdb_agg {
@@ -1707,33 +1706,16 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    let mut report = ErrorReport::new(
-                        PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
-                        format!("Cannot execute pdb.agg: {e}"),
-                        pgrx::function_name!(),
-                    );
-                    if let Some(hint) = hint.and_then(|hint| hint()) {
-                        report = report.set_hint(hint);
-                    }
-                    report.report(PgLogLevel::ERROR);
+                    pgrx::error!("Cannot execute pdb.agg: {}", reason());
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
-                    let table = _table.name().to_string();
-                    match hint.and_then(|hint| hint()) {
-                        Some(hint) => Self::add_planner_warning_with_hint(
-                            format!("Aggregate Scan not used: {e}"),
-                            hint,
-                            table,
-                        ),
-                        None => Self::add_planner_warning(
-                            format!(
-                                "Aggregate Scan not used: {e}. \
-                                 To disable this warning: SET paradedb.planner_warnings = 'off'"
-                            ),
-                            table,
-                        ),
-                    }
+                    let warning_msg = format!(
+                        "Aggregate Scan not used: {}. \
+                         To disable this warning: SET paradedb.planner_warnings = 'off'",
+                        reason(),
+                    );
+                    Self::add_planner_warning(warning_msg, _table.name().to_string());
                 }
                 Vec::new()
             }

@@ -26,12 +26,12 @@ use crate::schema::SearchFieldType;
 use pgrx::pg_sys;
 use pgrx::spi::quote_identifier;
 
-/// The `HINT` for a text or JSON field of `index` without columnar storage. `None` when the
-/// field has no tokenizer that `'columnar=true'` can be added to.
+/// How to add columnar storage to a text or JSON field of `index`. `None` when the field has no
+/// tokenizer that `'columnar=true'` can be added to.
 ///
 /// A JSON path names its parent JSON column, which holds the setting. A different tokenizer
-/// would change which rows a search matches, so the hint keeps the tokenizer and its options.
-pub fn columnar_hint(index: &PgSearchRelation, field: &str) -> Option<String> {
+/// would change which rows a search matches, so the remedy keeps the tokenizer and its options.
+pub fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> {
     let index_name = root_index_name(index);
     let root = FieldName::from(field).root();
     if let Some(option) = v1_option_of(index, &root) {
@@ -75,7 +75,7 @@ pub fn columnar_hint(index: &PgSearchRelation, field: &str) -> Option<String> {
         FieldSource::Heap { attno } => {
             let heap = index.heap_relation()?;
             let column = quote_identifier(heap.tuple_desc().get(attno)?.name());
-            Some(replace_hint(
+            Some(replace_remedy(
                 &index_name,
                 &column,
                 &format!("({column}::{columnar})"),
@@ -91,7 +91,7 @@ pub fn columnar_hint(index: &PgSearchRelation, field: &str) -> Option<String> {
             } else {
                 format!("({operand})")
             };
-            Some(replace_hint(
+            Some(replace_remedy(
                 &index_name,
                 &current,
                 &format!("({operand}::{columnar})"),
@@ -114,7 +114,7 @@ pub fn columnar_hint(index: &PgSearchRelation, field: &str) -> Option<String> {
     }
 }
 
-fn replace_hint(index_name: &str, current: &str, columnar: &str) -> String {
+fn replace_remedy(index_name: &str, current: &str, columnar: &str) -> String {
     format!(
         "Recreate index \"{index_name}\" and replace {current} with {columnar}. \
          This adds columnar storage and keeps the tokenizer and its options."

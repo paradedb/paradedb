@@ -200,25 +200,6 @@ pub trait CustomScan: Default + Sized {
         )
     }
 
-    fn add_planner_warning_with_hint<
-        S: Into<String>,
-        H: Into<String>,
-        C: crate::postgres::planner_warnings::ToWarningContexts,
-    >(
-        message: S,
-        hint: H,
-        contexts: C,
-    ) {
-        crate::postgres::planner_warnings::add_planner_warning_with_hint(
-            Self::NAME
-                .to_str()
-                .expect("CustomScan name should be valid UTF-8"),
-            message,
-            hint,
-            contexts,
-        )
-    }
-
     fn add_detailed_planner_warning<
         S: Into<String>,
         C: crate::postgres::planner_warnings::ToWarningContexts,

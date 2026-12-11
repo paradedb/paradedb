@@ -381,9 +381,7 @@ LIMIT 5;
 
 <Accordion title = "Expected Response">
 ```csv
-WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index. This may cause poor performance on large datasets (table: mock_items)
-HINT:  Specify COLLATE "C" in your query, or use a byte-ordered collation instead.
-To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Specify COLLATE "C" in your query, or use a byte-ordered collation instead. To disable this warning: SET paradedb.planner_warnings = 'off' (table: mock_items)
                                                                                                       QUERY PLAN
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

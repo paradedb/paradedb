@@ -24,9 +24,6 @@ use pgrx::pg_sys;
 
 use crate::api::HashMap;
 
-/// The last line of the `HINT` of a planner warning.
-const DISABLE_WARNING_HINT: &str = "To disable this warning: SET paradedb.planner_warnings = 'off'";
-
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 
@@ -34,8 +31,6 @@ pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 pub struct WarningData {
     pub contexts: BTreeSet<String>,
     pub details: BTreeSet<String>,
-    /// In the order they were added.
-    pub hints: Vec<String>,
     pub has_contexts: bool,
 }
 
@@ -130,51 +125,12 @@ pub fn add_detailed_planner_warning<
     contexts: C,
     details: D,
 ) {
-    record_planner_warning(
-        category.into(),
-        message.into(),
-        contexts.to_warning_contexts(),
-        details.into_iter().collect(),
-        None,
-    );
-}
-
-/// Add a warning with a `HINT` that says how to fix its cause. The `HINT` also says how to
-/// disable the warning, so `message` does not.
-///
-/// # Arguments
-/// * `category` - The category of the warning (e.g., Join, Top K)
-/// * `message` - The generic warning message
-/// * `hint` - The action that removes the cause of the warning
-/// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
-pub fn add_planner_warning_with_hint<
-    S1: Into<String>,
-    S2: Into<String>,
-    S3: Into<String>,
-    C: ToWarningContexts,
->(
-    category: S1,
-    message: S2,
-    hint: S3,
-    contexts: C,
-) {
-    record_planner_warning(
-        category.into(),
-        message.into(),
-        contexts.to_warning_contexts(),
-        Vec::new(),
-        Some(hint.into()),
-    );
-}
-
-fn record_planner_warning(
-    category_str: String,
-    message_str: String,
-    ctxs: Vec<String>,
-    details_vec: Vec<String>,
-    hint: Option<String>,
-) {
+    let ctxs = contexts.to_warning_contexts();
+    let category_str = category.into();
+    let message_str = message.into();
     let had_contexts = !ctxs.is_empty();
+
+    let details_vec: Vec<String> = details.into_iter().collect();
 
     PLANNER_STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -198,11 +154,6 @@ fn record_planner_warning(
         }
         entry.contexts.extend(filtered_ctxs);
         entry.details.extend(details_vec);
-        if let Some(hint) = hint
-            && !entry.hints.contains(&hint)
-        {
-            entry.hints.push(hint);
-        }
     });
 }
 
@@ -457,7 +408,9 @@ pub fn emit_planner_warnings() {
                     output = format!("{output} ({details_label}: {details_str})");
                 }
 
-                if !warning_data.contexts.is_empty() {
+                if warning_data.contexts.is_empty() {
+                    messages.push(output);
+                } else {
                     let label = if warning_data.contexts.len() > 1 {
                         "tables"
                     } else {
@@ -470,9 +423,8 @@ pub fn emit_planner_warnings() {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(", ");
-                    output = format!("{output} ({label}: {context_str})");
+                    messages.push(format!("{output} ({label}: {context_str})"));
                 }
-                messages.push((output, warning_data.hints.clone()));
             }
         }
 
@@ -480,57 +432,21 @@ pub fn emit_planner_warnings() {
             return;
         }
 
-        messages.sort_by(|(a, _), (b, _)| a.cmp(b));
+        messages.sort();
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
-            let mut hints = Vec::new();
-            for hint in messages.iter().flat_map(|(_, hints)| hints) {
-                if !hints.contains(hint) {
-                    hints.push(hint.clone());
-                }
-            }
-            let message = if messages.len() == 1 {
-                messages.remove(0).0
+            if messages.len() == 1 {
+                pgrx::error!("{}", messages[0]);
             } else {
-                let combined = messages
-                    .into_iter()
-                    .map(|(message, _)| message)
-                    .collect::<Vec<_>>()
-                    .join("\n- ");
-                format!("ParadeDB planner scan errors:\n- {combined}")
-            };
-            report_planner_warning(
-                pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
-                message,
-                &hints,
-                pgrx::PgLogLevel::ERROR,
-            );
+                let combined = messages.join("\n- ");
+                pgrx::error!("ParadeDB planner scan errors:\n- {combined}");
+            }
         } else {
-            for (message, hints) in messages {
-                report_planner_warning(
-                    pgrx::PgSqlErrorCode::ERRCODE_WARNING,
-                    message,
-                    &hints,
-                    pgrx::PgLogLevel::WARNING,
-                );
+            for msg in messages {
+                pgrx::warning!("{msg}");
             }
         }
     });
-}
-
-/// Reports `message` with `hints` and, after them, how to disable the warning. A message
-/// without hints says how to disable the warning in its own text.
-fn report_planner_warning(
-    code: pgrx::PgSqlErrorCode,
-    message: String,
-    hints: &[String],
-    level: pgrx::PgLogLevel,
-) {
-    let mut report = pgrx::pg_sys::panic::ErrorReport::new(code, message, pgrx::function_name!());
-    if !hints.is_empty() {
-        report = report.set_hint(format!("{}\n{DISABLE_WARNING_HINT}", hints.join("\n")));
-    }
-    report.report(level);
 }
 
 //

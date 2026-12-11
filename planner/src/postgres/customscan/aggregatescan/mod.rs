@@ -32,7 +32,7 @@ pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
 pub use targetlist::TargetListEntry;
 
-use crate::postgres::columnar_hint::columnar_hint;
+use crate::postgres::columnar_remedy::columnar_remedy;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::explainer::Explainer;
@@ -77,26 +77,24 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
     }
 }
 
-/// Builds the `HINT` of a reason. Only a reason that gets reported calls it.
-pub type LazyHint = Box<dyn FnOnce() -> Option<String>>;
+/// Builds the text of a reason. Only a reason that gets reported calls it.
+pub type LazyReason = Box<dyn FnOnce() -> String>;
 
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
-    /// An `Incompatible` reason with a `HINT` that says how to make the query eligible.
-    IncompatibleWithHint {
-        message: String,
-        hint: LazyHint,
-    },
+    /// An `Incompatible` reason that also says how to make the query eligible. Building that
+    /// text reads the catalog.
+    IncompatibleWithRemedy(LazyReason),
 }
 
 impl CustomScanBuildError {
-    /// The reason and the hint of an `Incompatible` query, `None` for `NotInteresting`.
-    pub fn into_reason(self) -> Option<(String, Option<LazyHint>)> {
+    /// The reason of an `Incompatible` query, `None` for `NotInteresting`.
+    pub fn into_reason(self) -> Option<LazyReason> {
         match self {
             Self::NotInteresting => None,
-            Self::Incompatible(message) => Some((message, None)),
-            Self::IncompatibleWithHint { message, hint } => Some((message, Some(hint))),
+            Self::Incompatible(message) => Some(Box::new(move || message)),
+            Self::IncompatibleWithRemedy(reason) => Some(reason),
         }
     }
 
@@ -106,13 +104,16 @@ impl CustomScanBuildError {
             Some(index) => {
                 let index = index.clone();
                 let field = field.to_string();
-                Self::IncompatibleWithHint {
-                    message: format!(
+                Self::IncompatibleWithRemedy(Box::new(move || {
+                    let reason = format!(
                         "{what} is not columnar in index \"{}\"",
                         root_index_name(&index)
-                    ),
-                    hint: Box::new(move || columnar_hint(&index, &field)),
-                }
+                    );
+                    match columnar_remedy(&index, &field) {
+                        Some(remedy) => format!("{reason}. {}", remedy.trim_end_matches('.')),
+                        None => reason,
+                    }
+                }))
             }
             None => Self::Incompatible(format!("{what} is not columnar")),
         }

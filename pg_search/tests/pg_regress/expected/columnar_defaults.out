@@ -67,7 +67,7 @@ FROM data_records
 WHERE title ||| 'product'
 ORDER BY title
 LIMIT 10;
-WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "title" is not columnar in index "records_no_fast_idx". This may cause poor performance on large datasets (table: data_records)
+WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "title" is not columnar in index "records_no_fast_idx". This may cause poor performance on large datasets. Remedies: Recreate index "records_no_fast_idx" and replace (title::pdb.simple) with (title::pdb.simple('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off' (table: data_records)
                                                                                                 QUERY PLAN                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

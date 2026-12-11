@@ -32,6 +32,7 @@ use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::postgres::rel::PgSearchRelation;
 use crate::query::SearchQueryInput;
+use crate::query::pdb_query::pdb;
 use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
 #[cfg(any(feature = "pg18", feature = "pg19"))]
@@ -155,11 +156,9 @@ fn distinct_key(
             return None;
         }
     }
-    let query_without_exists = source
-        .scan_info
-        .mode
-        .query()
-        .without_required_exists(&field);
+    // The distinct collector skips null keys at heap admission. Removing the required Exists
+    // on that key avoids evaluating a separate filter for the same check.
+    let query_without_exists = without_required_exists(&source.scan_info.mode.query(), &field);
     if single_table && query_without_exists.is_none() {
         let heap = PgSearchRelation::open(source.scan_info.heaprelid);
         let index = usize::try_from(key.attno).ok()?.checked_sub(1)?;
@@ -211,6 +210,56 @@ pub(super) fn attach_distinct_key(
         *distinct_by = Some(key.field);
     }
     source.scan_info.vector_order_by = Some(order_by);
+}
+
+/// Returns the filter with required `Exists(field)` clauses removed, or `None` if no such
+/// clause exists. The caller must enforce field existence separately.
+fn without_required_exists(
+    query: &SearchQueryInput,
+    field: &FieldName,
+) -> Option<SearchQueryInput> {
+    match query {
+        SearchQueryInput::FieldedQuery {
+            field: query_field,
+            query: pdb::Query::Exists,
+        } if query_field == field => Some(SearchQueryInput::All),
+        SearchQueryInput::WithIndex { oid, query } => Some(SearchQueryInput::WithIndex {
+            oid: *oid,
+            query: Box::new(without_required_exists(query, field)?),
+        }),
+        SearchQueryInput::Boolean {
+            must,
+            should,
+            must_not,
+            minimum_should_match,
+        } => {
+            let mut clauses = must.iter().enumerate();
+            let (first_changed, replacement) = clauses.find_map(|(index, clause)| {
+                without_required_exists(clause, field).map(|query| (index, query))
+            })?;
+            let mut rewritten = must[..first_changed].to_vec();
+            rewritten.push(replacement);
+            rewritten.extend(clauses.map(|(_, clause)| {
+                without_required_exists(clause, field).unwrap_or_else(|| clause.clone())
+            }));
+
+            if should.is_empty() && must_not.is_empty() && minimum_should_match.is_none() {
+                rewritten.retain(|clause| !matches!(clause, SearchQueryInput::All));
+                match rewritten.len() {
+                    0 => return Some(SearchQueryInput::All),
+                    1 => return rewritten.pop(),
+                    _ => {}
+                }
+            }
+            Some(SearchQueryInput::Boolean {
+                must: rewritten,
+                should: should.clone(),
+                must_not: must_not.clone(),
+                minimum_should_match: *minimum_should_match,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether a filter node or a join condition beyond the equi-keys sits above the scan of `rti`.

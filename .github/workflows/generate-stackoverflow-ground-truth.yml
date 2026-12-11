@@ -61,13 +61,13 @@ jobs:
           token: ${{ steps.pdbench_token.outputs.token }}
           persist-credentials: false
 
-      - name: Build pdbench
-        uses: ./.github/actions/build-pdbench
-
       - name: Set Up Benchmark Cluster
         uses: ./.github/actions/setup-benchmark-cluster
         with:
           pg_version: ${{ env.PG_VERSION }}
+
+      - name: Build pdbench
+        uses: ./.github/actions/build-pdbench
 
       - name: Install Python Virtual Environment Support
         uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14

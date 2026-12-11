@@ -1102,7 +1102,7 @@ impl PgSearchScanPlan {
             .deferred_fields
             .iter()
             .filter(|d| eager.contains(&d.name))
-            .map(|d| (d.name.clone(), decoded_data_type(d.is_bytes, d.cardinality)))
+            .map(|d| (d.name.clone(), decoded_data_type(d.terms, d.cardinality)))
             .collect();
         plan.deferred_fields.retain(|d| !eager.contains(&d.name));
         plan.eager_fields

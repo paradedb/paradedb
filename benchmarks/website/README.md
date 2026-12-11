@@ -67,9 +67,12 @@ CI provisions the same RunsOn ARM64 runner type as the other benchmark
 workflows. It builds `pg_search` at the selected revision, builds the pinned
 Benchmarker, and uses the benchmark bucket to load the published corpora into
 fresh ParadeDB, PostgreSQL, and Elasticsearch containers. Query measurements
-use four CPUs and 8 GiB per database. CI calibrates the ParadeDB vector
-probe on the held-out Cohere queries and verifies that the measured setting
-reaches at least 95% recall.
+use four CPUs and 8 GiB per database. For Cohere, CI uses the standard Cohere
+build tools and profile. `pdbench-load` loads and indexes the corpus,
+`pdbench search` selects the filtered R95 probe, and the shared plan checker
+verifies that the vector search and filter run inside the index. k6 uses the
+same 100 query vectors at the selected probe. The website recall checker
+verifies that operating point again after measurement.
 
 CI pulls the setup files, k6 scripts, and corpus manifests anonymously from
 `s3://paradedb-benchmark/benchmarker/`.
@@ -79,11 +82,12 @@ CI pulls the setup files, k6 scripts, and corpus manifests anonymously from
 - `cohere/website/` links Cohere 10M and includes held-out query vectors,
   exact neighbors, and the website recall checker.
 
-The ParadeDB CI GitHub App needs read access to `paradedb/website` to
-generate the patch against website `main`.
+The ParadeDB CI GitHub App needs read access to `paradedb/pdbench` and
+`paradedb/website` to build the Cohere tools and generate the website patch.
 
-The workflow writes two artifacts.
+The workflow writes three artifacts.
 
+- `website-cohere-pdbench` contains the Cohere load, sweep, and plan reports.
 - `website-benchmark-captures` contains the raw k6 dashboards, summaries,
   logs, recall check, and source revisions.
 - `website-benchmark-refresh` contains the report, website base revision, and

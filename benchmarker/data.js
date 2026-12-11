@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796975012924,
+  "lastUpdate": 1796975034744,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -98206,6 +98206,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16257966728-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796975033413,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (closed_loop) p50 latency",
+            "value": 0.601,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop) p95 latency",
+            "value": 0.679,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop) p99 latency",
+            "value": 73.339,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop_single) p50 latency",
+            "value": 0.526,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop_single) p95 latency",
+            "value": 0.611,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (closed_loop_single) p99 latency",
+            "value": 72.825,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (open_loop) p50 latency",
+            "value": 0.62,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (open_loop) p95 latency",
+            "value": 1.307,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (open_loop) p99 latency",
+            "value": 3.102,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "16495687434-latency"
       }
     ],
     "benchmarker hackernews (throughput)": [
@@ -99386,6 +99454,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16257966728-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796975034719,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (closed_loop) QPS",
+            "value": 7043.782041280898,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (closed_loop_single) QPS",
+            "value": 8022.658614095,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (open_loop) QPS",
+            "value": 50.03205219059649,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "16495687434-throughput"
       }
     ],
     "benchmarker msmarco-113m (latency)": [

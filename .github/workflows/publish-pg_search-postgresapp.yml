@@ -39,30 +39,11 @@ jobs:
         pg_version: [18]
 
     steps:
-      # gettext provides envsubst, which sigstore/cosign-installer needs and which
-      # is not on PATH by default.
-      - name: Install Dependencies
-        run: |
-          # The GitHub macOS runner images ship with aws/tap pre-tapped but untrusted,
-          # which makes Homebrew print a "taps are not trusted" warning on every brew
-          # invocation. We don't use it, so untap it to keep the logs clean.
-          brew untap aws/tap || true
-          brew install gettext
-          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
-          echo "/usr/bin" >> "$GITHUB_PATH"
-          /usr/bin/git --version
-
       - name: Checkout Git Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Verify Git Checkout
         run: git rev-parse --is-inside-work-tree
-
-      # Used to query/update the GitHub Release and open the PostgresApp/PostgresApp PR.
-      - name: Install GitHub CLI
-        run: |
-          brew reinstall gh
-          gh --version
 
       - name: Retrieve GitHub Tag Version
         id: version
@@ -84,10 +65,48 @@ jobs:
           echo "tag_version=$VERSION" >> $GITHUB_OUTPUT
           echo "commit_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
 
+      - name: Compare Stable Release Tags
+        id: latest
+        env:
+          VERSION: ${{ steps.version.outputs.tag_version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Skipping Postgres.app packages for non-stable version $VERSION."
+            exit 0
+          fi
+          git show-ref --verify "refs/tags/v$VERSION"
+          is_latest=$(./scripts/release.sh is-latest "$VERSION")
+          echo "is_latest=$is_latest" >> "$GITHUB_OUTPUT"
+          if [[ "$is_latest" != true ]]; then
+            echo "Skipping Postgres.app packages for v$VERSION because a newer stable tag exists."
+          fi
+
+      # gettext provides envsubst, which sigstore/cosign-installer needs and which
+      # is not on PATH by default.
+      - name: Install Dependencies
+        if: steps.latest.outputs.is_latest == 'true'
+        run: |
+          # The GitHub macOS runner images ship with aws/tap pre-tapped but untrusted,
+          # which makes Homebrew print a "taps are not trusted" warning on every brew
+          # invocation. We don't use it, so untap it to keep the logs clean.
+          brew untap aws/tap || true
+          brew install gettext
+          echo "$(brew --prefix gettext)/bin" >> "$GITHUB_PATH"
+          echo "/usr/bin" >> "$GITHUB_PATH"
+          /usr/bin/git --version
+
+      # Used to query/update the GitHub Release and open the PostgresApp/PostgresApp PR.
+      - name: Install GitHub CLI
+        if: steps.latest.outputs.is_latest == 'true'
+        run: |
+          brew reinstall gh
+          gh --version
+
       # Postgres.app ships its own PostgreSQL build. We install it into /Applications
       # so that we can build pg_search against its pg_config and link against the
       # exact libpq/server headers that ship with Postgres.app.
       - name: Install Postgres.app
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -113,15 +132,18 @@ jobs:
       # so the produced pkg matches what PostgresApp/Extensions ships for other extensions.
       # See https://github.com/PostgresApp/Extensions/tree/main/pg18/pg_search.
       - name: Fetch Postgres.app Extensions Build Assets
+        if: steps.latest.outputs.is_latest == 'true'
         run: |
           git clone --depth=1 https://github.com/PostgresApp/Extensions.git /tmp/postgresapp-extensions
           ls -la /tmp/postgresapp-extensions/pg${{ matrix.pg_version }}/pg_search
 
       - name: Extract pgrx Version
+        if: steps.latest.outputs.is_latest == 'true'
         id: pgrx
         run: echo "version=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)" >> $GITHUB_OUTPUT
 
       - name: Cache pgrx binary
+        if: steps.latest.outputs.is_latest == 'true'
         id: cache-pgrx
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -129,18 +151,20 @@ jobs:
           key: cargo-pgrx-${{ steps.pgrx.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install pgrx
-        if: steps.cache-pgrx.outputs.cache-hit != 'true'
+        if: steps.latest.outputs.is_latest == 'true' && steps.cache-pgrx.outputs.cache-hit != 'true'
         env:
           STEP_PGRX_VERSION: ${{ steps.pgrx.outputs.version }}
         run: cargo install --locked cargo-pgrx --version "${STEP_PGRX_VERSION}" --debug
 
       - name: Initialize pgrx Environment
+        if: steps.latest.outputs.is_latest == 'true'
         working-directory: pg_search/
         run: |
           PG_CONFIG=/Applications/Postgres.app/Contents/Versions/${{ matrix.pg_version }}/bin/pg_config
           cargo pgrx init --pg${{ matrix.pg_version }}=$PG_CONFIG
 
       - name: Package pg_search Extension with pgrx
+        if: steps.latest.outputs.is_latest == 'true'
         working-directory: pg_search/
         env:
           CLANG_NO_DEFAULT_CONFIG: "1"
@@ -163,6 +187,7 @@ jobs:
       # strings used below match unambiguously. Mirrors GitHub's "Installing an Apple
       # certificate on macOS runners" guide.
       - name: Import Apple Developer ID Certificates
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           APPLE_DEVELOPER_ID_APPLICATION_CERT: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERT }}
           APPLE_DEVELOPER_ID_INSTALLER_CERT: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CERT }}
@@ -190,6 +215,7 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN_PATH"
 
       - name: Build Postgres.app Installer Package
+        if: steps.latest.outputs.is_latest == 'true'
         id: pkg
         env:
           STEP_VERSION_TAG_VERSION: ${{ steps.version.outputs.tag_version }}
@@ -265,6 +291,7 @@ jobs:
       # with an App Store Connect API key (notarytool --key). Runs before attestation
       # and upload so the artifact we attest and ship is the stapled one.
       - name: Notarize and Staple Installer Package
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -282,17 +309,20 @@ jobs:
           rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Install Cosign
+        if: steps.latest.outputs.is_latest == 'true'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2; Upstream does not publish a moving @v4 tag
 
       # Keyless Sigstore signature over the .pkg. Works without GitHub Enterprise;
       # the .cosign.bundle is uploaded next to the package for `cosign verify-blob`.
       - name: Sign .pkg with Cosign (keyless)
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           COSIGN_YES: "true"
           PKG: ./${{ steps.pkg.outputs.pkg_path }}
         run: cosign sign-blob --yes --bundle "${PKG}.cosign.bundle" "$PKG"
 
       - name: Retrieve GitHub Release Upload URL
+        if: steps.latest.outputs.is_latest == 'true'
         id: upload_url
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -306,6 +336,7 @@ jobs:
           echo "upload_url=$UPLOAD_URL" >> $GITHUB_OUTPUT
 
       - name: Upload pg_search .pkg to GitHub Release
+        if: steps.latest.outputs.is_latest == 'true'
         uses: shogo82148/actions-upload-release-asset@73f83b114970a3485e1423ecc1fb93d887c9b096 # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -315,6 +346,7 @@ jobs:
           overwrite: true
 
       - name: Upload pg_search .pkg Cosign Bundle to GitHub Release
+        if: steps.latest.outputs.is_latest == 'true'
         uses: shogo82148/actions-upload-release-asset@73f83b114970a3485e1423ecc1fb93d887c9b096 # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -324,6 +356,7 @@ jobs:
           overwrite: true
 
       - name: Generate GitHub App Token for PostgresApp Fork
+        if: steps.latest.outputs.is_latest == 'true'
         id: postgresapp-app-token
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.2.0; Keep the exact pin because actionlint 1.7.12 has stale @v3 metadata that rejects client-id
         with:
@@ -338,6 +371,7 @@ jobs:
       # from the paradedb/PostgresApp fork; any previous open PR from the bot is
       # closed first so that only one update is ever pending review upstream.
       - name: Prepare PostgresApp Update
+        if: steps.latest.outputs.is_latest == 'true'
         id: postgresapp-update
         env:
           # Classic PAT with `repo` scope — required because fine-grained PATs cannot
@@ -422,7 +456,7 @@ jobs:
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - name: Commit PostgresApp Update
-        if: steps.postgresapp-update.outputs.changed == 'true'
+        if: steps.latest.outputs.is_latest == 'true' && steps.postgresapp-update.outputs.changed == 'true'
         uses: ./.github/actions/commit-with-paradedb-github-app
         with:
           github-token: ${{ steps.postgresapp-app-token.outputs.token }}
@@ -431,7 +465,7 @@ jobs:
           message: "Update pg_search to v${{ steps.version.outputs.tag_version }} for PostgreSQL ${{ matrix.pg_version }}"
 
       - name: Open PR to PostgresApp/PostgresApp
-        if: steps.postgresapp-update.outputs.changed == 'true'
+        if: steps.latest.outputs.is_latest == 'true' && steps.postgresapp-update.outputs.changed == 'true'
         working-directory: ${{ steps.postgresapp-update.outputs.directory }}
         env:
           GH_TOKEN: ${{ secrets.PARADEDB_BOT_ENTERPRISE_SYNC_GITHUB_TOKEN }}

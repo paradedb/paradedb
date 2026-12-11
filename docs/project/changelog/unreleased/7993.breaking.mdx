@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+On an index created or reindexed with this version, a window `pdb.agg(...) OVER ()` that reads a `uuid` column returns an error. Index the column as `uuid_column::pdb.literal` to keep the facet.

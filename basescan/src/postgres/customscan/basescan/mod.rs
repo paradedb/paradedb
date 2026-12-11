@@ -213,7 +213,7 @@ impl BaseScan {
             ..
         }) = state
             .custom_state()
-            .planned_orderby_info()
+            .orderby_info()
             .as_ref()
             .and_then(|orders| orders.first())
         {

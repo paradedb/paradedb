@@ -287,7 +287,7 @@ The tiebreaker is applied only within a group of equal distances, so it never ch
 
 ## The Query Vector
 
-Pass the query vector as a literal or a bind parameter:
+Pass a non-NULL literal or bind parameter with the same dimension as the indexed vector:
 
 ```sql
 PREPARE nearest (pdb.vector) AS
@@ -299,7 +299,7 @@ LIMIT 5;
 EXECUTE nearest('[1, 2, 3, 4, 5, 6, 7, 8]');
 ```
 
-The query vector must have the column's dimension. To find rows similar to a stored row, use an uncorrelated scalar subquery as the query vector:
+To find rows similar to a stored row, use a scalar subquery as the query vector:
 
 ```sql
 SELECT id, description
@@ -308,7 +308,7 @@ ORDER BY embedding <=> (SELECT embedding FROM mock_items WHERE id = 3)
 LIMIT 5;
 ```
 
-ParadeDB can use the vector index when the distance is the only sort key and uses the default ascending order. If the subquery returns `NULL` or finds no row, all distances are `NULL` and results have no guaranteed order.
+ParadeDB can use the vector index for a single-table search when the subquery can be evaluated once per scan and distance is the first sort key in ascending order with `NULLS LAST`. Sorting join results by distance to a subquery vector runs in PostgreSQL. If the subquery returns `NULL` or finds no row, all distances tie and any tiebreaker columns determine the order.
 
 ## Returning the Distance
 

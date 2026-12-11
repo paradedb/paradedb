@@ -338,7 +338,7 @@ pub enum QueryVector {
     Resolved(#[serde(with = "query_vector_bytes")] Vec<f32>),
     Param(i32),
     Expr(String),
-    /// A serialized PARAM_EXEC that reads an InitPlan result.
+    /// A serialized expression that reads an InitPlan result.
     InitPlan(String),
 }
 
@@ -394,7 +394,7 @@ impl QueryVector {
         }
     }
 
-    /// Returns false if the InitPlan produced NULL.
+    /// Returns false if the expression using an InitPlan evaluated to NULL.
     pub unsafe fn resolve(
         &mut self,
         estate: *mut pgrx::pg_sys::EState,

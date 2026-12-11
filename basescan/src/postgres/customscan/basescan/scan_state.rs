@@ -456,25 +456,17 @@ impl BaseScanState {
         }
     }
 
-    pub fn planned_orderby_info(&self) -> &Option<Vec<OrderByInfo>> {
+    pub fn orderby_info(&self) -> &Option<Vec<OrderByInfo>> {
         match &self.exec_method_type {
             ExecMethodType::TopK { orderby_info, .. } => orderby_info,
             _ => &None,
         }
     }
 
-    pub fn orderby_info(&self) -> &Option<Vec<OrderByInfo>> {
-        if self.search_reader.is_some() {
-            &self.resolved_orderby_info
-        } else {
-            self.planned_orderby_info()
-        }
-    }
-
     pub(super) fn needs_vector_routing(&self) -> bool {
         self.parallel.is_some()
             && self
-                .planned_orderby_info()
+                .orderby_info()
                 .as_ref()
                 .and_then(|orders| orders.first())
                 .is_some_and(|order| order.is_vector_distance())

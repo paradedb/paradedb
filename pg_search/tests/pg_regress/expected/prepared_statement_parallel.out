@@ -44,8 +44,6 @@ SET max_parallel_workers_per_gather = 2;
 -- can otherwise absorb these aggregate-on-join queries, so the test would stop
 -- exercising prepared parallel scans even though its row counts still pass.
 SET paradedb.enable_aggregate_custom_scan = false;
--- Cached plans can be rebuilt between executions, repeating planner warnings.
-SET paradedb.planner_warnings = 'off';
 -- Test 1: Prepared statement with join and date filter
 -- This mimics the customer's scenario
 PREPARE test_parallel_join(text, timestamptz, timestamptz) AS
@@ -56,40 +54,48 @@ WHERE dt.full_text @@@ $1
   AND c.author ||| 'brian griffin'
   AND c.created_at::date >= $2::date
   AND c.created_at::date <= $3::date;
--- Force both plan modes so coverage is independent of the cost-based switch.
+-- The auto custom-to-generic switch is cost-based, so it lands differently across
+-- machines. Pin custom plans here and cover generic plans in the block below, so the
+-- per-plan planning warning is the same everywhere.
 SET plan_cache_mode = force_custom_plan;
 -- All executions should return consistent results
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
 (1 row)
 
 EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Mon Jan 01 00:00:00 2024 PST'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
@@ -97,6 +103,7 @@ EXECUTE test_parallel_join('ea', '2024-01-01', '2025-01-01');
 
 -- Try with different parameters
 EXECUTE test_parallel_join('ea', '2024-06-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ('Wed Jan 01 00:00:00 2025 PST'::timestamp with time zone)::date), ((created_at)::date >= ('Sat Jun 01 00:00:00 2024 PDT'::timestamp with time zone)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
     72
@@ -115,6 +122,7 @@ WHERE dt.full_text @@@ $1
   AND c.created_at::date <= $3::date;
 -- These should all return consistent results
 EXECUTE test_parallel_join_generic('ea', '2024-01-01', '2025-01-01');
+WARNING:  Query on table "core" has predicates not covered by the index: ((created_at)::date <= ($3)::date), ((created_at)::date >= ($2)::date). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
    122
@@ -134,7 +142,6 @@ EXECUTE test_parallel_join_generic('ea', '2024-06-01', '2025-01-01');
 
 DEALLOCATE test_parallel_join_generic;
 RESET paradedb.enable_aggregate_custom_scan;
-RESET paradedb.planner_warnings;
 -- Test 2: Simple parallel index scan with parameters
 RESET plan_cache_mode;
 PREPARE test_simple_parallel(text) AS

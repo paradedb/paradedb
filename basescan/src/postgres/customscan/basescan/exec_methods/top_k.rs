@@ -397,14 +397,11 @@ impl ExecMethod for TopKScanExecState {
         }
 
         let planstate = unsafe { &raw mut (*cstate).ss.ps };
-        state.resolved_orderby_info =
-            state.planned_orderby_info().clone().and_then(|mut orders| {
-                // A NULL query vector makes every distance NULL, so any row order satisfies Top K.
-                orders
-                    .iter_mut()
-                    .all(|order| unsafe { order.resolve_query_vector(estate, planstate) })
-                    .then_some(orders)
-            });
+        state.resolved_orderby_info = state.orderby_info().clone().and_then(|mut orders| {
+            // A NULL query vector makes every distance tie. Keep sorting by the remaining keys.
+            orders.retain_mut(|order| unsafe { order.resolve_query_vector(estate, planstate) });
+            (!orders.is_empty()).then_some(orders)
+        });
 
         // Call the default init behavior first
         self.reset(state);

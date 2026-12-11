@@ -49,9 +49,6 @@ SET max_parallel_workers_per_gather = 2;
 -- exercising prepared parallel scans even though its row counts still pass.
 SET paradedb.enable_aggregate_custom_scan = false;
 
--- Cached plans can be rebuilt between executions, repeating planner warnings.
-SET paradedb.planner_warnings = 'off';
-
 -- Test 1: Prepared statement with join and date filter
 -- This mimics the customer's scenario
 PREPARE test_parallel_join(text, timestamptz, timestamptz) AS
@@ -63,7 +60,9 @@ WHERE dt.full_text @@@ $1
   AND c.created_at::date >= $2::date
   AND c.created_at::date <= $3::date;
 
--- Force both plan modes so coverage is independent of the cost-based switch.
+-- The auto custom-to-generic switch is cost-based, so it lands differently across
+-- machines. Pin custom plans here and cover generic plans in the block below, so the
+-- per-plan planning warning is the same everywhere.
 SET plan_cache_mode = force_custom_plan;
 
 -- All executions should return consistent results
@@ -99,7 +98,6 @@ EXECUTE test_parallel_join_generic('ea', '2024-06-01', '2025-01-01');
 DEALLOCATE test_parallel_join_generic;
 
 RESET paradedb.enable_aggregate_custom_scan;
-RESET paradedb.planner_warnings;
 
 -- Test 2: Simple parallel index scan with parameters
 RESET plan_cache_mode;

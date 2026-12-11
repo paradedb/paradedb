@@ -335,50 +335,33 @@ pub unsafe fn extract_vector_distance(
         ));
     }
 
-    if let Some(param) = nodecast!(Param, value_node) {
-        let query_vector = match (*param).paramkind {
-            pg_sys::ParamKind::PARAM_EXTERN => QueryVector::Param((*param).paramid),
-            pg_sys::ParamKind::PARAM_EXEC
-                if allow_init_plan
-                    && let VarContext::Planner(root) = context
-                    && !value_node.contains_correlated_param(root) =>
-            {
-                QueryVector::InitPlan(node_to_string_owned(value_node))
-            }
-            _ => return None,
-        };
-        return Some((
-            var_node,
-            SortExpressionType::VectorDistance {
-                query_vector,
-                metric: op_metric,
-            },
-        ));
-    }
-
     if value_node.contains_type(pg_sys::NodeTag::T_SubPlan)
         || value_node.contains_type(pg_sys::NodeTag::T_SubLink)
-        || matches!(context, VarContext::Planner(root) if value_node.contains_correlated_param(root))
         || pg_sys::contain_volatile_functions(value_node)
         || pg_sys::contain_var_clause(value_node)
     {
         return None;
     }
-    let serialized = {
-        let c_str = pg_sys::nodeToString(value_node.cast());
-        if c_str.is_null() {
+
+    let query_vector = if let Some(param) = nodecast!(Param, value_node)
+        && (*param).paramkind == pg_sys::ParamKind::PARAM_EXTERN
+    {
+        QueryVector::Param((*param).paramid)
+    } else if value_node.contains_exec_param() {
+        let VarContext::Planner(root) = context else {
+            return None;
+        };
+        if !allow_init_plan || value_node.contains_correlated_param(root) {
             return None;
         }
-        let owned = std::ffi::CStr::from_ptr(c_str)
-            .to_string_lossy()
-            .into_owned();
-        pg_sys::pfree(c_str.cast());
-        owned
+        QueryVector::InitPlan(node_to_string_owned(value_node))
+    } else {
+        QueryVector::Expr(node_to_string_owned(value_node))
     };
     Some((
         var_node,
         SortExpressionType::VectorDistance {
-            query_vector: QueryVector::Expr(serialized),
+            query_vector,
             metric: op_metric,
         },
     ))
@@ -496,7 +479,7 @@ where
                 expr_to_analyze.cast(),
                 VarContext::from_planner(root),
                 Some(context),
-                pathkeys.len() == 1,
+                true,
             ) {
                 // Verify the var belongs to the correct relation (either the relation itself or its parent)
                 if !is_varno_valid_for_relation(
@@ -509,6 +492,12 @@ where
 
                 match sort_type {
                     SortExpressionType::Score => {
+                        if matches!(
+                            pathkey_styles.first(),
+                            Some(OrderByStyle::VectorDistance { .. })
+                        ) {
+                            continue;
+                        }
                         pathkey_styles.push(OrderByStyle::Score {
                             pathkey,
                             rti: context.heap_rti,
@@ -576,8 +565,8 @@ where
                                 query_vector: query_vector.clone(),
                                 metric,
                             };
-                            if matches!(query_vector, QueryVector::InitPlan(_))
-                                && style.direction() != SortDirection::AscNullsLast
+                            if !pathkey_styles.is_empty()
+                                || style.direction() != SortDirection::AscNullsLast
                             {
                                 continue;
                             }
@@ -770,8 +759,12 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 }
             }
             SortExpressionType::VectorDistance { .. } => {
-                // Vector distance is always valid if the field exists in the index
-                continue;
+                let direction = unsafe {
+                    SortDirection::from_sort_op((*sort_clause).sortop, (*sort_clause).nulls_first)
+                };
+                if position != 0 || direction != Some(SortDirection::AscNullsLast) {
+                    return false;
+                }
             }
             SortExpressionType::VectorMetricMismatch { .. } => {
                 // Operator/opclass disagreement; not pushable.

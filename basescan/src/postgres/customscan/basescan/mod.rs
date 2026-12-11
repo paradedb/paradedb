@@ -46,7 +46,7 @@ use crate::api::operator::{
     estimate_query_cost, estimate_selectivity_and_cost, expr_contains_search_predicate,
 };
 use crate::api::window_aggregate::window_agg_oid;
-use crate::api::{HashMap, HashSet, OrderByFeature, OrderByInfo, Varno};
+use crate::api::{HashMap, HashSet, OrderByFeature, OrderByInfo, QueryVector, Varno};
 use crate::gucs;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField};
 use crate::index::mvcc::MvccSatisfies;
@@ -55,6 +55,7 @@ use crate::postgres::customscan::basescan::exec_methods::{
     ExecState, fast_fields, normal::NormalScanExecState,
 };
 use crate::postgres::customscan::basescan::privdat::{PrivateData, VectorFilterPlan};
+use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 
 use crate::postgres::customscan::basescan::projections::snippet::{
     SnippetType, snippet_funcoids, snippet_positions_funcoids, snippets_funcoids, uses_snippets,
@@ -212,7 +213,7 @@ impl BaseScan {
             ..
         }) = state
             .custom_state()
-            .orderby_info()
+            .planned_orderby_info()
             .as_ref()
             .and_then(|orders| orders.first())
         {
@@ -1713,16 +1714,30 @@ impl CustomScan for BaseScan {
                     .set_exec_method_type(ExecMethodType::Normal);
             }
 
-            // #5727: collect heap-filter and PostgresExpression nodes so we can
-            // hand them to `custom_exprs` below. `finalize_plan` walks that field
-            // for Param references; without it, `Gather.initParam` omits InitPlan
-            // outputs and parallel workers execute with empty param slots.
-            let expr_nodes = builder
+            // PostgreSQL walks custom_exprs for InitPlan dependencies and sends their
+            // values to parallel workers through Gather.initParam.
+            let mut expr_nodes = builder
                 .custom_private_mut()
                 .query_mut()
                 .as_mut()
                 .map(|q| q.collect_expression_nodes())
                 .unwrap_or_default();
+
+            if let ExecMethodType::TopK {
+                orderby_info: Some(orders),
+                ..
+            } = builder.custom_private().exec_method_type()
+            {
+                for order in orders {
+                    if let OrderByFeature::VectorDistance {
+                        query_vector: QueryVector::InitPlan(expr),
+                        ..
+                    } = &order.feature
+                    {
+                        expr_nodes.push(PreparedPgExpr::from_serialized(expr, &[]).as_ptr().cast());
+                    }
+                }
+            }
 
             // A Top K method carries the ORDER BY, query vector included, from here on.
             if matches!(
@@ -2858,10 +2873,9 @@ fn assign_exec_method(builder: &mut CustomScanStateBuilder<BaseScan, PrivateData
         ExecMethodType::TopK {
             heaprelid,
             limit_offset,
-            orderby_info,
-            window_aggregates: _,
+            ..
         } => builder.custom_state().assign_exec_method(
-            exec_methods::top_k::TopKScanExecState::new(heaprelid, &limit_offset, orderby_info),
+            exec_methods::top_k::TopKScanExecState::new(heaprelid, &limit_offset),
             None,
         ),
 

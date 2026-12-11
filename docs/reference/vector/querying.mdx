@@ -299,28 +299,16 @@ LIMIT 5;
 EXECUTE nearest('[1, 2, 3, 4, 5, 6, 7, 8]');
 ```
 
-The query vector must have the column's dimension and cannot be `NULL`. A subquery or a column of another table is not accelerated. To find rows similar to a stored row, read its vector first, then pass it as the parameter. A function does both in one call:
+The query vector must have the column's dimension. To find rows similar to a stored row, use an uncorrelated scalar subquery as the query vector:
 
 ```sql
-CREATE FUNCTION similar_items(source_id int, k int)
-RETURNS TABLE (id int, description text)
-LANGUAGE plpgsql STABLE
-AS $$
-DECLARE
-  query_vector pdb.vector;
-BEGIN
-  SELECT m.embedding INTO query_vector FROM mock_items m WHERE m.id = source_id;
-
-  RETURN QUERY
-  SELECT m.id, m.description
-  FROM mock_items m
-  ORDER BY m.embedding <=> query_vector
-  LIMIT k;
-END;
-$$;
-
-SELECT * FROM similar_items(3, 5);
+SELECT id, description
+FROM mock_items
+ORDER BY embedding <=> (SELECT embedding FROM mock_items WHERE id = 3)
+LIMIT 5;
 ```
+
+ParadeDB can use the vector index when the distance is the only sort key and uses the default ascending order. If the subquery returns `NULL` or finds no row, all distances are `NULL` and results have no guaranteed order.
 
 ## Returning the Distance
 

@@ -77,6 +77,34 @@ RESET plan_cache_mode;
 SELECT id FROM native_vectors WHERE id @@@ pdb.all()
 ORDER BY vec <=> ARRAY[1,0,0]::real[]::pdb.vector LIMIT 3;
 
+-- A scalar subquery supplies the query vector at execution time.
+\pset format unaligned
+SET plan_cache_mode = force_generic_plan;
+PREPARE native_nearest_by_id(integer) AS
+SELECT id FROM native_vectors
+ORDER BY vec <=> (SELECT vec FROM native_vectors WHERE id = $1) LIMIT 3;
+DO $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) EXECUTE native_nearest_by_id(1)' INTO plan;
+    ASSERT plan @? '$.** ? (@."Exec Method" == "TopKScanExecState" && @."   TopK Order By" == "vec <=> vector asc")';
+END;
+$$;
+EXECUTE native_nearest_by_id(1);
+EXECUTE native_nearest_by_id(2);
+DEALLOCATE native_nearest_by_id;
+RESET plan_cache_mode;
+
+SELECT count(*) AS rows, count(distance) AS nonnull_distances
+FROM (
+    SELECT vec <=> (SELECT vec FROM native_vectors WHERE id = 0) AS distance
+    FROM native_vectors ORDER BY distance LIMIT 3
+) nearest;
+SELECT id FROM native_vectors
+ORDER BY vec <=> (SELECT vec FROM native_vectors WHERE id <= 2) LIMIT 3;
+\pset format aligned
+
 -- Updates and reindexing
 UPDATE native_vectors SET vec = '[3,0.5,0]' WHERE id = 2;
 SELECT id FROM native_vectors WHERE id @@@ pdb.all() ORDER BY vec <=> '[0.1,1,0]' LIMIT 3;

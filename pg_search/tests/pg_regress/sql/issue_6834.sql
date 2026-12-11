@@ -70,20 +70,16 @@ INSERT INTO i6834_wide_items VALUES (1, 'match', 1.10), (2, 'match', 2.20), (3, 
 CREATE TABLE i6834_wide5 (id bigint PRIMARY KEY, amt numeric(40,5));
 INSERT INTO i6834_wide5 VALUES (41, 1.10000), (42, 2.20000), (43, 7.00000);
 
-CREATE INDEX i6834_items_idx ON i6834_items USING paradedb (id, txt, amt)
-  WITH (text_fields='{"txt":{"fast":true}}', numeric_fields='{"amt":{"fast":true}}');
-CREATE INDEX i6834_wide_items_idx ON i6834_wide_items USING paradedb (id, txt, amt)
-  WITH (text_fields='{"txt":{"fast":true}}', numeric_fields='{"amt":{"fast":true}}');
-CREATE INDEX i6834_scale3_idx ON i6834_scale3 USING paradedb (id, amt)
-  WITH (numeric_fields='{"amt":{"fast":true}}');
-CREATE INDEX i6834_scale2_idx ON i6834_scale2 USING paradedb (id, amt)
-  WITH (numeric_fields='{"amt":{"fast":true}}');
-CREATE INDEX i6834_wide2_idx ON i6834_wide2 USING paradedb (id, amt)
-  WITH (numeric_fields='{"amt":{"fast":true}}');
-CREATE INDEX i6834_tags_idx ON i6834_tags USING paradedb (id, item_id, tag)
-  WITH (text_fields='{"tag":{"fast":true}}');
-CREATE INDEX i6834_wide5_idx ON i6834_wide5 USING paradedb (id, amt)
-  WITH (numeric_fields='{"amt":{"fast":true}}');
+-- Numeric columns are columnar by default; text columns opt in.
+CREATE INDEX i6834_items_idx ON i6834_items
+  USING paradedb (id, (txt::pdb.unicode_words('columnar=true')), amt);
+CREATE INDEX i6834_wide_items_idx ON i6834_wide_items
+  USING paradedb (id, (txt::pdb.unicode_words('columnar=true')), amt);
+CREATE INDEX i6834_scale3_idx ON i6834_scale3 USING paradedb (id, amt);
+CREATE INDEX i6834_scale2_idx ON i6834_scale2 USING paradedb (id, amt);
+CREATE INDEX i6834_wide2_idx ON i6834_wide2 USING paradedb (id, amt);
+CREATE INDEX i6834_tags_idx ON i6834_tags USING paradedb (id, item_id, (tag::pdb.literal));
+CREATE INDEX i6834_wide5_idx ON i6834_wide5 USING paradedb (id, amt);
 
 ANALYZE i6834_items;
 ANALYZE i6834_scale3;

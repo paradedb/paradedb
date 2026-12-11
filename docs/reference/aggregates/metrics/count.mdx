@@ -142,7 +142,7 @@ See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregati
 
 ## Cap a Count
 
-To show a total such as "1000+ results", add `track_total_hits` beside `filter` or `value_count`. As in Elasticsearch, the count is tracked up to that number, and `relation` says whether it is exact:
+To show a total such as "1000+ results", add `track_total_hits` beside `filter` or `value_count`. Like Elasticsearch's `track_total_hits`, the count is tracked up to that number, and `relation` says whether it is exact:
 
 - `"eq"`: the number is the exact count.
 - `"gte"`: more rows matched than the limit, and the number is the limit.

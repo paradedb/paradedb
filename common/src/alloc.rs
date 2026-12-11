@@ -55,7 +55,7 @@ impl Budget {
         let peak = self.peak.get();
         let hard = self.hard_budget.get();
         if peak > hard {
-            pgrx::error!("hard budget of {} exceeded with peak of {}", hard, peak);
+            panic!("hard budget of {} exceeded with peak of {}", hard, peak);
         }
         peak > self.soft_budget.get()
     }

@@ -1527,4 +1527,78 @@ mod tests {
             "execution must decide each searched segment against the predicate"
         );
     }
+
+    /// A worker rebuilds `DistinctKeyLimitExec` with its key and limit from the physical codec,
+    /// and the copy ends its stream after the limit's keys.
+    #[pg_test]
+    fn distinct_key_limit_physical_codec_roundtrip() {
+        use crate::scan::physical_codec::PgSearchPhysicalExtensionCodec;
+        use crate::scan::vector_distinct::DistinctKeyLimitExec;
+        use arrow_array::{Float32Array, Int64Array, RecordBatch};
+        use arrow_schema::{DataType, Field, Schema};
+        use datafusion::datasource::memory::MemorySourceConfig;
+        use datafusion::physical_expr::expressions::Column;
+        use datafusion::physical_plan::displayable;
+        use datafusion_proto::physical_plan::{
+            DefaultPhysicalProtoConverter, PhysicalExtensionCodec,
+        };
+
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("key", DataType::Int64, true),
+            Field::new("score", DataType::Float32, false),
+        ]));
+        let batch = RecordBatch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Arc::new(Int64Array::from(vec![1, 1, 2, 3, 3, 4])),
+                Arc::new(Float32Array::from(vec![0.9, 0.8, 0.7, 0.6, 0.5, 0.4])),
+            ],
+        )
+        .unwrap();
+        let input = MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None).unwrap();
+        let node: Arc<dyn ExecutionPlan> = Arc::new(DistinctKeyLimitExec::new(
+            input.clone(),
+            Arc::new(Column::new("key", 0)),
+            2,
+        ));
+
+        let codec = PgSearchPhysicalExtensionCodec::default();
+        let proto_converter = DefaultPhysicalProtoConverter {};
+        let mut encoded = Vec::new();
+        codec
+            .try_encode(Arc::clone(&node), &mut encoded, &proto_converter)
+            .unwrap();
+        let decoded = codec
+            .try_decode(
+                &encoded,
+                &[input],
+                &TaskContext::default(),
+                &proto_converter,
+            )
+            .unwrap();
+        assert_eq!(
+            displayable(decoded.as_ref()).one_line().to_string(),
+            displayable(node.as_ref()).one_line().to_string()
+        );
+
+        let runtime = crate::postgres::customscan::mpp::interrupt::PgTokioRuntime::new().unwrap();
+        let batches = runtime
+            .block_on(datafusion::physical_plan::collect(
+                decoded,
+                Arc::new(TaskContext::default()),
+            ))
+            .unwrap();
+        let keys: Vec<i64> = batches
+            .iter()
+            .flat_map(|batch| {
+                let keys = batch
+                    .column(0)
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                keys.values().to_vec()
+            })
+            .collect();
+        assert_eq!(keys, [1, 1, 2]);
+    }
 }

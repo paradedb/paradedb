@@ -41,6 +41,40 @@ struct PlannerWarningState {
     /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
     /// If a context is in this set, we suppress any future warnings for it across all categories.
     successful_contexts: BTreeSet<String>,
+    /// The statement these warnings were recorded for, kept only when it has `pdb.agg()` and a
+    /// scan warning.
+    statement: Option<StatementKey>,
+}
+
+/// A statement's text and its position in the source text. The plan cache copies plans, so an
+/// executing plan is matched to the planned statement by its text, not by its address.
+#[derive(PartialEq, Eq)]
+struct StatementKey {
+    text: Vec<u8>,
+    location: i32,
+    len: i32,
+}
+
+impl StatementKey {
+    /// `location` is -1 when unknown, and a `len` of 0 means the rest of the source text.
+    unsafe fn new(source_text: *const core::ffi::c_char, location: i32, len: i32) -> Option<Self> {
+        if source_text.is_null() {
+            return None;
+        }
+        let source_text = std::ffi::CStr::from_ptr(source_text).to_bytes();
+        let start = usize::try_from(location)
+            .unwrap_or(0)
+            .min(source_text.len());
+        let end = match usize::try_from(len) {
+            Ok(len) if len > 0 && location >= 0 => start.saturating_add(len).min(source_text.len()),
+            _ => source_text.len(),
+        };
+        Some(Self {
+            text: source_text[start..end].to_vec(),
+            location,
+            len,
+        })
+    }
 }
 
 thread_local! {
@@ -188,12 +222,56 @@ pub fn mark_contexts_successful<C: ToWarningContexts>(contexts: C) {
 /// Runs `nested`, a query that the planner executes while it plans another query. The planner
 /// hook of the nested query clears the warnings, so the ones of the outer query are kept aside.
 pub fn with_nested_planning<T>(nested: impl FnOnce() -> T) -> T {
-    let warnings = PLANNER_STATE.with(|state| std::mem::take(&mut *state.borrow_mut()));
-    let cycle = PLANNING_CYCLE_ID.with(|id| id.get());
-    let result = nested();
-    PLANNING_CYCLE_ID.with(|id| id.set(cycle));
-    PLANNER_STATE.with(|state| *state.borrow_mut() = warnings);
-    result
+    let _outer = OuterPlanning {
+        warnings: PLANNER_STATE.with(|state| std::mem::take(&mut *state.borrow_mut())),
+        cycle: PLANNING_CYCLE_ID.with(|id| id.get()),
+    };
+    nested()
+}
+
+/// The warnings of the outer query, restored when the nested query ends or fails.
+struct OuterPlanning {
+    warnings: PlannerWarningState,
+    cycle: u64,
+}
+
+// We intentionally do NOT use `impl_safe_drop!` here because the outer warnings must also be
+// restored while an error unwinds, and this body does not call into Postgres.
+impl Drop for OuterPlanning {
+    fn drop(&mut self) {
+        PLANNING_CYCLE_ID.with(|id| id.set(self.cycle));
+        PLANNER_STATE.with(|state| {
+            if let Ok(mut state) = state.try_borrow_mut() {
+                *state = std::mem::take(&mut self.warnings);
+            }
+        });
+    }
+}
+
+thread_local! {
+    static PLANNER_HOOK_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `plan` for the planner hook. The planner can plan a query in a function that it calls
+/// while it plans another query, and that nested planning must not change the outer warnings.
+pub fn in_planner_hook<T>(plan: impl FnOnce() -> T) -> T {
+    let nested = PLANNER_HOOK_DEPTH.with(|depth| depth.replace(depth.get() + 1)) > 0;
+    let _depth = PlannerHookDepth;
+    if nested {
+        with_nested_planning(plan)
+    } else {
+        plan()
+    }
+}
+
+struct PlannerHookDepth;
+
+// We intentionally do NOT use `impl_safe_drop!` here because the depth must also go down while an
+// error unwinds, and this body does not call into Postgres.
+impl Drop for PlannerHookDepth {
+    fn drop(&mut self) {
+        PLANNER_HOOK_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
 }
 
 pub fn clear_planner_warnings() {
@@ -207,7 +285,59 @@ pub fn clear_planner_warnings() {
         let mut state = state.borrow_mut();
         state.warnings.clear();
         state.successful_contexts.clear();
+        state.statement = None;
     });
+}
+
+const DISABLE_WARNING_SUFFIX: &str =
+    "To disable this warning: SET paradedb.planner_warnings = 'off'";
+
+/// Remembers the statement just planned, so a `pdb.agg()` error raised while it runs can repeat
+/// why a join or aggregate scan was not used.
+pub unsafe fn record_planned_statement(
+    source_text: *const core::ffi::c_char,
+    location: i32,
+    len: i32,
+) {
+    if !has_scan_warning() {
+        return;
+    }
+    let key = StatementKey::new(source_text, location, len);
+    PLANNER_STATE.with(|state| state.borrow_mut().statement = key);
+}
+
+/// The join and aggregate scan warnings of the statement at `location` of `source_text`, or none
+/// when another statement was planned after it.
+pub unsafe fn scan_warnings_for_statement(
+    source_text: *const core::ffi::c_char,
+    location: i32,
+    len: i32,
+) -> Vec<String> {
+    let Some(key) = StatementKey::new(source_text, location, len) else {
+        return Vec::new();
+    };
+    PLANNER_STATE.with(|state| {
+        let state = state.borrow();
+        if state.statement.as_ref() != Some(&key) {
+            return Vec::new();
+        }
+        let mut messages = scan_categories()
+            .iter()
+            .filter_map(|category| state.warnings.get(*category))
+            .flat_map(|warnings| warnings.iter())
+            .map(|(message, data)| {
+                // Turning the warnings off does not fix the error that repeats them.
+                let message = message
+                    .strip_suffix(DISABLE_WARNING_SUFFIX)
+                    .map_or(message.as_str(), |message| {
+                        message.trim_end().trim_end_matches('.')
+                    });
+                format_warning(message, data)
+            })
+            .collect::<Vec<_>>();
+        messages.sort();
+        messages
+    })
 }
 
 /// Tracks whether the current thread is executing inside an `EXPLAIN` command, and whether
@@ -391,40 +521,7 @@ pub fn emit_planner_warnings() {
         // Flatten the map to iterate over all messages regardless of category
         for category_warnings in state.warnings.values() {
             for (message, warning_data) in category_warnings.iter() {
-                let mut output = message.clone();
-
-                if !warning_data.details.is_empty() {
-                    let details_label = if warning_data.details.len() > 1 {
-                        "types"
-                    } else {
-                        "type"
-                    };
-                    let details_str = warning_data
-                        .details
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    output = format!("{output} ({details_label}: {details_str})");
-                }
-
-                if warning_data.contexts.is_empty() {
-                    messages.push(output);
-                } else {
-                    let label = if warning_data.contexts.len() > 1 {
-                        "tables"
-                    } else {
-                        "table"
-                    };
-
-                    let context_str = warning_data
-                        .contexts
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    messages.push(format!("{output} ({label}: {context_str})"));
-                }
+                messages.push(format_warning(message, warning_data));
             }
         }
 
@@ -447,6 +544,66 @@ pub fn emit_planner_warnings() {
             }
         }
     });
+}
+
+fn format_warning(message: &str, warning_data: &WarningData) -> String {
+    let mut output = message.to_string();
+
+    if !warning_data.details.is_empty() {
+        let details_label = if warning_data.details.len() > 1 {
+            "types"
+        } else {
+            "type"
+        };
+        let details_str = warning_data
+            .details
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        output = format!("{output} ({details_label}: {details_str})");
+    }
+
+    if warning_data.contexts.is_empty() {
+        output
+    } else {
+        let label = if warning_data.contexts.len() > 1 {
+            "tables"
+        } else {
+            "table"
+        };
+
+        let context_str = warning_data
+            .contexts
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{output} ({label}: {context_str})")
+    }
+}
+
+/// The categories of the join and aggregate scans, whose warnings name why a query was not
+/// planned with one of them.
+fn scan_categories() -> [&'static str; 2] {
+    [
+        JOIN_SCAN_NAME.to_str().expect("scan NAME is valid UTF-8"),
+        AGGREGATE_SCAN_NAME
+            .to_str()
+            .expect("scan NAME is valid UTF-8"),
+    ]
+}
+
+fn has_scan_warning() -> bool {
+    PLANNER_STATE.with(|state| {
+        let state = state.borrow();
+        scan_categories().iter().any(|category| {
+            state
+                .warnings
+                .get(*category)
+                .is_some_and(|messages| !messages.is_empty())
+        })
+    })
 }
 
 //
@@ -494,21 +651,7 @@ fn warn_once_per_statement(warned_at: &'static LocalKey<Cell<StatementId>>, mess
 /// just be noise next to them. The planner state is populated during planning and only cleared at
 /// the start of the next planning cycle, so it is still readable while the plan executes.
 fn superseded_by_scan_warning() -> bool {
-    let categories = [
-        JOIN_SCAN_NAME.to_str().expect("scan NAME is valid UTF-8"),
-        AGGREGATE_SCAN_NAME
-            .to_str()
-            .expect("scan NAME is valid UTF-8"),
-    ];
-    PLANNER_STATE.with(|state| {
-        let state = state.borrow();
-        categories.iter().any(|cat| {
-            state
-                .warnings
-                .get(*cat)
-                .is_some_and(|msgs| !msgs.is_empty())
-        })
-    })
+    has_scan_warning()
 }
 
 /// Warn (once per statement) that a search-operator predicate is being applied as a per-row filter

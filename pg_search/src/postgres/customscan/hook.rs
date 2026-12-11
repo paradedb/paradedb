@@ -28,7 +28,9 @@ use crate::postgres::customscan::orderby::validate_topk_compatibility;
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan, RelPathlistHookArgs};
 use crate::postgres::node::{MutateControl, NodeExt, WalkControl};
-use crate::postgres::planner_warnings::{clear_planner_warnings, emit_planner_warnings};
+use crate::postgres::planner_warnings::{
+    clear_planner_warnings, emit_planner_warnings, in_planner_hook, record_planned_statement,
+};
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
 use crate::postgres::utils::pg_search_extension_installed;
@@ -444,19 +446,39 @@ unsafe fn query_reads_inheritance_parent(parse: *mut pg_sys::Query) -> bool {
 /// and handle during execution.
 unsafe fn paradedb_planner_hook_impl(
     parse: *mut pg_sys::Query,
+    query_string: *const ::core::ffi::c_char,
     plan: impl FnOnce() -> *mut pg_sys::PlannedStmt,
 ) -> *mut pg_sys::PlannedStmt {
-    clear_planner_warnings();
-    let extension = pg_sys::get_extension_oid(c"pg_search".as_ptr(), true);
-    if extension == pg_sys::InvalidOid {
-        return plan();
-    }
+    in_planner_hook(|| {
+        clear_planner_warnings();
+        let extension = pg_sys::get_extension_oid(c"pg_search".as_ptr(), true);
+        if extension == pg_sys::InvalidOid {
+            return plan();
+        }
 
-    crate::api::v1::warn_query(parse, extension);
-    replace_window_functions(parse);
-    let result = search_operator_relations::record_during(parse, plan);
-    emit_planner_warnings();
-    result
+        crate::api::v1::warn_query(parse, extension);
+        let has_paradedb_agg =
+            has_aggs_or_window_funcs(parse) && query_has_paradedb_agg(parse, true);
+        replace_window_functions(parse);
+        let result = search_operator_relations::record_during(parse, plan);
+        emit_planner_warnings();
+        if has_paradedb_agg {
+            record_planned_statement(query_string, (*result).stmt_location, (*result).stmt_len);
+        }
+        result
+    })
+}
+
+/// Whether a query level of `parse` has an aggregate or a window function. Unlike
+/// `query_has_paradedb_agg`, it does no catalog lookup, so it can run for every statement.
+unsafe fn has_aggs_or_window_funcs(parse: *mut pg_sys::Query) -> bool {
+    walk_query_levels(parse, |query| {
+        if (*query).hasAggs || (*query).hasWindowFuncs {
+            QueryWalk::Break
+        } else {
+            QueryWalk::Descend
+        }
+    })
 }
 
 // One entry point per signature: `#[pg_guard]` forwards every parameter, including one that a
@@ -469,7 +491,7 @@ unsafe extern "C-unwind" fn paradedb_planner_hook(
     cursor_options: ::core::ffi::c_int,
     bound_params: pg_sys::ParamListInfo,
 ) -> *mut pg_sys::PlannedStmt {
-    paradedb_planner_hook_impl(parse, || {
+    paradedb_planner_hook_impl(parse, query_string, || {
         if let Some(prev_hook) = PREV_PLANNER_HOOK {
             pg_sys::ffi::pg_guard_ffi_boundary(|| {
                 prev_hook(parse, query_string, cursor_options, bound_params)
@@ -489,7 +511,7 @@ unsafe extern "C-unwind" fn paradedb_planner_hook(
     bound_params: pg_sys::ParamListInfo,
     es: *mut pg_sys::ExplainState,
 ) -> *mut pg_sys::PlannedStmt {
-    paradedb_planner_hook_impl(parse, || {
+    paradedb_planner_hook_impl(parse, query_string, || {
         if let Some(prev_hook) = PREV_PLANNER_HOOK {
             pg_sys::ffi::pg_guard_ffi_boundary(|| {
                 prev_hook(parse, query_string, cursor_options, bound_params, es)

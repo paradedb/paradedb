@@ -1,7 +1,7 @@
 ---
 title: ParadeDB MCP Server and Agent Setup
 sidebarTitle: MCP Server and Agent Setup
-description: Connect your coding agent to the ParadeDB MCP server and install the ParadeDB agent skill.
+description: Connect your coding agent to the ParadeDB MCP server and install ParadeDB Agent Skills.
 canonical: https://www.paradedb.com/docs/start/ai-agents
 ---
 
@@ -27,12 +27,16 @@ For other MCP clients, add the endpoint as a Streamable HTTP server. You can als
 
 Install the [official ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
 
-## Agent Skill
+## Agent Skills
 
-Install the ParadeDB agent skill to help your coding agent write queries and build applications with ParadeDB.
+Use ParadeDB Agent Skills to create ParadeDB indexes, write search queries,
+and troubleshoot slow queries. Your agent can also use the skills to look up
+guidance on deploying and operating ParadeDB, including on ParadeDB Cloud.
+
+From your project directory, run:
 
 ```bash
 npx skills add paradedb/agent-skills
 ```
 
-This installs `paradedb-skill` into your agent's skills directory and works with all major coding assistants. For manual and tool-specific setup instructions, see the [agent-skills repository](https://github.com/paradedb/agent-skills).
+This installs the `paradedb` skill in your coding agent. For more about the skill, see the [official ParadeDB agent-skills repository](https://github.com/paradedb/agent-skills).

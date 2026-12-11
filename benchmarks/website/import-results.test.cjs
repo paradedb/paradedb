@@ -117,9 +117,24 @@ void test("imports each client count from a shared workload export", (t) => {
   const summary = path.join(root, "results.md");
   const args = [path.join(__dirname, "import-results.mjs"), run, root, summary];
   execFileSync(process.execPath, args);
+  const report = fs.readFileSync(summary, "utf8");
+  assert.match(report, /^#### Website homepage$/m);
   assert.match(
-    fs.readFileSync(summary, "utf8"),
-    /Filtered vector \(95\.1% recall\) \| 1\.0/,
+    report,
+    /^\| Filtered vector \(95\.1% ParadeDB recall\) \| 1\.0 \| 1122\.0 \(published\) \| 25\.0 \(published\) \|$/m,
+  );
+  assert.match(report, /^\| Joins \| 1\.0 \| 1\.0 \| — \|$/m);
+  assert.match(report, /^#### Website comparison with PostgreSQL$/m);
+  const comparisonRows = [...report.matchAll(/^\| `([^\n`]+)` \| (\d+) \|/gm)];
+  assert.deepEqual(
+    comparisonRows.map(([, workload, clients]) => [workload, Number(clients)]),
+    [...matrix.workloads, "joins"].flatMap((workload) =>
+      matrix.clients.map((clients) => [workload, clients]),
+    ),
+  );
+  assert.match(
+    report,
+    /^\| `topk_text_l10_one` \| 4 \| 4\.0 \/ 4\.0 \/ 4\.0 \| — \/ — \/ — \| 0\.29 \/ 0 \| 35\/44, 0\/44 \| 0 \/ 4 \|$/m,
   );
   const ftsFile = path.join(root, "public/benchmarks/pdb-vs-fts.json");
   const comparison = JSON.parse(fs.readFileSync(ftsFile, "utf8"));

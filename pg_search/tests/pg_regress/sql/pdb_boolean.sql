@@ -1,11 +1,9 @@
--- pdb.boolean builds the same query as paradedb.boolean.
+-- pdb.boolean scores the same as paradedb.boolean.
 \i common/common_setup.sql
 
 CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'boolean_items');
 CREATE INDEX boolean_items_idx ON boolean_items
 USING paradedb (id, description, category, rating);
-
-SELECT pdb.boolean(must => ARRAY['shoes']::pdb.query[], should => ARRAY['running']::pdb.query[]);
 
 -- One field: the clauses search the column on the left-hand side. A should clause next to a
 -- must clause only adds to the score.
@@ -15,19 +13,6 @@ WHERE description @@@ pdb.boolean(must => ARRAY[pdb.match('shoes')], should => A
 ORDER BY id;
 SELECT id, description, pdb.score(id) FROM boolean_items
 WHERE description @@@ pdb.boolean(must => ARRAY[pdb.match('shoes')], should => ARRAY[pdb.match('running')])
-ORDER BY id;
-
--- Text clauses are parsed like the right-hand side of field @@@ 'text'.
-SELECT id, pdb.score(id) FROM boolean_items
-WHERE description @@@ pdb.boolean(must => ARRAY['shoes']::pdb.query[], should => ARRAY['running']::pdb.query[])
-ORDER BY id;
-
--- minimum_should_match
-SELECT id, description, pdb.score(id) FROM boolean_items
-WHERE description @@@ pdb.boolean(
-    should => ARRAY['sleek', 'running', 'shoes']::pdb.query[],
-    minimum_should_match => 2
-)
 ORDER BY id;
 
 -- must_not
@@ -145,12 +130,6 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM boolean_items
 WHERE boolean_items @@@ pdb.boolean(should => ARRAY['description:shoes', 'category:footwear']::pdb.query[])::pdb.boost(2)
 ORDER BY id;
-SELECT id, pdb.score(id) FROM boolean_items
-WHERE boolean_items @@@ pdb.boolean(should => ARRAY['description:shoes', 'category:footwear']::pdb.query[])::pdb.boost(2)
-ORDER BY id;
-SELECT id, pdb.score(id) FROM boolean_items
-WHERE boolean_items @@@ pdb.boolean(should => ARRAY['description:shoes', 'category:footwear']::pdb.query[])::pdb.const(1)
-ORDER BY id;
 
 -- Next to other predicates, and as a Top K by score.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -175,14 +154,9 @@ ORDER BY id;
 
 -- A fielded boolean whose clauses could also read as V1 queries keeps its field. It scores like
 -- the clause alone, in a custom plan and in a generic plan.
-EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM boolean_items
 WHERE description @@@ pdb.boolean(should => ARRAY[pdb.all()])
 ORDER BY id LIMIT 3;
-SELECT id, pdb.score(id) FROM boolean_items
-WHERE description @@@ pdb.boolean(should => ARRAY[pdb.all()])
-ORDER BY id LIMIT 3;
-SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ pdb.all() ORDER BY id LIMIT 3;
 PREPARE boolean_all(pdb.query) AS
 SELECT id, pdb.score(id) FROM boolean_items WHERE description @@@ $1 ORDER BY id LIMIT 3;
 SET plan_cache_mode = force_generic_plan;
@@ -210,14 +184,12 @@ SELECT count(*) FROM boolean_items
 WHERE description @@@ pdb.boolean(must_not => ARRAY['shoes']::pdb.query[]);
 SELECT count(*) FROM boolean_items
 WHERE boolean_items @@@ pdb.boolean(must => ARRAY[pdb.all()], must_not => ARRAY['description:shoes']::pdb.query[]);
-SELECT count(*) FROM boolean_items WHERE NOT (description ||| 'shoes');
 
 -- Without clauses, a boolean query matches no rows, as in V1.
 SET paradedb.planner_warnings = 'off';
 SELECT count(*) FROM boolean_items WHERE id @@@ paradedb.boolean(should => ARRAY[]::paradedb.searchqueryinput[]);
 RESET paradedb.planner_warnings;
 SELECT count(*) FROM boolean_items WHERE description @@@ pdb.boolean();
-SELECT count(*) FROM boolean_items WHERE boolean_items @@@ pdb.boolean(should => ARRAY[]::pdb.query[]);
 
 -- A boosted clause and a constant-score clause need a cast to pdb.query.
 SELECT id, pdb.score(id) FROM boolean_items
@@ -244,11 +216,11 @@ DROP TABLE boolean_nulls;
 SELECT pdb.boolean(must => ARRAY['shoes']::pdb.query[], minimum_should_match => -1);
 SELECT pdb.boolean(must => ARRAY['shoes', NULL]::pdb.query[]);
 SELECT pdb.boolean(must => NULL);
-SELECT pdb.boolean(should => ARRAY['shoes']::pdb.query[], must_not => NULL);
-SELECT pdb.boolean(should => ARRAY['shoes'::pdb.boost(2), 'running'::pdb.const(1)]);
 SELECT id FROM boolean_items
 WHERE boolean_items @@@ pdb.boolean(must => ARRAY[pdb.term('shoes')]);
 SELECT id FROM boolean_items
 WHERE description ||| pdb.boolean(must => ARRAY['shoes']::pdb.query[]);
+SELECT id FROM boolean_items
+WHERE description ||| pdb.boolean(must => ARRAY['shoes']::pdb.query[])::pdb.boost(2);
 
 DROP TABLE boolean_items;

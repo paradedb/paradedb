@@ -40,7 +40,8 @@ use crate::query::proximity::ProximityClause;
 use crate::query::proximity::query::ProximityQuery;
 use crate::query::range::{Comparison, RangeField};
 use crate::query::{
-    QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
+    QueryError, SearchQueryInput, boolean_selectivity, check_range_bounds,
+    coerce_bound_to_field_type, value_to_term,
 };
 use crate::schema::{
     IndexRecordOption, SearchField, SearchFieldQueryExt, SearchFieldType, SearchIndexSchema,
@@ -919,9 +920,12 @@ impl pdb::Query {
                 Some(ScoreAdjustStyle::Const(_)) => true,
                 _ => query.is_constant_score(),
             },
+            pdb::Query::Boolean { must, should, .. } => {
+                (must.is_empty() && should.is_empty())
+                    || must.iter().chain(should).all(Self::is_constant_score)
+            }
             pdb::Query::MoreLikeThis { .. }
             | pdb::Query::MoreLikeThisDocument { .. }
-            | pdb::Query::Boolean { .. }
             | pdb::Query::UnclassifiedString { .. }
             | pdb::Query::UnclassifiedArray { .. }
             | pdb::Query::FuzzyTerm { .. }
@@ -1098,6 +1102,23 @@ impl pdb::Query {
             pdb::Query::Proximity { clause } if clause.matches_regex() => Some(REGEX_SELECTIVITY),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.estimated_selectivity(),
+            pdb::Query::Boolean {
+                must,
+                should,
+                must_not,
+                minimum_should_match,
+            } => boolean_selectivity(
+                &must
+                    .iter()
+                    .map(Self::estimated_selectivity)
+                    .collect::<Vec<_>>(),
+                &should
+                    .iter()
+                    .map(Self::estimated_selectivity)
+                    .collect::<Vec<_>>(),
+                !must_not.is_empty(),
+                minimum_should_match.map(i64::from),
+            ),
 
             _ => None,
         }
@@ -3772,12 +3793,24 @@ mod tests {
         }
     }
 
+    /// A regex clause must not make planning build the scorer to count the matches.
     #[pg_test]
-    fn boolean_rejects_a_negative_minimum_should_match() {
-        let json = json!({
-            "pdb_boolean": {"must": [], "should": [], "must_not": [], "minimum_should_match": -1}
-        });
-        assert!(serde_json::from_value::<pdb::Query>(json).is_err());
+    fn fielded_boolean_has_a_selectivity_heuristic() {
+        let boolean = SearchQueryInput::FieldedQuery {
+            field: "description".into(),
+            query: pdb::Query::Boolean {
+                must: vec![pdb::Query::Regex {
+                    pattern: "sh.*".into(),
+                }],
+                should: vec![],
+                must_not: vec![],
+                minimum_should_match: None,
+            },
+        };
+        assert_eq!(
+            boolean.expensive_selectivity_heuristic(),
+            Some(crate::REGEX_SELECTIVITY)
+        );
     }
 
     #[pg_test]

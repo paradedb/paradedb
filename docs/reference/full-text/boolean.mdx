@@ -10,8 +10,8 @@ things that SQL can't:
 - A `should` clause next to a `must` clause is optional. It doesn't remove any rows, but a row that matches it gets a higher score.
 - `minimum_should_match` requires a number of the `should` clauses to match.
 
-To search one field, put the field on the left-hand side of `@@@`. Each clause then searches that field, and a text value is
-parsed like the right-hand side of `field @@@ 'text'`.
+To search one field, put the field on the left-hand side of `@@@`. A clause that doesn't name a field then searches that field,
+and a text value is parsed like the right-hand side of `field @@@ 'text'`.
 
 ```sql
 SELECT id, description, pdb.score(id)
@@ -71,12 +71,13 @@ LIMIT 5;
   The number of `should` clauses that a row must match.
 </ParamField>
 
-Each argument is an array of `pdb.query` values. Add `::pdb.query[]` to an array of text values, or to an array that mixes
-`pdb.boost` and `pdb.const` values.
+`must`, `should` and `must_not` take arrays of `pdb.query` values. Add `::pdb.query[]` to an array of text values, or to an
+array that mixes `pdb.boost` and `pdb.const` values.
 
 ## Excluding Rows
 
-A boolean query with only `must_not` clauses matches no rows. To exclude rows from all rows, add `pdb.all()` to `must`:
+A boolean query with only `must_not` clauses matches no rows. To exclude rows from all rows, add `pdb.all()` to `must`.
+`pdb.all()` adds 1 to the score of each row. To keep the scores of the other clauses, use `pdb.all()::pdb.const(0)`.
 
 ```sql
 SELECT id, description

@@ -869,38 +869,18 @@ impl SearchQueryInput {
                 should,
                 must_not,
                 minimum_should_match,
-            } => {
-                // A `should` clause only narrows the result when one of them has to match.
-                // Tantivy follows Elasticsearch: one is required while nothing else is, none are
-                // once a `must` or `must_not` joins them, and `minimum_should_match` overrides
-                // both. Beside a `must` without it, a `should` adds score and keeps no row out.
-                let should_filters = match minimum_should_match {
-                    Some(count) => *count >= 1,
-                    None => must.is_empty() && must_not.is_empty(),
-                };
-
-                let must_sel = must
+            } => boolean_selectivity(
+                &must
                     .iter()
-                    .filter_map(Self::estimated_selectivity)
-                    .reduce(|left, right| left * right);
-                // Read the group as a union however many matches it asks for. Counting them would
-                // read as fewer rows, and too few rows is what makes a scan look too cheap to
-                // hand to workers.
-                let should_sel = should_filters
-                    .then(|| {
-                        should
-                            .iter()
-                            .filter_map(Self::estimated_selectivity)
-                            .reduce(f64::max)
-                    })
-                    .flatten();
-
-                match (must_sel, should_sel) {
-                    (Some(must_sel), Some(should_sel)) => Some(must_sel * should_sel),
-                    (Some(sel), None) | (None, Some(sel)) => Some(sel),
-                    (None, None) => None,
-                }
-            }
+                    .map(Self::estimated_selectivity)
+                    .collect::<Vec<_>>(),
+                &should
+                    .iter()
+                    .map(Self::estimated_selectivity)
+                    .collect::<Vec<_>>(),
+                !must_not.is_empty(),
+                *minimum_should_match,
+            ),
 
             SearchQueryInput::Boost { query, .. } => Self::estimated_selectivity(query),
             SearchQueryInput::ConstScore { query, .. } => Self::estimated_selectivity(query),
@@ -1194,30 +1174,39 @@ impl SearchQueryInput {
 
     /// The synonym indexes that the queries of this tree read.
     pub fn synonym_indexes(&self) -> Vec<pg_sys::Oid> {
+        fn collect(query: &pdb::Query, indexes: &mut Vec<pg_sys::Oid>) {
+            match query {
+                pdb::Query::ScoreAdjusted { query, .. } => collect(query, indexes),
+                pdb::Query::Boolean {
+                    must,
+                    should,
+                    must_not,
+                    ..
+                } => must
+                    .iter()
+                    .chain(should)
+                    .chain(must_not)
+                    .for_each(|query| collect(query, indexes)),
+                pdb::Query::Match {
+                    synonyms: Some(pdb::SynonymRules::Index(index)),
+                    ..
+                }
+                | pdb::Query::TokenizedPhrase {
+                    synonyms: Some(pdb::SynonymRules::Index(index)),
+                    ..
+                }
+                | pdb::Query::ParseWithField {
+                    synonyms: Some(pdb::SynonymRules::Index(index)),
+                    ..
+                } if !indexes.contains(index) => indexes.push(*index),
+                _ => {}
+            }
+        }
+
         let mut indexes = Vec::new();
         self.visit_ref(&mut |input| {
-            let SearchQueryInput::FieldedQuery { query, .. } = input else {
-                return;
-            };
-            let mut query = query;
-            while let pdb::Query::ScoreAdjusted { query: inner, .. } = query {
-                query = inner;
-            }
-            if let pdb::Query::Match {
-                synonyms: Some(pdb::SynonymRules::Index(index)),
-                ..
-            }
-            | pdb::Query::TokenizedPhrase {
-                synonyms: Some(pdb::SynonymRules::Index(index)),
-                ..
-            }
-            | pdb::Query::ParseWithField {
-                synonyms: Some(pdb::SynonymRules::Index(index)),
-                ..
-            } = query
-                && !indexes.contains(index)
-            {
-                indexes.push(*index);
+            if let SearchQueryInput::FieldedQuery { query, .. } = input {
+                collect(query, &mut indexes);
             }
         });
         indexes
@@ -2271,6 +2260,41 @@ pub fn value_to_term(
         PdbOwnedValue::IpAddr(ip) => Term::from_field_ip_addr(field, *ip),
         _ => panic!("Tantivy PdbOwnedValue type not supported"),
     })
+}
+
+/// The selectivity of a boolean query, from the selectivities of its `must` and `should` clauses.
+pub(crate) fn boolean_selectivity(
+    must: &[Option<f64>],
+    should: &[Option<f64>],
+    has_must_not: bool,
+    minimum_should_match: Option<i64>,
+) -> Option<f64> {
+    // A `should` clause only narrows the result when one of them has to match.
+    // Tantivy follows Elasticsearch: one is required while nothing else is, none are
+    // once a `must` or `must_not` joins them, and `minimum_should_match` overrides
+    // both. Beside a `must` without it, a `should` adds score and keeps no row out.
+    let should_filters = match minimum_should_match {
+        Some(count) => count >= 1,
+        None => must.is_empty() && !has_must_not,
+    };
+
+    let must_sel = must
+        .iter()
+        .flatten()
+        .copied()
+        .reduce(|left, right| left * right);
+    // Read the group as a union however many matches it asks for. Counting them would
+    // read as fewer rows, and too few rows is what makes a scan look too cheap to
+    // hand to workers.
+    let should_sel = should_filters
+        .then(|| should.iter().flatten().copied().reduce(f64::max))
+        .flatten();
+
+    match (must_sel, should_sel) {
+        (Some(must_sel), Some(should_sel)) => Some(must_sel * should_sel),
+        (Some(sel), None) | (None, Some(sel)) => Some(sel),
+        (None, None) => None,
+    }
 }
 
 #[allow(dead_code)]

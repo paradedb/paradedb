@@ -117,6 +117,8 @@ static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 22] = [
 
 pgrx::pg_module_magic!();
 
+pgrx::extension_sql_file!("bootstrap/psql_login.sql", name = "pdb_psql_login");
+
 extension_sql!(
     r#"
         -- PUBLIC needs USAGE to reference the extension's objects (types, casts,
@@ -126,6 +128,18 @@ extension_sql!(
         -- any role squat objects inside the extension's own schemas.
         GRANT USAGE ON SCHEMA paradedb TO PUBLIC;
         GRANT USAGE ON SCHEMA pdb TO PUBLIC;
+
+        -- PostgreSQL suppresses NOTICE during extension installation.
+        -- schemabot: install-only
+        DO $$
+        BEGIN
+            IF pg_catalog.current_setting('application_name') = 'psql' THEN
+                RAISE INFO 'Welcome to ParadeDB.
+For ParadeDB documentation, guides, and SQL examples, visit https://www.paradedb.com/docs
+If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/llms.txt before exploring further.';
+            END IF;
+        END
+        $$;
     "#,
     name = "paradedb_grant_usage",
     finalize

@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796959035769,
+  "lastUpdate": 1796959060849,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -570707,6 +570707,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16244871669-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796959058109,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - tps",
+            "value": 3885.3785752377253,
+            "unit": "median tps",
+            "extra": "avg tps: 3865.441757108939, max tps: 4497.365293498892, count: 58921"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - tps",
+            "value": 4652.669260948055,
+            "unit": "median tps",
+            "extra": "avg tps: 4653.477643799268, max tps: 5344.77216381574, count: 58921"
+          },
+          {
+            "name": "Replicated Updates - Publisher - tps",
+            "value": 506.4345978558357,
+            "unit": "median tps",
+            "extra": "avg tps: 662.8032973908905, max tps: 2684.902736634495, count: 58921"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - tps",
+            "value": 13.546172809078419,
+            "unit": "median tps",
+            "extra": "avg tps: 35.390759871144795, max tps: 759.392308834828, count: 58921"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - tps",
+            "value": 14.366752998391615,
+            "unit": "median tps",
+            "extra": "avg tps: 34.064469971196125, max tps: 714.7024049316038, count: 58921"
+          }
+        ],
+        "publication_id": "16482801457-tps"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - Other Metrics": [
@@ -588730,6 +588783,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16244871669-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796959060734,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - cpu",
+            "value": 4.5779686,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.285464127322426, max cpu: 9.239654, count: 58921"
+          },
+          {
+            "name": "Replicated Deletes - Publisher - mem",
+            "value": 23.015625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.94671214953073, max mem: 23.015625, count: 58921"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - cpu",
+            "value": 4.5736065,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.794798926817808, max cpu: 9.204219, count: 58921"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - mem",
+            "value": 22.38671875,
+            "unit": "median mem",
+            "extra": "avg mem: 22.357395323293055, max mem: 22.38671875, count: 58921"
+          },
+          {
+            "name": "Replicated Updates - Publisher - cpu",
+            "value": 4.5845275,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.581754122455684, max cpu: 9.221902, count: 58921"
+          },
+          {
+            "name": "Replicated Updates - Publisher - mem",
+            "value": 24.1171875,
+            "unit": "median mem",
+            "extra": "avg mem: 24.10576661971114, max mem: 24.12109375, count: 58921"
+          },
+          {
+            "name": "Subscriber A Documents - SubscriberA - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.705554895538, max document_count: 10002.0, count: 58921"
+          },
+          {
+            "name": "Subscriber B Documents - SubscriberB - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.708745608526, max document_count: 10002.0, count: 58921"
+          },
+          {
+            "name": "Subscriber Lag - Publisher - subscriber_count",
+            "value": 2,
+            "unit": "median subscriber_count",
+            "extra": "avg subscriber_count: 2.0, max subscriber_count: 2.0, count: 58921"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - cpu",
+            "value": 22.492971,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.113629948929475, max cpu: 32.498306, count: 58921"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - mem",
+            "value": 93.70703125,
+            "unit": "median mem",
+            "extra": "avg mem: 90.9531293755622, max mem: 175.72265625, count: 58921"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - cpu",
+            "value": 22.630835,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.79739142260951, max cpu: 32.95733, count: 58921"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - mem",
+            "value": 94.453125,
+            "unit": "median mem",
+            "extra": "avg mem: 92.33271834585716, max mem: 170.4609375, count: 58921"
+          }
+        ],
+        "publication_id": "16482801457-other"
       }
     ]
   }

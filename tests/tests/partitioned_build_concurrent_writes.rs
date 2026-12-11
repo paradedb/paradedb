@@ -181,3 +181,129 @@ async fn writes_during_a_concurrent_build(database: Db) -> Result<()> {
     assert_index_matches_table(&mut conn).await;
     Ok(())
 }
+
+#[rstest]
+#[async_std::test]
+async fn vector_build_streams_rows_past_temp_file_limit_concurrently(database: Db) -> Result<()> {
+    let mut conn = database.connection().await;
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS pg_search;")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("CREATE EXTENSION IF NOT EXISTS vector;")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("SET maintenance_work_mem = '64MB';")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("SET max_parallel_workers_per_gather = 0;")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("SET paradedb.vector_clustering_threshold = 1;")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("SET paradedb.vector_adaptive_probing = off;")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("SET paradedb.vector_cluster_max_probe = 100000;")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query("CREATE TABLE cic_streamed (id BIGINT, emb vector(64));")
+        .execute(&mut conn)
+        .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO cic_streamed
+        SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE (
+            SELECT array_agg(
+                sin(i * (d + 1) * 0.37)::real + CASE WHEN d = i % 64 THEN 3 ELSE 0 END
+                ORDER BY d)
+            FROM generate_series(0, 63) d)::vector END
+        FROM generate_series(1, 30000) i;
+        "#,
+    )
+    .execute(&mut conn)
+    .await?;
+
+    let (query_vector,): (String,) =
+        sqlx::query_as("SELECT emb::text FROM cic_streamed WHERE id = 12345;")
+            .fetch_one(&mut conn)
+            .await?;
+
+    for (workers, set_workers_sql) in [
+        (0, "SET max_parallel_maintenance_workers = 0;"),
+        (2, "SET max_parallel_maintenance_workers = 2;"),
+    ] {
+        sqlx::query(set_workers_sql).execute(&mut conn).await?;
+        sqlx::query("SET temp_file_limit = '2MB';")
+            .execute(&mut conn)
+            .await?;
+        sqlx::query(
+            "CREATE INDEX CONCURRENTLY cic_streamed_idx ON cic_streamed USING paradedb
+             (id, emb vector_cosine_ops) WITH (target_segment_count = 2);",
+        )
+        .execute(&mut conn)
+        .await?;
+
+        let (ok,): (bool,) = sqlx::query_as(
+            "SELECT count(*) = 2 AND bool_and(vector_format = 'ivf') AND bool_and(quantized)
+             AND sum(vector_num_vectors) = 30000 - 309
+             FROM pdb.vector_info('cic_streamed_idx', 'emb');",
+        )
+        .fetch_one(&mut conn)
+        .await?;
+        assert!(ok, "workers={workers}: expected 2 quantized ivf segments");
+
+        let (streamed,): (Vec<i64>,) = sqlx::query_as(
+            "SELECT array_agg(id) FROM (SELECT id FROM cic_streamed
+             WHERE id @@@ paradedb.all() ORDER BY emb <=> $1::vector LIMIT 10) q;",
+        )
+        .bind(&query_vector)
+        .fetch_one(&mut conn)
+        .await?;
+        assert_eq!(streamed.len(), 10);
+        assert_eq!(streamed[0], 12345);
+
+        sqlx::query("DROP INDEX cic_streamed_idx;")
+            .execute(&mut conn)
+            .await?;
+
+        let err = sqlx::query(
+            "CREATE INDEX CONCURRENTLY cic_streamed_idx ON cic_streamed USING paradedb
+             (id, emb vector_cosine_ops) WITH (target_segment_count = 2, sort_by = 'none');",
+        )
+        .execute(&mut conn)
+        .await
+        .expect_err("sort_by = 'none' should exceed 2MB temp_file_limit");
+        let code = err
+            .as_database_error()
+            .and_then(|db| db.code())
+            .map(|c| c.into_owned());
+        assert_eq!(code.as_deref(), Some("53400"));
+
+        sqlx::query("DROP INDEX IF EXISTS cic_streamed_idx;")
+            .execute(&mut conn)
+            .await?;
+        sqlx::query("SET temp_file_limit = '-1';")
+            .execute(&mut conn)
+            .await?;
+        sqlx::query(
+            "CREATE INDEX CONCURRENTLY cic_streamed_idx ON cic_streamed USING paradedb
+             (id, emb vector_cosine_ops) WITH (target_segment_count = 2, sort_by = 'none');",
+        )
+        .execute(&mut conn)
+        .await?;
+        let (staged,): (Vec<i64>,) = sqlx::query_as(
+            "SELECT array_agg(id) FROM (SELECT id FROM cic_streamed
+             WHERE id @@@ paradedb.all() ORDER BY emb <=> $1::vector LIMIT 10) q;",
+        )
+        .bind(&query_vector)
+        .fetch_one(&mut conn)
+        .await?;
+        assert_eq!(staged, streamed);
+        sqlx::query("DROP INDEX cic_streamed_idx;")
+            .execute(&mut conn)
+            .await?;
+    }
+
+    Ok(())
+}

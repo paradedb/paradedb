@@ -6,6 +6,7 @@ const matrix = JSON.parse(
 );
 
 const workloads = matrix.homepageElasticsearch;
+const comparisonWorkloads = [...matrix.workloads, "joins"];
 const percentiles = [
   0, 2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 88,
   90, 92, 94, 95, 96, 97, 98, 99,
@@ -104,6 +105,9 @@ function readGroup(root, engine, alias, workload) {
 }
 
 const round = (value, decimals) => Number(value.toFixed(decimals));
+const comparisonKey = (workload, clients, backend) =>
+  `${workload}/${clients}/${backend}`;
+const formatLatency = (value) => (value == null ? "—" : value.toFixed(1));
 
 function sourceVersions(parade, postgres, elasticsearch, expected) {
   const paradeVersion = parade["paradedb.version"]?.match(/^\(([^,]+),/)?.[1];
@@ -118,6 +122,52 @@ function sourceVersions(parade, postgres, elasticsearch, expected) {
     throw new Error("Missing version metadata or mismatched ParadeDB release");
   }
   return { paradeVersion, postgresVersion, elasticsearchVersion };
+}
+
+function homepageTable(comparisons, esP95, vector) {
+  const row = (label, workload, es) => {
+    const paradedb = comparisons.get(comparisonKey(workload, 1, "paradedb"));
+    const postgres = comparisons.get(comparisonKey(workload, 1, "fts"));
+    return `| ${label} | ${formatLatency(paradedb.p95)} | ${formatLatency(postgres.p95)} | ${formatLatency(es)} |`;
+  };
+  const recall = (vector.paradedb.recall * 100).toFixed(1);
+  return [
+    "#### Website homepage",
+    "",
+    "| Single-client p95 (ms) | ParadeDB | PostgreSQL | Elasticsearch |",
+    "| --- | ---: | ---: | ---: |",
+    row("Text", workloads.text, esP95.text),
+    `| Filtered vector (${recall}% ParadeDB recall) | ${formatLatency(vector.paradedb.p95Ms)} | ${formatLatency(vector.pgvector.p95Ms)} (published) | ${formatLatency(vector.elasticsearch.p95Ms)} (published) |`,
+    row("Filters", workloads.filters, esP95.filters),
+    row("Facets", workloads.aggregates, esP95.aggregates),
+    row("Joins", "joins"),
+    "",
+    "The vector comparison uses the published pgvector HNSW and Elasticsearch Serverless baselines.",
+  ];
+}
+
+function postgresComparisonTable(comparisons) {
+  const formatPercentiles = (cell) =>
+    [cell.p50, cell.p95, cell.p99].map(formatLatency).join(" / ");
+  const table = [
+    "#### Website comparison with PostgreSQL",
+    "",
+    "| Workload | Clients | ParadeDB p50 / p95 / p99 (ms) | PostgreSQL p50 / p95 / p99 (ms) | QPS (ParadeDB / PostgreSQL) | Completed / attempts (ParadeDB, PostgreSQL) | Timeouts (ParadeDB / PostgreSQL) |",
+    "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+  ];
+  for (const workload of comparisonWorkloads) {
+    for (const clients of matrix.clients) {
+      const paradedb = comparisons.get(
+        comparisonKey(workload, clients, "paradedb"),
+      );
+      const postgres = comparisons.get(comparisonKey(workload, clients, "fts"));
+      table.push(
+        `| \`${workload}\` | ${clients} | ${formatPercentiles(paradedb)} | ${formatPercentiles(postgres)} | ${paradedb.qps} / ${postgres.qps} | ${paradedb.n}/${paradedb.attempts}, ${postgres.n}/${postgres.attempts} | ${paradedb.timeouts} / ${postgres.timeouts} |`,
+      );
+    }
+  }
+  table.push("", "Latency percentiles require at least 30 completed queries.");
+  return table;
 }
 
 function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
@@ -152,19 +202,19 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     return group;
   }
 
-  const cells = [];
+  const comparisons = new Map();
   for (const [engine, backend] of [
     ["paradedb", "paradedb"],
     ["postgres", "fts"],
   ]) {
-    for (const workload of [...matrix.workloads, "joins"]) {
+    for (const workload of comparisonWorkloads) {
       const group = load(engine, backend, workload);
       for (const clients of matrix.clients) {
         const { latencies, ...outcome } = group.read(clients);
         const n = latencies.length;
         const latency = (p) =>
           n >= 30 ? round(percentile(latencies, p), 1) : null;
-        cells.push({
+        comparisons.set(comparisonKey(workload, clients, backend), {
           backend,
           ...dimensions(workload),
           model: "closed",
@@ -182,6 +232,7 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
       }
     }
   }
+  const cells = [...comparisons.values()];
 
   const esP95 = {};
   for (const [key, workload] of Object.entries(workloads)) {
@@ -274,43 +325,14 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     );
   }
   if (summaryPath) {
-    const format = (value) => (value == null ? "—" : value.toFixed(1));
-    const table = [
-      "| Single-client p95 (ms) | ParadeDB | PostgreSQL | Elasticsearch |",
-      "| --- | ---: | ---: | ---: |",
-    ];
-    for (const [label, workload, es] of [
-      ["Text", workloads.text, esP95.text],
-      ["Filters", workloads.filters, esP95.filters],
-      ["Facets", workloads.aggregates, esP95.aggregates],
-      ["Joins", "joins"],
-    ]) {
-      const expected = dimensions(workload);
-      const value = (backend) =>
-        cells.find(
-          (cell) =>
-            cell.backend === backend &&
-            cell.load === 1 &&
-            cell.workload === expected.workload &&
-            cell.field === expected.field &&
-            cell.limit === expected.limit &&
-            cell.terms === expected.terms,
-        )?.p95;
-      table.push(
-        `| ${label} | ${format(value("paradedb"))} | ${format(value("fts"))} | ${format(es)} |`,
-      );
-    }
-    table.push(
-      `| Filtered vector (${(recall.recall * 100).toFixed(1)}% recall) | ${format(vectorData.paradedb.p95Ms)} | — | — |`,
-    );
     writeFileSync(
       summaryPath,
       [
         `${paradedb} · ${postgres} · Elasticsearch ${elasticsearchVersion}`,
         "",
-        ...table,
+        ...homepageTable(comparisons, esP95, vectorData),
         "",
-        "The comparison patch includes the 1-, 4-, and 8-client results.",
+        ...postgresComparisonTable(comparisons),
         "",
       ].join("\n"),
     );

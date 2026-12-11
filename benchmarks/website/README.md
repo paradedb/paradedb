@@ -55,8 +55,10 @@ with the older per-case timed warmups.
 ## Website refresh in GitHub Actions
 
 Apply `benchmark-website` to a ParadeDB PR to benchmark its merge revision.
-CI removes the label so it can be reapplied and posts the homepage latency
-table, run, and patch links on the PR. Apply `benchmark-nonspot` first to
+CI removes the label so it can be reapplied and posts the homepage p95 table
+and the full PostgreSQL comparison table alongside the run and patch links.
+The comparison covers every workload at 1, 4, and 8 clients, with latency,
+throughput, completions, and timeouts. Apply `benchmark-nonspot` first to
 use an on-demand runner. The
 [**Refresh website benchmarks** workflow](https://github.com/paradedb/paradedb/actions/workflows/refresh-website-benchmarks.yml)
 can also be dispatched with a commit or release tag. In **Publish GitHub
@@ -90,7 +92,7 @@ The workflow writes three artifacts.
 - `website-cohere-pdbench` contains the Cohere load, sweep, and plan reports.
 - `website-benchmark-captures` contains the raw k6 dashboards, summaries,
   logs, recall check, and source revisions.
-- `website-benchmark-refresh` contains the report, website base revision, and
+- `website-benchmark-refresh` contains both result tables, the website base revision, and
   patch for the homepage and PostgreSQL comparison data. Apply it with
   `git apply website-benchmark-refresh.patch`.
 

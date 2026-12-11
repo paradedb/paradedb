@@ -901,9 +901,11 @@ impl pdb::Query {
                 Some(ScoreAdjustStyle::Const(_)) => true,
                 _ => query.is_constant_score(),
             },
+            pdb::Query::DisjunctionMax { disjuncts, .. } => {
+                disjuncts.is_empty() || disjuncts.iter().all(Self::is_constant_score)
+            }
             pdb::Query::MoreLikeThis { .. }
             | pdb::Query::MoreLikeThisDocument { .. }
-            | pdb::Query::DisjunctionMax { .. }
             | pdb::Query::UnclassifiedString { .. }
             | pdb::Query::UnclassifiedArray { .. }
             | pdb::Query::FuzzyTerm { .. }
@@ -1058,6 +1060,10 @@ impl pdb::Query {
             pdb::Query::Proximity { clause } if clause.matches_regex() => Some(REGEX_SELECTIVITY),
 
             pdb::Query::ScoreAdjusted { query, .. } => query.estimated_selectivity(),
+            pdb::Query::DisjunctionMax { disjuncts, .. } => disjuncts
+                .iter()
+                .filter_map(Self::estimated_selectivity)
+                .reduce(f64::max),
 
             _ => None,
         }
@@ -3728,6 +3734,24 @@ mod tests {
                 fielded
             );
         }
+    }
+
+    /// A regex disjunct must not make planning build the scorer to count the matches.
+    #[pg_test]
+    fn fielded_disjunction_max_has_a_selectivity_heuristic() {
+        let dismax = SearchQueryInput::FieldedQuery {
+            field: "description".into(),
+            query: pdb::Query::DisjunctionMax {
+                disjuncts: vec![pdb::Query::Regex {
+                    pattern: "sh.*".into(),
+                }],
+                tie_breaker: None,
+            },
+        };
+        assert_eq!(
+            dismax.expensive_selectivity_heuristic(),
+            Some(crate::REGEX_SELECTIVITY)
+        );
     }
 
     #[pg_test]

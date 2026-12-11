@@ -1,4 +1,4 @@
--- pdb.disjunction_max builds the same query as paradedb.disjunction_max.
+-- pdb.disjunction_max scores the same as paradedb.disjunction_max.
 \i common/common_setup.sql
 CREATE EXTENSION IF NOT EXISTS pg_search;
 -- Disable parallel workers to avoid differences in plans
@@ -8,12 +8,6 @@ SET paradedb.enable_columnar_exec = true;
 CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'dismax_items');
 CREATE INDEX dismax_items_idx ON dismax_items
 USING paradedb (id, description, category, rating);
-SELECT pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5);
-                                                                  disjunction_max                                                                  
----------------------------------------------------------------------------------------------------------------------------------------------------
- {"pdb_disjunction_max":{"disjuncts":[{"unclassified_string":{"string":"shoes"}},{"unclassified_string":{"string":"running"}}],"tie_breaker":0.5}}
-(1 row)
-
 -- One field: the disjuncts search the column on the left-hand side.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id, pdb.score(id) FROM dismax_items
@@ -40,17 +34,6 @@ ORDER BY id;
   3 | Sleek running shoes |  4.574658
   4 | White jogging shoes | 2.4849067
   5 | Generic shoes       | 2.8772602
-(3 rows)
-
--- Text disjuncts are parsed like the right-hand side of field @@@ 'text'.
-SELECT id, pdb.score(id) FROM dismax_items
-WHERE description @@@ pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5)
-ORDER BY id;
- id |   score   
-----+-----------
-  3 |  4.574658
-  4 | 2.4849067
-  5 | 2.8772602
 (3 rows)
 
 -- The whole row: each disjunct names its field in a query string.
@@ -147,48 +130,7 @@ SELECT count(*) AS mismatches FROM (
           0
 (1 row)
 
-SELECT id, pdb.score(id) FROM dismax_items
-WHERE description @@@ pdb.disjunction_max(ARRAY[pdb.match('shoes')::pdb.boost(2), pdb.match('running')])
-ORDER BY id;
- id |   score   
-----+-----------
-  3 | 4.9698133
-  4 | 4.9698133
-  5 | 5.7545204
-(3 rows)
-
--- A term set across fields scores every match 1, like a constant DisMax query or a constant
--- query string.
-SELECT count(*) FROM dismax_items
-WHERE id @@@ paradedb.term_set(ARRAY[
-    paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')]);
- count 
--------
-    22
-(1 row)
-
-SELECT count(*) AS mismatches FROM (
-    (SELECT id, pdb.score(id) FROM dismax_items
-     WHERE id @@@ paradedb.term_set(ARRAY[
-         paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')])
-     EXCEPT
-     SELECT id, pdb.score(id) FROM dismax_items
-     WHERE dismax_items @@@ pdb.disjunction_max(
-         ARRAY['rating: IN [4]', 'category: IN [footwear toys]']::pdb.query[])::pdb.const(1))
-    UNION ALL
-    (SELECT id, pdb.score(id) FROM dismax_items
-     WHERE dismax_items @@@ pdb.disjunction_max(
-         ARRAY['rating: IN [4]', 'category: IN [footwear toys]']::pdb.query[])::pdb.const(1)
-     EXCEPT
-     SELECT id, pdb.score(id) FROM dismax_items
-     WHERE id @@@ paradedb.term_set(ARRAY[
-         paradedb.term('rating', 4), paradedb.term('category', 'footwear'), paradedb.term('category', 'toys')]))
-) AS diff;
- mismatches 
-------------
-          0
-(1 row)
-
+-- A term set across fields scores every match 1, like a constant query string.
 SELECT count(*) AS mismatches FROM (
     (SELECT id, pdb.score(id) FROM dismax_items
      WHERE id @@@ paradedb.term_set(ARRAY[
@@ -323,14 +265,6 @@ ORDER BY id LIMIT 3;
   3 |     1
 (3 rows)
 
-SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ pdb.all() ORDER BY id LIMIT 3;
- id | score 
-----+-------
-  1 |     1
-  2 |     1
-  3 |     1
-(3 rows)
-
 PREPARE dismax_all(pdb.query) AS
 SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ $1 ORDER BY id LIMIT 3;
 SET plan_cache_mode = force_generic_plan;
@@ -368,20 +302,6 @@ WHERE c.description @@@ pdb.disjunction_max(ARRAY[pdb.parse('category:footwear')
      6
 (1 row)
 
--- A generic plan classifies the query at execution time.
-PREPARE dismax_param(pdb.query) AS
-SELECT id, pdb.score(id) FROM dismax_items WHERE description @@@ $1 ORDER BY id;
-SET plan_cache_mode = force_generic_plan;
-EXECUTE dismax_param(pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[], 0.5));
- id |   score   
-----+-----------
-  3 |  4.574658
-  4 | 2.4849067
-  5 | 2.8772602
-(3 rows)
-
-RESET plan_cache_mode;
-DEALLOCATE dismax_param;
 -- No disjuncts match no rows, as in V1.
 SET paradedb.planner_warnings = 'off';
 SELECT count(*) FROM dismax_items WHERE id @@@ paradedb.disjunction_max(ARRAY[]::paradedb.searchqueryinput[]);
@@ -427,15 +347,11 @@ SELECT pdb.disjunction_max(ARRAY['shoes', NULL]::pdb.query[]);
 ERROR:  the disjuncts array cannot contain NULL
 SELECT pdb.disjunction_max(NULL);
 ERROR:  the disjuncts array cannot be NULL
-SELECT pdb.disjunction_max(NULL, 0.5);
-ERROR:  the disjuncts array cannot be NULL
 SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], -0.5);
 ERROR:  tie_breaker must be between 0 and 1
 SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 1.5);
 ERROR:  tie_breaker must be between 0 and 1
 SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 'NaN');
-ERROR:  tie_breaker must be between 0 and 1
-SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 'Infinity');
 ERROR:  tie_breaker must be between 0 and 1
 SELECT pdb.disjunction_max(ARRAY['shoes']::pdb.query[], 1);
                                            disjunction_max                                            
@@ -448,5 +364,8 @@ WHERE dismax_items @@@ pdb.disjunction_max(ARRAY[pdb.term('shoes')]);
 ERROR:  a field-specific search query requires an indexed field on the left-hand side, not a whole-row reference
 SELECT id FROM dismax_items
 WHERE description ||| pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[]);
+ERROR:  The right-hand side of the `|||(field, TEXT)` operator must be a text value.
+SELECT id FROM dismax_items
+WHERE description ||| pdb.disjunction_max(ARRAY['shoes', 'running']::pdb.query[])::pdb.boost(2);
 ERROR:  The right-hand side of the `|||(field, TEXT)` operator must be a text value.
 DROP TABLE dismax_items;

@@ -59,7 +59,9 @@ LIMIT 5;
 
 <ParamField body="disjuncts" required>
   An array of `pdb.query` values. Add `::pdb.query[]` to an array of text
-  values.
+  values, or to an array that mixes `pdb.boost` and `pdb.const` values. In a
+  query string, put a value with several words in parentheses, such as
+  `'description:(running shoes)'`.
 </ParamField>
 <ParamField body="tie_breaker" default="NULL">
   The fraction of the other matching queries' scores that is added to the

@@ -1180,30 +1180,32 @@ impl SearchQueryInput {
 
     /// The synonym indexes that the queries of this tree read.
     pub fn synonym_indexes(&self) -> Vec<pg_sys::Oid> {
+        fn collect(query: &pdb::Query, indexes: &mut Vec<pg_sys::Oid>) {
+            match query {
+                pdb::Query::ScoreAdjusted { query, .. } => collect(query, indexes),
+                pdb::Query::DisjunctionMax { disjuncts, .. } => {
+                    disjuncts.iter().for_each(|query| collect(query, indexes))
+                }
+                pdb::Query::Match {
+                    synonyms: Some(pdb::SynonymRules::Index(index)),
+                    ..
+                }
+                | pdb::Query::TokenizedPhrase {
+                    synonyms: Some(pdb::SynonymRules::Index(index)),
+                    ..
+                }
+                | pdb::Query::ParseWithField {
+                    synonyms: Some(pdb::SynonymRules::Index(index)),
+                    ..
+                } if !indexes.contains(index) => indexes.push(*index),
+                _ => {}
+            }
+        }
+
         let mut indexes = Vec::new();
         self.visit_ref(&mut |input| {
-            let SearchQueryInput::FieldedQuery { query, .. } = input else {
-                return;
-            };
-            let mut query = query;
-            while let pdb::Query::ScoreAdjusted { query: inner, .. } = query {
-                query = inner;
-            }
-            if let pdb::Query::Match {
-                synonyms: Some(pdb::SynonymRules::Index(index)),
-                ..
-            }
-            | pdb::Query::TokenizedPhrase {
-                synonyms: Some(pdb::SynonymRules::Index(index)),
-                ..
-            }
-            | pdb::Query::ParseWithField {
-                synonyms: Some(pdb::SynonymRules::Index(index)),
-                ..
-            } = query
-                && !indexes.contains(index)
-            {
-                indexes.push(*index);
+            if let SearchQueryInput::FieldedQuery { query, .. } = input {
+                collect(query, &mut indexes);
             }
         });
         indexes

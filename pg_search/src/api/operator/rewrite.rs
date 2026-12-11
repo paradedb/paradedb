@@ -131,10 +131,23 @@ impl SearchOperator {
     /// runtime `*_search_query_input` functions call this, so a prepared statement behaves the
     /// same under generic and custom plans.
     pub(super) fn classify_rhs(self, query: pdb::Query) -> pdb::Query {
+        // A cast to `pdb.boost` or `pdb.const` doesn't make a compound query a text value.
+        fn is_compound(query: &pdb::Query) -> bool {
+            match query {
+                pdb::Query::ScoreAdjusted { query, .. } => is_compound(query),
+                pdb::Query::DisjunctionMax { .. } => true,
+                _ => false,
+            }
+        }
+
         match query {
             query @ (pdb::Query::UnclassifiedString { .. }
             | pdb::Query::UnclassifiedArray { .. }
-            | pdb::Query::ScoreAdjusted { .. }) => self.classify_query(query),
+            | pdb::Query::ScoreAdjusted { .. })
+                if !is_compound(&query) =>
+            {
+                self.classify_query(query)
+            }
             _ => self.invalid_rhs(),
         }
     }

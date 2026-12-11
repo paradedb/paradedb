@@ -31,11 +31,17 @@ use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::postgres::rel::PgSearchRelation;
+use crate::query::SearchQueryInput;
 use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
 #[cfg(any(feature = "pg18", feature = "pg19"))]
 use pgrx::pg_sys::{ATTNULLABLE_VALID, TupleDescCompactAttr};
 use std::sync::Arc;
+
+pub(super) struct DistinctKey {
+    field: FieldName,
+    query_without_exists: Option<SearchQueryInput>,
+}
 
 /// Extracts the query for the pushdown, returning its target list and the distinct key, when the
 /// setting is on and the query has the shape the pushdown takes. `None` leaves the query to the
@@ -56,7 +62,7 @@ pub(super) unsafe fn plan_pushdown(
     plan: &RelNode,
     shape: GroupingShape,
     multi_table_clauses: &[*mut pg_sys::Expr],
-) -> Option<(ExtractedDataFusionTarget, FieldName)> {
+) -> Option<(ExtractedDataFusionTarget, DistinctKey)> {
     if !crate::gucs::enable_vector_distinct_pushdown() {
         return None;
     }
@@ -91,7 +97,7 @@ fn distinct_key(
     extracted: &ExtractedDataFusionTarget,
     topk: &DataFusionTopK,
     has_multi_table_clauses: bool,
-) -> Option<FieldName> {
+) -> Option<DistinctKey> {
     let SourceVectorOrdering { plan_position, .. } = extracted.vector_order_by()?;
     let targetlist = extracted.targetlist();
     let ([aggregate], true) = (
@@ -134,25 +140,8 @@ fn distinct_key(
 
     let field = FieldName::from(key.field_name.as_str());
     let source = plan.source_at_plan_position(*plan_position)?;
-    if matches!(plan, RelNode::Scan(_)) {
-        if !source.scan_info.mode.query().requires_field_exists(&field) {
-            let heap = PgSearchRelation::open(source.scan_info.heaprelid);
-            let index = usize::try_from(key.attno).ok()?.checked_sub(1)?;
-            let desc = heap.tuple_desc();
-            let attr = desc.get(index)?;
-            #[cfg(any(feature = "pg18", feature = "pg19"))]
-            // SAFETY: the descriptor is still live and `get` checked the index.
-            let not_null = unsafe {
-                let compact = TupleDescCompactAttr(desc.as_ptr(), i32::from(attr.attnum) - 1);
-                i32::from((*compact).attnullability) == i32::from(ATTNULLABLE_VALID)
-            };
-            #[cfg(not(any(feature = "pg18", feature = "pg19")))]
-            let not_null = attr.attnotnull;
-            if !not_null {
-                return None;
-            }
-        }
-    } else {
+    let single_table = matches!(plan, RelNode::Scan(_));
+    if !single_table {
         let source_rti = source.scan_info.heap_rti;
         let is_join_key = plan.join_keys().iter().any(|pair| {
             (pair.outer_rti == source_rti && pair.outer_attno == key.attno)
@@ -166,7 +155,32 @@ fn distinct_key(
             return None;
         }
     }
-    Some(field)
+    let query_without_exists = source
+        .scan_info
+        .mode
+        .query()
+        .without_required_exists(&field);
+    if single_table && query_without_exists.is_none() {
+        let heap = PgSearchRelation::open(source.scan_info.heaprelid);
+        let index = usize::try_from(key.attno).ok()?.checked_sub(1)?;
+        let desc = heap.tuple_desc();
+        let attr = desc.get(index)?;
+        #[cfg(any(feature = "pg18", feature = "pg19"))]
+        // SAFETY: the descriptor is still live and `get` checked the index.
+        let not_null = unsafe {
+            let compact = TupleDescCompactAttr(desc.as_ptr(), i32::from(attr.attnum) - 1);
+            i32::from((*compact).attnullability) == i32::from(ATTNULLABLE_VALID)
+        };
+        #[cfg(not(any(feature = "pg18", feature = "pg19")))]
+        let not_null = attr.attnotnull;
+        if !not_null {
+            return None;
+        }
+    }
+    Some(DistinctKey {
+        field,
+        query_without_exists,
+    })
 }
 
 /// Sets `key` as the distinct key of the vector ordering that the extracted `MIN(vec <op> query)`
@@ -174,7 +188,7 @@ fn distinct_key(
 pub(super) fn attach_distinct_key(
     plan: &mut RelNode,
     extracted: &ExtractedDataFusionTarget,
-    key: FieldName,
+    key: DistinctKey,
 ) {
     let SourceVectorOrdering {
         plan_position,
@@ -188,11 +202,13 @@ pub(super) fn attach_distinct_key(
         .find(|source| source.plan_position == *plan_position)
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
-    if let ScanMode::Standard { query } = &mut source.scan_info.mode {
-        Arc::make_mut(query).elide_required_field_exists(&key);
+    if let (ScanMode::Standard { query }, Some(query_without_exists)) =
+        (&mut source.scan_info.mode, key.query_without_exists)
+    {
+        *query = Arc::new(query_without_exists);
     }
     if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
-        *distinct_by = Some(key);
+        *distinct_by = Some(key.field);
     }
     source.scan_info.vector_order_by = Some(order_by);
 }

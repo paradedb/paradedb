@@ -36,6 +36,26 @@ The queries pin the four vector search settings of the HN suite at their default
 
 See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings, the query vectors in `query_fixtures/vector.sql`, and how to measure how hard a query is.
 
+## Generate Ground Truth
+
+A `-- @recall <k>` line opts a query into exact ground-truth generation. Set `k` to
+the outer result limit, put the result ID in the first output column, and use one
+named `bench_query_vector(...)` per query. The grouped queries generate post IDs
+after exactly ranking their comment candidates.
+
+Run **Generate Stack Overflow Ground Truth** on `main` for one heap size:
+
+```sh
+gh workflow run generate-stackoverflow-ground-truth.yml \
+  --repo paradedb/paradedb --ref main -f size=1m
+```
+
+The job writes a versioned bundle under the dataset's S3 prefix at
+`ground-truth/<size>/<run-id>-<attempt>/`. Each workload directory contains
+`queries/stackoverflow_queries.parquet` and `queries/ground_truth_<workload>_<size>.parquet`.
+The job summary reports the S3 path, and `manifest.json` records the heap backup,
+query hashes, and fixture checksums. The manifest is uploaded after the Parquets.
+
 ## Comparison Strategy
 
 Queries are split into three families with different comparison strategies:

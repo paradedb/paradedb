@@ -1076,11 +1076,19 @@ mod tests {
     }
 
     fn init_paradedb_index() -> pg_sys::Oid {
-        Spi::run("CREATE TABLE t (id SERIAL, data TEXT);").unwrap();
-        Spi::run("CREATE INDEX t_idx ON t USING paradedb (id, data)").unwrap();
-        Spi::get_one("SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';")
-            .expect("spi should succeed")
-            .unwrap()
+        // Tests that create the same table wait for each other's transaction, so the table
+        // name includes the backend pid.
+        let table = format!("t_{}", unsafe { pg_sys::MyProcPid });
+        Spi::run(&format!("CREATE TABLE {table} (id SERIAL, data TEXT);")).unwrap();
+        Spi::run(&format!(
+            "CREATE INDEX {table}_idx ON {table} USING paradedb (id, data)"
+        ))
+        .unwrap();
+        Spi::get_one(&format!(
+            "SELECT oid FROM pg_class WHERE relname = '{table}_idx' AND relkind = 'i';"
+        ))
+        .expect("spi should succeed")
+        .unwrap()
     }
 
     fn make_fake_postings(indexrel: &PgSearchRelation) -> FileEntry {

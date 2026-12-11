@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796786296530,
+  "lastUpdate": 1796958899670,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -188129,6 +188129,65 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16242284311-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ming",
+            "username": "rebasedming",
+            "email": "ming.ying.nyc@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "454f80c7fd1f243205319f210c4caebc1cabe88c",
+          "message": "docs: remove obsolete vector search predicate requirement (#7949)\n\nRemove the outdated query row from the pgvector migration table. PR\n#7784 enabled supported single-table vector `ORDER BY ... LIMIT` queries\nwithout a ParadeDB search predicate in v0.28.0, and #7823 backported the\nchange to v0.27.2. The migration guide now links directly to the current\nquery requirements.\n\nVerified with `git diff --check` and the repository\u2019s pre-commit hooks.",
+          "timestamp": "2026-12-11T00:32:15Z",
+          "url": "https://github.com/paradedb/paradedb/commit/454f80c7fd1f243205319f210c4caebc1cabe88c"
+        },
+        "date": 1796958895978,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 192.32269144254215,
+            "unit": "median tps",
+            "extra": "avg tps: 191.6052762365522, max tps: 198.0072925590831, count: 59057"
+          },
+          {
+            "name": "Delete value - Primary - tps",
+            "value": 270.3348560333874,
+            "unit": "median tps",
+            "extra": "avg tps: 308.4398598191247, max tps: 4536.338463545477, count: 59057"
+          },
+          {
+            "name": "Insert value - Primary - tps",
+            "value": 3052.8413212489104,
+            "unit": "median tps",
+            "extra": "avg tps: 3061.86527896461, max tps: 3303.010287352579, count: 59057"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - tps",
+            "value": 190.49349525597202,
+            "unit": "median tps",
+            "extra": "avg tps: 189.61035437458168, max tps: 206.1174748831809, count: 59057"
+          },
+          {
+            "name": "Update random values - Primary - tps",
+            "value": 259.3006386217423,
+            "unit": "median tps",
+            "extra": "avg tps: 267.695485723351, max tps: 2638.1351503349133, count: 118114"
+          },
+          {
+            "name": "Vacuum - Primary - tps",
+            "value": 30.16952079867832,
+            "unit": "median tps",
+            "extra": "avg tps: 29.989706691422647, max tps: 33.2615068515568, count: 59057"
+          }
+        ],
+        "publication_id": "16481863635-tps"
       }
     ],
     "pg_search background-merge.toml Performance - Other Metrics": [
@@ -240870,6 +240929,125 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16242284311-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ming",
+            "username": "rebasedming",
+            "email": "ming.ying.nyc@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "454f80c7fd1f243205319f210c4caebc1cabe88c",
+          "message": "docs: remove obsolete vector search predicate requirement (#7949)\n\nRemove the outdated query row from the pgvector migration table. PR\n#7784 enabled supported single-table vector `ORDER BY ... LIMIT` queries\nwithout a ParadeDB search predicate in v0.28.0, and #7823 backported the\nchange to v0.27.2. The migration guide now links directly to the current\nquery requirements.\n\nVerified with `git diff --check` and the repository\u2019s pre-commit hooks.",
+          "timestamp": "2026-12-11T00:32:15Z",
+          "url": "https://github.com/paradedb/paradedb/commit/454f80c7fd1f243205319f210c4caebc1cabe88c"
+        },
+        "date": 1796958899574,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 9.195402,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.743034714102997, max cpu: 38.076355, count: 59057"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 54.48828125,
+            "unit": "median mem",
+            "extra": "avg mem: 54.473084266048055, max mem: 54.48828125, count: 59057"
+          },
+          {
+            "name": "Delete value - Primary - cpu",
+            "value": 4.599904,
+            "unit": "median cpu",
+            "extra": "avg cpu: 7.739292707867872, max cpu: 41.5185, count: 59057"
+          },
+          {
+            "name": "Delete value - Primary - mem",
+            "value": 34.23828125,
+            "unit": "median mem",
+            "extra": "avg mem: 34.237258072709416, max mem: 34.23828125, count: 59057"
+          },
+          {
+            "name": "Insert value - Primary - cpu",
+            "value": 4.5823393,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.71638674313557, max cpu: 13.733906, count: 59057"
+          },
+          {
+            "name": "Insert value - Primary - mem",
+            "value": 45.2890625,
+            "unit": "median mem",
+            "extra": "avg mem: 43.191394145698226, max mem: 49.2890625, count: 59057"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - block_count",
+            "value": 2516,
+            "unit": "median block_count",
+            "extra": "avg block_count: 2512.82775962206, max block_count: 2518.0, count: 59057"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - cpu",
+            "value": 4.5823393,
+            "unit": "median cpu",
+            "extra": "avg cpu: 3.594262275643122, max cpu: 4.5823393, count: 59057"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - mem",
+            "value": 31.48046875,
+            "unit": "median mem",
+            "extra": "avg mem: 31.445820351524798, max mem: 31.48046875, count: 59057"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - segment_count",
+            "value": 26,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 26.514587601808422, max segment_count: 35.0, count: 59057"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - cpu",
+            "value": 9.191,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.443423221274656, max cpu: 36.834534, count: 59057"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - mem",
+            "value": 64.03515625,
+            "unit": "median mem",
+            "extra": "avg mem: 63.52813284464585, max mem: 64.03515625, count: 59057"
+          },
+          {
+            "name": "Update random values - Primary - cpu",
+            "value": 9.048068,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.136488902611935, max cpu: 42.31146, count: 118114"
+          },
+          {
+            "name": "Update random values - Primary - mem",
+            "value": 46.26953125,
+            "unit": "median mem",
+            "extra": "avg mem: 48.1379837487512, max mem: 55.84375, count: 118114"
+          },
+          {
+            "name": "Vacuum - Primary - cpu",
+            "value": 9.155937,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.645886536197024, max cpu: 18.285713, count: 59057"
+          },
+          {
+            "name": "Vacuum - Primary - mem",
+            "value": 41.2109375,
+            "unit": "median mem",
+            "extra": "avg mem: 41.63888250969402, max mem: 45.2109375, count: 59057"
+          }
+        ],
+        "publication_id": "16481863635-other"
       }
     ],
     "pg_search logical-replication.toml Performance - TPS": [

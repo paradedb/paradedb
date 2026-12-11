@@ -71,9 +71,14 @@ use four CPUs and 8 GiB per database. CI calibrates the ParadeDB vector
 probe on the held-out Cohere queries and verifies that the measured setting
 reaches at least 95% recall.
 
-The full HN CSV comes from the legacy archive in the CI benchmark bucket.
-Set `WEBSITE_HN_ARCHIVE` in `paradedb/paradedb` to override its S3 URI if
-the archive moves. The benchmark read role needs access to that object.
+CI pulls the setup files, k6 scripts, and corpus manifests anonymously from
+`s3://paradedb-benchmark/benchmarker/`.
+
+- `hn/website/` links the full 28,737,557-row Hacker News text CSV.
+- `stackoverflow/website/` links the normalized 1M-post joins dataset.
+- `cohere/website/` links Cohere 10M and includes held-out query vectors,
+  exact neighbors, and the website recall checker.
+
 The ParadeDB CI GitHub App needs read access to `paradedb/website` to
 generate the patch against website `main`.
 

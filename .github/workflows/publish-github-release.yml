@@ -450,7 +450,6 @@ jobs:
     needs: publish-github-release
     permissions:
       contents: write
-      id-token: write
       pull-requests: write
     uses: ./.github/workflows/refresh-website-benchmarks.yml
     secrets: inherit

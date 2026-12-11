@@ -76,6 +76,7 @@ pub struct BaseScanState {
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_routing_pending: bool,
     pub vector_filter_plan: Option<VectorFilterPlan>,
+    pub resolved_orderby_info: Option<Vec<OrderByInfo>>,
 
     // Note: the range table index at execution time might be different from the one at planning time,
     // so we need to use the one at execution time when creating the custom scan state.
@@ -476,7 +477,12 @@ impl BaseScanState {
         query_area: *mut pg_sys::dsa_area,
         defer: bool,
     ) {
-        let plan = match self.orderby_info().as_ref().and_then(|infos| infos.first()) {
+        self.vector_routing_pending = false;
+        let plan = match self
+            .resolved_orderby_info
+            .as_ref()
+            .and_then(|infos| infos.first())
+        {
             Some(OrderByInfo {
                 feature:
                     OrderByFeature::VectorDistance {
@@ -566,20 +572,19 @@ impl BaseScanState {
             .and_then(|reader| reader.vector_filter_strategy)
             .map(VectorFilterPlan::Planned)
             .unwrap_or(plan);
-        let layers = self
+        let field = self
             .orderby_info()
             .as_ref()
             .and_then(|orders| orders.first())
             .and_then(|order| match &order.feature {
                 OrderByFeature::VectorDistance { name, .. } => Some(name),
                 _ => None,
-            })
-            .and_then(|field| {
-                self.indexrel()
-                    .options()
-                    .field_config_or_default(field)
-                    .quantization_layers()
-            });
+            })?;
+        let layers = self
+            .indexrel()
+            .options()
+            .field_config_or_default(field)
+            .quantization_layers();
         Some(VectorScanSummary {
             probe: self.telemetry.vector_stats().summary(),
             filtering: if self.base_search_query_input().is_match_all() {

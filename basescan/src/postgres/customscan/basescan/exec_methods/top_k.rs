@@ -22,13 +22,13 @@ use datafusion::execution::SendableRecordBatchStream;
 use datafusion::physical_plan::ExecutionPlan;
 
 use crate::aggregate::exec::AggregationExec;
+use crate::api::HashMap;
 use crate::api::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
-use crate::api::{HashMap, OrderByInfo};
 use crate::gucs;
 use crate::gucs::WorkMem;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
-use crate::index::reader::index::{MAX_TOPK_FEATURES, TopKAuxiliaryCollector};
+use crate::index::reader::index::TopKAuxiliaryCollector;
 use crate::postgres::customscan::aggregatescan::exec::AggregationResults;
 use crate::postgres::customscan::aggregatescan::{AggIndexInfo, AggregateType};
 use crate::postgres::customscan::basescan::exec_methods::{
@@ -72,8 +72,6 @@ pub struct TopKScanExecState {
     /// deleted or updated rows), so the outer Limit must be able to pull past K
     /// (#7170, #7201). Keyed on the row mark, not the wait policy, to cover all three.
     stop_at_limit: bool,
-    orderby_info: Option<Vec<OrderByInfo>>,
-
     visibility_selectivity: TopKSelectivity,
     // Window aggregates to compute
     window_aggregates: Vec<WindowAggregateInfo>,
@@ -89,15 +87,7 @@ pub struct TopKScanExecState {
 }
 
 impl TopKScanExecState {
-    pub fn new(
-        heaprelid: pg_sys::Oid,
-        limit_offset: &LimitOffset,
-        orderby_info: Option<Vec<OrderByInfo>>,
-    ) -> Self {
-        if matches!(&orderby_info, Some(orderby_info) if orderby_info.len() > MAX_TOPK_FEATURES) {
-            panic!("Cannot sort by more than {MAX_TOPK_FEATURES} features.");
-        }
-
+    pub fn new(heaprelid: pg_sys::Oid, limit_offset: &LimitOffset) -> Self {
         let visibility_selectivity = TopKSelectivity::from_heap_visibility(heaprelid);
 
         // Resolve K eagerly when both sides are static; otherwise leave it as
@@ -106,7 +96,6 @@ impl TopKScanExecState {
         Self {
             limit: limit_offset.static_fetch(),
             stop_at_limit: true,
-            orderby_info,
             visibility_selectivity,
             window_aggregates: Vec::new(),
             runtime: None,
@@ -298,7 +287,7 @@ impl TopKScanExecState {
         };
 
         let lazy_sort = LazySortConfig {
-            orderby_info: self.orderby_info.clone(),
+            orderby_info: state.resolved_orderby_info.clone(),
             ordering: None,
             initial_window: self
                 .visibility_selectivity
@@ -407,25 +396,12 @@ impl ExecMethod for TopKScanExecState {
                 .static_fetch();
         }
 
-        // handle parameterized vectors
-        let planstate = unsafe { std::ptr::addr_of_mut!((*cstate).ss.ps) };
-        if !estate.is_null() {
-            let resolve = |infos: &mut [OrderByInfo]| {
-                for info in infos.iter_mut() {
-                    unsafe { info.resolve_query_vector(estate, planstate) };
-                }
-            };
-            if let ExecMethodType::TopK {
-                orderby_info: Some(infos),
-                ..
-            } = &mut state.exec_method_type
-            {
-                resolve(infos);
-            }
-            if let Some(infos) = self.orderby_info.as_mut() {
-                resolve(infos);
-            }
-        }
+        let planstate = unsafe { &raw mut (*cstate).ss.ps };
+        state.resolved_orderby_info = state.orderby_info().clone().and_then(|mut orders| {
+            // A NULL query vector makes every distance tie. Keep sorting by the remaining keys.
+            orders.retain_mut(|order| unsafe { order.resolve_query_vector(estate, planstate) });
+            (!orders.is_empty()).then_some(orders)
+        });
 
         // Call the default init behavior first
         self.reset(state);

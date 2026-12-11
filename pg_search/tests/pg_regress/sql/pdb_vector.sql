@@ -77,6 +77,65 @@ RESET plan_cache_mode;
 SELECT id FROM native_vectors WHERE id @@@ pdb.all()
 ORDER BY vec <=> ARRAY[1,0,0]::real[]::pdb.vector LIMIT 3;
 
+-- A scalar subquery supplies the query vector at execution time.
+\pset format unaligned
+SET plan_cache_mode = force_generic_plan;
+PREPARE native_nearest_by_id(integer) AS
+SELECT id FROM native_vectors
+ORDER BY vec <=> (SELECT vec FROM native_vectors WHERE id = $1) LIMIT 2;
+DO $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) EXECUTE native_nearest_by_id(1)' INTO plan;
+    ASSERT plan @? '$.** ? (@."Exec Method" == "TopKScanExecState" && @."   TopK Order By" == "vec <=> vector asc")';
+END;
+$$;
+EXECUTE native_nearest_by_id(1);
+EXECUTE native_nearest_by_id(2);
+DEALLOCATE native_nearest_by_id;
+
+PREPARE native_nulls_first(pdb.vector) AS
+SELECT id FROM native_vectors ORDER BY vec <=> $1 NULLS FIRST LIMIT 1;
+DO $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) EXECUTE native_nulls_first(''[1,0,0]'')' INTO plan;
+    ASSERT plan @? '$.** ? (@."Node Type" == "Sort")';
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) SELECT id FROM native_vectors ORDER BY vec <=> ''[1,0,0]'' DESC LIMIT 1' INTO plan;
+    ASSERT plan @? '$.** ? (@."Node Type" == "Sort")';
+END;
+$$;
+DEALLOCATE native_nulls_first;
+RESET plan_cache_mode;
+
+-- Rescan with a cast InitPlan result that alternates between a vector and NULL.
+PREPARE native_nearest_lateral AS
+SELECT source.id AS source_id, nearest.id AS nearest_id, nearest.distance IS NULL AS null_distance
+FROM (VALUES (1), (0), (2)) AS source(id)
+CROSS JOIN LATERAL (
+    SELECT d.id, d.vec <=> (SELECT q.vec::text FROM native_vectors q WHERE q.id = source.id)::pdb.vector AS distance
+    FROM native_vectors d
+    ORDER BY distance, d.id DESC
+    LIMIT 1
+) nearest
+ORDER BY source.id;
+DO $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, FORMAT JSON) EXECUTE native_nearest_lateral' INTO plan;
+    ASSERT plan @? '$.** ? (@."Exec Method" == "TopKScanExecState" && @."Actual Loops" == 3 && @."   TopK Order By" == "vec <=> vector asc, id desc")';
+END;
+$$;
+EXECUTE native_nearest_lateral;
+DEALLOCATE native_nearest_lateral;
+
+SELECT id FROM native_vectors
+ORDER BY vec <=> (SELECT vec FROM native_vectors WHERE id <= 2) LIMIT 3;
+\pset format aligned
+
 -- Updates and reindexing
 UPDATE native_vectors SET vec = '[3,0.5,0]' WHERE id = 2;
 SELECT id FROM native_vectors WHERE id @@@ pdb.all() ORDER BY vec <=> '[0.1,1,0]' LIMIT 3;

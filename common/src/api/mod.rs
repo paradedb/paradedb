@@ -40,6 +40,7 @@ use std::fmt::{Debug, Display, Formatter};
 use std::ops::Deref;
 use tantivy::json_utils::split_json_path;
 
+use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::parameterized_value::fetch_extern_param;
 use crate::vector::PgVector;
 use crate::vector::metric::VectorMetric;
@@ -337,6 +338,8 @@ pub enum QueryVector {
     Resolved(#[serde(with = "query_vector_bytes")] Vec<f32>),
     Param(i32),
     Expr(String),
+    /// A serialized expression that reads an InitPlan result.
+    InitPlan(String),
 }
 
 /// A resolved query vector in serialized private data: one hex string of its little-endian
@@ -387,19 +390,20 @@ impl QueryVector {
     pub fn resolved(&self) -> Option<&[f32]> {
         match self {
             QueryVector::Resolved(floats) => Some(floats.as_slice()),
-            QueryVector::Param(_) | QueryVector::Expr(_) => None,
+            QueryVector::Param(_) | QueryVector::Expr(_) | QueryVector::InitPlan(_) => None,
         }
     }
 
+    /// Returns false if the expression using an InitPlan evaluated to NULL.
     pub unsafe fn resolve(
         &mut self,
         estate: *mut pgrx::pg_sys::EState,
         planstate: *mut pgrx::pg_sys::PlanState,
-    ) {
+    ) -> bool {
+        let is_init_plan = matches!(self, QueryVector::InitPlan(_));
         let paramid = match self {
-            QueryVector::Resolved(_) => return,
-            QueryVector::Expr(expr_str) => {
-                use crate::postgres::customscan::expr_eval::PreparedPgExpr;
+            QueryVector::Resolved(_) => return true,
+            QueryVector::Expr(expr_str) | QueryVector::InitPlan(expr_str) => {
                 let prepared = PreparedPgExpr::from_serialized(expr_str, &[]);
                 let expr_state = pg_sys::ExecInitExpr(prepared.as_ptr(), planstate);
                 let econtext = (*planstate).ps_ExprContext;
@@ -409,12 +413,15 @@ impl QueryVector {
                 );
                 let mut isnull = false;
                 let datum = pg_sys::ExecEvalExpr(expr_state, econtext, &mut isnull);
+                if is_init_plan && isnull {
+                    return false;
+                }
                 assert!(!isnull, "vector ORDER BY operand evaluated to NULL");
                 let floats = PgVector::from_datum(datum, false)
                     .expect("vector ORDER BY operand should not be NULL")
                     .0;
                 *self = QueryVector::Resolved(floats);
-                return;
+                return true;
             }
             QueryVector::Param(paramid) => *paramid,
         };
@@ -428,6 +435,7 @@ impl QueryVector {
             .expect("vector ORDER BY parameter should not be NULL")
             .0;
         *self = QueryVector::Resolved(floats);
+        true
     }
 }
 
@@ -556,10 +564,11 @@ impl OrderByInfo {
         &mut self,
         estate: *mut pgrx::pg_sys::EState,
         planstate: *mut pgrx::pg_sys::PlanState,
-    ) {
+    ) -> bool {
         if let OrderByFeature::VectorDistance { query_vector, .. } = &mut self.feature {
-            query_vector.resolve(estate, planstate);
+            return query_vector.resolve(estate, planstate);
         }
+        true
     }
 }
 

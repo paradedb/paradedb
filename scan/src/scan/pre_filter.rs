@@ -2479,7 +2479,7 @@ impl SegmentCheck<'_> {
             return self.in_list_can_match(in_list).unwrap_or(true);
         }
         if let Some(is_null) = expr.downcast_ref::<IsNullExpr>() {
-            return is_null1
+            return is_null
                 .arg()
                 .downcast_ref::<Column>()
                 .and_then(|column| self.column_stats(column))

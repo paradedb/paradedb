@@ -143,6 +143,7 @@ impl CappedCountsExec {
         }
     }
 
+    /// The counts as bytes, for a distributed query to send this step to its workers.
     pub fn encode_for_dispatch(
         &self,
         codec: &dyn PhysicalExtensionCodec,
@@ -162,6 +163,8 @@ impl CappedCountsExec {
             .map_err(|e| DataFusionError::Internal(format!("CappedCountsExec dispatch: {e}")))
     }
 
+    /// The step over `input`, from the bytes of [`Self::encode_for_dispatch`]. `shared` is
+    /// the decoding participant's handle on the totals of the query.
     pub fn decode_for_dispatch(
         buf: &[u8],
         input: Arc<dyn ExecutionPlan>,
@@ -302,6 +305,7 @@ impl ExecutionPlan for CappedCountsExec {
 pub struct LeasedTotals(DsmLeased<SharedTotals>);
 
 impl LeasedTotals {
+    /// `shared`, reached only while `lease` keeps the DSM that holds it mapped.
     pub fn new(shared: SharedTotals, lease: &DsmLease) -> Self {
         Self(lease.bind(shared))
     }

@@ -141,6 +141,7 @@ pub mod capped_counts_collector {
     }
 
     impl<C: Collector> StopWhenReached<C> {
+        /// Wraps `inner`, which adds to `totals` as it counts and needs no scores.
         pub fn new(inner: C, totals: CountTotals) -> Self {
             assert!(
                 !inner.requires_scoring(),

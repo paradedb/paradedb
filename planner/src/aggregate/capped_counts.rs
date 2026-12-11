@@ -76,6 +76,7 @@ impl<'a> CappedCountScan<'a> {
         })
     }
 
+    /// Counts over `reader` until every count has its rows, or to the end of the index.
     pub fn run(
         &self,
         reader: &SearchIndexReader,

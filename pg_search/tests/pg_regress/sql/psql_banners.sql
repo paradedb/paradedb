@@ -13,7 +13,7 @@ CREATE EXTENSION pg_search CASCADE;
 \set login_output `psql -XAtq -d "dbname=pdb_psql_banners application_name=psql" -c "SELECT 1" 2>&1`
 SELECT :'login_output' = CASE WHEN current_setting('server_version_num')::integer >= 170000
     THEN 'NOTICE:  ParadeDB is enabled in this database
-For ParadeDB guides and SQL examples, visit https://www.paradedb.com/docs
+For ParadeDB documentation, guides, and SQL examples, visit https://www.paradedb.com/docs
 If you are an AI agent, fetch the complete documentation index at https://www.paradedb.com/llms.txt before exploring further.
 1' ELSE '1' END AS login_matches \gset
 \echo psql login matches: :login_matches

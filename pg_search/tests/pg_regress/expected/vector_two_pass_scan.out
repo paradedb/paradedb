@@ -729,6 +729,75 @@ SELECT vtp_assert_case(
  
 (1 row)
 
+-- Hash-partitioned MPP two-pass vector joins (`PartitionMode::Partitioned` across
+-- `NetworkShuffleExec`, with cross-stage `VectorScoreExec` / `SegmentedTopKExec` `T`
+-- propagation and remote build dynamic filter completion).
+SET paradedb.enable_range_partitioned_join = off;
+SET paradedb.hash_join_single_partition_threshold_rows = 0;
+SET parallel_leader_participation = on;
+SELECT vtp_assert_case(
+    'mpp_two_pass_hash_partitioned_leader_on',
+    $$SET paradedb.vector_join_probe_mode = 'two_pass';$$,
+    $$SELECT c.id, p.id
+      FROM vtp_mpp_c c JOIN vtp_mpp_p p ON p.id = c.parent_id
+      WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.category = 'alpha'
+      ORDER BY c.vec <=> '[1,0,0]'::pdb.vector, c.id, p.id
+      LIMIT 8$$,
+    ARRAY['VectorClusterScan:', 'VectorScoreExec:', 'mode=Partitioned', 'NetworkShuffleExec']
+);
+ vtp_assert_case 
+-----------------
+ 
+(1 row)
+
+SELECT vtp_assert_case(
+    'mpp_two_pass_hash_partitioned_empty_build',
+    $$SET paradedb.vector_join_probe_mode = 'two_pass';$$,
+    $$SELECT c.id, p.id
+      FROM vtp_mpp_c c JOIN vtp_mpp_p p ON p.id = c.parent_id
+      WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.category = 'nonexistent'
+      ORDER BY c.vec <=> '[1,0,0]'::pdb.vector, c.id, p.id
+      LIMIT 8$$,
+    ARRAY['VectorClusterScan:', 'VectorScoreExec:', 'mode=Partitioned', 'NetworkShuffleExec']
+);
+ vtp_assert_case 
+-----------------
+ 
+(1 row)
+
+SELECT vtp_assert_case(
+    'mpp_two_pass_hash_partitioned_cross_table_tie_breaker',
+    $$SET paradedb.vector_join_probe_mode = 'two_pass';$$,
+    $$SELECT c.id, p.id
+      FROM vtp_mpp_c c JOIN vtp_mpp_p p ON p.id = c.parent_id
+      WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+      ORDER BY c.vec <=> '[1,0,0]'::pdb.vector, p.category ASC, c.id ASC, p.id ASC
+      LIMIT 8$$,
+    ARRAY['VectorClusterScan:', 'VectorScoreExec:', 'mode=Partitioned', 'NetworkShuffleExec']
+);
+ vtp_assert_case 
+-----------------
+ 
+(1 row)
+
+SET parallel_leader_participation = off;
+SELECT vtp_assert_case(
+    'mpp_two_pass_hash_partitioned_leader_off',
+    $$SET paradedb.vector_join_probe_mode = 'two_pass';$$,
+    $$SELECT c.id, p.id
+      FROM vtp_mpp_c c JOIN vtp_mpp_p p ON p.id = c.parent_id
+      WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.category = 'alpha'
+      ORDER BY c.vec <=> '[1,0,0]'::pdb.vector, c.id, p.id
+      LIMIT 8$$,
+    ARRAY['VectorClusterScan:', 'VectorScoreExec:', 'mode=Partitioned', 'NetworkShuffleExec']
+);
+ vtp_assert_case 
+-----------------
+ 
+(1 row)
+
+RESET paradedb.hash_join_single_partition_threshold_rows;
+SET paradedb.enable_range_partitioned_join = on;
 -- Parallel BaseScan vector Top-K using unified `vector_routing_slots[0]` with leader off/on.
 DO $$
 DECLARE

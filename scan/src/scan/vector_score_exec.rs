@@ -57,7 +57,9 @@ use datafusion::physical_plan::filter_pushdown::{
 use datafusion::physical_plan::metrics::{
     BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, MetricsSet, RecordOutput,
 };
-use datafusion::physical_plan::{DisplayAs, DisplayFormatType, ExecutionPlan, PlanProperties};
+use datafusion::physical_plan::{
+    DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
+};
 use datafusion_proto::physical_plan::{
     PhysicalExtensionCodec, PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
 };
@@ -208,7 +210,7 @@ impl VectorScoreExec {
 
         let (output_schema, score_col_idx) =
             build_output_schema(&input_schema, doc_address_col_idx, mode, &score_col_name);
-        let properties = build_properties(&input, output_schema);
+        let properties = build_properties(&input, doc_address_col_idx, mode, output_schema);
 
         let upper_threshold_filter = mode.upper_score_col_idx().map(|u_idx| {
             let col_name = input_schema.field(u_idx).name().clone();
@@ -563,17 +565,102 @@ fn build_output_schema(
     }
 }
 
+fn input_to_output_non_score_map(
+    input_len: usize,
+    doc_address_col_idx: usize,
+    mode: VectorScoreMode,
+) -> HashMap<usize, usize> {
+    let mut map = HashMap::with_capacity(input_len);
+    let mut out_idx = 0usize;
+    match mode {
+        VectorScoreMode::TwoPass {
+            upper_score_col_idx,
+            doc_address_retention,
+        } => {
+            for in_idx in 0..input_len {
+                if doc_address_retention == DocAddressRetention::DropAfterScoring
+                    && in_idx == doc_address_col_idx
+                {
+                    continue;
+                }
+                if in_idx != upper_score_col_idx {
+                    map.insert(in_idx, out_idx);
+                }
+                out_idx += 1;
+            }
+        }
+        VectorScoreMode::Exact {
+            placement: ExactScorePlacement::ReplaceDocAddress,
+        } => {
+            for in_idx in 0..input_len {
+                if in_idx != doc_address_col_idx {
+                    map.insert(in_idx, in_idx);
+                }
+            }
+        }
+        VectorScoreMode::Exact {
+            placement: ExactScorePlacement::Append,
+        } => {
+            for in_idx in 0..input_len {
+                map.insert(in_idx, in_idx);
+            }
+        }
+    }
+    map
+}
+
+fn remap_expr_to_output(
+    expr: &Arc<dyn PhysicalExpr>,
+    in_to_out: &HashMap<usize, usize>,
+) -> Option<Arc<dyn PhysicalExpr>> {
+    let mut valid = true;
+    let mapped = Arc::clone(expr)
+        .transform_down(|node| {
+            if let Some(col) = node.downcast_ref::<Column>() {
+                match in_to_out.get(&col.index()) {
+                    Some(&out_idx) => {
+                        return Ok(Transformed::yes(Arc::new(Column::new(col.name(), out_idx))));
+                    }
+                    None => {
+                        valid = false;
+                        return Ok(Transformed::no(node));
+                    }
+                }
+            }
+            Ok(Transformed::no(node))
+        })
+        .ok()?;
+    valid.then_some(mapped.data)
+}
+
 fn build_properties(
     input: &Arc<dyn ExecutionPlan>,
+    doc_address_col_idx: usize,
+    mode: VectorScoreMode,
     output_schema: SchemaRef,
 ) -> Arc<PlanProperties> {
     let input_props = input.properties();
+    let in_to_out =
+        input_to_output_non_score_map(input.schema().fields().len(), doc_address_col_idx, mode);
+    let partitioning = match input_props.output_partitioning() {
+        Partitioning::Hash(exprs, n) => {
+            let remapped: Option<Vec<Arc<dyn PhysicalExpr>>> = exprs
+                .iter()
+                .map(|e| remap_expr_to_output(e, &in_to_out))
+                .collect();
+            match remapped {
+                Some(exprs) => Partitioning::Hash(exprs, *n),
+                None => Partitioning::UnknownPartitioning(*n),
+            }
+        }
+        other => other.clone(),
+    };
     // Preserve input partitioning (rows stay on the same partition), but drop any ordering
     // referencing the replaced upper-bound column or dropped doc_address column.
     let eq_properties = EquivalenceProperties::new(output_schema);
     Arc::new(PlanProperties::new(
         eq_properties,
-        input_props.output_partitioning().clone(),
+        partitioning,
         EmissionType::Incremental,
         input_props.boundedness,
     ))
@@ -693,6 +780,10 @@ impl ExecutionPlan for VectorScoreExec {
         datafusion::physical_plan::apply_expression_roots(&exprs, f)
     }
 
+    fn dynamic_expressions_produced(&self) -> Vec<Arc<dyn PhysicalExpr>> {
+        self.upper_threshold_filter.iter().cloned().collect()
+    }
+
     fn with_new_children(
         self: Arc<Self>,
         mut children: Vec<Arc<dyn ExecutionPlan>>,
@@ -711,7 +802,8 @@ impl ExecutionPlan for VectorScoreExec {
             self.mode,
             &self.score_col_name,
         );
-        let properties = build_properties(&input, output_schema);
+        let properties =
+            build_properties(&input, self.doc_address_col_idx, self.mode, output_schema);
         Ok(Arc::new(Self {
             input,
             indexrelid: self.indexrelid,
@@ -740,7 +832,8 @@ impl ExecutionPlan for VectorScoreExec {
             self.mode,
             &self.score_col_name,
         );
-        let properties = build_properties(&input, output_schema);
+        let properties =
+            build_properties(&input, self.doc_address_col_idx, self.mode, output_schema);
         Ok(Arc::new(Self {
             input,
             indexrelid: self.indexrelid,
@@ -1436,5 +1529,53 @@ mod tests {
         assert_eq!(exact_replace.fields().len(), 2);
         assert_eq!(exact_replace.field(1).name(), "pdb.vector_score(c)");
         assert_eq!(exact_replace.field(1).data_type(), &DataType::Float32);
+    }
+
+    #[test]
+    fn dynamic_expressions_produced_exposes_upper_threshold_filter() -> Result<()> {
+        let input_schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int32, false),
+            Field::new("__vector_score_upper(c)", DataType::Float32, false),
+            Field::new("doc_address", DataType::UInt64, false),
+        ]));
+        let input: Arc<dyn ExecutionPlan> = Arc::new(
+            datafusion::physical_plan::empty::EmptyExec::new(input_schema),
+        );
+        let two_pass = VectorScoreExec::try_new(
+            Arc::clone(&input),
+            1,
+            None,
+            "c".to_string(),
+            FieldName::from("embedding"),
+            Arc::from(vec![1.0_f32]),
+            2,
+            VectorScoreMode::TwoPass {
+                upper_score_col_idx: 1,
+                doc_address_retention: DocAddressRetention::DropAfterScoring,
+            },
+            "pdb.vector_score(c)".to_string(),
+            None,
+        )?;
+        let produced = two_pass.dynamic_expressions_produced();
+        assert_eq!(produced.len(), 1);
+        assert!(produced[0].is::<DynamicFilterPhysicalExpr>());
+        assert!(produced[0].expression_id().is_some());
+
+        let exact = VectorScoreExec::try_new(
+            input,
+            1,
+            None,
+            "c".to_string(),
+            FieldName::from("embedding"),
+            Arc::from(vec![1.0_f32]),
+            2,
+            VectorScoreMode::Exact {
+                placement: ExactScorePlacement::ReplaceDocAddress,
+            },
+            "pdb.vector_score(c)".to_string(),
+            None,
+        )?;
+        assert!(exact.dynamic_expressions_produced().is_empty());
+        Ok(())
     }
 }

@@ -29,10 +29,11 @@ use std::time::Duration;
 
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
-use datafusion::common::tree_node::TreeNode;
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use datafusion::common::{DataFusionError, Result, ScalarValue, Statistics};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
 use datafusion::physical_expr::expressions::{DynamicFilterPhysicalExpr, Literal};
+use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_expr::{
     DynamicFilterTracker, DynamicFilterTracking, EquivalenceProperties, PhysicalExpr,
 };
@@ -555,6 +556,22 @@ impl VectorClusterScanExec {
             .map(|d| d.name.clone())
             .collect();
         let assigned_partition_segments = self.core.partition_segments.clone();
+        let remote_df_enabled = context
+            .session_config()
+            .options()
+            .extensions
+            .get::<datafusion_distributed::DistributedConfig>()
+            .is_some_and(|dc| dc.remote_dynamic_filters)
+            && context
+                .session_config()
+                .options()
+                .optimizer
+                .enable_dynamic_filter_pushdown;
+        let build_filter_wait_policy = if remote_df_enabled {
+            BuildFilterWaitPolicy::AwaitNonScoreDynamicFilters
+        } else {
+            BuildFilterWaitPolicy::Immediate
+        };
 
         let stream_ctx = ClusterScanStreamContext {
             taken,
@@ -574,6 +591,7 @@ impl VectorClusterScanExec {
             rows_scanned,
             rows_pruned,
             vector_filtered: !self.core.resolved_query.is_match_all(),
+            build_filter_wait_policy,
         };
 
         let stream = build_cluster_scan_stream(stream_ctx);
@@ -696,6 +714,19 @@ impl ExecutionPlan for VectorClusterScanExec {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuildFilterWaitPolicy {
+    /// Await completion of non-score dynamic filters (upstream `HashJoinExec` build filters)
+    /// before initializing Tantivy pushdown and cluster routing so Stage 1 scans behind a
+    /// `NetworkShuffleExec` observe merged remote build filters (e.g. `InList` unions, range
+    /// bounds, or `lit(false)` for empty builds). Score-threshold dynamic filters referencing
+    /// `upper_score_col_idx` are never awaited.
+    AwaitNonScoreDynamicFilters,
+    /// Initialize immediately on first `poll_next` (local execution where same-stage
+    /// `HashJoinExec` completes its build side before polling probe).
+    Immediate,
+}
+
 struct ClusterScanStreamContext {
     taken: TakenExecutionState,
     vector_field: FieldName,
@@ -714,6 +745,33 @@ struct ClusterScanStreamContext {
     rows_scanned: Option<Count>,
     rows_pruned: Option<Count>,
     vector_filtered: bool,
+    build_filter_wait_policy: BuildFilterWaitPolicy,
+}
+
+/// Collects all [`DynamicFilterPhysicalExpr`] nodes in `dynamic_filters` that do NOT reference
+/// `upper_score_col_idx` (i.e. build-side join dynamic filters, excluding `VectorScoreExec`'s
+/// streaming `upper_threshold_filter`).
+fn collect_non_score_dynamic_filters(
+    dynamic_filters: &[Arc<dyn PhysicalExpr>],
+    upper_score_col_idx: usize,
+) -> Vec<Arc<DynamicFilterPhysicalExpr>> {
+    let mut out = Vec::new();
+    for root in dynamic_filters {
+        if collect_columns(root)
+            .iter()
+            .any(|c| c.index() == upper_score_col_idx)
+        {
+            continue;
+        }
+        let _ = root.apply(|node| {
+            let expr: Arc<dyn PhysicalExpr> = Arc::clone(node);
+            if let Ok(df) = Arc::downcast::<DynamicFilterPhysicalExpr>(expr) {
+                out.push(df);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+    }
+    out
 }
 
 /// Checks whether any installed dynamic filter has resolved to `lit(false)` (e.g. an empty
@@ -977,6 +1035,7 @@ impl ClusterScanRuntime {
             rows_scanned,
             rows_pruned,
             vector_filtered,
+            build_filter_wait_policy: _,
         } = ctx;
 
         // Short-circuit empty build side before touching DSM routing or opening vector segments.
@@ -1603,7 +1662,27 @@ fn build_cluster_scan_stream(
     async_stream::try_stream! {
         // Initialize lazily on the first poll_next so upstream HashJoinExec build sides have
         // completed and published their dynamic filters before we push filters and route.
+        // Under remote MPP dynamic filtering (e.g. `PartitionMode::Partitioned` behind
+        // `NetworkShuffleExec`), wait for non-score build dynamic filters to complete before
+        // initializing; score-threshold dynamic filters (`upper_score_col_idx`) are never awaited.
         if let Some(ctx) = ctx_opt.take() {
+            if ctx.build_filter_wait_policy == BuildFilterWaitPolicy::AwaitNonScoreDynamicFilters {
+                let pending = collect_non_score_dynamic_filters(
+                    &ctx.dynamic_filters,
+                    ctx.upper_score_col_idx,
+                );
+                for df in pending {
+                    while !df.is_complete() {
+                        if check_for_interrupts_or_cancel() {
+                            Err(interrupted())?;
+                        }
+                        tokio::select! {
+                            _ = df.wait_complete() => {}
+                            _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+                        }
+                    }
+                }
+            }
             let initialized = try_run_on_main_thread(|token| {
                 let _timer = baseline_metrics.elapsed_compute().timer();
                 ClusterScanRuntime::init(ctx, token)
@@ -1682,5 +1761,39 @@ mod tests {
         assert_eq!(warmup_flush.segment_ordinal, 0);
         assert_eq!(warmup_flush.doc_ids.len(), 10);
         assert_eq!(pending.take_largest().unwrap().segment_ordinal, 1);
+    }
+
+    #[test]
+    fn collect_non_score_dynamic_filters_excludes_upper_score_threshold() {
+        use datafusion::logical_expr::Operator;
+        use datafusion::physical_expr::expressions::{BinaryExpr, Column, lit};
+
+        let join_col: Arc<dyn PhysicalExpr> = Arc::new(Column::new("post_id", 0));
+        let score_col: Arc<dyn PhysicalExpr> = Arc::new(Column::new("__vector_score_upper(c)", 1));
+
+        let build_df = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::clone(&join_col)],
+            lit(true),
+        ));
+        let score_df = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::clone(&score_col)],
+            lit(true),
+        ));
+        let composite_with_score: Arc<dyn PhysicalExpr> = Arc::new(BinaryExpr::new(
+            Arc::clone(&build_df) as Arc<dyn PhysicalExpr>,
+            Operator::And,
+            Arc::clone(&score_df) as Arc<dyn PhysicalExpr>,
+        ));
+
+        let collected = collect_non_score_dynamic_filters(
+            &[
+                Arc::clone(&build_df) as Arc<dyn PhysicalExpr>,
+                Arc::clone(&score_df) as Arc<dyn PhysicalExpr>,
+                composite_with_score,
+            ],
+            1,
+        );
+        assert_eq!(collected.len(), 1);
+        assert!(Arc::ptr_eq(&collected[0], &build_df));
     }
 }

@@ -532,12 +532,15 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
         let co_partitioned_rule =
             Arc::new(super::range_partitioning_rule::RangeCoPartitionedJoinRule);
         let rank_join_rule = Arc::new(crate::scan::rank_join_rule::RankJoinRule::new());
+        let vector_lowering_rule =
+            Arc::new(crate::scan::vector_scan_lowering_rule::VectorScanLoweringRule::new());
         let pos = physical_rules
             .iter()
             .position(|r| r.name() == "EnsureRequirements")
             .expect("EnsureRequirements physical optimizer rule not found");
         physical_rules.insert(pos, co_partitioned_rule);
         physical_rules.insert(pos + 1, rank_join_rule);
+        physical_rules.insert(pos + 2, vector_lowering_rule);
         builder = builder.with_physical_optimizer_rules(physical_rules);
 
         let null_only_hook = pdb_agg_null_only_hook();

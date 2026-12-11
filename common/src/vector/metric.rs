@@ -76,6 +76,24 @@ impl VectorMetric {
         }
     }
 
+    /// The pgvector distance a tantivy similarity score stands for, as `float8`.
+    ///
+    /// Each mapping is strictly decreasing in the score, so the highest score is the nearest row.
+    /// The score is the index's f32 value, so the result agrees with pgvector's own to about six
+    /// significant digits rather than bit for bit. A NaN score maps to NaN.
+    pub fn distance_from_score(self, score: f32) -> f64 {
+        let score = f64::from(score);
+        if score.is_nan() {
+            return f64::NAN;
+        }
+        match self {
+            // The score is the negated squared distance; rounding can leave it just above zero.
+            VectorMetric::L2 => (-score).max(0.0).sqrt(),
+            VectorMetric::Cosine => 1.0 - score.clamp(-1.0, 1.0),
+            VectorMetric::InnerProduct => -score,
+        }
+    }
+
     /// Returns true if the metric represents an angular distance
     pub fn is_angular(&self) -> bool {
         !matches!(&self, VectorMetric::L2)
@@ -175,6 +193,37 @@ impl From<VectorMetric> for TantivyMetric {
             VectorMetric::L2 => TantivyMetric::L2,
             VectorMetric::Cosine => TantivyMetric::Cosine,
             VectorMetric::InnerProduct => TantivyMetric::Dot,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::VectorMetric;
+
+    #[test]
+    fn distance_from_score_matches_each_metric() {
+        assert_eq!(VectorMetric::L2.distance_from_score(-9.0), 3.0);
+        assert_eq!(
+            VectorMetric::L2.distance_from_score(1e-7),
+            0.0,
+            "clamped at zero"
+        );
+        assert_eq!(VectorMetric::Cosine.distance_from_score(0.25), 0.75);
+        assert_eq!(VectorMetric::Cosine.distance_from_score(1.0000001), 0.0);
+        assert_eq!(VectorMetric::Cosine.distance_from_score(-1.5), 2.0);
+        assert_eq!(VectorMetric::InnerProduct.distance_from_score(2.5), -2.5);
+        for metric in [
+            VectorMetric::L2,
+            VectorMetric::Cosine,
+            VectorMetric::InnerProduct,
+        ] {
+            assert!(metric.distance_from_score(f32::NAN).is_nan());
+            let (near, far) = (
+                metric.distance_from_score(-0.5),
+                metric.distance_from_score(-0.75),
+            );
+            assert!(near < far, "{metric:?} decreases in the score");
         }
     }
 }

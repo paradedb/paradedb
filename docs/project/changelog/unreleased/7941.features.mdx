@@ -1,0 +1,5 @@
+---
+header: features
+---
+
+Added `paradedb.enable_vector_distinct_pushdown`, off by default. With it on, `GROUP BY key ORDER BY MIN(embedding <=> query) LIMIT K` asks the vector index for the K nearest keys, one row each, instead of over-fetching rows and grouping them (#7941).

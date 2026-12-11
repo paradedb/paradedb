@@ -48,7 +48,6 @@ jobs:
     timeout-minutes: 1200
     permissions:
       contents: read
-      id-token: write
       pull-requests: write
     env:
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
@@ -98,27 +97,15 @@ jobs:
       - name: Test the Website Data Importer
         run: node --test benchmarks/website/import-results.test.cjs
 
-      - name: Install Fixture Reader Dependencies
-        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
-        with:
-          packages: python3-venv
-
-      - name: Configure Benchmark Bucket Read Access
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
-        with:
-          role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-read
-          aws-region: us-east-1
-
       - name: Prepare Website Benchmark Datasets and Containers
         shell: bash
-        env:
-          WEBSITE_HN_ARCHIVE: ${{ vars.WEBSITE_HN_ARCHIVE }}
         run: benchmarks/website/prepare-ci.sh "$RUNNER_TEMP/website-suite"
 
       - name: Run the Website Comparison
         shell: bash
         env:
           BENCHMARK_COMMIT: ${{ steps.build_image.outputs.commit_sha }}
+          WEBSITE_PACKAGED_SCRIPTS: "1"
         run: |
           suite="$RUNNER_TEMP/website-suite"
           export K6_BIN="$GITHUB_WORKSPACE/benchmarker/k6"

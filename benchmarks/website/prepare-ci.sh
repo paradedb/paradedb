@@ -5,68 +5,24 @@ suite=${1:?Usage: prepare-ci.sh <suite-directory>}
 : "${PARADEDB_IMAGE:?Build the ParadeDB image before provisioning}"
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 loader="$root/benchmarker/bin/loader"
-bucket=s3://paradedb-benchmark
-hn_archive=${WEBSITE_HN_ARCHIVE:-$bucket/old/paradedb-benchmarker/datasets/hn-ci.tar.gz}
+packages=s3://paradedb-benchmark/benchmarker
 hn="$suite/datasets/hn"
 joins="$suite/datasets/stackoverflow-homepage-1m"
 cohere="$suite/datasets/cohere-10m"
-fixture_dir="$root/benchmarks/website/fixtures"
-
-mkdir -p "$suite/website" "$hn/data"
-cp "$root"/benchmarks/website/{run-website.sh,*.js,*.json,*.py,*.sql} "$suite/website/"
-cp -R "$fixture_dir/hn/." "$hn/"
-
-# The full historical HN CSV is in the legacy CI archive. Select the CSV
-# alone because the in-tree loader config matches the website workloads.
-aws s3 cp "$hn_archive" "$suite/hn.tar.gz" --only-show-errors
-mkdir "$suite/hn-extract"
-tar -xzf "$suite/hn.tar.gz" -C "$suite/hn-extract" --no-same-owner \
-  --wildcards --no-anchored 'data.csv'
-mapfile -t hn_files < <(find "$suite/hn-extract" -type f -name data.csv)
-if [[ ${#hn_files[@]} != 1 ]]; then
-  echo "Expected one data.csv in $hn_archive" >&2
-  exit 1
-fi
-mv "${hn_files[0]}" "$hn/data/data.csv"
-rm "$suite/hn.tar.gz"
-
-# Use the original sampled rows and backend scripts. The website runs HN
-# and Stack Overflow side by side, so the joins database has its own name.
+mkdir -p "$suite/website"
+cp "$root"/benchmarks/website/{run-website.sh,website-vs-matrix.json} "$suite/website/"
 (
   cd "$suite"
+  "$loader" pull --dataset hn --anonymous --source "$packages/hn/website/"
   "$loader" pull --dataset stackoverflow-homepage-1m --anonymous \
-    --source "$bucket/benchmarker/stackoverflow-1m/"
+    --source "$packages/stackoverflow/website/"
   "$loader" pull --dataset cohere-10m --anonymous \
-    --source "$bucket/benchmarker/cohere-10m/"
+    --source "$packages/cohere/website/"
 )
-sed -i 's/^ALTER DATABASE benchmark SET /ALTER DATABASE benchmark_joins SET /' \
-  "$joins/paradedb/pre.sql" "$joins/postgres/pre.sql"
+cmp "$suite/website/website-vs-matrix.json" "$hn/k6/website-vs-matrix.json"
 test -s "$joins/k6/search_terms.json"
 test -s "$cohere/k6/query_vectors.json"
-
-# Match the published filtered Cohere workload and its exact neighbors.
-cp "$root/benchmarks/datasets/cohere/indexes/pg_search.sql" "$cohere/paradedb/post.sql"
-printf '\nVACUUM ANALYZE cohere_wiki;\n' >> "$cohere/paradedb/post.sql"
-aws s3 cp "$bucket/datasets/cohere/v1/queries/ground_truth_knn_top10_1pct_10m.parquet" \
-  "$cohere/k6/truth.parquet" --no-sign-request --only-show-errors
-python3 -m venv "$suite/fixtures-venv"
-"$suite/fixtures-venv/bin/pip" install --only-binary=:all: duckdb==2.0.0
-"$suite/fixtures-venv/bin/python" - "$cohere/k6" <<'PYTHON'
-import json
-import sys
-from pathlib import Path
-
-import duckdb
-
-root = Path(sys.argv[1])
-rows = duckdb.read_parquet(str(root / "truth.parquet")).order("query_id").fetchall()
-if len(rows) != 100 or {query_id for query_id, _ in rows} != set(range(1, 101)):
-    raise ValueError("Expected the 100 held-out Cohere queries")
-truth = [{"query_id": query_id, "gt_ids": ids} for query_id, ids in rows]
-(root / "ground_truth_top10_1pct_10m.json").write_text(
-    json.dumps(truth), encoding="utf-8"
-)
-PYTHON
+test -s "$cohere/k6/ground_truth_top10_1pct_10m.json"
 
 compose=(docker compose -f "$root/benchmarks/website/docker-compose.yml")
 "${compose[@]}" up -d --wait --wait-timeout 300
@@ -106,7 +62,7 @@ test -s "$suite/pg-search-version.txt"
 "${compose[@]}" stop
 docker update --cpus 4 --cpuset-cpus 0-3 --memory 8g --memory-swap 8g paradedb-hn >/dev/null
 "${compose[@]}" up -d --no-recreate --wait --wait-timeout 300 paradedb
-python3 "$suite/website/check_paradedb_vector_recall.py" --calibrate \
+python3 "$cohere/k6/check_paradedb_vector_recall.py" --calibrate \
   --container paradedb-hn --probe "$PARADEDB_VECTOR_PROBE" \
   --fixtures "$cohere/k6" --output "$suite/vector-calibration.json"
 "${compose[@]}" stop paradedb

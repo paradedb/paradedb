@@ -14,6 +14,7 @@ Set WEBSITE_SKIP_ES_VECTOR=1 to omit the Serverless Vector run.
 Set WEBSITE_ES_HOMEPAGE_ONLY=1 to run only the three single-client Elasticsearch text cases used by the homepage.
 Set WEBSITE_PARADEDB_VERSION to verify the loaded pg_search version before running.
 Set WEBSITE_LOCK_FILE to share a host lock across checkouts.
+Set WEBSITE_PACKAGED_SCRIPTS=1 to run k6 scripts pulled with the datasets.
 ELASTICSEARCH_ENV_FILE defaults to ~/.env. It is loaded only for Serverless Vector.
 EOF
 }
@@ -45,6 +46,22 @@ done
 if [[ -n "$selected" ]]; then engines=("$selected"); fi
 
 dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+packaged_scripts=${WEBSITE_PACKAGED_SCRIPTS:-0}
+
+script_dir() {
+  if [[ "$packaged_scripts" == 0 ]]; then
+    printf '%s\n' "$dir"
+    return
+  fi
+  local dataset
+  case "$1" in
+    homepage-two-term|website-vs) dataset=hn ;;
+    homepage-joins) dataset=stackoverflow-homepage-1m ;;
+    homepage-vector) dataset=cohere-10m ;;
+  esac
+  printf '%s\n' "$dir/../datasets/$dataset/k6"
+}
+
 k6_bin=${K6_BIN:-"$dir/../../k6"}
 db_cpus=${BENCHMARK_CPUS:-0-3}
 client_cpus=${BENCHMARK_CLIENT_CPUS:-4-7}
@@ -62,6 +79,8 @@ expected_paradedb_version=${WEBSITE_PARADEDB_VERSION:-}
   die "WEBSITE_SKIP_ES_VECTOR must be 0 or 1."
 [[ "$es_homepage_only" == 0 || "$es_homepage_only" == 1 ]] ||
   die "WEBSITE_ES_HOMEPAGE_ONLY must be 0 or 1."
+[[ "$packaged_scripts" == 0 || "$packaged_scripts" == 1 ]] ||
+  die "WEBSITE_PACKAGED_SCRIPTS must be 0 or 1."
 default_warmup=30
 default_measurement=30
 grouped=0
@@ -193,7 +212,8 @@ load_cloud_env() {
 [[ -x "$k6_bin" ]] || die "Missing the benchmarker k6 binary at $k6_bin"
 k6_bin="$(cd -- "$(dirname -- "$k6_bin")" && pwd)/$(basename -- "$k6_bin")"
 for script in homepage-two-term homepage-joins homepage-vector website-vs; do
-  [[ -r "$dir/$script.js" ]] || die "Missing $dir/$script.js"
+  path="$(script_dir "$script")/$script.js"
+  [[ -r "$path" ]] || die "Missing $path"
 done
 if (( grouped )); then
   "$k6_bin" inspect - >/dev/null <<'JS' || die 'One-pass warmup requires a k6 build with benchmarker warmupOnce support.'
@@ -288,7 +308,8 @@ wait_for_health() {
 
 run_case() {
   local engine=$1 name=$2 script=$3 backend=$4 clients=${5:-1}
-  local outputs="$run_dir/$engine" target attempt
+  local outputs="$run_dir/$engine" target attempt path
+  path="$(script_dir "$script")/$script.js"
   local case_warmup=$warmup case_measurement=$measurement
   local grouped_clients=$comparison_clients
   if [[ "$engine" == elasticsearch && "$es_homepage_only" == 1 ]]; then grouped_clients=1; fi
@@ -324,7 +345,7 @@ run_case() {
       -e "WEBSITE_COMPARISON_CLIENTS=$grouped_clients" \
       -e "WEBSITE_WARMUP_SECONDS=$case_warmup" -e "WEBSITE_MEASURE_SECONDS=$case_measurement" \
       -e "PARADEDB_VECTOR_PROBE=$probe" -e "ES_VECTOR_CANDIDATES=$candidates" \
-      "$dir/$script.js" 2>&1 | tee run.log
+      "$path" 2>&1 | tee run.log
   ) || die "Benchmark failed. Log and partial data: $attempt"
   local dashboards=("$attempt"/dashboard_*.json)
   [[ "${#dashboards[@]}" == 1 && -s "${dashboards[0]}" && -s "$attempt/summary.json" ]] ||
@@ -396,7 +417,7 @@ for engine in "${engines[@]}"; do
   if [[ "$engine" == paradedb ]]; then
     run_join_or_vector "$engine" vector "$backend"
     if [[ -n "$expected_paradedb_version" ]]; then
-      python3 "$dir/check_paradedb_vector_recall.py" \
+      python3 "$(script_dir homepage-vector)/check_paradedb_vector_recall.py" \
         --container "$active_container" --probe "$probe" \
         --fixtures "$dir/../datasets/cohere-10m/k6" \
         --output "$run_dir/paradedb/vector-recall.json"

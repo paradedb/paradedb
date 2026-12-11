@@ -70,17 +70,27 @@ pub trait SearchFieldQueryExt: Sized {
 impl SearchFieldQueryExt for SearchField {
     fn with_positions(self) -> Result<Self, QueryError> {
         if self.supports_positions() {
-            Ok(self)
-        } else {
-            let tokenizer = self
-                .field_config()
-                .tokenizer()
-                .map(|t| t.name().to_string());
-
-            Err(QueryError::TokenizerDoesNotSupportQueryType {
-                field: self.field_name().clone(),
-                tokenizer,
-            })
+            return Ok(self);
         }
+
+        let record_has_positions = self
+            .field_entry()
+            .field_type()
+            .get_index_record_option()
+            .is_some_and(|record| record.has_positions());
+        if !record_has_positions {
+            return Err(QueryError::PositionsRequired {
+                field: self.field_name().clone(),
+            });
+        }
+
+        let tokenizer = self
+            .field_config()
+            .tokenizer()
+            .map(|t| t.name().to_string());
+        Err(QueryError::TokenizerDoesNotSupportQueryType {
+            field: self.field_name().clone(),
+            tokenizer,
+        })
     }
 }

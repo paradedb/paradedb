@@ -49,7 +49,35 @@ use tokenizers::SearchNormalizer;
 // these C-ABI symbols.
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
+    reject_repeated_keys(typmod_parts.iter());
     save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
+}
+
+/// Keys that are an error when given twice. Otherwise the first value wins and the second is
+/// silently ignored.
+const SINGLE_USE_KEYS: &[&str] = &["record", "expand_dots"];
+
+// Checked here and not in `TypmodSchema::validate`, which also runs when an existing index
+// loads and so must accept what older versions stored.
+fn reject_repeated_keys<'a>(parts: impl Iterator<Item = Option<&'a CStr>>) {
+    let mut seen = Vec::new();
+    for part in parts.flatten() {
+        let Some((key, _)) = part.to_str().ok().and_then(|p| p.split_once('=')) else {
+            continue;
+        };
+        if !SINGLE_USE_KEYS.contains(&key) {
+            continue;
+        }
+        if seen.contains(&key) {
+            ErrorReport::new(
+                PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,
+                format!("Option '{key}' is given more than once"),
+                function_name!(),
+            )
+            .report(PgLogLevel::ERROR);
+        }
+        seen.push(key);
+    }
 }
 
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]

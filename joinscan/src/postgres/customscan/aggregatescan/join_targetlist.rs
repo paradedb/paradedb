@@ -1299,6 +1299,22 @@ impl PdbAggRoute {
             .any(|field| field.field_type.is_numeric())
     }
 
+    /// A spec reads a field whose columnar column is plain, which Tantivy
+    /// aggregations cannot read.
+    pub fn references_plain_column(&self, sources: &[SourceContext]) -> bool {
+        self.requests
+            .iter()
+            .flat_map(|(_, request)| request.fields())
+            .any(|field| {
+                sources
+                    .iter()
+                    .find(|source| source.heap_rti == field.rti)
+                    .and_then(SourceContext::schema)
+                    .and_then(|schema| schema.search_field(&field.field_name))
+                    .is_some_and(|search_field| search_field.has_plain_fast_column())
+            })
+    }
+
     /// A spec reads an array field, which on a single table is handled natively
     /// by Tantivy.
     pub fn references_array(&self) -> bool {

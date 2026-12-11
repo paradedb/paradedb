@@ -286,10 +286,12 @@ impl SearchIndexSchema {
     /// (losing precision and mishandling NaN/Infinity sentinels) and cannot read
     /// the decimal-bytes storage at all. Standard SQL aggregates over NUMERIC
     /// route to the DataFusion backend instead; `pdb.agg()` has no such backend
-    /// and declines. Returns `false` if the field doesn't exist.
+    /// and declines. Returns `false` for a plain columnar column too, because Tantivy
+    /// aggregations read string columns through term ordinals. Returns `false` if the field
+    /// doesn't exist.
     pub fn supports_tantivy_aggregate(&self, name: impl AsRef<str>) -> bool {
         self.search_field(name)
-            .is_some_and(|f| !f.field_type().is_numeric())
+            .is_some_and(|f| !f.field_type().is_numeric() && !f.has_plain_fast_column())
     }
 
     /// Whether a `pdb::Query::Term` on `name` has a constant BM25 score across all matching
@@ -535,6 +537,12 @@ impl SearchField {
         self.field_entry.is_fast()
     }
 
+    /// Whether the columnar column stores raw values, without the term ordinals and dictionary
+    /// that sorting and Tantivy aggregations read.
+    pub fn has_plain_fast_column(&self) -> bool {
+        self.field_entry.field_type().has_plain_fast_column()
+    }
+
     /// returns the search field type only if that type is numeric
     pub fn numeric_field_type(&self) -> Option<SearchFieldType> {
         self.field_type.is_numeric().then(|| self.field_type())
@@ -560,6 +568,10 @@ impl SearchField {
         // `sortable_at_position` restricts it to the leading key.
         if matches!(self.field_type, SearchFieldType::Range(_)) {
             return matches!(desired_normalizer, SearchNormalizer::Raw) && self.is_fast();
+        }
+
+        if self.has_plain_fast_column() {
+            return false;
         }
 
         // NOTE: This list of supported field types must be synced with the field types which are
@@ -667,7 +679,11 @@ impl SearchField {
     /// fast-field dictionary on UUID and keyword text columns.
     pub fn exact_fast_field_for_term_set(&self) -> tantivy::query::ExactFastField {
         match self.field_entry.field_type() {
-            FieldType::Str(opts) if opts.has_raw_fast_field() && self.is_keyword() => {
+            FieldType::Str(opts)
+                if opts.has_raw_fast_field()
+                    && self.is_keyword()
+                    && !self.has_plain_fast_column() =>
+            {
                 tantivy::query::ExactFastField::Available
             }
             _ => tantivy::query::ExactFastField::Infer,

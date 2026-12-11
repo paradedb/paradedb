@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+`CREATE INDEX` and `REINDEX` store `uuid` columns without a term dictionary, so Join Scan and Aggregate Scan read their values directly instead of through term ordinals.

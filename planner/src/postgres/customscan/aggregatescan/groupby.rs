@@ -125,6 +125,20 @@ impl CustomScanClause for GroupByClause {
                     )
                     .into());
                 }
+                let has_plain_fast_column = context.indexrel.as_ref().is_some_and(|indexrel| {
+                    indexrel.schema().is_ok_and(|schema| {
+                        schema
+                            .search_field(resolved.field.name())
+                            .is_some_and(|field| field.has_plain_fast_column())
+                    })
+                });
+                if has_plain_fast_column {
+                    return Err(format!(
+                        "grouping field {} has a plain columnar column, which is not supported",
+                        resolved.field.name(),
+                    )
+                    .into());
+                }
                 if !resolved.field.is_array() && is_unnest {
                     unreachable!(
                         "Postgres should not allow UNNEST() on a non-array column: {}",

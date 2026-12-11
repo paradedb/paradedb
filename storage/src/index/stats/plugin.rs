@@ -297,6 +297,8 @@ fn column_stats(handle: &DynamicColumnHandle) -> tantivy::Result<Option<Empirica
                 c.ords().get_cardinality(),
             )
         }
+        // Without a sorted dictionary, the bounds would take a pass over every value.
+        DynamicColumn::PlainStr(_) | DynamicColumn::PlainBytes(_) => return Ok(None),
     };
     Ok(Some(EmpiricalStats {
         min,

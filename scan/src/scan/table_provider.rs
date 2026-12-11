@@ -306,6 +306,9 @@ impl PgSearchTableProvider {
             return;
         }
         self.deferred_fetch_at_scan = crate::gucs::defer_column_fetch() == DeferredPlacement::Off;
+        let index_schema = PgSearchRelation::open(self.scan_info.indexrelid)
+            .schema()
+            .ok();
         for wff in self.fields.iter_mut() {
             // Only a dictionary backed column defers. Reading one at the scan walks the
             // dictionary once per value, and that is the work deferral moves to the decode
@@ -322,7 +325,16 @@ impl PgSearchTableProvider {
             } = wff
             {
                 let is_string_or_bytes = field_type.is_dictionary_storage();
-                if is_string_or_bytes && !required_early_columns.contains(name.as_str()) {
+                // A plain column has no term ordinals to carry in place of its values.
+                let has_term_ordinals = index_schema.as_ref().is_none_or(|schema| {
+                    schema
+                        .search_field(name.as_str())
+                        .is_none_or(|field| !field.has_plain_fast_column())
+                });
+                if is_string_or_bytes
+                    && has_term_ordinals
+                    && !required_early_columns.contains(name.as_str())
+                {
                     *delivery = FieldDelivery::Deferred;
                 }
             }

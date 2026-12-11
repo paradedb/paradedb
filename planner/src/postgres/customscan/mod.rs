@@ -365,21 +365,28 @@ impl CreateUpperPathsHookArgs {
     }
 
     pub unsafe fn has_numeric_aggregate(&self) -> bool {
+        self.has_aggregate_or_group_var(|var| (*var).vartype == pg_sys::NUMERICOID)
+    }
+
+    /// Whether `matches` holds for a column that is an aggregate argument or a group key.
+    pub unsafe fn has_aggregate_or_group_var(
+        &self,
+        matches: impl Fn(*mut pg_sys::Var) -> bool,
+    ) -> bool {
         let parse = self.root().parse;
         if parse.is_null() || (*parse).targetList.is_null() {
             return false;
         }
 
-        unsafe fn is_direct_numeric_var(expr: *mut pg_sys::Node) -> bool {
-            aggregatescan::join_targetlist::unwrap_to_var(expr)
-                .is_some_and(|var| (*var).vartype == pg_sys::NUMERICOID)
-        }
+        let is_matching_var = |expr: *mut pg_sys::Node| {
+            aggregatescan::join_targetlist::unwrap_to_var(expr).is_some_and(&matches)
+        };
 
         if (*parse).targetList.any(|node| {
             crate::nodecast!(Aggref, node).is_some_and(|aggref| {
                 PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
                     .iter_ptr()
-                    .any(|arg| is_direct_numeric_var((*arg).expr.cast()))
+                    .any(|arg| is_matching_var((*arg).expr.cast()))
             })
         }) {
             return true;
@@ -389,7 +396,7 @@ impl CreateUpperPathsHookArgs {
             let group_clauses = PgList::<pg_sys::SortGroupClause>::from_pg((*parse).groupClause);
             for gc in group_clauses.iter_ptr() {
                 let expr = pg_sys::get_sortgroupclause_expr(gc, (*parse).targetList);
-                if !expr.is_null() && is_direct_numeric_var(expr) {
+                if !expr.is_null() && is_matching_var(expr) {
                     return true;
                 }
             }

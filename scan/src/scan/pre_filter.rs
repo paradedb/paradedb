@@ -1732,7 +1732,10 @@ fn resolve_predicate_substrates(
             } else {
                 ExactPostings::Unavailable
             };
-            (opts.is_fast(), raw_postings)
+            (
+                opts.is_fast() && !search_field.has_plain_fast_column(),
+                raw_postings,
+            )
         }
         _ => return None,
     };

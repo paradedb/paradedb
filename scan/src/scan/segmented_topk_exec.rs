@@ -772,13 +772,10 @@ mod tests {
                 name TEXT,
                 sort_col TEXT
             );
+            -- The segment count of the build depends on the heap size, so `name` makes the rows
+            -- wide. No query reads `name`, and one long token is fast to index.
             INSERT INTO segmented_topk_test (name, sort_col)
-            SELECT 'lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor ' ||
-                   'incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis ' ||
-                   'nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat. ' ||
-                   'Duis aute irure dolor in reprehenderit in voluptate velit esse cillum dolore eu ' ||
-                   'fugiat nulla pariatur. Excepteur sint occaecat cupidatat non proident, sunt in ' ||
-                   'culpa qui officia deserunt mollit anim id est laborum.',
+            SELECT repeat('x', 445),
                    'val_' || lpad(id::text, 6, '0')
             FROM generate_series(1, 35000) id;
             "#,

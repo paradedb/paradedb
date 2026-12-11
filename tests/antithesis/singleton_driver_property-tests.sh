@@ -12,7 +12,7 @@
 
 set -Eeuo pipefail
 
-export DATABASE_URL="postgresql://postgres:antithesis-super-secret-password@paradedb-rw:5432/paradedb"
+export DATABASE_URL="postgresql://postgres:antithesis-super-secret-password@paradedb-rw:5432/paradedb?application_name=qgen"
 export PARADEDB_FORCE_PARALLEL=1
 # Hang detector for pathologically slow generated queries, not a fault-tolerance knob.
 export PARADEDB_QGEN_STATEMENT_TIMEOUT_MS="${PARADEDB_QGEN_STATEMENT_TIMEOUT_MS:-60000}"

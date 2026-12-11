@@ -2073,7 +2073,6 @@ impl AggregateScan {
             }
         };
 
-        let is_vector_distinct = distinct_key.is_some();
         if let Some(key) = distinct_key {
             vector_distinct::attach_distinct_key(&mut plan, &extracted_target, key);
         }
@@ -2100,15 +2099,13 @@ impl AggregateScan {
                 .iter()
                 .map(|&e| e.cast::<pg_sys::Node>()),
         );
-        // The distinct vector scan runs on one backend.
-        let parallel_mode_ok = !is_vector_distinct
-            && unsafe {
-                sources_and_exprs_allow_parallel(
-                    root,
-                    plan.sources().into_iter().map(|s| s.scan_info.heaprelid),
-                    hazard_exprs,
-                )
-            };
+        let parallel_mode_ok = unsafe {
+            sources_and_exprs_allow_parallel(
+                root,
+                plan.sources().into_iter().map(|s| s.scan_info.heaprelid),
+                hazard_exprs,
+            )
+        };
 
         // Build the custom path with DataFusion private data
         let multi_table_clause_count = multi_table_clauses.len();

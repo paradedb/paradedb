@@ -1,0 +1,137 @@
+name: Refresh website benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      paradedb_version:
+        description: Installed pg_search version on the benchmark runner, without the v prefix
+        type: string
+        required: true
+      benchmarker_sha:
+        description: Benchmarker commit with one-pass warmup support (full SHA)
+        type: string
+        default: "b2731a9591f588db90ec60666e07ebea10cb1ffc"
+      vector_probe:
+        description: ParadeDB probe to verify against 95% recall
+        type: string
+        default: "124"
+
+concurrency:
+  group: website-benchmarks
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: [self-hosted, Linux, ARM64, website-benchmarks]
+    timeout-minutes: 1200
+    env:
+      BENCHMARKER_SHA: ${{ inputs.benchmarker_sha }}
+      WEBSITE_PARADEDB_VERSION: ${{ inputs.paradedb_version }}
+      PARADEDB_VECTOR_PROBE: ${{ inputs.vector_probe }}
+      BENCHMARK_DATASETS: ${{ vars.WEBSITE_BENCHMARK_DATASETS }}
+      WEBSITE_ES_HOMEPAGE_ONLY: "1"
+    steps:
+      - name: Validate inputs and runner datasets
+        shell: bash
+        run: |
+          [[ "$BENCHMARKER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$WEBSITE_PARADEDB_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]
+          [[ "$PARADEDB_VECTOR_PROBE" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BENCHMARK_DATASETS" = /* && -d "$BENCHMARK_DATASETS" ]]
+          test -d "$BENCHMARK_DATASETS/hn"
+          test -r "$BENCHMARK_DATASETS/stackoverflow-homepage-1m/k6/search_terms.json"
+          test -r "$BENCHMARK_DATASETS/cohere-10m/k6/query_vectors.json"
+          test -r "$BENCHMARK_DATASETS/cohere-10m/k6/ground_truth_top10_1pct_10m.json"
+
+      - name: Create Website Checkout Token
+        id: website_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
+          owner: paradedb
+          repositories: website
+          permission-contents: read
+
+      - name: Checkout Website
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: paradedb/website
+          ref: main
+          path: website
+          token: ${{ steps.website_token.outputs.token }}
+          persist-credentials: false
+
+      - name: Checkout benchmarker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: paradedb/benchmarker
+          ref: ${{ inputs.benchmarker_sha }}
+          path: benchmark-driver
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: benchmark-driver/go.mod
+          cache-dependency-path: benchmark-driver/go.sum
+
+      - name: Build benchmarker
+        working-directory: benchmark-driver
+        run: go run go.k6.io/xk6/cmd/xk6@v1.3.3 build v1.8.3 --with github.com/paradedb/benchmarker=.
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "24"
+
+      - name: Test the website data importer
+        working-directory: website
+        run: node --test tests/vs-benchmark-import.test.cjs
+
+      - name: Run the website comparison
+        shell: bash
+        run: |
+          suite=$(mktemp -d "$RUNNER_TEMP/website-suite.XXXXXX")
+          trap 'rm -rf -- "$suite"' EXIT
+          mkdir "$suite/website_benchmarks"
+          cp website/website_benchmarks/{run-website.sh,*.js,*.json,*.py,*.sql} "$suite/website_benchmarks/"
+          ln -s "$BENCHMARK_DATASETS" "$suite/datasets"
+          export K6_BIN="$GITHUB_WORKSPACE/benchmark-driver/k6"
+          export WEBSITE_RUN_DIR="$RUNNER_TEMP/website-results-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export WEBSITE_LOCK_FILE="$BENCHMARK_DATASETS/.website-benchmarks.lock"
+          export WEBSITE_SOURCE_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          printf 'WEBSITE_RUN_DIR=%s\n' "$WEBSITE_RUN_DIR" >> "$GITHUB_ENV"
+          mkdir "$WEBSITE_RUN_DIR"
+          git -C website rev-parse HEAD > "$WEBSITE_RUN_DIR/website-commit.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$WEBSITE_RUN_DIR/paradedb-workflow-commit.txt"
+          git -C benchmark-driver rev-parse HEAD > "$WEBSITE_RUN_DIR/benchmarker-commit.txt"
+          bash "$suite/website_benchmarks/run-website.sh" website-vs
+
+      - name: Generate and validate refreshed data
+        working-directory: website
+        run: |
+          node scripts/import-vs-benchmark.mjs --website-vs "$WEBSITE_RUN_DIR"
+          git diff --check
+          git diff --binary -- public/benchmarks/pdb-vs-fts.json src/components/vs/postgres-benchmark-data.json src/lib/homepage-elasticsearch-benchmark.json src/lib/homepage-vector-benchmark.json > "$RUNNER_TEMP/website-benchmark-refresh.patch"
+          test -s "$RUNNER_TEMP/website-benchmark-refresh.patch"
+
+      - name: Upload raw benchmark data and logs
+        if: always() && env.WEBSITE_RUN_DIR != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: website-benchmark-captures
+          path: ${{ env.WEBSITE_RUN_DIR }}
+          retention-days: 7
+          compression-level: 1
+          include-hidden-files: true
+
+      - name: Upload website data patch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: website-benchmark-refresh
+          path: ${{ runner.temp }}/website-benchmark-refresh.patch
+          if-no-files-found: error

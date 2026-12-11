@@ -661,9 +661,6 @@ impl SearchQueryInput {
             SearchQueryInput::WithIndex { query, .. }
             | SearchQueryInput::Boost { query, .. }
             | SearchQueryInput::ConstScore { query, .. } => query.is_exists(),
-            SearchQueryInput::FieldedQuery { query, .. } => {
-                matches!(query, crate::query::pdb_query::pdb::Query::Exists)
-            }
             SearchQueryInput::Boolean {
                 must,
                 should,
@@ -677,7 +674,65 @@ impl SearchQueryInput {
                     .collect();
                 clauses.len() == 1 && clauses[0].is_exists()
             }
+            _ => self.exists_field().is_some(),
+        }
+    }
+
+    /// Checks for an explicit `Exists` predicate on `field` in a required clause.
+    pub fn requires_field_exists(&self, field: &FieldName) -> bool {
+        match self {
+            Self::Boolean { must, .. } => must
+                .iter()
+                .any(|clause| clause.requires_field_exists(field)),
+            Self::WithIndex { query, .. } => query.requires_field_exists(field),
+            _ => self.exists_field() == Some(field),
+        }
+    }
+
+    /// Elides required `Exists` predicates on `field`. The caller must enforce field existence
+    /// separately and use the rewritten query as a filter.
+    pub fn elide_required_field_exists(&mut self, field: &FieldName) -> bool {
+        if self.exists_field() == Some(field) {
+            *self = Self::All;
+            return true;
+        }
+        match self {
+            Self::Boolean {
+                must,
+                should,
+                must_not,
+                minimum_should_match,
+            } => {
+                let mut elided = false;
+                for clause in must.iter_mut() {
+                    elided |= clause.elide_required_field_exists(field);
+                }
+                if elided
+                    && should.is_empty()
+                    && must_not.is_empty()
+                    && minimum_should_match.is_none()
+                {
+                    must.retain(|clause| !matches!(clause, Self::All));
+                    match must.len() {
+                        0 => *self = Self::All,
+                        1 => *self = must.pop().unwrap(),
+                        _ => {}
+                    }
+                }
+                elided
+            }
+            Self::WithIndex { query, .. } => query.elide_required_field_exists(field),
             _ => false,
+        }
+    }
+
+    fn exists_field(&self) -> Option<&FieldName> {
+        match self {
+            Self::FieldedQuery {
+                field,
+                query: pdb::Query::Exists,
+            } => Some(field),
+            _ => None,
         }
     }
 

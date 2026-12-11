@@ -31,8 +31,6 @@ use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::postgres::rel::PgSearchRelation;
-use crate::query::SearchQueryInput;
-use crate::query::pdb_query::pdb;
 use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
 #[cfg(any(feature = "pg18", feature = "pg19"))]
@@ -137,7 +135,7 @@ fn distinct_key(
     let field = FieldName::from(key.field_name.as_str());
     let source = plan.source_at_plan_position(*plan_position)?;
     if matches!(plan, RelNode::Scan(_)) {
-        if !requires_key_exists(&source.scan_info.mode.query(), &field) {
+        if !source.scan_info.mode.query().requires_field_exists(&field) {
             let heap = PgSearchRelation::open(source.scan_info.heaprelid);
             let index = usize::try_from(key.attno).ok()?.checked_sub(1)?;
             let desc = heap.tuple_desc();
@@ -191,61 +189,12 @@ pub(super) fn attach_distinct_key(
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
     if let ScanMode::Standard { query } = &mut source.scan_info.mode {
-        elide_key_exists(Arc::make_mut(query), &key);
+        Arc::make_mut(query).elide_required_field_exists(&key);
     }
     if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
         *distinct_by = Some(key);
     }
     source.scan_info.vector_order_by = Some(order_by);
-}
-
-fn is_key_exists(query: &SearchQueryInput, key: &FieldName) -> bool {
-    matches!(query, SearchQueryInput::FieldedQuery {
-        field,
-        query: pdb::Query::Exists,
-    } if field == key)
-}
-
-fn requires_key_exists(query: &SearchQueryInput, key: &FieldName) -> bool {
-    match query {
-        SearchQueryInput::Boolean { must, .. } => {
-            must.iter().any(|clause| requires_key_exists(clause, key))
-        }
-        SearchQueryInput::WithIndex { query, .. } => requires_key_exists(query, key),
-        _ => is_key_exists(query, key),
-    }
-}
-
-fn elide_key_exists(query: &mut SearchQueryInput, key: &FieldName) -> bool {
-    if is_key_exists(query, key) {
-        *query = SearchQueryInput::All;
-        return true;
-    }
-    match query {
-        SearchQueryInput::Boolean {
-            must,
-            should,
-            must_not,
-            minimum_should_match,
-        } => {
-            let mut elided = false;
-            for clause in must.iter_mut() {
-                elided |= elide_key_exists(clause, key);
-            }
-            if elided && should.is_empty() && must_not.is_empty() && minimum_should_match.is_none()
-            {
-                must.retain(|clause| !matches!(clause, SearchQueryInput::All));
-                match must.len() {
-                    0 => *query = SearchQueryInput::All,
-                    1 => *query = must.pop().unwrap(),
-                    _ => {}
-                }
-            }
-            elided
-        }
-        SearchQueryInput::WithIndex { query, .. } => elide_key_exists(query, key),
-        _ => false,
-    }
 }
 
 /// Whether a filter node or a join condition beyond the equi-keys sits above the scan of `rti`.

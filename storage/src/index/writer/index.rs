@@ -1101,29 +1101,35 @@ mod tests {
 
     fn get_relation_oid(with_vector: bool) -> pg_sys::Oid {
         Spi::run("SET client_min_messages = 'debug1';").unwrap();
+        // Tests that create the same table wait for each other's transaction, so the table
+        // name includes the backend pid.
+        let table = format!("t_{}", unsafe { pg_sys::MyProcPid });
         if with_vector {
-            Spi::run("CREATE TABLE t_vec (id SERIAL, data TEXT, embedding pdb.vector(3));")
-                .unwrap();
-            Spi::run("INSERT INTO t_vec (data, embedding) VALUES ('test', '[1,0,0]');").unwrap();
-            Spi::run(
-                "CREATE INDEX t_vec_idx ON t_vec USING paradedb (id, data, embedding pdb.vector_l2_ops)",
-            )
+            Spi::run(&format!(
+                "CREATE TABLE {table} (id SERIAL, data TEXT, embedding pdb.vector(3));"
+            ))
             .unwrap();
-            Spi::get_one::<pg_sys::Oid>(
-                "SELECT oid FROM pg_class WHERE relname = 't_vec_idx' AND relkind = 'i';",
-            )
-            .expect("spi should succeed")
-            .unwrap()
+            Spi::run(&format!(
+                "INSERT INTO {table} (data, embedding) VALUES ('test', '[1,0,0]');"
+            ))
+            .unwrap();
+            Spi::run(&format!(
+                "CREATE INDEX {table}_idx ON {table} USING paradedb (id, data, embedding pdb.vector_l2_ops)"
+            ))
+            .unwrap();
         } else {
-            Spi::run("CREATE TABLE t (id SERIAL, data TEXT);").unwrap();
-            Spi::run("INSERT INTO t (data) VALUES ('test');").unwrap();
-            Spi::run("CREATE INDEX t_idx ON t USING paradedb (id, (data::pdb.simple))").unwrap();
-            Spi::get_one::<pg_sys::Oid>(
-                "SELECT oid FROM pg_class WHERE relname = 't_idx' AND relkind = 'i';",
-            )
-            .expect("spi should succeed")
-            .unwrap()
+            Spi::run(&format!("CREATE TABLE {table} (id SERIAL, data TEXT);")).unwrap();
+            Spi::run(&format!("INSERT INTO {table} (data) VALUES ('test');")).unwrap();
+            Spi::run(&format!(
+                "CREATE INDEX {table}_idx ON {table} USING paradedb (id, (data::pdb.simple))"
+            ))
+            .unwrap();
         }
+        Spi::get_one::<pg_sys::Oid>(&format!(
+            "SELECT oid FROM pg_class WHERE relname = '{table}_idx' AND relkind = 'i';"
+        ))
+        .expect("spi should succeed")
+        .unwrap()
     }
 
     fn simulate_index_writer(

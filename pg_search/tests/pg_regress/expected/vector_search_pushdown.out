@@ -18,16 +18,18 @@ CREATE TABLE vsp (
     vec   vector(3)
 );
 INSERT INTO vsp VALUES
-    (1, 'east wind',  '[1,    0,   0]'),
-    (2, 'east gate',  '[0.9,  0,   0.1]'),
-    (3, 'north wind', '[0,    1,   0]'),
-    (4, 'up draft',   '[0,    0,   1]'),
-    (5, 'mid point',  '[0.7,  0.7, 0]');
+    (1, 'east wind retry retry retry', '[1,    0,   0]'),
+    (3, 'north wind retry retry',      '[0,    1,   0]'),
+    (4, 'up draft',                    '[0,    0,   1]');
 -- ============================================================
 -- vector_l2_ops
 -- ============================================================
 CREATE INDEX vsp_idx ON vsp
-    USING paradedb (id, label, vec vector_l2_ops);
+    USING paradedb (id, label, vec vector_l2_ops)
+    WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
+INSERT INTO vsp VALUES
+    (2, 'east gate retry retry retry', '[0.9,  0,   0.1]'),
+    (5, 'mid point retry',             '[0.7,  0.7, 0]');
 -- match: <-> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
@@ -53,13 +55,62 @@ SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 (2 rows)
 
 BEGIN;
+SET LOCAL max_parallel_workers_per_gather = 0;
 SET LOCAL paradedb.limit_fetch_multiplier = 1;
+SET LOCAL paradedb.max_topk_chunk_size = 2;
 DELETE FROM vsp WHERE id IN (1, 2);
 \pset format unaligned
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]', id LIMIT 2;
 id
 5
 3
+(2 rows)
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT id FROM vsp WHERE label ||| 'retry' ORDER BY pdb.score(id) DESC LIMIT 2;
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Custom Scan (ParadeDB Base Scan) on vsp (actual rows=2.00 loops=1)
+        Table: vsp
+        Index: vsp_idx
+        Segments:
+          Included: 2
+          Pruned: 0
+        Heap Fetches: 4
+        Exec Method: TopKScanExecState
+        Scores: true
+           TopK Order By: pdb.score() desc
+           TopK Limit: 2
+           Queries: 2
+        Tantivy Query: {"with_index":{"query":{"match":{"field":"label","value":"retry","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(14 rows)
+SELECT id FROM vsp WHERE label ||| 'retry' ORDER BY pdb.score(id) DESC LIMIT 2;
+id
+3
+5
+(2 rows)
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+QUERY PLAN
+Limit (actual rows=2.00 loops=1)
+  ->  Custom Scan (ParadeDB Base Scan) on vsp (actual rows=2.00 loops=1)
+        Table: vsp
+        Index: vsp_idx
+        Segments:
+          Included: 2
+          Pruned: 0
+        Heap Fetches: 4
+        Exec Method: TopKScanExecState
+        Scores: false
+           TopK Order By: id asc
+           TopK Limit: 2
+           Queries: 2
+        Full Index Scan: true
+        Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+(15 rows)
+SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+id
+3
+4
 (2 rows)
 \pset format aligned
 ROLLBACK;
@@ -1023,15 +1074,21 @@ LIMIT 2;
 DO $$
 DECLARE
     line text;
+    pulls integer;
     flat_rows integer;
     rescored_rows CONSTANT integer := 2 * 6;
 BEGIN
     FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE vsp_join_retry'
     LOOP
-        IF position('Rows Scored:' IN line) > 0 THEN
+        IF position('PgSearchScan: table=c,' IN line) > 0 THEN
+            pulls := substring(line FROM '[ ,]queries=([0-9]+)')::integer;
+        ELSIF position('Rows Scored:' IN line) > 0 THEN
             flat_rows := substring(line FROM 'flat=([0-9]+)')::integer;
         END IF;
     END LOOP;
+    IF pulls IS DISTINCT FROM 2 THEN
+        RAISE EXCEPTION 'expected two vector pulls, got %', pulls;
+    END IF;
     IF flat_rows IS NULL OR flat_rows >= rescored_rows THEN
         RAISE EXCEPTION 'expected the retry to skip invisible vectors, scored %', flat_rows;
     END IF;

@@ -22,6 +22,41 @@ void test("imports each client count from a shared workload export", (t) => {
     pgvector: { p95Ms: 1122 },
   };
   fs.writeFileSync(vectorFile, JSON.stringify(previous));
+  const esModule = path.join(
+    root,
+    "src/components/vs/elasticsearch-benchmark-data.json",
+  );
+  const diskBbqPercentiles = [
+    0, 2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 88,
+    90, 92, 94, 95, 96, 97, 98, 99,
+  ];
+  const diskBbqCells = matrix.clients.map((load) => ({
+    backend: "es",
+    workload: "vector",
+    field: null,
+    limit: 10,
+    terms: null,
+    model: "closed",
+    load,
+    n: 360,
+    qps: 3,
+    p50: 10,
+    p95: 13,
+    p99: 14,
+    cdf: diskBbqPercentiles.map((p) => (p < 95 ? 10 : p < 99 ? 13 : 14)),
+    attempts: 360,
+    timeouts: 0,
+    timedOut: false,
+  }));
+  fs.writeFileSync(
+    esModule,
+    JSON.stringify({
+      sources: ["previous-text-run", "manual-diskbbq-run"],
+      percentiles: diskBbqPercentiles,
+      run: { vectorVisitPercentage: 2, vectorRecall: 0.953 },
+      cells: diskBbqCells,
+    }),
+  );
   fs.writeFileSync(
     path.join(run, "settings.txt"),
     "mode=website-vs\ntiming=one-pass\nwarmup=300\nmeasurement=120\ndb_cpus=0-3\nprobe=124\nes_candidates=2562\n",
@@ -47,7 +82,7 @@ void test("imports each client count from a shared workload export", (t) => {
       warmup_terms_skipped: count(slow ? 28 : 0),
     };
     const runs = {};
-    for (const clients of alias === "es" ? [1] : matrix.clients) {
+    for (const clients of matrix.clients) {
       const queries = slow ? { 1: 35, 4: 0, 8: 2 }[clients] : 35;
       metrics[`website_timed_attempts_c${clients}`] = count(40 + clients);
       metrics[`website_timed_queries_c${clients}`] = count(queries);
@@ -81,11 +116,7 @@ void test("imports each client count from a shared workload export", (t) => {
     ["postgres", "fts"],
     ["elasticsearch", "es"],
   ]) {
-    const workloads =
-      alias === "es"
-        ? Object.values(matrix.homepageElasticsearch)
-        : matrix.workloads;
-    for (const workload of workloads) {
+    for (const workload of matrix.workloads) {
       writeGroup(
         engine,
         alias,
@@ -128,13 +159,46 @@ void test("imports each client count from a shared workload export", (t) => {
   const comparisonRows = [...report.matchAll(/^\| `([^\n`]+)` \| (\d+) \|/gm)];
   assert.deepEqual(
     comparisonRows.map(([, workload, clients]) => [workload, Number(clients)]),
-    [...matrix.workloads, "joins"].flatMap((workload) =>
-      matrix.clients.map((clients) => [workload, clients]),
+    [...matrix.workloads, "joins", ...matrix.workloads, "vector"].flatMap(
+      (workload) => matrix.clients.map((clients) => [workload, clients]),
     ),
   );
   assert.match(
     report,
     /^\| `topk_text_l10_one` \| 4 \| 4\.0 \/ 4\.0 \/ 4\.0 \| — \/ — \/ — \| 0\.29 \/ 0 \| 35\/44, 0\/44 \| 0 \/ 4 \|$/m,
+  );
+  assert.match(report, /^#### Website comparison with Elasticsearch$/m);
+  assert.match(
+    report,
+    /published Serverless DiskBBQ baseline \(95\.3% recall\)/,
+  );
+  assert.match(
+    report,
+    /^\| `vector` \| 8 \| 8\.0 \/ 8\.0 \/ 8\.0 \| 10\.0 \/ 13\.0 \/ 14\.0 \|/m,
+  );
+  const esComparison = JSON.parse(fs.readFileSync(esModule, "utf8"));
+  const esDownload = path.join(root, "public/benchmarks/pdb-vs-es.json");
+  assert.deepEqual(
+    esComparison,
+    JSON.parse(fs.readFileSync(esDownload, "utf8")),
+  );
+  assert.deepEqual(esComparison.sources, ["run", "manual-diskbbq-run"]);
+  assert.equal(esComparison.environment.paradedb, "ParadeDB v0.28.0");
+  assert.equal(esComparison.environment.them, "Elasticsearch 8.17.0");
+  assert.equal(esComparison.run.vectorVisitPercentage, 2);
+  assert.equal(esComparison.run.vectorRecall, 0.953);
+  assert.equal(esComparison.cells.length, 150);
+  assert.deepEqual(
+    esComparison.cells.filter(
+      (c) => c.workload === "vector" && c.backend === "es",
+    ),
+    diskBbqCells,
+  );
+  assert.deepEqual(
+    esComparison.cells
+      .filter((c) => c.workload === "vector" && c.backend === "paradedb")
+      .map((c) => c.p95),
+    [1, 4, 8],
   );
   const ftsFile = path.join(root, "public/benchmarks/pdb-vs-fts.json");
   const comparison = JSON.parse(fs.readFileSync(ftsFile, "utf8"));
@@ -212,6 +276,19 @@ void test("imports each client count from a shared workload export", (t) => {
   );
   assert.equal(elasticsearch.version, "8.17.0");
   assert.deepEqual(elasticsearch.p95Ms, { text: 1, filters: 1, aggregates: 1 });
+
+  fs.writeFileSync(
+    esModule,
+    JSON.stringify({ ...esComparison, run: { vectorRecall: 0.958 } }),
+  );
+  const noDiskBbq = spawnSync(process.execPath, args, { encoding: "utf8" });
+  assert.equal(noDiskBbq.status, 1);
+  assert.match(noDiskBbq.stderr, /published Serverless DiskBBQ comparison/);
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(esDownload, "utf8")),
+    esComparison,
+  );
+  fs.writeFileSync(esModule, JSON.stringify(esComparison));
 
   fs.writeFileSync(
     recallFile,

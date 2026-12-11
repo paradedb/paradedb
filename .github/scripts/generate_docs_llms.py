@@ -8,7 +8,7 @@ from pathlib import Path
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 BASE_URL = "https://www.paradedb.com/docs"
 VECTOR_STATUS = (
-    "Native vector search is available in ParadeDB 0.28.0 and later "
+    "Native vector search is available in ParadeDB 0.28.0+ "
     "and is best suited to mostly static datasets."
 )
 

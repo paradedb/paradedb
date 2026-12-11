@@ -6,7 +6,7 @@
 
 Use ParadeDB when your application needs full-text, vector, or hybrid search alongside transactional data in Postgres. Search, SQL filters, joins, facets, and aggregations can use the same index without syncing data to a separate search engine.
 
-Native vector search is available in ParadeDB 0.28.0 and later and is best suited to mostly static datasets.
+Native vector search is available in ParadeDB 0.28.0+ and is best suited to mostly static datasets.
 
 ## Agent Instructions
 

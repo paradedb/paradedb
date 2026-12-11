@@ -1,0 +1,286 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
+
+const matrix = JSON.parse(
+  readFileSync(new URL("./website-vs-matrix.json", import.meta.url)),
+);
+
+const workloads = matrix.homepageElasticsearch;
+const percentiles = [
+  0, 2, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 88,
+  90, 92, 94, 95, 96, 97, 98, 99,
+];
+
+function percentile(sorted, p) {
+  const index = Math.max(0, Math.ceil((p / 100) * sorted.length) - 1);
+  return sorted[index];
+}
+
+function readJson(path) {
+  return JSON.parse(readFileSync(path, "utf8"));
+}
+
+function settingsFromFile(path) {
+  return Object.fromEntries(
+    readFileSync(path, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => line.split("=", 2)),
+  );
+}
+
+function counter(metrics, name) {
+  const value = metrics[name]?.count ?? metrics[name]?.values?.count ?? 0;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new Error(`Invalid k6 counter ${name}`);
+  }
+  return value;
+}
+
+function dimensions(workload) {
+  if (workload === "joins") {
+    return { workload, field: null, limit: null, terms: null };
+  }
+  const match = workload.match(
+    /^(.+)_(title|text)(?:_l(\d+))?_(one|two|five|ten)$/,
+  );
+  if (!match) throw new Error(`Unexpected workload ${workload}`);
+  const [, kind, field, limit, terms] = match;
+  return { workload: kind, field, limit: limit ? Number(limit) : null, terms };
+}
+
+function readGroup(root, engine, alias, workload) {
+  const dir = join(root, engine, workload);
+  const dashboard = readJson(join(dir, "dashboard.json"));
+  const { metrics } = readJson(join(dir, "summary.json"));
+  const uniqueQueries = new Map();
+  for (const run of Object.values(dashboard.runs)) {
+    for (const [name, query] of Object.entries(run.queries ?? {})) {
+      if (!name.startsWith(`${alias}_`)) continue;
+      if (uniqueQueries.has(name))
+        throw new Error(`Duplicate workload ${name} in ${dir}`);
+      uniqueQueries.set(name, query);
+    }
+  }
+  const warmup = {
+    attempted: counter(metrics, "warmup_queries_attempted"),
+    completed: counter(metrics, "warmup_queries_completed"),
+    timeouts: counter(metrics, "warmup_queries_timed_out"),
+    skipped: counter(metrics, "warmup_terms_skipped"),
+  };
+  if (!warmup.attempted && !warmup.skipped) {
+    throw new Error(`Missing warmup counters in ${dir}`);
+  }
+  return {
+    config: dashboard.backends?.[alias]?.config ?? {},
+    read(clients) {
+      const chart =
+        workload === "vector" && clients === 1
+          ? "knn_top10_1pct"
+          : `${workload === "joins" ? "join_groupby" : workload}_c${clients}`;
+      const name = `${alias}_${chart}`;
+      const latencies = (uniqueQueries.get(name)?.latencies ?? [])
+        .slice()
+        .sort((a, b) => a - b);
+      const attempts = counter(metrics, `website_timed_attempts_c${clients}`);
+      const timeouts = counter(metrics, `website_timed_timeouts_c${clients}`);
+      const completed = counter(metrics, `website_timed_queries_c${clients}`);
+      // A VU can emit its successful database sample just before the window
+      // ends and be cancelled before JavaScript increments the success counter.
+      if (
+        !attempts ||
+        latencies.length < completed ||
+        latencies.length > completed + clients ||
+        latencies.length + timeouts > attempts ||
+        latencies.some((sample) => !Number.isFinite(sample) || sample < 0)
+      ) {
+        throw new Error(
+          `Incomplete or inconsistent query samples for ${name} in ${dir}`,
+        );
+      }
+      return { latencies, attempts, timeouts, warmup };
+    },
+  };
+}
+
+const round = (value, decimals) => Number(value.toFixed(decimals));
+
+function sourceVersions(parade, postgres, elasticsearch, expected) {
+  const paradeVersion = parade["paradedb.version"]?.match(/^\(([^,]+),/)?.[1];
+  const postgresVersion = postgres.version?.match(/^PostgreSQL ([\d.]+)/)?.[1];
+  const elasticsearchVersion = elasticsearch.version;
+  if (
+    !paradeVersion ||
+    (expected && paradeVersion !== expected) ||
+    !postgresVersion ||
+    !elasticsearchVersion
+  ) {
+    throw new Error("Missing version metadata or mismatched ParadeDB release");
+  }
+  return { paradeVersion, postgresVersion, elasticsearchVersion };
+}
+
+function refreshWebsiteBenchmarks(runPath, outRoot) {
+  const root = resolve(runPath);
+  const settings = settingsFromFile(join(root, "settings.txt"));
+  const warmupSeconds = Number(settings.warmup);
+  const measuredSeconds = Number(settings.measurement);
+  const probe = Number(settings.probe);
+  if (
+    settings.mode !== "website-vs" ||
+    settings.timing !== "one-pass" ||
+    ![warmupSeconds, measuredSeconds, probe].every(
+      (n) => Number.isSafeInteger(n) && n > 0,
+    )
+  ) {
+    throw new Error("Expected a website-vs run with one-pass timing");
+  }
+
+  const source = settings.source_url || basename(root);
+  const versions = new Map();
+  function load(engine, alias, workload) {
+    const group = readGroup(root, engine, alias, workload);
+    const identity = [group.config.version, group.config["paradedb.version"]];
+    const previous = versions.get(alias);
+    if (
+      previous &&
+      JSON.stringify(identity) !== JSON.stringify(previous.identity)
+    ) {
+      throw new Error(`Backend version changed between ${alias} workloads`);
+    }
+    versions.set(alias, { identity, config: group.config });
+    return group;
+  }
+
+  const cells = [];
+  for (const [engine, backend] of [
+    ["paradedb", "paradedb"],
+    ["postgres", "fts"],
+  ]) {
+    for (const workload of [...matrix.workloads, "joins"]) {
+      const group = load(engine, backend, workload);
+      for (const clients of matrix.clients) {
+        const { latencies, ...outcome } = group.read(clients);
+        const n = latencies.length;
+        const latency = (p) =>
+          n >= 30 ? round(percentile(latencies, p), 1) : null;
+        cells.push({
+          backend,
+          ...dimensions(workload),
+          model: "closed",
+          load: clients,
+          n,
+          qps: round(n / measuredSeconds, 2),
+          p50: latency(50),
+          p95: latency(95),
+          p99: latency(99),
+          max: n ? round(latencies[n - 1], 1) : null,
+          cdf: n >= 30 ? percentiles.map(latency) : null,
+          timedOut: n === 0,
+          ...outcome,
+        });
+      }
+    }
+  }
+
+  const esP95 = {};
+  for (const [key, workload] of Object.entries(workloads)) {
+    const { latencies } = load("elasticsearch", "es", workload).read(1);
+    if (latencies.length < 30)
+      throw new Error(`Fewer than 30 Elasticsearch samples for ${key}`);
+    esP95[key] = round(percentile(latencies, 95), 1);
+  }
+  const vector = load("paradedb", "paradedb", "vector");
+  const { paradeVersion, postgresVersion, elasticsearchVersion } =
+    sourceVersions(
+      versions.get("paradedb").config,
+      versions.get("fts").config,
+      versions.get("es").config,
+      settings.paradedb_version,
+    );
+  const paradedb = `ParadeDB v${paradeVersion}`;
+  const postgres = `PostgreSQL ${postgresVersion}`;
+  const postgresData = {
+    generated: new Date().toISOString().slice(0, 10),
+    sources: [source],
+    competitor: { key: "fts", name: "Postgres FTS" },
+    percentiles,
+    run: { warmupSeconds, measuredSeconds, warmupMode: "one-pass" },
+    environment: {
+      paradedb,
+      them: postgres,
+      note: [
+        `${paradedb} and ${postgres} ran the full-text cases against 28.7 million Hacker News rows with rotating pools of 40 queries.`,
+        `Each workload had one warmup pass capped at ${warmupSeconds} seconds, followed by ${measuredSeconds}-second measurements at 1, 4, and 8 clients in that order. Latency percentiles require 30 completed queries.`,
+        `Local engines used CPUs ${settings.db_cpus}, 8 GiB of memory, and direct backend connections. All queries had a 30-second deadline.`,
+      ],
+    },
+    termExamples: {
+      one: "rust",
+      two: "rust arc",
+      five: "rust arc clone memory safety",
+      ten: "rust arc clone memory safety borrow checker ownership lifetime rules",
+    },
+    cells,
+  };
+
+  const elasticsearchData = {
+    version: elasticsearchVersion,
+    source,
+    p95Ms: esP95,
+  };
+  const vectorPath = join(outRoot, "src/lib/homepage-vector-benchmark.json");
+  const vectorData = readJson(vectorPath);
+  const { latencies } = vector.read(1);
+  const recall = readJson(join(root, "paradedb/vector-recall.json"));
+  if (
+    latencies.length < 30 ||
+    recall.probe !== probe ||
+    recall.queries !== 100 ||
+    recall.neighbors !== 10 ||
+    !Number.isFinite(recall.recall) ||
+    recall.recall < vectorData.targetRecall ||
+    recall.recall > 1
+  ) {
+    throw new Error(
+      "ParadeDB vector run lacks a valid calibrated homepage result",
+    );
+  }
+  vectorData.paradedb = {
+    version: paradeVersion,
+    p95Ms: percentile(latencies, 95),
+    recall: recall.recall,
+    probe,
+    cpus: 4,
+    memoryGiB: 8,
+    timedQueries: latencies.length,
+    source: `${source} (paradedb/vector)`,
+    recallSource: `${source} (paradedb/vector-recall.json)`,
+    warmupMode: "one-pass",
+    warmupCapSeconds: warmupSeconds,
+    measuredSeconds,
+  };
+
+  const outputs = [
+    ["src/components/vs/postgres-benchmark-data.json", postgresData, 2],
+    ["public/benchmarks/pdb-vs-fts.json", postgresData],
+    ["src/lib/homepage-elasticsearch-benchmark.json", elasticsearchData, 2],
+    ["src/lib/homepage-vector-benchmark.json", vectorData, 2],
+  ];
+  for (const [file, data, spaces] of outputs) {
+    writeFileSync(
+      join(outRoot, file),
+      JSON.stringify(data, null, spaces) + "\n",
+    );
+  }
+  console.log(
+    `Refreshed ${cells.length} comparison cells and homepage measurements for ${paradedb}`,
+  );
+}
+
+const args = process.argv.slice(2);
+if (args.length !== 2)
+  throw new Error(
+    "Usage: import-results.mjs <run-directory> <website-checkout>",
+  );
+refreshWebsiteBenchmarks(args[0], resolve(args[1]));

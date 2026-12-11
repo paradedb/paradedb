@@ -1,0 +1,217 @@
+const assert = require("node:assert/strict");
+const { execFileSync, spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { test } = require("node:test");
+const matrix = require("./website-vs-matrix.json");
+
+void test("imports each client count from a shared workload export", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "website-vs-import-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = path.join(root, "run");
+  fs.mkdirSync(run);
+  fs.mkdirSync(path.join(root, "src/components/vs"), { recursive: true });
+  fs.mkdirSync(path.join(root, "public/benchmarks"), { recursive: true });
+  fs.mkdirSync(path.join(root, "src/lib"), { recursive: true });
+  const vectorFile = path.join(root, "src/lib/homepage-vector-benchmark.json");
+  const previous = {
+    targetRecall: 0.95,
+    paradedb: { version: "0.27.0", p95Ms: 16 },
+    elasticsearch: { version: "9.7.0", p95Ms: 25, recall: 0.958 },
+    pgvector: { p95Ms: 1122 },
+  };
+  fs.writeFileSync(vectorFile, JSON.stringify(previous));
+  fs.writeFileSync(
+    path.join(run, "settings.txt"),
+    "mode=website-vs\ntiming=one-pass\nwarmup=300\nmeasurement=120\ndb_cpus=0-3\nprobe=124\nes_candidates=2562\n",
+  );
+
+  const configs = {
+    paradedb: {
+      "paradedb.version": "(0.28.0,release)",
+      version: "PostgreSQL 18.7",
+    },
+    fts: { version: "PostgreSQL 18.7" },
+    es: { version: "8.17.0" },
+  };
+
+  function writeGroup(engine, alias, workload, chartForClients, slow) {
+    const dir = path.join(run, engine, workload);
+    fs.mkdirSync(dir, { recursive: true });
+    const count = (value) => ({ count: value });
+    const metrics = {
+      warmup_queries_attempted: count(slow ? 12 : 40),
+      warmup_queries_completed: count(slow ? 4 : 40),
+      warmup_queries_timed_out: count(slow ? 8 : 0),
+      warmup_terms_skipped: count(slow ? 28 : 0),
+    };
+    const runs = {};
+    for (const clients of alias === "es" ? [1] : matrix.clients) {
+      const queries = slow ? { 1: 35, 4: 0, 8: 2 }[clients] : 35;
+      metrics[`website_timed_attempts_c${clients}`] = count(40 + clients);
+      metrics[`website_timed_queries_c${clients}`] = count(queries);
+      metrics[`website_timed_timeouts_c${clients}`] = count(slow ? clients : 0);
+      const name = `${alias}_${chartForClients(clients)}`;
+      const boundary =
+        workload === "count_title_one" && alias === "paradedb" && clients === 1
+          ? 1
+          : 0;
+      runs[name] = {
+        queries: queries
+          ? { [name]: { latencies: Array(queries + boundary).fill(clients) } }
+          : {},
+      };
+    }
+    fs.writeFileSync(
+      path.join(dir, "dashboard.json"),
+      JSON.stringify({
+        runs,
+        backends: { [alias]: { config: configs[alias] } },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "summary.json"),
+      JSON.stringify({ metrics }),
+    );
+  }
+
+  for (const [engine, alias] of [
+    ["paradedb", "paradedb"],
+    ["postgres", "fts"],
+    ["elasticsearch", "es"],
+  ]) {
+    const workloads =
+      alias === "es"
+        ? Object.values(matrix.homepageElasticsearch)
+        : matrix.workloads;
+    for (const workload of workloads) {
+      writeGroup(
+        engine,
+        alias,
+        workload,
+        (clients) => `${workload}_c${clients}`,
+        alias === "fts" && workload === "topk_text_l10_one",
+      );
+    }
+    if (alias !== "es") {
+      writeGroup(
+        engine,
+        alias,
+        "joins",
+        (clients) => `join_groupby_c${clients}`,
+      );
+    }
+    if (alias === "paradedb") {
+      writeGroup(engine, alias, "vector", (clients) =>
+        clients === 1 ? "knn_top10_1pct" : `knn_top10_1pct_c${clients}`,
+      );
+    }
+  }
+
+  const recallFile = path.join(run, "paradedb/vector-recall.json");
+  fs.writeFileSync(
+    recallFile,
+    JSON.stringify({ probe: 124, recall: 0.951, queries: 100, neighbors: 10 }),
+  );
+  const args = [path.join(__dirname, "import-results.mjs"), run, root];
+  execFileSync(process.execPath, args);
+  const ftsFile = path.join(root, "public/benchmarks/pdb-vs-fts.json");
+  const comparison = JSON.parse(fs.readFileSync(ftsFile, "utf8"));
+  const { run: metadata, cells } = comparison;
+  assert.equal(metadata.warmupMode, "one-pass");
+  assert.equal(comparison.environment.paradedb, "ParadeDB v0.28.0");
+  assert.deepEqual(
+    comparison,
+    JSON.parse(
+      fs.readFileSync(
+        path.join(root, "src/components/vs/postgres-benchmark-data.json"),
+        "utf8",
+      ),
+    ),
+  );
+  assert.equal(cells.length, 150);
+  assert.equal(
+    cells.find(
+      (c) =>
+        c.backend === "paradedb" &&
+        c.workload === "count" &&
+        c.field === "title" &&
+        c.load === 1,
+    ).n,
+    36,
+  );
+  assert.deepEqual(
+    cells
+      .filter((c) => c.backend === "fts" && c.workload === "joins")
+      .map((c) => c.p95),
+    [1, 4, 8],
+  );
+  const body = cells.filter(
+    (c) =>
+      c.backend === "fts" &&
+      c.workload === "topk" &&
+      c.field === "text" &&
+      c.limit === 10 &&
+      c.terms === "one",
+  );
+  assert.deepEqual(
+    body.map((c) => c.p95),
+    [1, null, null],
+  );
+  assert.deepEqual(
+    body.map((c) => c.attempts),
+    [41, 44, 48],
+  );
+  assert.deepEqual(
+    body.map((c) => c.timeouts),
+    [1, 4, 8],
+  );
+  assert.deepEqual(
+    body.map((c) => c.timedOut),
+    [false, true, false],
+  );
+  assert.deepEqual(body[2].warmup, {
+    attempted: 12,
+    completed: 4,
+    timeouts: 8,
+    skipped: 28,
+  });
+
+  const vector = JSON.parse(fs.readFileSync(vectorFile, "utf8"));
+  assert.equal(vector.paradedb.version, "0.28.0");
+  assert.equal(vector.paradedb.recall, 0.951);
+  assert.equal(vector.paradedb.p95Ms, 1);
+  assert.deepEqual(vector.elasticsearch, previous.elasticsearch);
+  assert.deepEqual(vector.pgvector, previous.pgvector);
+  const elasticsearch = JSON.parse(
+    fs.readFileSync(
+      path.join(root, "src/lib/homepage-elasticsearch-benchmark.json"),
+      "utf8",
+    ),
+  );
+  assert.equal(elasticsearch.version, "8.17.0");
+  assert.deepEqual(elasticsearch.p95Ms, { text: 1, filters: 1, aggregates: 1 });
+
+  fs.writeFileSync(
+    recallFile,
+    JSON.stringify({ probe: 124, recall: 0.949, queries: 100, neighbors: 10 }),
+  );
+  const rejected = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+  });
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stderr, /lacks a valid calibrated homepage result/);
+  assert.equal(
+    JSON.parse(fs.readFileSync(vectorFile, "utf8")).paradedb.recall,
+    0.951,
+  );
+
+  const summaryPath = path.join(run, "postgres/joins/summary.json");
+  fs.unlinkSync(summaryPath);
+  const incomplete = spawnSync(process.execPath, args, {
+    encoding: "utf8",
+  });
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.stderr, /summary\.json/);
+});

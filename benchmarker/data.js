@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796983337036,
+  "lastUpdate": 1796991523196,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -128199,6 +128199,299 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "14716377707-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796991518452,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (range_0.1pct@r90) p50 latency",
+            "value": 26.847,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r90) p95 latency",
+            "value": 32.203,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r90) p99 latency",
+            "value": 37.258,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r95) p50 latency",
+            "value": 29.93,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r95) p95 latency",
+            "value": 36.245,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r95) p99 latency",
+            "value": 42.314,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r99) p50 latency",
+            "value": 54.98,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r99) p95 latency",
+            "value": 66.636,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r99) p99 latency",
+            "value": 71.169,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r90) p50 latency",
+            "value": 13.119,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r90) p95 latency",
+            "value": 17.427,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r90) p99 latency",
+            "value": 19.355,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r95) p50 latency",
+            "value": 20.677,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r95) p95 latency",
+            "value": 27.166,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r95) p99 latency",
+            "value": 29.922,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r99) p50 latency",
+            "value": 61.251,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r99) p95 latency",
+            "value": 76.149,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_10pct@r99) p99 latency",
+            "value": 83.781,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r90) p50 latency",
+            "value": 18.23,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r90) p95 latency",
+            "value": 22.319,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r90) p99 latency",
+            "value": 23.97,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r95) p50 latency",
+            "value": 23.544,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r95) p95 latency",
+            "value": 28.414,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r95) p99 latency",
+            "value": 29.572,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r99) p50 latency",
+            "value": 56.435,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r99) p95 latency",
+            "value": 73.455,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (range_1pct@r99) p99 latency",
+            "value": 85.728,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r90) p50 latency",
+            "value": 3.308,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r90) p95 latency",
+            "value": 3.355,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r90) p99 latency",
+            "value": 3.417,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r95) p50 latency",
+            "value": 3.307,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r95) p95 latency",
+            "value": 3.344,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r95) p99 latency",
+            "value": 3.412,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r99) p50 latency",
+            "value": 3.304,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r99) p95 latency",
+            "value": 3.342,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r99) p99 latency",
+            "value": 3.409,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r90) p50 latency",
+            "value": 12.129,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r90) p95 latency",
+            "value": 12.378,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r90) p99 latency",
+            "value": 13.41,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r95) p50 latency",
+            "value": 12.039,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r95) p95 latency",
+            "value": 12.306,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r95) p99 latency",
+            "value": 13.374,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r99) p50 latency",
+            "value": 12.128,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r99) p95 latency",
+            "value": 12.373,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r99) p99 latency",
+            "value": 13.424,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r90) p50 latency",
+            "value": 22.422,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r90) p95 latency",
+            "value": 25.092,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r90) p99 latency",
+            "value": 25.816,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r95) p50 latency",
+            "value": 33.884,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r95) p95 latency",
+            "value": 36.864,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r95) p99 latency",
+            "value": 38.178,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r99) p50 latency",
+            "value": 66.117,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r99) p95 latency",
+            "value": 70.638,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r99) p99 latency",
+            "value": 71.723,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "16520946464-latency"
       }
     ],
     "benchmarker hackernews-vector-28m-8cpu-32gb (throughput)": [
@@ -128653,6 +128946,119 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "14716377707-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796991520182,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (range_0.1pct@r90) QPS",
+            "value": 36.4213992232648,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r95) QPS",
+            "value": 32.694361559913034,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_0.1pct@r99) QPS",
+            "value": 17.788728101010943,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_10pct@r90) QPS",
+            "value": 74.67694102841185,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_10pct@r95) QPS",
+            "value": 47.64992597333238,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_10pct@r99) QPS",
+            "value": 15.960993850593189,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_1pct@r90) QPS",
+            "value": 57.274535367354666,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_1pct@r95) QPS",
+            "value": 44.159383607560265,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (range_1pct@r99) QPS",
+            "value": 17.265888463044757,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r90) QPS",
+            "value": 299.4105331839821,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r95) QPS",
+            "value": 299.45661906119216,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.001pct@r99) QPS",
+            "value": 299.79188746757643,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r90) QPS",
+            "value": 81.90605132130153,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r95) QPS",
+            "value": 82.50861610656703,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.01pct@r99) QPS",
+            "value": 81.92665091630333,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r90) QPS",
+            "value": 44.98939313332674,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r95) QPS",
+            "value": 29.527079688656897,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (single_term_0.1pct@r99) QPS",
+            "value": 15.137975162851577,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "16520946464-throughput"
       }
     ],
     "benchmarker hackernews-vector-28m-8cpu-32gb (buffers)": [
@@ -129107,6 +129513,119 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "14716377707-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796991521325,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "range_0.1pct@r90 shared hits/query",
+            "value": 20038.03,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_0.1pct@r95 shared hits/query",
+            "value": 24119.41,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_0.1pct@r99 shared hits/query",
+            "value": 42988.55,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_10pct@r90 shared hits/query",
+            "value": 6815.36,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_10pct@r95 shared hits/query",
+            "value": 9796.81,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_10pct@r99 shared hits/query",
+            "value": 24365.29,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_1pct@r90 shared hits/query",
+            "value": 9805.93,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_1pct@r95 shared hits/query",
+            "value": 12520.04,
+            "unit": "hits/query"
+          },
+          {
+            "name": "range_1pct@r99 shared hits/query",
+            "value": 33888.37,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.001pct@r90 shared hits/query",
+            "value": 1452.63,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.001pct@r95 shared hits/query",
+            "value": 1452.63,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.001pct@r99 shared hits/query",
+            "value": 1452.63,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.01pct@r90 shared hits/query",
+            "value": 8535.54,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.01pct@r95 shared hits/query",
+            "value": 8535.54,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.01pct@r99 shared hits/query",
+            "value": 8535.54,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.1pct@r90 shared hits/query",
+            "value": 10983.83,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.1pct@r95 shared hits/query",
+            "value": 17796.71,
+            "unit": "hits/query"
+          },
+          {
+            "name": "single_term_0.1pct@r99 shared hits/query",
+            "value": 34442.14,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "16520946464-buffers"
       }
     ],
     "benchmarker hackernews-vector-28m-8cpu-32gb (index build)": [
@@ -129261,6 +129780,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "14716377707-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Stu Hood",
+            "username": "stuhood",
+            "email": "stuhood@paradedb.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "0a66e7a2dd521f48a36ab685a720a9ca066638f1",
+          "message": "chore: Do not vacuum benchmark tables after a snapshot hit. (#7950)\n\n## What\n\nCompact (`VACUUM FULL`), freeze, and analyze heaps before capturing\nbenchmark heap snapshots, drop redundant post-restore vacuums, and\nverify visibility-map coverage directly via `pg_visibility_map_summary`\n(and `pageinspect` for bulk-extended `PageIsNew` pages) on snapshot\nrestores and before publishing snapshots.\n\n## Why\n\nCold pgBackRest and `tar` snapshots preserve `_vm` forks and catalog\nstats verbatim. Moving compaction and freezing into heap-snapshot\ngeneration avoids repeating them on every restore (saving about 15\nminutes on the 20m row Stack Overflow runs once the heap snapshot is\nupdated), while checking `_vm` directly catches stale visibility maps\n(including cases where `pg_class.relallvisible` lags behind `UPDATE`s).\n\n## How\n\n- Added `benchmarks/src/visibility.rs` (`check-visibility-map`) and\n`--require-clean-vm` on `benchmark`.\n- Updated `load-heap` and\n`.github/workflows/generate-benchmark-snapshots.yml` to run `VACUUM\nFULL`, `VACUUM (FREEZE, ANALYZE)`, `CHECKPOINT`, and verify 100%\n`all-frozen` coverage with zero `PageIsNew` pages before snapshotting.\n- Skipped `VACUUM ANALYZE` under `--skip-index` when `_vm` is clean, and\nenforced strict `all-frozen` checks on index-cache restores and\npre-publish steps across Stack Overflow, Cohere, HN, and MS MARCO.\n- Left temporary `TODO`-marked fallbacks for older un-vacuumed heap\nsnapshots in `benchmarks/src/main.rs`, `benchmarks/src/visibility.rs`,\nand `.github/actions/setup-docker-benchmark-cluster/action.yml` to\nremove after regenerating the heap snapshots on `main`.\n\n## Tests\n\nExisting heap snapshots may not be properly vacuumed, so the benchmark\nrun on this PR exercises the fallback behavior. See\nhttps://github.com/paradedb/paradedb/actions/runs/48676452251",
+          "timestamp": "2026-12-11T04:01:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/0a66e7a2dd521f48a36ab685a720a9ca066638f1"
+        },
+        "date": 1796991523171,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "hn_items_bm25_idx build time",
+            "value": 25.850525833516667,
+            "unit": "min"
+          },
+          {
+            "name": "hn_items_bm25_idx index size",
+            "value": 162553.4375,
+            "unit": "MiB"
+          },
+          {
+            "name": "hn_items_bm25_idx peak container memory",
+            "value": 25.675045013427734,
+            "unit": "GiB"
+          }
+        ],
+        "publication_id": "16520946464-index"
       }
     ],
     "benchmarker hackernews-vector-28m-pg-vectorsearch-8cpu-32gb (latency)": [

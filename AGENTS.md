@@ -12,6 +12,5 @@ ParadeDB is a PostgreSQL search extension. The Rust workspace lives at the repos
 ## Documentation
 
 - Edit Mintlify pages under `docs/`. Update `docs/docs.json` for navigation changes.
-- Run `python3 .github/scripts/generate_docs_llms.py` after changing navigation or page metadata.
 - Run `mint broken-links` from `docs/` to check links. See [docs/README.md](docs/README.md) for preview and publishing.
 - For guidance on using ParadeDB in an application, see the [coding-agent guide](https://www.paradedb.com/docs/start/ai-agents).

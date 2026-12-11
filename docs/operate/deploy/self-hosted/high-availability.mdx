@@ -6,13 +6,13 @@ canonical: https://www.paradedb.com/docs/operate/deploy/self-hosted/high-availab
 
 High availability (HA) minimizes downtime when a Postgres instance fails by automatically promoting a standby instance to take its place.
 
-High availability for ParadeDB indexes requires [ParadeDB Enterprise](/operate/deploy/enterprise), which is included with [ParadeDB Cloud](/operate/deploy/cloud). To self-host it, [contact sales](mailto:sales@paradedb.com).
+High availability for ParadeDB indexes requires [ParadeDB Enterprise](/operate/deploy/enterprise), which is included with [ParadeDB Cloud](/operate/deploy/cloud). Postgres physical replication keeps ParadeDB indexes available on standby nodes, so read replicas can serve search queries and a promoted standby can resume serving them without rebuilding its indexes. To self-host ParadeDB Enterprise, [contact sales](mailto:sales@paradedb.com).
+
+ParadeDB Community is designed for single-node Postgres deployments and does not support high availability for ParadeDB indexes. ParadeDB indexes remain queryable after Postgres restarts, but in a multi-node ParadeDB Community deployment, physical standbys cannot serve queries using those indexes. If a standby is promoted during failover, rebuild the indexes on the new primary before serving search queries.
 
 ## How High Availability Works
 
-In a highly available Postgres cluster, ParadeDB indexes replicate to standby instances alongside your data and remain available after failover. One instance serves as the **primary**, while the others serve as **standbys**. The primary sends write-ahead logs (WALs) to the standbys, which replay them to stay in sync.
-
-If the primary server goes down, a standby server is promoted to become the new primary server. This process is called failover.
+In a typical high-availability Postgres deployment, one instance serves as the **primary** and one or more instances serve as **standbys**. The primary streams write-ahead log (WAL) records to the standbys, which replay them to stay in sync. If the primary server goes down, a standby server is promoted to become the new primary server. This process is called failover. With ParadeDB Enterprise, the same WAL replay keeps ParadeDB indexes in sync with table data as the standby takes over.
 
 ## Standby Configuration
 

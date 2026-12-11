@@ -1,6 +1,6 @@
 ---
 title: Hybrid Search
-description: Reference pages for combining full-text and vector rankings
+description: Combine BM25 full-text and vector rankings in a single Postgres database
 canonical: https://www.paradedb.com/docs/reference/hybrid/overview
 ---
 
@@ -9,8 +9,7 @@ canonical: https://www.paradedb.com/docs/reference/hybrid/overview
   improvements.
 </Note>
 
-Use these pages when you need the exact SQL shape for hybrid ranking in
-ParadeDB. For the mental model, see [How Hybrid Search Works](/concepts/hybrid/overview).
+ParadeDB uses a single index for full-text search, vector similarity, and structured filters, so you can run hybrid queries efficiently. The pages below cover the SQL syntax for hybrid ranking. For an explanation of how the rankings are combined, see [How Hybrid Search Works](/concepts/hybrid/overview).
 
 <CardGroup cols={2}>
   <Card

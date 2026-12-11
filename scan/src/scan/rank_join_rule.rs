@@ -2332,6 +2332,39 @@ fn try_rewrite_lazy_sort_probe_join(
     }
 }
 
+/// Configures the vector leaf under `node` as the ordered probe spine of a top-`k` in
+/// `ordering`, as a vector top-k without a rank join gets. `None` when `node` has no such leaf.
+pub(crate) fn rewrite_vector_probe_spine(
+    node: &Arc<dyn ExecutionPlan>,
+    ordering: &LexOrdering,
+    k: usize,
+) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+    let pushdown_state = if crate::gucs::enable_rank_join() && k <= MAX_RANK_JOIN_K {
+        ProbePushdownState::IntactOrVectorFallback
+    } else {
+        ProbePushdownState::LostForVectorFallback
+    };
+    let mut eager_fields = Vec::new();
+    let Some(rewritten) = try_rewrite_lazy_sort_probe_join(
+        node,
+        ordering,
+        &[],
+        LazySortProbeContext {
+            k,
+            level: BranchLevel::RootJoin,
+            min_rows: crate::gucs::rank_join_min_rows(),
+            pushdown_state,
+            unpushed_join_selectivity: TopKSelectivity::ALL,
+        },
+        &mut eager_fields,
+        &mut Vec::new(),
+    )?
+    else {
+        return Ok(None);
+    };
+    crate::scan::deferred_placement_rule::make_fields_eager(rewritten, &eager_fields).map(Some)
+}
+
 fn configure_leaf_lazy_sort(
     scan: &PgSearchScanPlan,
     lazy_sort: LazySortConfig,

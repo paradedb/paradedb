@@ -36,6 +36,7 @@ use tantivy::aggregation::metric::CardinalityCollector;
 use tantivy::columnar::{ColumnType, MonotonicallyMappableToU64};
 
 use super::{literal_arg, reject_distinct};
+use crate::schema::{UUID_BYTE_WIDTH, UUID_TERM_LENGTH, uuid_bytes_to_term_in};
 
 pub const TANTIVY_CARDINALITY_NAME: &str = "tantivy_cardinality";
 
@@ -121,6 +122,16 @@ impl Accumulator for CardinalityAccumulator {
             DataType::BinaryView => {
                 for v in array.as_binary_view().iter().flatten() {
                     self.collector.insert_bytes(v);
+                }
+            }
+            // Tantivy's sketch hashes the text of a `uuid`, so this one must hash the same bytes
+            // to merge with it.
+            DataType::FixedSizeBinary(UUID_BYTE_WIDTH) => {
+                let mut buf = [0u8; UUID_TERM_LENGTH];
+                for v in array.as_fixed_size_binary().iter().flatten() {
+                    let term = uuid_bytes_to_term_in(v, &mut buf)
+                        .ok_or_else(|| DataFusionError::Internal(format!("{v:?} is not a uuid")))?;
+                    self.collector.insert_bytes(term.as_bytes());
                 }
             }
             DataType::Int64 => {

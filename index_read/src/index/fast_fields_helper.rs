@@ -26,15 +26,15 @@ use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::storage::metadata::CleanupAdmission;
 use crate::postgres::types::{TantivyValue, is_pgoid_datetime_type};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
-use crate::schema::{SearchFieldType, is_columnar_json_path};
+use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH, is_columnar_json_path, uuid_term_to_bytes};
 
 use arrow_array::builder::{
     BooleanBuilder, Float64Builder, GenericByteViewBuilder, Int64Builder,
     TimestampMicrosecondBuilder, UInt64Builder,
 };
 use arrow_array::types::{BinaryViewType, ByteViewType, StringViewType};
-use arrow_array::{Array, ArrayRef, UInt64Array};
-use arrow_buffer::Buffer;
+use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, UInt64Array};
+use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer};
 use arrow_schema::ArrowError;
 use serde::{Deserialize, Serialize};
 use tantivy::SegmentOrdinal;
@@ -677,11 +677,14 @@ impl FieldCardinality {
 pub enum TermKind {
     Str,
     Bytes,
+    Uuid,
 }
 
 impl TermKind {
     pub fn of(field_type: &SearchFieldType) -> Self {
-        if field_type.is_bytes_storage() {
+        if field_type.is_uuid() {
+            TermKind::Uuid
+        } else if field_type.is_bytes_storage() {
             TermKind::Bytes
         } else {
             TermKind::Str
@@ -692,6 +695,7 @@ impl TermKind {
         match self {
             TermKind::Str => arrow_schema::DataType::Utf8View,
             TermKind::Bytes => arrow_schema::DataType::BinaryView,
+            TermKind::Uuid => arrow_schema::DataType::FixedSizeBinary(UUID_BYTE_WIDTH),
         }
     }
 
@@ -699,7 +703,7 @@ impl TermKind {
     pub fn reads(self, column: &FFType) -> bool {
         matches!(
             (self, column),
-            (TermKind::Str, FFType::Text(_)) | (TermKind::Bytes, FFType::Bytes(_))
+            (TermKind::Str | TermKind::Uuid, FFType::Text(_)) | (TermKind::Bytes, FFType::Bytes(_))
         )
     }
 
@@ -708,6 +712,7 @@ impl TermKind {
         match (self, column) {
             (TermKind::Str, FFType::Text(col)) => ords_to_string_array(col.clone(), term_ords),
             (TermKind::Bytes, FFType::Bytes(col)) => ords_to_bytes_array(col.clone(), term_ords),
+            (TermKind::Uuid, FFType::Text(col)) => ords_to_uuid_array(col.clone(), term_ords),
             _ => Err(ArrowError::InvalidArgumentError(format!(
                 "the column holds no {self:?} terms"
             ))),
@@ -1207,6 +1212,44 @@ pub fn ords_to_bytes_array(
 ) -> Result<ArrayRef, ArrowError> {
     // SAFETY: `BinaryViewType` accepts arbitrary byte slices.
     unsafe { decode_ords_to_byte_view_array::<BinaryViewType>(bytes_ff.dictionary(), term_ords) }
+}
+
+/// `NULL_TERM_ORDINAL` represents NULL.
+pub fn ords_to_uuid_array(
+    str_ff: StrColumn,
+    term_ords: &UInt64Array,
+) -> Result<ArrayRef, ArrowError> {
+    let width = UUID_BYTE_WIDTH as usize;
+    let mut values = vec![0u8; term_ords.len() * width];
+    let mut validity = BooleanBufferBuilder::new(term_ords.len());
+    validity.append_n(term_ords.len(), false);
+    let mut previous: Option<(TermOrdinal, [u8; UUID_BYTE_WIDTH as usize])> = None;
+
+    visit_terms_in_ord_order(str_ff.dictionary(), term_ords, |row_idx, ord, term| {
+        let bytes = match previous {
+            Some((previous_ord, bytes)) if previous_ord == ord => bytes,
+            _ => {
+                let bytes = uuid_term_to_bytes(term).ok_or_else(|| {
+                    ArrowError::InvalidArgumentError(format!(
+                        "uuid column holds the term {:?}, which is not a uuid",
+                        String::from_utf8_lossy(term)
+                    ))
+                })?;
+                previous = Some((ord, bytes));
+                bytes
+            }
+        };
+        values[row_idx * width..(row_idx + 1) * width].copy_from_slice(&bytes);
+        validity.set_bit(row_idx, true);
+        Ok(())
+    })?;
+
+    let nulls = Some(NullBuffer::new(validity.finish())).filter(|nulls| nulls.null_count() > 0);
+    Ok(Arc::new(FixedSizeBinaryArray::try_new(
+        UUID_BYTE_WIDTH,
+        Buffer::from(values),
+        nulls,
+    )?))
 }
 
 #[cfg(any(test, feature = "pg_test"))]

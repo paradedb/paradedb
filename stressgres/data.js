@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796959060849,
+  "lastUpdate": 1796959095152,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -545431,6 +545431,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16244133108-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796959092792,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 27.398564670519175,
+            "unit": "median tps",
+            "extra": "avg tps: 64.66638883562324, max tps: 704.6009234117546, count: 58811"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 13.110962572463054,
+            "unit": "median tps",
+            "extra": "avg tps: 34.39179125349482, max tps: 451.33822868015415, count: 58811"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 81.19998902448783,
+            "unit": "median tps",
+            "extra": "avg tps: 229.6196809643582, max tps: 1191.9842239563532, count: 58811"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 13.07150275754225,
+            "unit": "median tps",
+            "extra": "avg tps: 32.10989470797721, max tps: 378.5484677873987, count: 58811"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 30.225112961186255,
+            "unit": "median tps",
+            "extra": "avg tps: 66.0267369554501, max tps: 654.8997159061825, count: 58811"
+          }
+        ],
+        "publication_id": "16482647866-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -561228,6 +561281,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16244133108-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "theotzen",
+            "username": "theotzen",
+            "email": "73227106+theotzen@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "b0bd19cab13a737bc9542661e1ae90279bc9bbfd",
+          "message": "docs: clarify vector single-extension setup, HA failover, PG versions, and Rails structure.sql (#7735)\n\nDocs fixes from our recent retrieval and setup runs, scoped to current\n`v0.27` behavior (keeping the `pgvector` prerequisite intact while #7648\nis open):\n\n- **Vector & hybrid overviews (`docs/reference/vector/overview.mdx`,\n`indexing-vectors.mdx`, `hybrid/overview.mdx`):** open on one `CREATE\nEXTENSION pg_search` inside the same Postgres database (same\ntransactions, nothing to sync) and replace the beta lead on vector\noverview with pre-filtered vector scoring.\n- **High availability\n(`docs/operate/deploy/self-hosted/high-availability.mdx`,\n`docs/start/ai-agents.mdx`):** answer what happens to search when the\nprimary goes down per edition (Enterprise/Cloud physical failover vs\nCommunity single-node + logical replica).\n- **Install (`docs/start/install.mdx`):** list supported PostgreSQL\nversions (15, 16, 17, and 18) and note that prebuilt packages target the\nlatest minor release in each major series.\n- **Rails quickstart (`docs/start/configure-your-environment.mdx`):**\nadd `config.active_record.schema_format = :sql` so `db/schema.rb` does\nnot drop ParadeDB indexes.\n\nVerified locally with `git diff --check`.",
+          "timestamp": "2026-12-11T02:42:28Z",
+          "url": "https://github.com/paradedb/paradedb/commit/b0bd19cab13a737bc9542661e1ae90279bc9bbfd"
+        },
+        "date": 1796959095060,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 128.1171875,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 110.4670833793848, max partition_index_size:MB: 169.09375, count: 58811"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 13.852814,
+            "unit": "median cpu",
+            "extra": "avg cpu: 15.241394377963006, max cpu: 32.43243, count: 58811"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 88.7421875,
+            "unit": "median mem",
+            "extra": "avg mem: 83.2490125279497, max mem: 138.78125, count: 58811"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 23.043688,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.8138368032141, max cpu: 32.526623, count: 58811"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 111.6484375,
+            "unit": "median mem",
+            "extra": "avg mem: 106.36201348387206, max mem: 175.65234375, count: 58811"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 4.619827,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.50267373824053, max cpu: 32.307693, count: 58811"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 90.75390625,
+            "unit": "median mem",
+            "extra": "avg mem: 82.73668815676488, max mem: 158.078125, count: 58811"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 23.032629,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.25695060820097, max cpu: 32.36994, count: 58811"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 106.2109375,
+            "unit": "median mem",
+            "extra": "avg mem: 101.9845939216303, max mem: 174.21484375, count: 58811"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.9775,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.618847748865495, max cpu: 32.416786, count: 58811"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 102.234375,
+            "unit": "median mem",
+            "extra": "avg mem: 97.32508407493921, max mem: 170.2421875, count: 58811"
+          }
+        ],
+        "publication_id": "16482647866-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

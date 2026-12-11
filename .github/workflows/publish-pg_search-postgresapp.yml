@@ -27,16 +27,27 @@ permissions:
   id-token: write
 
 jobs:
-  check-release:
-    name: Check for Latest Release
-    runs-on: ubuntu-latest
+  build-and-upload-postgresapp:
+    name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
+    runs-on: macos-26
     if: ${{ !contains(github.ref, '-rc.') }}
-    permissions:
-      contents: read
     outputs:
       tag_version: ${{ steps.version.outputs.tag_version }}
       is_latest: ${{ steps.latest.outputs.is_latest }}
+    strategy:
+      matrix:
+        # Keep this list in sync with the Postgres.app update loop below.
+        pg_version: [18, 19]
+
     steps:
+      - name: Checkout Git Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify Git Checkout
+        run: git rev-parse --is-inside-work-tree
+
       - name: Retrieve GitHub Tag Version
         id: version
         env:
@@ -54,13 +65,8 @@ jobs:
             VERSION="${INPUTS_VERSION}"
           fi
           echo "GitHub Tag Version: $VERSION"
-          echo "tag_version=$VERSION" >> $GITHUB_OUTPUT
-
-      - name: Checkout Git Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+          echo "tag_version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Compare Stable Release Tags
         id: latest
@@ -78,20 +84,10 @@ jobs:
             echo "Skipping Postgres.app packages for v$VERSION because a newer stable tag exists."
           fi
 
-  build-and-upload-postgresapp:
-    name: Build and Upload pg_search for Postgres.app (PostgreSQL ${{ matrix.pg_version }}, arm64)
-    needs: check-release
-    if: needs.check-release.outputs.is_latest == 'true'
-    runs-on: macos-26
-    strategy:
-      matrix:
-        # Keep this list in sync with the Postgres.app update loop below.
-        pg_version: [18, 19]
-
-    steps:
       # gettext provides envsubst, which sigstore/cosign-installer needs and which
       # is not on PATH by default.
       - name: Install Dependencies
+        if: steps.latest.outputs.is_latest == 'true'
         run: |
           # The GitHub macOS runner images ship with aws/tap pre-tapped but untrusted,
           # which makes Homebrew print a "taps are not trusted" warning on every brew
@@ -102,26 +98,18 @@ jobs:
           echo "/usr/bin" >> "$GITHUB_PATH"
           /usr/bin/git --version
 
-      - name: Checkout Git Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Verify Git Checkout
-        run: git rev-parse --is-inside-work-tree
-
       # Used to query the Postgres.app and ParadeDB releases.
       - name: Install GitHub CLI
+        if: steps.latest.outputs.is_latest == 'true'
         run: |
           brew reinstall gh
           gh --version
-
-      - name: Retrieve Checkout Commit
-        id: checkout-commit
-        run: echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # Postgres.app ships its own PostgreSQL build. We install it into /Applications
       # so that we can build pg_search against its pg_config and link against the
       # exact libpq/server headers that ship with Postgres.app.
       - name: Install Postgres.app
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -147,15 +135,18 @@ jobs:
       # so the produced pkg matches what PostgresApp/Extensions ships for other extensions.
       # See the pg_search build files for each PostgreSQL major in https://github.com/PostgresApp/Extensions.
       - name: Fetch Postgres.app Extensions Build Assets
+        if: steps.latest.outputs.is_latest == 'true'
         run: |
           git clone --depth=1 https://github.com/PostgresApp/Extensions.git /tmp/postgresapp-extensions
           ls -la /tmp/postgresapp-extensions/pg${{ matrix.pg_version }}/pg_search
 
       - name: Extract pgrx Version
+        if: steps.latest.outputs.is_latest == 'true'
         id: pgrx
         run: echo "version=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)" >> $GITHUB_OUTPUT
 
       - name: Cache pgrx binary
+        if: steps.latest.outputs.is_latest == 'true'
         id: cache-pgrx
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
@@ -163,23 +154,25 @@ jobs:
           key: cargo-pgrx-${{ steps.pgrx.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install pgrx
-        if: steps.cache-pgrx.outputs.cache-hit != 'true'
+        if: steps.latest.outputs.is_latest == 'true' && steps.cache-pgrx.outputs.cache-hit != 'true'
         env:
           STEP_PGRX_VERSION: ${{ steps.pgrx.outputs.version }}
         run: cargo install --locked cargo-pgrx --version "${STEP_PGRX_VERSION}" --debug
 
       - name: Initialize pgrx Environment
+        if: steps.latest.outputs.is_latest == 'true'
         working-directory: pg_search/
         run: |
           PG_CONFIG=/Applications/Postgres.app/Contents/Versions/${{ matrix.pg_version }}/bin/pg_config
           cargo pgrx init --pg${{ matrix.pg_version }}=$PG_CONFIG
 
       - name: Package pg_search Extension with pgrx
+        if: steps.latest.outputs.is_latest == 'true'
         working-directory: pg_search/
         env:
           CLANG_NO_DEFAULT_CONFIG: "1"
-          COMMIT_SHA: ${{ steps.checkout-commit.outputs.commit_sha }}
-          PARADEDB_VERSION: ${{ needs.check-release.outputs.tag_version }}
+          COMMIT_SHA: ${{ steps.version.outputs.commit_sha }}
+          PARADEDB_VERSION: ${{ steps.version.outputs.tag_version }}
         run: |
           PG_CONFIG=/Applications/Postgres.app/Contents/Versions/${{ matrix.pg_version }}/bin/pg_config
           # Workaround for inttypes.h not being found under the default sysroot
@@ -197,6 +190,7 @@ jobs:
       # strings used below match unambiguously. Mirrors GitHub's "Installing an Apple
       # certificate on macOS runners" guide.
       - name: Import Apple Developer ID Certificates
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           APPLE_DEVELOPER_ID_APPLICATION_CERT: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_CERT }}
           APPLE_DEVELOPER_ID_INSTALLER_CERT: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CERT }}
@@ -224,9 +218,10 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN_PATH"
 
       - name: Build Postgres.app Installer Package
+        if: steps.latest.outputs.is_latest == 'true'
         id: pkg
         env:
-          STEP_VERSION_TAG_VERSION: ${{ needs.check-release.outputs.tag_version }}
+          STEP_VERSION_TAG_VERSION: ${{ steps.version.outputs.tag_version }}
         run: |
           set -euo pipefail
           EXTENSION_NAME=pg_search
@@ -300,6 +295,7 @@ jobs:
       # with an App Store Connect API key (notarytool --key). Runs before attestation
       # and upload so the artifact we attest and ship is the stapled one.
       - name: Notarize and Staple Installer Package
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
@@ -317,21 +313,24 @@ jobs:
           rm -f "$RUNNER_TEMP/AuthKey.p8"
 
       - name: Install Cosign
+        if: steps.latest.outputs.is_latest == 'true'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2; Upstream does not publish a moving @v4 tag
 
       # Keyless Sigstore signature over the .pkg. Works without GitHub Enterprise;
       # the .cosign.bundle is uploaded next to the package for `cosign verify-blob`.
       - name: Sign .pkg with Cosign (keyless)
+        if: steps.latest.outputs.is_latest == 'true'
         env:
           COSIGN_YES: "true"
           PKG: ./${{ steps.pkg.outputs.pkg_path }}
         run: cosign sign-blob --yes --bundle "${PKG}.cosign.bundle" "$PKG"
 
       - name: Retrieve GitHub Release Upload URL
+        if: steps.latest.outputs.is_latest == 'true'
         id: upload_url
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          STEP_VERSION_TAG_VERSION: ${{ needs.check-release.outputs.tag_version }}
+          STEP_VERSION_TAG_VERSION: ${{ steps.version.outputs.tag_version }}
         run: |
           RESPONSE=$(gh api \
             -H "Authorization: token $GH_TOKEN" \
@@ -341,6 +340,7 @@ jobs:
           echo "upload_url=$UPLOAD_URL" >> $GITHUB_OUTPUT
 
       - name: Upload pg_search .pkg to GitHub Release
+        if: steps.latest.outputs.is_latest == 'true'
         uses: shogo82148/actions-upload-release-asset@73f83b114970a3485e1423ecc1fb93d887c9b096 # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -350,6 +350,7 @@ jobs:
           overwrite: true
 
       - name: Upload pg_search .pkg Cosign Bundle to GitHub Release
+        if: steps.latest.outputs.is_latest == 'true'
         uses: shogo82148/actions-upload-release-asset@73f83b114970a3485e1423ecc1fb93d887c9b096 # v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -360,14 +361,15 @@ jobs:
 
   update-upstream-postgreapp:
     name: Open Postgres.app Release PR
-    needs: [check-release, build-and-upload-postgresapp]
+    needs: build-and-upload-postgresapp
+    if: needs.build-and-upload-postgresapp.outputs.is_latest == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     concurrency:
       group: postgresapp-release-pr
     env:
-      TAG_VERSION: ${{ needs.check-release.outputs.tag_version }}
+      TAG_VERSION: ${{ needs.build-and-upload-postgresapp.outputs.tag_version }}
       UPSTREAM: PostgresApp/PostgresApp
       FORK: paradedb/PostgresApp
 
@@ -496,7 +498,7 @@ jobs:
 
   notify-failure:
     name: Notify Slack on Failure
-    needs: [check-release, build-and-upload-postgresapp, update-upstream-postgreapp]
+    needs: [build-and-upload-postgresapp, update-upstream-postgreapp]
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

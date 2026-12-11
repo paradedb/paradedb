@@ -31,7 +31,9 @@ mod pdb {
 
     use macros::builder_fn;
     use pgrx::datum::RangeBound;
-    use pgrx::{AnyElement, AnyNumeric, Array, PostgresEnum, Range, default, extension_sql, pg_extern};
+    use pgrx::{
+        AnyElement, AnyNumeric, Array, PostgresEnum, Range, default, extension_sql, pg_extern,
+    };
     use serde::Serialize;
 
     #[pg_extern(immutable, parallel_safe, name = "all")]

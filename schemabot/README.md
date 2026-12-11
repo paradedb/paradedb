@@ -28,6 +28,8 @@ An explicit `CREATE OR REPLACE` for a function, procedure, view, or supported ag
 
 `check` recomputes the diff from the base and head schemas, including objects requiring manual migration even when the suggested SQL is empty. It requires an `ALTER TYPE` or `DROP TYPE` targeting each affected type, in addition to the generated statements. Qualified and unqualified names can match; two explicitly qualified names must use the same schema. This checks object coverage; review is still needed to confirm the migration implements the change. Other unsupported object changes require extending SchemaBot.
 
+For a fresh-install-only message, place `-- schemabot: install-only` on its own line immediately before its `DO` block. SchemaBot omits that block when comparing schemas. Keep any SQL that changes database objects in a separate, checked statement.
+
 ## Development
 
 Run the tests with:

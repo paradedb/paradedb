@@ -30,7 +30,19 @@ use crate::api::{FieldName, OrderByFeature, SortDirection};
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::rel::PgSearchRelation;
+use crate::query::SearchQueryInput;
+use crate::query::pdb_query::pdb;
+use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
+#[cfg(any(feature = "pg18", feature = "pg19"))]
+use pgrx::pg_sys::{ATTNULLABLE_VALID, TupleDescCompactAttr};
+use std::sync::Arc;
+
+pub(super) struct DistinctKey {
+    field: FieldName,
+    query_without_exists: Option<SearchQueryInput>,
+}
 
 /// Extracts the query for the pushdown, returning its target list and the distinct key, when the
 /// setting is on and the query has the shape the pushdown takes. `None` leaves the query to the
@@ -38,8 +50,8 @@ use pgrx::pg_sys;
 ///
 /// The shape: one group column, a fast field of the table that owns the vector; a
 /// `MIN(vec <op> query)` as the only aggregate, with no `FILTER`; no `HAVING`; ordered by the
-/// aggregate ascending, optionally then the key; a constant `LIMIT` and `OFFSET`. Under a join the
-/// key is that table's join key and nothing filters the table's rows after its scan.
+/// aggregate ascending, optionally then the key; a constant `LIMIT` and `OFFSET`. The key must
+/// be non-null. A supported equality join on the key also rules out nulls.
 ///
 /// # Safety
 ///
@@ -51,7 +63,7 @@ pub(super) unsafe fn plan_pushdown(
     plan: &RelNode,
     shape: GroupingShape,
     multi_table_clauses: &[*mut pg_sys::Expr],
-) -> Option<(ExtractedDataFusionTarget, FieldName)> {
+) -> Option<(ExtractedDataFusionTarget, DistinctKey)> {
     if !crate::gucs::enable_vector_distinct_pushdown() {
         return None;
     }
@@ -86,7 +98,7 @@ fn distinct_key(
     extracted: &ExtractedDataFusionTarget,
     topk: &DataFusionTopK,
     has_multi_table_clauses: bool,
-) -> Option<FieldName> {
+) -> Option<DistinctKey> {
     let SourceVectorOrdering { plan_position, .. } = extracted.vector_order_by()?;
     let targetlist = extracted.targetlist();
     let ([aggregate], true) = (
@@ -127,11 +139,11 @@ fn distinct_key(
         return None;
     }
 
-    if !matches!(plan, RelNode::Scan(_)) {
-        let source_rti = plan
-            .source_at_plan_position(*plan_position)?
-            .scan_info
-            .heap_rti;
+    let field = FieldName::from(key.field_name.as_str());
+    let source = plan.source_at_plan_position(*plan_position)?;
+    let single_table = matches!(plan, RelNode::Scan(_));
+    if !single_table {
+        let source_rti = source.scan_info.heap_rti;
         let is_join_key = plan.join_keys().iter().any(|pair| {
             (pair.outer_rti == source_rti && pair.outer_attno == key.attno)
                 || (pair.inner_rti == source_rti && pair.inner_attno == key.attno)
@@ -144,7 +156,30 @@ fn distinct_key(
             return None;
         }
     }
-    Some(FieldName::from(key.field_name.as_str()))
+    // The distinct collector skips null keys at heap admission. Removing the required Exists
+    // on that key avoids evaluating a separate filter for the same check.
+    let query_without_exists = without_required_exists(&source.scan_info.mode.query(), &field);
+    if single_table && query_without_exists.is_none() {
+        let heap = PgSearchRelation::open(source.scan_info.heaprelid);
+        let index = usize::try_from(key.attno).ok()?.checked_sub(1)?;
+        let desc = heap.tuple_desc();
+        let attr = desc.get(index)?;
+        #[cfg(any(feature = "pg18", feature = "pg19"))]
+        // SAFETY: the descriptor is still live and `get` checked the index.
+        let not_null = unsafe {
+            let compact = TupleDescCompactAttr(desc.as_ptr(), i32::from(attr.attnum) - 1);
+            i32::from((*compact).attnullability) == i32::from(ATTNULLABLE_VALID)
+        };
+        #[cfg(not(any(feature = "pg18", feature = "pg19")))]
+        let not_null = attr.attnotnull;
+        if !not_null {
+            return None;
+        }
+    }
+    Some(DistinctKey {
+        field,
+        query_without_exists,
+    })
 }
 
 /// Sets `key` as the distinct key of the vector ordering that the extracted `MIN(vec <op> query)`
@@ -152,7 +187,7 @@ fn distinct_key(
 pub(super) fn attach_distinct_key(
     plan: &mut RelNode,
     extracted: &ExtractedDataFusionTarget,
-    key: FieldName,
+    key: DistinctKey,
 ) {
     let SourceVectorOrdering {
         plan_position,
@@ -166,10 +201,65 @@ pub(super) fn attach_distinct_key(
         .find(|source| source.plan_position == *plan_position)
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
+    if let (ScanMode::Standard { query }, Some(query_without_exists)) =
+        (&mut source.scan_info.mode, key.query_without_exists)
+    {
+        *query = Arc::new(query_without_exists);
+    }
     if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
-        *distinct_by = Some(key);
+        *distinct_by = Some(key.field);
     }
     source.scan_info.vector_order_by = Some(order_by);
+}
+
+/// Returns the filter with required `Exists(field)` clauses removed, or `None` if no such
+/// clause exists. The caller must enforce field existence separately.
+fn without_required_exists(
+    query: &SearchQueryInput,
+    field: &FieldName,
+) -> Option<SearchQueryInput> {
+    match query {
+        SearchQueryInput::FieldedQuery {
+            field: query_field,
+            query: pdb::Query::Exists,
+        } if query_field == field => Some(SearchQueryInput::All),
+        SearchQueryInput::WithIndex { oid, query } => Some(SearchQueryInput::WithIndex {
+            oid: *oid,
+            query: Box::new(without_required_exists(query, field)?),
+        }),
+        SearchQueryInput::Boolean {
+            must,
+            should,
+            must_not,
+            minimum_should_match,
+        } => {
+            let mut clauses = must.iter().enumerate();
+            let (first_changed, replacement) = clauses.find_map(|(index, clause)| {
+                without_required_exists(clause, field).map(|query| (index, query))
+            })?;
+            let mut rewritten = must[..first_changed].to_vec();
+            rewritten.push(replacement);
+            rewritten.extend(clauses.map(|(_, clause)| {
+                without_required_exists(clause, field).unwrap_or_else(|| clause.clone())
+            }));
+
+            if should.is_empty() && must_not.is_empty() && minimum_should_match.is_none() {
+                rewritten.retain(|clause| !matches!(clause, SearchQueryInput::All));
+                match rewritten.len() {
+                    0 => return Some(SearchQueryInput::All),
+                    1 => return rewritten.pop(),
+                    _ => {}
+                }
+            }
+            Some(SearchQueryInput::Boolean {
+                must: rewritten,
+                should: should.clone(),
+                must_not: must_not.clone(),
+                minimum_should_match: *minimum_should_match,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Whether a filter node or a join condition beyond the equi-keys sits above the scan of `rti`.

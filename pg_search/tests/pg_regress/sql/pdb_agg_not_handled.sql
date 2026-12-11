@@ -55,9 +55,7 @@ LIMIT 5;
 EXECUTE pah_outer_limit('laptop');
 EXECUTE pah_outer_limit('laptop');
 SELECT 1;
-\set VERBOSITY default
 EXECUTE pah_outer_limit('laptop');
-\set VERBOSITY terse
 DEALLOCATE pah_outer_limit;
 RESET plan_cache_mode;
 
@@ -139,9 +137,7 @@ SELECT * FROM (
     LIMIT 5
 ) s;
 
-\set VERBOSITY default
-
--- A scan that is turned off records no warning, so the hint names the settings that are off.
+-- A scan that is turned off records no warning, so the remedy names the settings that are off.
 SET paradedb.enable_custom_scan = off;
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS total
 FROM pah_products
@@ -169,7 +165,7 @@ LIMIT 5;
 RESET paradedb.enable_aggregate_custom_scan;
 RESET paradedb.enable_join_custom_scan;
 
--- Without planner warnings, the reason is unknown and the hint points to them.
+-- Without planner warnings, the reason is unknown and the remedy points to them.
 SET paradedb.planner_warnings = 'off';
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
@@ -204,7 +200,6 @@ SELECT pah_agg('{}'::jsonb) FROM pah_products WHERE id = 1;
 SELECT pah_agg_mvcc('{}'::jsonb, true) FROM pah_products WHERE id = 1;
 SELECT pah_agg_visibility('{}'::jsonb, 'transaction') FROM pah_products WHERE id = 1;
 
-\set VERBOSITY terse
 DROP AGGREGATE pah_agg(jsonb);
 DROP AGGREGATE pah_agg_mvcc(jsonb, boolean);
 DROP AGGREGATE pah_agg_visibility(jsonb, text);

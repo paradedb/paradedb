@@ -38,25 +38,22 @@ fn report_agg_not_handled(fcinfo: pg_sys::FunctionCallInfo) -> ! {
             scan_warnings_for_statement(source_text, location, len)
         })
         .unwrap_or_default();
-    let (message, hint) = match reasons.as_slice() {
-        [] => (NOT_HANDLED.to_string(), Some(unknown_reason_hint())),
-        [reason] => (format!("{NOT_HANDLED}. {reason}"), None),
-        reasons => (format!("{NOT_HANDLED}:\n- {}", reasons.join("\n- ")), None),
+    let message = match reasons.as_slice() {
+        [] => format!("{NOT_HANDLED}. {}", unknown_reason_remedy()),
+        [reason] => format!("{NOT_HANDLED}. {reason}"),
+        reasons => format!("{NOT_HANDLED}:\n- {}", reasons.join("\n- ")),
     };
-    let mut report = ErrorReport::new(
+    ErrorReport::new(
         PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
         message,
         function_name!(),
-    );
-    if let Some(hint) = hint {
-        report = report.set_hint(hint);
-    }
-    report.report(PgLogLevel::ERROR);
+    )
+    .report(PgLogLevel::ERROR);
     unreachable!()
 }
 
-/// A scan that is turned off records no warning, so the hint names the settings that are off.
-fn unknown_reason_hint() -> String {
+/// A scan that is turned off records no warning, so the remedy names the settings that are off.
+fn unknown_reason_remedy() -> String {
     let off = [
         (
             "paradedb.enable_custom_scan",
@@ -78,13 +75,13 @@ fn unknown_reason_hint() -> String {
         [] => "Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look \
                for a warning that says why a ParadeDB scan was not used. If there is none, or \
                this query shape should be supported, file an issue at \
-               https://github.com/paradedb/paradedb/issues with the query."
+               https://github.com/paradedb/paradedb/issues with the query"
             .to_string(),
         [setting] => {
-            format!("{setting} is off. Run SET {setting} = on, then run the query again.")
+            format!("{setting} is off. Run SET {setting} = on, then run the query again")
         }
         [settings @ .., last] => format!(
-            "{} and {last} are off. Set them to on, then run the query again.",
+            "{} and {last} are off. Set them to on, then run the query again",
             settings.join(", ")
         ),
     }

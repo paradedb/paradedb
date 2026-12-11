@@ -1141,7 +1141,7 @@ ORDER BY supplier_null, s.name, p.name
    Join Cond: p.supplier_id = s.id
    Limit: 10
    Distinct: true
-   Order By: name IS NULL asc, s.name asc, p.name asc
+   Order By: col_1 asc, s.name asc, p.name asc
    DataFusion Physical Plan: 
      : SortExec: TopK(fetch=10), expr=[col_1@0 ASC NULLS LAST, col_2@1 ASC NULLS LAST, col_3@2 ASC NULLS LAST], preserve_partitioning=[false]
      :   AggregateExec: mode=Single, gby=[name@3 IS NULL as col_1, name@3 as col_2, name@1 as col_3], aggr=[min(p_0.ctid_0) as ctid_0, min(s_1.ctid_1) as ctid_1]

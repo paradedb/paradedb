@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed Join Scan `SELECT DISTINCT` queries ordered by a selected expression dropping that sort key or sorting on columns the `DISTINCT` does not keep, which could cause wrong rows or a `could not resolve DISTINCT var column` error.

@@ -1179,11 +1179,19 @@ impl<'a> TopKAggSelectedExpressions<'a> {
                 let expr = s
                     .expr
                     .transform(|e| {
-                        let Expr::Column(_) = &e else {
+                        let Expr::Column(column) = &e else {
                             return Ok(Transformed::no(e));
                         };
                         if let Some(mapped) = projected.get(&e) {
                             return Ok(Transformed::yes(mapped.clone()));
+                        }
+                        // A DISTINCT expression key already names its payload column.
+                        if self
+                            .payload_names
+                            .iter()
+                            .any(|name| name.0 == column.relation && name.1 == column.name)
+                        {
+                            return Ok(Transformed::no(e));
                         }
                         if self.join_clause.has_distinct {
                             return internal_err!("ORDER BY column {e} is not a DISTINCT key");
@@ -1707,6 +1715,7 @@ fn resolve_orderby_feature(
         OrderByFeature::NullTest { .. } => {
             unreachable!("NullTest is handled by apply_sort directly")
         }
+        OrderByFeature::DistinctExpr { index } => Ok(col(format!("col_{}", index + 1))),
         OrderByFeature::VectorDistance { rti, .. } => join_clause
             .plan
             .output_sources()
@@ -2279,7 +2288,8 @@ fn build_source_df<'a>(
                     }
                     OrderByFeature::Score { .. }
                     | OrderByFeature::ScoreSum { .. }
-                    | OrderByFeature::VectorDistance { .. } => {}
+                    | OrderByFeature::VectorDistance { .. }
+                    | OrderByFeature::DistinctExpr { .. } => {}
                     OrderByFeature::NullTest { inner, .. } => match inner.as_ref() {
                         OrderByFeature::Field { name, rti } if source.contains_rti(*rti) => {
                             insert_field_name_required_early(

@@ -160,10 +160,10 @@ where
         + Send
         + Unpin,
 {
-    "SET paradedb.joinscan_force_topk_as_agg = off".execute(conn);
+    "SET paradedb.joinscan_force_topk_as_agg = off; DISCARD PLANS;".execute(conn);
     let sort_exec_plan = explain(conn, query);
     let sort_exec: Vec<T> = query.fetch(conn);
-    "SET paradedb.joinscan_force_topk_as_agg = on".execute(conn);
+    "SET paradedb.joinscan_force_topk_as_agg = on; DISCARD PLANS;".execute(conn);
     let topk_agg_plan = explain(conn, query);
     let topk_agg: Vec<T> = query.fetch(conn);
 
@@ -570,7 +570,9 @@ fn window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnection) {
         SELECT t1.id, t2.id,
                COUNT(*) OVER () AS total,
                SUM(t2.qty) OVER () AS qty_sum,
-               AVG(t1.rating) OVER ()::float8 AS rating_avg,
+               -- Join Scan returns only 15 digits of an AVG over integer, so compare it as float4.
+               -- See https://github.com/paradedb/paradedb/issues/7708
+               AVG(t1.rating) OVER ()::float4 AS rating_avg,
                MIN(t1.rating) OVER () AS rating_min,
                MAX(t2.qty) OVER () AS qty_max
         FROM tka_t1 t1
@@ -579,7 +581,7 @@ fn window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnection) {
         ORDER BY t1.rating DESC NULLS FIRST, t2.qty ASC, t2.id ASC
         OFFSET 3 LIMIT 10
     "#;
-    type Row = (i32, i32, i64, i64, f64, i32, i32);
+    type Row = (i32, i32, i64, i64, f32, i32, i32);
 
     let plan: Vec<String> = format!("EXPLAIN (COSTS OFF, VERBOSE) {query}").fetch_scalar(&mut conn);
     let plan = plan.join("\n");
@@ -587,7 +589,7 @@ fn window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnection) {
     assert!(!plan.contains("WindowAggExec"), "{plan}");
     let join_scan: Vec<Row> = query.fetch(&mut conn);
 
-    "SET paradedb.enable_join_custom_scan = off".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     let postgres: Vec<Row> = query.fetch(&mut conn);
 
     assert_eq!(postgres.len(), 10);
@@ -649,7 +651,7 @@ fn distinct_window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnec
         "{join_scan:?}"
     );
 
-    "SET paradedb.enable_join_custom_scan = off".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     let postgres: Vec<Row> = query.fetch(&mut conn);
 
     assert_eq!(postgres.len(), 10);

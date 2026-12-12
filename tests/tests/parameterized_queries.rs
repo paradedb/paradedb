@@ -749,7 +749,7 @@ fn parallel_with_initplan_param_in_heap_filter(mut conn: PgConnection) {
         "parallel_leader_participation=on: expected 505, got {leader_on}"
     );
 
-    "SET parallel_leader_participation TO off".execute(&mut conn);
+    "SET parallel_leader_participation TO off; DISCARD PLANS;".execute(&mut conn);
     let (leader_off,) = query.fetch_one::<(i64,)>(&mut conn);
     assert_eq!(
         leader_off, 505,

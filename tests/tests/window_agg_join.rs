@@ -1053,7 +1053,7 @@ fn filtered_window_aggregates_on_text_columns(mut conn: PgConnection) -> Result<
     assert_windows_in_topk_agg(&explain(&mut conn, query));
     let rows = query.fetch_result::<(i64, i64, i64, i64, i64)>(&mut conn)?;
 
-    "SET paradedb.enable_join_custom_scan = off".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
     assert!(!explain(&mut conn, query).contains(JOIN_SCAN));
     let expected = query.fetch_result::<(i64, i64, i64, i64, i64)>(&mut conn)?;
 

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- `pdb.verify_index` and `pdb.verify_all_indexes` with `heapallindexed => true` now check, like PostgreSQL's amcheck, that every heap tuple visible to the current snapshot is in the index. Previously they checked the opposite direction: they reported index entries for dead tuples that `VACUUM` had not yet removed (for example after a crash, `UPDATE` or `DELETE`) as failures, and could not detect rows missing from the index. As in amcheck, the indexed ctids are held in a Bloom filter of at most `maintenance_work_mem` with a random seed, so some missing rows may go undetected.

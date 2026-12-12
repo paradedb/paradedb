@@ -91,6 +91,7 @@
 //! how many dynamic filters were attached to the scan.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -105,10 +106,10 @@ use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use datafusion::common::ScalarValue;
 use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, TreeNodeRecursion};
 use datafusion::logical_expr::Operator;
-use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{
     BinaryExpr, Column, DynamicFilterPhysicalExpr, IsNullExpr, Literal, NotExpr,
 };
+use datafusion::physical_expr::{DynamicFilterTracker, DynamicFilterTracking, PhysicalExpr};
 use datafusion::physical_plan::expressions::InListExpr;
 use datafusion::physical_plan::joins::HashTableLookupExpr;
 use parking_lot::Mutex;
@@ -117,6 +118,7 @@ use tantivy::{ProbeCost, ProbePerDocCost, ProbeSetupCost, Score, SegmentOrdinal}
 
 use crate::api::HashSet;
 use crate::index::fast_fields_helper::{FFHelper, FFType, NULL_TERM_ORDINAL};
+use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::query::value_to_term;
@@ -2359,6 +2361,272 @@ pub fn try_dynamic_filter_pushdown(
     outcome
 }
 
+/// Skips segments whose `.stats` prove that no row can pass the current dynamic filters.
+///
+/// It keeps the original `DynamicFilterPhysicalExpr` sources, so it still sees filters that
+/// [`try_dynamic_filter_pushdown`] later rewrites to `lit(true)`. A segment is checked before
+/// its scorer opens; the segment being read is checked again only after a filter changes.
+///
+/// Producers must only tighten their filters during an execution: a rejected segment is never
+/// read again, so a filter that loosened afterwards would lose rows. Unsupported expressions,
+/// columns and values keep the segment; the row filters and the parent operator stay exact.
+pub struct DynamicSegmentPruner {
+    sources: Box<[Arc<DynamicFilterPhysicalExpr>]>,
+    tracker: Option<DynamicFilterTracker>,
+    kept: Option<SegmentOrdinal>,
+    rejected: HashSet<SegmentOrdinal>,
+    reported: usize,
+}
+
+impl DynamicSegmentPruner {
+    pub fn new(filters: &[Arc<dyn PhysicalExpr>]) -> Option<Self> {
+        let sources: Box<[_]> = filters
+            .iter()
+            .filter_map(|filter| {
+                let filter = Arc::clone(filter) as Arc<dyn std::any::Any + Send + Sync>;
+                filter.downcast::<DynamicFilterPhysicalExpr>().ok()
+            })
+            .collect();
+        if sources.is_empty() || !crate::gucs::enable_segment_pruning() {
+            return None;
+        }
+        let tracker = sources.iter().find_map(|source| {
+            let source = Arc::clone(source) as Arc<dyn PhysicalExpr>;
+            match DynamicFilterTracking::classify(&source) {
+                DynamicFilterTracking::Watching(tracker) => Some(tracker),
+                DynamicFilterTracking::Static | DynamicFilterTracking::AllComplete => None,
+            }
+        });
+        Some(Self {
+            sources,
+            tracker,
+            kept: None,
+            rejected: HashSet::default(),
+            reported: 0,
+        })
+    }
+
+    /// False proves that no row of `segment` can pass the current filters.
+    pub fn can_match(
+        &mut self,
+        reader: &SearchIndexReader,
+        segment: SegmentOrdinal,
+        schema: &SchemaRef,
+    ) -> bool {
+        if self
+            .tracker
+            .as_mut()
+            .is_some_and(DynamicFilterTracker::changed)
+        {
+            self.kept = None;
+        }
+        if self.kept == Some(segment) {
+            return true;
+        }
+        if self.rejected.contains(&segment) {
+            return false;
+        }
+        let mut check = SegmentCheck {
+            reader,
+            segment,
+            schema,
+            stats: Vec::new(),
+        };
+        let keep = self.sources.iter().all(|source| {
+            // An unavailable predicate excludes nothing.
+            source.current().map_or(true, |expr| check.can_match(&expr))
+        });
+        if keep {
+            self.kept = Some(segment);
+        } else {
+            self.rejected.insert(segment);
+        }
+        keep
+    }
+
+    /// Segments rejected since the previous call.
+    pub fn take_skipped(&mut self) -> usize {
+        let skipped = self.rejected.len() - self.reported;
+        self.reported = self.rejected.len();
+        skipped
+    }
+}
+
+/// One segment check. Column bounds are read once per check, however many predicates use them.
+struct SegmentCheck<'a> {
+    reader: &'a SearchIndexReader,
+    segment: SegmentOrdinal,
+    schema: &'a SchemaRef,
+    stats: Vec<(usize, Option<ScalarStats>)>,
+}
+
+impl SegmentCheck<'_> {
+    fn can_match(&mut self, expr: &Arc<dyn PhysicalExpr>) -> bool {
+        if let Some(binary) = expr.downcast_ref::<BinaryExpr>() {
+            return match binary.op() {
+                Operator::And => self.can_match(binary.left()) && self.can_match(binary.right()),
+                Operator::Or => self.can_match(binary.left()) || self.can_match(binary.right()),
+                Operator::Eq
+                | Operator::NotEq
+                | Operator::Lt
+                | Operator::LtEq
+                | Operator::Gt
+                | Operator::GtEq => self.comparison_can_match(binary).unwrap_or(true),
+                _ => true,
+            };
+        }
+        if let Some(in_list) = expr.downcast_ref::<InListExpr>() {
+            return self.in_list_can_match(in_list).unwrap_or(true);
+        }
+        if let Some(is_null) = expr.downcast_ref::<IsNullExpr>() {
+            return is_null
+                .arg()
+                .downcast_ref::<Column>()
+                .and_then(|column| self.column_stats(column))
+                .is_none_or(|stats| stats.nullable);
+        }
+        if let Some(literal) = expr.downcast_ref::<Literal>() {
+            return !matches!(literal.value(), ScalarValue::Boolean(Some(false) | None));
+        }
+        true
+    }
+
+    fn comparison_can_match(&mut self, binary: &BinaryExpr) -> Option<bool> {
+        let (column, op, literal) = match (
+            binary.left().downcast_ref::<Column>(),
+            binary.right().downcast_ref::<Literal>(),
+        ) {
+            (Some(column), Some(literal)) => (column, *binary.op(), literal),
+            _ => (
+                binary.right().downcast_ref::<Column>()?,
+                flip_operator(binary.op())?,
+                binary.left().downcast_ref::<Literal>()?,
+            ),
+        };
+        self.column_stats(column)?.can_match(op, literal.value())
+    }
+
+    fn in_list_can_match(&mut self, in_list: &InListExpr) -> Option<bool> {
+        let column = in_list.expr().downcast_ref::<Column>()?;
+        let stats = self.column_stats(column)?;
+        let mut members = in_list
+            .list()
+            .iter()
+            .map(|member| member.downcast_ref::<Literal>().map(Literal::value));
+        Some(if in_list.negated() {
+            members.all(|value| {
+                value
+                    .and_then(|value| stats.can_match(Operator::NotEq, value))
+                    .unwrap_or(true)
+            })
+        } else {
+            members.any(|value| {
+                value
+                    .and_then(|value| stats.can_match(Operator::Eq, value))
+                    .unwrap_or(true)
+            })
+        })
+    }
+
+    fn column_stats(&mut self, column: &Column) -> Option<&ScalarStats> {
+        let index = column.index();
+        let position = match self.stats.iter().position(|(i, _)| *i == index) {
+            Some(position) => position,
+            None => {
+                let stats = ScalarStats::for_column(self.reader, self.segment, self.schema, index);
+                self.stats.push((index, stats));
+                self.stats.len() - 1
+            }
+        };
+        self.stats[position].1.as_ref()
+    }
+}
+
+/// A segment's bounds for one column, in the column's Arrow representation.
+struct ScalarStats {
+    min: ScalarValue,
+    max: ScalarValue,
+    nullable: bool,
+}
+
+impl ScalarStats {
+    fn for_column(
+        reader: &SearchIndexReader,
+        segment: SegmentOrdinal,
+        schema: &SchemaRef,
+        index: usize,
+    ) -> Option<Self> {
+        let arrow_field = schema.fields().get(index)?;
+        let name = crate::api::FieldName::from(arrow_field.name().as_str());
+        if name.path().is_some() {
+            return None;
+        }
+        let field = reader
+            .schema()
+            .search_field(name.root())
+            .filter(crate::schema::SearchField::stats_order_matches_values)?;
+        let stats = reader
+            .segment_stats_snapshot()
+            .empirical(segment as usize, &field)?;
+        let data_type = arrow_field.data_type();
+        let convert = |value: &PdbOwnedValue| match (data_type, value) {
+            (DataType::Timestamp(TimeUnit::Microsecond, None), PdbOwnedValue::Date(v)) => Some(
+                ScalarValue::TimestampMicrosecond(Some(v.into_inner()), None),
+            ),
+            _ => value.to_scalar(data_type),
+        };
+        Some(Self {
+            min: convert(&stats.min)?,
+            max: convert(&stats.max)?,
+            nullable: stats.nullable,
+        })
+    }
+
+    /// Whether `column <op> value` can hold for a value within the bounds. `None` when the
+    /// bounds cannot decide: NULLs, NaNs and mismatched types do not order.
+    fn can_match(&self, op: Operator, value: &ScalarValue) -> Option<bool> {
+        let unordered = |v: &ScalarValue| {
+            v.is_null()
+                || matches!(v, ScalarValue::Float64(Some(f)) if f.is_nan())
+                || matches!(v, ScalarValue::Float32(Some(f)) if f.is_nan())
+        };
+        if [&self.min, &self.max, value].into_iter().any(unordered)
+            || self.min.data_type() != value.data_type()
+            || self.max.data_type() != value.data_type()
+        {
+            return None;
+        }
+        // Comparisons treat 0.0 and -0.0 as equal, but IN-lists compare float bits: a bound
+        // and value that are opposite zeros decide nothing.
+        let compare = |bound: &ScalarValue| match (value, bound) {
+            (ScalarValue::Float64(Some(a)), ScalarValue::Float64(Some(b)))
+                if a == b && a.to_bits() != b.to_bits() =>
+            {
+                None
+            }
+            (ScalarValue::Float32(Some(a)), ScalarValue::Float32(Some(b)))
+                if a == b && a.to_bits() != b.to_bits() =>
+            {
+                None
+            }
+            _ => value.partial_cmp(bound),
+        };
+        let lower = compare(&self.min)?;
+        let upper = compare(&self.max)?;
+        Some(match op {
+            Operator::Eq => lower != Ordering::Less && upper != Ordering::Greater,
+            Operator::NotEq => {
+                self.nullable || lower != Ordering::Equal || upper != Ordering::Equal
+            }
+            Operator::Lt => lower == Ordering::Greater,
+            Operator::LtEq => lower != Ordering::Less,
+            Operator::Gt => upper == Ordering::Less,
+            Operator::GtEq => upper != Ordering::Greater,
+            _ => return None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::try_extract_score_threshold;
@@ -2624,5 +2892,77 @@ mod tests {
             Arc::new(InListExpr::try_new_from_array(neg_col, neg_vals, true, &str_schema).unwrap())
                 as Arc<dyn PhysicalExpr>;
         assert!(remap_predicate_expr_to_zero(&neg_in_list).is_none());
+    }
+}
+
+#[cfg(test)]
+mod segment_pruner_tests {
+    use super::ScalarStats;
+    use datafusion::logical_expr::Operator;
+    use datafusion::scalar::ScalarValue;
+
+    fn int_stats(min: i64, max: i64, nullable: bool) -> ScalarStats {
+        ScalarStats {
+            min: ScalarValue::Int64(Some(min)),
+            max: ScalarValue::Int64(Some(max)),
+            nullable,
+        }
+    }
+
+    fn int(value: i64) -> ScalarValue {
+        ScalarValue::Int64(Some(value))
+    }
+
+    #[test]
+    fn bounds_decide_comparisons() {
+        let stats = int_stats(100, 200, false);
+        assert_eq!(stats.can_match(Operator::Eq, &int(150)), Some(true));
+        assert_eq!(stats.can_match(Operator::Eq, &int(250)), Some(false));
+        assert_eq!(stats.can_match(Operator::Gt, &int(200)), Some(false));
+        assert_eq!(stats.can_match(Operator::GtEq, &int(200)), Some(true));
+        assert_eq!(stats.can_match(Operator::Lt, &int(100)), Some(false));
+        assert_eq!(stats.can_match(Operator::LtEq, &int(100)), Some(true));
+    }
+
+    #[test]
+    fn not_equal_excludes_only_a_constant_segment_without_nulls() {
+        assert_eq!(
+            int_stats(5, 5, false).can_match(Operator::NotEq, &int(5)),
+            Some(false)
+        );
+        assert_eq!(
+            int_stats(5, 5, true).can_match(Operator::NotEq, &int(5)),
+            Some(true)
+        );
+        assert_eq!(
+            int_stats(5, 6, false).can_match(Operator::NotEq, &int(5)),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn unordered_or_mismatched_values_decide_nothing() {
+        let stats = int_stats(100, 200, false);
+        assert_eq!(
+            stats.can_match(Operator::Eq, &ScalarValue::Int64(None)),
+            None
+        );
+        assert_eq!(
+            stats.can_match(Operator::Eq, &ScalarValue::Int32(Some(150))),
+            None
+        );
+        let floats = ScalarStats {
+            min: ScalarValue::Float64(Some(0.0)),
+            max: ScalarValue::Float64(Some(1.0)),
+            nullable: false,
+        };
+        assert_eq!(
+            floats.can_match(Operator::Eq, &ScalarValue::Float64(Some(f64::NAN))),
+            None
+        );
+        assert_eq!(
+            floats.can_match(Operator::Eq, &ScalarValue::Float64(Some(-0.0))),
+            None
+        );
     }
 }

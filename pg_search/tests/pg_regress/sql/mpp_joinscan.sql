@@ -589,18 +589,20 @@ WHERE line LIKE '%NetworkCoalesceExec%'
 RESET paradedb.mpp_min_rows;
 
 -- =====================================================================
--- Pass 14: Multi-partition probe-side lazy_sort (fast-field and vector ORDER BY)
+-- Pass 14: Multi-partition probe-side Top-K joins (fast-field lazy_sort
+-- and two-pass vector scan)
 --
 -- Exercises both range-co-partitioned (`mode=Partitioned`) and non-co-partitioned
 -- (`mode=CollectLeft` with `WorkerPool` segment claiming across 3 workers)
--- probe-side lazy_sort plans under `SortPreservingMergeExec(fetch=K)` +
--- per-partition `HashJoinExec(fetch=K)`.
+-- probe-side plans under `SortPreservingMergeExec(fetch=K)` + per-partition
+-- `HashJoinExec(fetch=K)` (fast-field `lazy_sort`) and `SortExec(TopK)` over
+-- `VectorScoreExec` + `VectorClusterScanExec` (vector ORDER BY in `auto` mode).
 -- =====================================================================
 
 SET paradedb.vector_cluster_max_probe TO 100000;
 SET paradedb.rank_join_min_rows TO 100;
 
--- 14a. Non-co-partitioned (`CollectLeft` + `WorkerPool` probe lazy_sort): fast-field and vector ORDER BY
+-- 14a. Non-co-partitioned (`CollectLeft` + `WorkerPool` probe): fast-field lazy_sort and two-pass vector ORDER BY
 SET paradedb.enable_range_partitioned_join TO off;
 SET max_parallel_workers_per_gather TO 3;
 
@@ -651,7 +653,7 @@ WHERE f.content ||| 'Section'
 ORDER BY p.embedding <=> '[1, 0, 0]'::vector, p.id
 LIMIT 10;
 
--- 14b. Range co-partitioned (`Partitioned` probe lazy_sort): fast-field and vector ORDER BY
+-- 14b. Range co-partitioned (`Partitioned` probe): fast-field lazy_sort and two-pass vector ORDER BY
 SET paradedb.enable_range_partitioned_join TO on;
 SET max_parallel_workers_per_gather TO 3;
 

@@ -1650,7 +1650,7 @@ pub(super) unsafe fn collect_required_fields(
                 {
                     source
                         .scan_info
-                        .add_field(0, WhichFastField::vector_score());
+                        .add_field_by_name(0, WhichFastField::vector_score());
                     source.scan_info.vector_order_by = Some(info.clone());
                 }
             }
@@ -2029,41 +2029,6 @@ unsafe fn pathkey_is_asc(pathkey: *const pg_sys::PathKey) -> bool {
     }
 }
 
-fn validate_vector_tiebreaker(
-    v_rti: pg_sys::Index,
-    source: &SourceContext,
-    field_name: &str,
-    is_null_test: bool,
-    pathkey_idx: usize,
-) -> Result<(), JoinDeclineReason> {
-    if is_null_test {
-        return Err(JoinDeclineReason::new(
-            "JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY",
-        ));
-    }
-    if source.heap_rti != v_rti {
-        return Err(JoinDeclineReason::new(
-            "JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column",
-        ));
-    }
-    let is_sortable = source
-        .schema()
-        .and_then(|s| s.search_field(field_name))
-        .is_some_and(|sf| {
-            sf.is_raw_sortable()
-                && crate::postgres::customscan::orderby::sortable_at_position(
-                    &sf.field_type(),
-                    pathkey_idx,
-                )
-        });
-    if !is_sortable {
-        return Err(JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY tie-breaker '{field_name}' is not sortable in vector Top-K",
-        )));
-    }
-    Ok(())
-}
-
 /// Validates that all `ORDER BY` pathkeys can be evaluated by `JoinScan`.
 pub(super) unsafe fn validate_order_by(
     root: *mut pg_sys::PlannerInfo,
@@ -2080,12 +2045,9 @@ pub(super) unsafe fn validate_order_by(
         .into_iter()
         .map(|s| s.to_source_context())
         .collect();
-    let has_limit = join_clause.limit_offset.is_some();
-    let has_window_aggs = !join_clause.window_aggs.is_empty();
     let has_distinct = join_clause.has_distinct;
     let source_rtis = collect_source_rtis(&sources);
-    let mut vector_order_rti: Option<pg_sys::Index> = None;
-    let mut relevant_pathkey_idx: usize = 0;
+    let mut vector_order_rtis: crate::api::HashSet<pg_sys::Index> = Default::default();
 
     'pathkey: for pathkey_ptr in pathkeys.iter_ptr() {
         let equivclass = &*(*pathkey_ptr).pk_eclass;
@@ -2102,17 +2064,6 @@ pub(super) unsafe fn validate_order_by(
         {
             continue;
         }
-
-        if vector_order_rti.is_some()
-            && relevant_pathkey_idx >= crate::index::reader::index::MAX_TOPK_FEATURES
-        {
-            return Err(JoinDeclineReason::new(format!(
-                "JoinScan not used: vector distance ORDER BY supports at most {} sort columns",
-                crate::index::reader::index::MAX_TOPK_FEATURES,
-            )));
-        }
-
-        let is_asc = pathkey_is_asc(pathkey_ptr);
 
         let members = PgList::<pg_sys::EquivalenceMember>::from_pg(equivclass.ec_members);
         // If a collation isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
@@ -2145,12 +2096,6 @@ pub(super) unsafe fn validate_order_by(
                     .iter()
                     .any(|s| is_score_func_recursive(expr.cast(), s));
             if is_score {
-                if vector_order_rti.is_some() {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: pdb.score() cannot be used as a tie-breaker with vector distance ORDER BY",
-                    ));
-                }
-                relevant_pathkey_idx += 1;
                 continue 'pathkey;
             }
 
@@ -2165,13 +2110,6 @@ pub(super) unsafe fn validate_order_by(
                     )
                     && source_rtis.contains(&unnest_info.source_rti.0)
                 {
-                    if vector_order_rti.is_some() {
-                        candidate_decline = Some(JoinDeclineReason::new(
-                            "JoinScan not used: lateral unnest columns cannot be used as tie-breakers with vector distance ORDER BY",
-                        ));
-                        continue;
-                    }
-                    relevant_pathkey_idx += 1;
                     continue 'pathkey;
                 }
 
@@ -2186,21 +2124,10 @@ pub(super) unsafe fn validate_order_by(
                             .get_attname(varattno)
                             .map(|f| f.to_string())
                             .unwrap_or_else(|| format!("attno {varattno}"));
-                        if let Some(resolved) =
-                            source.resolve_fast_field(ResTarget::Attno(varattno), Access::Scalar)
+                        if source
+                            .resolve_fast_field(ResTarget::Attno(varattno), Access::Scalar)
+                            .is_some()
                         {
-                            if let Some(v_rti) = vector_order_rti
-                                && let Err(err) = validate_vector_tiebreaker(
-                                    v_rti,
-                                    source,
-                                    &resolved.field.name(),
-                                    is_null_test,
-                                    relevant_pathkey_idx,
-                                )
-                            {
-                                candidate_decline = Some(err);
-                                break;
-                            }
                             is_fast = true;
                             break;
                         }
@@ -2211,7 +2138,6 @@ pub(super) unsafe fn validate_order_by(
                     }
                 }
                 if is_fast {
-                    relevant_pathkey_idx += 1;
                     continue 'pathkey;
                 }
             } else {
@@ -2248,45 +2174,16 @@ pub(super) unsafe fn validate_order_by(
                                         "JoinScan not used: IS NULL / IS NOT NULL on vector distance ORDER BY is not supported",
                                     ));
                                 }
-                                if relevant_pathkey_idx != 0 {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY can only be the primary sort key",
-                                    ));
-                                }
-                                if !is_asc {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY only supports ascending (ASC) order",
-                                    ));
-                                }
-                                if !has_limit {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY requires a LIMIT clause",
-                                    ));
-                                }
                                 if has_distinct {
                                     return Err(JoinDeclineReason::new(
                                         "JoinScan not used: vector distance ORDER BY is not supported with DISTINCT",
                                     ));
                                 }
-                                if has_window_aggs || crate::gucs::joinscan_force_topk_as_agg() {
+                                if !vector_order_rtis.insert(varno) {
                                     return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY is not supported with window functions",
+                                        "JoinScan not used: multiple vector distance ORDER BY expressions on the same table are not supported",
                                     ));
                                 }
-                                if !plan.supports_vector_order_by(varno) {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY is only supported on the preserved side of INNER and SEMI equi-joins",
-                                    ));
-                                }
-                                if ((*root).processed_tlist as *mut pg_sys::Node)
-                                    .contains_score_for_relation(score_funcoids(), source.heap_rti)
-                                {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: pdb.score() on the same table as a vector distance ORDER BY is not supported",
-                                    ));
-                                }
-                                vector_order_rti = Some(varno);
-                                relevant_pathkey_idx += 1;
                                 continue 'pathkey;
                             }
                             _ => {}
@@ -2294,36 +2191,19 @@ pub(super) unsafe fn validate_order_by(
                     }
                 }
 
-                if vector_order_rti.is_some() && expr.contains_score() {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: pdb.score() cannot be used as a tie-breaker with vector distance ORDER BY",
-                    ));
-                }
-
                 let mut found = false;
                 for source in &sources {
-                    if let Some(resolved) =
-                        source.resolve_fast_field(ResTarget::Expr(expr), Access::Scalar)
+                    if source
+                        .resolve_fast_field(ResTarget::Expr(expr), Access::Scalar)
+                        .is_some()
                     {
-                        if let Some(v_rti) = vector_order_rti
-                            && let Err(err) = validate_vector_tiebreaker(
-                                v_rti,
-                                source,
-                                &resolved.field.name(),
-                                is_null_test,
-                                relevant_pathkey_idx,
-                            )
-                        {
-                            candidate_decline = Some(err);
-                            continue;
-                        }
                         found = true;
                         break;
                     }
                 }
 
                 if !found
-                    && vector_order_rti.is_none()
+                    && vector_order_rtis.is_empty()
                     && has_distinct
                     && expression_vars_all_fast(expr.cast(), &sources)
                 {
@@ -2331,7 +2211,6 @@ pub(super) unsafe fn validate_order_by(
                 }
 
                 if found {
-                    relevant_pathkey_idx += 1;
                     continue 'pathkey;
                 }
 
@@ -3075,7 +2954,9 @@ pub(crate) fn get_score_func_rti(expr: *mut pg_sys::Expr) -> Option<pg_sys::Inde
 /// Returns the RTI of the ordering base relation if found.
 pub(super) fn ensure_score_bubbling(source: &mut JoinSource) -> Option<pg_sys::Index> {
     source.scan_info.score_needed = true;
-    source.scan_info.add_field(0, WhichFastField::score());
+    source
+        .scan_info
+        .add_field_by_name(0, WhichFastField::score());
     Some(source.scan_info.heap_rti)
 }
 
@@ -3412,20 +3293,12 @@ pub(super) unsafe fn extract_orderby(
                 }
             }
 
-            let allowed_rtis: &[pg_sys::Index] = match result.first() {
-                Some(OrderByInfo {
-                    feature: OrderByFeature::VectorDistance { rti, .. },
-                    ..
-                }) => std::slice::from_ref(rti),
-                _ => output_rtis,
-            };
-
             match JoinSortExprKind::classify(
                 root,
                 check_expr,
                 direction,
                 &sources,
-                allowed_rtis,
+                output_rtis,
                 true,
             ) {
                 JoinSortExprKind::Resolved(info) => {

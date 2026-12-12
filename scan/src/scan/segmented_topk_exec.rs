@@ -324,6 +324,10 @@ impl ExecutionPlan for SegmentedTopKExec {
         apply_expression_roots([&self.dynamic_filter], f)
     }
 
+    fn dynamic_expressions_produced(&self) -> Vec<Arc<dyn PhysicalExpr>> {
+        vec![Arc::clone(&self.dynamic_filter)]
+    }
+
     fn with_new_children(
         self: Arc<Self>,
         mut children: Vec<Arc<dyn ExecutionPlan>>,

@@ -59,30 +59,33 @@
 //! 3. **Gate 3 (Cardinality, Unscored Selectivity & Initial Window Scaling)**:
 //!    - Requires `K <= 1,000` ([`MAX_RANK_JOIN_K`]), estimated rows `>=`
 //!      `paradedb.rank_join_min_rows` on every joined input, and worst-case candidate survival
-//!      `sa_survival >= paradedb.rank_join_unscored_selectivity_threshold` (default `0.08`,
-//!      [`crate::gucs::UNSCORED_SELECTIVITY_THRESHOLD`]) across unscored (`RA`) inputs of
-//!      single-sided (`NRJN`) joins and peer `base_query` filters of `ScanMode::Disjunctive` joins.
+//!      `sa_survival >= threshold` across unscored (`RA`) inputs of single-sided (`NRJN`) joins
+//!      and peer `base_query` filters of `ScanMode::Disjunctive` joins, where `threshold` is
+//!      `paradedb.vector_rank_join_unscored_selectivity_threshold` (default `0.40`,
+//!      [`crate::gucs::VECTOR_UNSCORED_SELECTIVITY_THRESHOLD`]) for vector-ordered joins and
+//!      `paradedb.rank_join_unscored_selectivity_threshold` (default `0.08`,
+//!      [`crate::gucs::UNSCORED_SELECTIVITY_THRESHOLD`]) otherwise.
 //!    - Scales each `SA` leaf's `initial_window` inversely by the product of its peer subtrees'
 //!      [`RaSelectivity`] (and any `ScanMode::Tagged` selectivity) via
 //!      [`TopKSelectivity::compute_initial_window`], excluding the leaf's own `base_query`
 //!      because its `SA` scan already applies it.
-//!    - When `RankJoinExec` is declined on a single-sided top-K join (e.g. when the unscored
-//!      build side is selective `< paradedb.rank_join_unscored_selectivity_threshold`, or for
-//!      `OrderByFeature::VectorDistance` when `K > 1,000` or `paradedb.enable_rank_join = false`),
-//!      [`try_rewrite_lazy_sort_probe_join`] places the sorted branch on the probe (right) side of
-//!      `HashJoinExec` (`PartitionMode::Partitioned` when range co-partitioned, or
-//!      `PartitionMode::CollectLeft` otherwise), disables output batch coalescing
-//!      (`with_coalesce_batches(false)`) on `HashJoinExec` along the probe spine, pushes any outer
-//!      [`VisibilityFilterExec`] below the `HashJoinExec` onto its build and probe inputs
-//!      (allowing `LimitPushdown` to push `fetch=K` directly into `HashJoinExec`), and configures
-//!      the probe leaf scan with `LazySortConfig` (`LazyParallelMode::WorkerPool`).
-//!    - For `OrderByFeature::Score` and `OrderByFeature::Field`, [`try_rewrite_lazy_sort_probe_join`]
-//!      requires single-column equi-join keys along the probe spine whose probe leaf columns
-//!      support dynamic filter pushdown (`TermSetQuery` / `TermPredicateQuery`), falling through to
-//!      standard `HashJoinExec` + `SortExec(TopK)` otherwise. For `OrderByFeature::VectorDistance`
-//!      (which has no non-`lazy_sort` scan fallback until
-//!      <https://github.com/paradedb/paradedb/issues/7496>), Gate 3 keeps `RankJoinExec` when
-//!      `sa_survival < threshold` unless the probe join keys support dynamic filter pushdown.
+//!    - When `RankJoinExec` is declined on a single-sided top-K join:
+//!      - For `OrderByFeature::VectorDistance`, `auto` mode (and `two_pass`) declines the join
+//!        here so [`VectorScanLoweringRule`](crate::scan::vector_scan_lowering_rule::VectorScanLoweringRule)
+//!        lowers the spine into two-pass `VectorClusterScanExec` + `VectorScoreExec` while
+//!        preserving `PartitionMode::Partitioned` for large joins
+//!        (`paradedb.vector_join_probe_mode = 'lazy_topk'` retains the single-stage `lazy_sort`
+//!        probe path for A/B comparison).
+//!      - For `OrderByFeature::Score` and `OrderByFeature::Field`, [`try_rewrite_lazy_sort_probe_join`]
+//!        places the sorted branch on the probe (right) side of `HashJoinExec`
+//!        (`PartitionMode::Partitioned` when range co-partitioned, or `PartitionMode::CollectLeft`
+//!        otherwise), disables output batch coalescing (`with_coalesce_batches(false)`) along the
+//!        probe spine, pushes any outer [`VisibilityFilterExec`] below the `HashJoinExec` onto its
+//!        build and probe inputs (allowing `LimitPushdown` to push `fetch=K` directly into
+//!        `HashJoinExec`), and configures the probe leaf scan with `LazySortConfig`
+//!        (`LazyParallelMode::WorkerPool`), requiring single-column equi-join keys that support
+//!        dynamic filter pushdown (`TermSetQuery` / `TermPredicateQuery`) and falling through to
+//!        standard `HashJoinExec` + `SortExec(TopK)` otherwise.
 //!
 //! # Why Physical-Time Optimization & Tag Elision (`ScanMode::Tagged` -> `ScanMode::Disjunctive`)
 //!
@@ -250,19 +253,6 @@ impl PhysicalOptimizerRule for RankJoinRule {
             ));
         }
 
-        // Until cluster-ordered `pdb.vector_score` scans with Top-K dynamic filter pushdown are
-        // supported outside `TopDocs::order_by_similarity`
-        // (<https://github.com/paradedb/paradedb/issues/7496>), a vector `ORDER BY` leaf must be
-        // placed on the ordered `SA` / probe spine by this rule.
-        if any_scan(&rewritten, |s| {
-            s.vector_order_by().is_some() && s.lazy_sort().is_none_or(|ls| ls.ordering.is_none())
-        }) {
-            return Err(DataFusionError::Internal(
-                "RankJoinRule could not configure lazy_sort for vector distance ORDER BY"
-                    .to_string(),
-            ));
-        }
-
         Ok(rewritten)
     }
 }
@@ -311,9 +301,14 @@ pub enum RankJoinDeclineReason {
         min_rows: usize,
     },
     /// Unscored (`RA`) input selectivity in a single-sided join or unscored `base_query`
-    /// selectivity in a `ScanMode::Disjunctive` join falls below
-    /// `paradedb.rank_join_unscored_selectivity_threshold`, and `lazy_sort` probe join also declined.
-    LowUnscoredSelectivity { selectivity: f64, threshold: f64 },
+    /// selectivity in a `ScanMode::Disjunctive` join falls below its selectivity threshold
+    /// (`paradedb.rank_join_unscored_selectivity_threshold` or
+    /// `paradedb.vector_rank_join_unscored_selectivity_threshold`).
+    LowUnscoredSelectivity {
+        selectivity: f64,
+        threshold: f64,
+        ranking_kind: SaRankingKind,
+    },
 }
 
 impl std::fmt::Display for RankJoinDeclineReason {
@@ -381,10 +376,19 @@ impl std::fmt::Display for RankJoinDeclineReason {
             Self::LowUnscoredSelectivity {
                 selectivity,
                 threshold,
-            } => write!(
-                f,
-                "unscored input selectivity ({selectivity:.3}) is below paradedb.rank_join_unscored_selectivity_threshold ({threshold:.3})"
-            ),
+                ranking_kind,
+            } => {
+                let guc = match ranking_kind {
+                    SaRankingKind::Standard => "paradedb.rank_join_unscored_selectivity_threshold",
+                    SaRankingKind::Vector => {
+                        "paradedb.vector_rank_join_unscored_selectivity_threshold"
+                    }
+                };
+                write!(
+                    f,
+                    "unscored input selectivity ({selectivity:.3}) is below {guc} ({threshold:.3})"
+                )
+            }
         }
     }
 }
@@ -422,20 +426,14 @@ struct RaSelectivity(TopKSelectivity);
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct SaSurvival(TopKSelectivity);
 
-/// Whether Gate 3 enforces `paradedb.rank_join_unscored_selectivity_threshold` immediately inside
-/// [`SubtreeScoreStats::combine`] or defers the check to [`try_rewrite_under_sort`] until
-/// dynamic filter pushdown support is verified.
-///
-/// TODO(<https://github.com/paradedb/paradedb/issues/7496>): Remove `DeferUntilProbeCheck` once
-/// cluster-ordered `pdb.vector_score` scans with Top-K dynamic filter pushdown land, so vector
-/// joins share the same fallback as `Score` and `Field` joins.
+/// Whether the `SA` branch driving a `RankJoinExec` candidate ranks by vector distance or by
+/// BM25 / fast-field ordering. Used by Gate 3 to pick the appropriate unscored-selectivity
+/// threshold (`paradedb.vector_rank_join_unscored_selectivity_threshold` vs
+/// `paradedb.rank_join_unscored_selectivity_threshold`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SelectivityGate {
-    /// Enforce `sa_survival >= threshold` immediately (`Score`, `Field`, and two-sided joins).
-    Enforce,
-    /// Defer `sa_survival >= threshold` on single-sided vector joins so `RankJoinExec` is kept
-    /// when [`try_rewrite_lazy_sort_probe_join`] cannot push the join filter into Tantivy.
-    DeferUntilProbeCheck,
+pub enum SaRankingKind {
+    Standard,
+    Vector,
 }
 
 /// Statistics and score range for a join input subtree used by Gates 2 and 3
@@ -446,6 +444,7 @@ struct SubtreeScoreStats {
     ra_selectivity: RaSelectivity,
     sa_survival: SaSurvival,
     tagged_selectivity: Option<TopKSelectivity>,
+    ranking_kind: SaRankingKind,
     score_min: f64,
     score_max: f64,
 }
@@ -490,6 +489,7 @@ impl SubtreeScoreStats {
             ra_selectivity: RaSelectivity(TopKSelectivity::ALL),
             sa_survival: SaSurvival(TopKSelectivity::ALL),
             tagged_selectivity: None,
+            ranking_kind: SaRankingKind::Standard,
             score_min: 0.0,
             score_max,
         })
@@ -515,7 +515,6 @@ impl SubtreeScoreStats {
         left: Self,
         right: Self,
         min_rows: usize,
-        selectivity_gate: SelectivityGate,
     ) -> std::result::Result<Self, RankJoinDeclineReason> {
         let uses_left = combiner.uses_left();
         let uses_right = combiner.uses_right();
@@ -563,12 +562,26 @@ impl SubtreeScoreStats {
         };
         let tagged_selectivity =
             Self::combine_tagged(left.tagged_selectivity, right.tagged_selectivity);
+        let ranking_kind = match (uses_left, uses_right) {
+            (true, false) => left.ranking_kind,
+            (false, true) => right.ranking_kind,
+            (true, true) => {
+                if left.ranking_kind == SaRankingKind::Vector
+                    || right.ranking_kind == SaRankingKind::Vector
+                {
+                    SaRankingKind::Vector
+                } else {
+                    SaRankingKind::Standard
+                }
+            }
+            (false, false) => SaRankingKind::Standard,
+        };
 
         // Gate 3: Both inputs must meet the minimum row threshold (`rank_join_min_rows`),
         // and peer `RA` survival across unscored inputs of single-sided (`NRJN`) joins or
-        // peer `base_query` filters of `ScanMode::Disjunctive` joins must meet
-        // `paradedb.rank_join_unscored_selectivity_threshold` (unless deferred for a single-sided
-        // vector join).
+        // peer `base_query` filters of `ScanMode::Disjunctive` joins must meet the selectivity
+        // threshold (`paradedb.vector_rank_join_unscored_selectivity_threshold` for vector joins,
+        // `paradedb.rank_join_unscored_selectivity_threshold` otherwise).
         if min_rows > 0 {
             if min_matched < min_rows as u64 {
                 return Err(RankJoinDeclineReason::BelowMinRows {
@@ -576,16 +589,18 @@ impl SubtreeScoreStats {
                     min_rows,
                 });
             }
-            let enforce_selectivity =
-                (uses_left && uses_right) || selectivity_gate == SelectivityGate::Enforce;
-            if enforce_selectivity {
-                let threshold = crate::gucs::rank_join_unscored_selectivity_threshold();
-                if sa_survival.0.0 < threshold {
-                    return Err(RankJoinDeclineReason::LowUnscoredSelectivity {
-                        selectivity: sa_survival.0.0,
-                        threshold,
-                    });
+            let threshold = match ranking_kind {
+                SaRankingKind::Standard => crate::gucs::rank_join_unscored_selectivity_threshold(),
+                SaRankingKind::Vector => {
+                    crate::gucs::vector_rank_join_unscored_selectivity_threshold()
                 }
+            };
+            if sa_survival.0.0 < threshold {
+                return Err(RankJoinDeclineReason::LowUnscoredSelectivity {
+                    selectivity: sa_survival.0.0,
+                    threshold,
+                    ranking_kind,
+                });
             }
         }
 
@@ -603,6 +618,7 @@ impl SubtreeScoreStats {
             ra_selectivity,
             sa_survival,
             tagged_selectivity,
+            ranking_kind,
             score_min: corners.into_iter().fold(f64::INFINITY, f64::min),
             score_max: corners.into_iter().fold(f64::NEG_INFINITY, f64::max),
         })
@@ -668,73 +684,30 @@ fn try_rewrite_under_sort(
 ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
     let mut eager_fields = Vec::new();
     let mut decline_reason = None;
-    if crate::gucs::enable_rank_join() {
-        let selectivity_gate = if any_scan(node, |s| s.vector_order_by().is_some()) {
-            SelectivityGate::DeferUntilProbeCheck
-        } else {
-            SelectivityGate::Enforce
-        };
-        match try_rewrite_rank_join(
-            node,
-            required_ordering,
-            k,
-            min_rows,
-            selectivity_gate,
-            &mut eager_fields,
-        ) {
+    let probe_mode = crate::gucs::vector_join_probe_mode();
+    let is_vector_join = has_hash_join(node) && any_scan(node, |s| s.vector_order_by().is_some());
+
+    // Benchmark/override mode: skip `RankJoinExec` and single-stage `lazy_sort` probe joins so
+    // `VectorScanLoweringRule` lowers the vector join directly into two-pass
+    // `VectorClusterScanExec` + `VectorScoreExec`.
+    if is_vector_join && probe_mode == crate::gucs::VectorJoinProbeMode::TwoPass {
+        return Ok(None);
+    }
+
+    if crate::gucs::enable_rank_join()
+        && !(is_vector_join && probe_mode == crate::gucs::VectorJoinProbeMode::LazyTopk)
+    {
+        match try_rewrite_rank_join(node, required_ordering, k, min_rows, &mut eager_fields) {
             Ok((rewritten, root_stats)) => {
-                let threshold = crate::gucs::rank_join_unscored_selectivity_threshold();
-                let below_threshold = min_rows > 0 && root_stats.sa_survival.0.0 < threshold;
-                let is_vector_rank_join = any_scan(&rewritten, |s| {
-                    s.lazy_sort()
-                        .and_then(|ls| ls.orderby_info.as_ref())
-                        .and_then(|obs| obs.first())
-                        .is_some_and(OrderByInfo::is_vector_distance)
-                });
-                if below_threshold && !is_vector_rank_join {
-                    decline_reason = Some(RankJoinDeclineReason::LowUnscoredSelectivity {
-                        selectivity: root_stats.sa_survival.0.0,
-                        threshold,
-                    });
-                } else {
-                    // TODO(<https://github.com/paradedb/paradedb/issues/7496>): Once
-                    // cluster-ordered `pdb.vector_score` scans with Top-K dynamic filter pushdown
-                    // exist, decline `RankJoinExec` uniformly on `below_threshold` without
-                    // checking `ProbePushdownState::RequireAll`.
-                    if below_threshold {
-                        let mut probe_eager_fields = Vec::new();
-                        if let Some(probe_plan) = try_rewrite_lazy_sort_probe_join(
-                            node,
-                            required_ordering,
-                            &[],
-                            LazySortProbeContext {
-                                k,
-                                level: BranchLevel::RootJoin,
-                                min_rows,
-                                pushdown_state: ProbePushdownState::RequireAll,
-                                unpushed_join_selectivity: TopKSelectivity::ALL,
-                            },
-                            &mut probe_eager_fields,
-                            &mut Vec::new(),
-                        )? {
-                            let probe_plan =
-                                crate::scan::deferred_placement_rule::make_fields_eager(
-                                    probe_plan,
-                                    &probe_eager_fields,
-                                )?;
-                            return Ok(Some(probe_plan));
-                        }
-                    }
-                    let root_peer_selectivity = root_stats
-                        .tagged_selectivity
-                        .unwrap_or(TopKSelectivity::ALL);
-                    let rewritten = apply_sa_initial_window(rewritten, k, root_peer_selectivity)?;
-                    let rewritten = crate::scan::deferred_placement_rule::make_fields_eager(
-                        rewritten,
-                        &eager_fields,
-                    )?;
-                    return Ok(Some(rewritten));
-                }
+                let root_peer_selectivity = root_stats
+                    .tagged_selectivity
+                    .unwrap_or(TopKSelectivity::ALL);
+                let rewritten = apply_sa_initial_window(rewritten, k, root_peer_selectivity)?;
+                let rewritten = crate::scan::deferred_placement_rule::make_fields_eager(
+                    rewritten,
+                    &eager_fields,
+                )?;
+                return Ok(Some(rewritten));
             }
             Err(RankJoinRewriteError::DataFusion(err)) => return Err(err),
             Err(RankJoinRewriteError::Declined(reason)) => {
@@ -743,25 +716,27 @@ fn try_rewrite_under_sort(
         }
     }
     eager_fields.clear();
-    let pushdown_state = if crate::gucs::enable_rank_join() && k <= MAX_RANK_JOIN_K {
-        ProbePushdownState::IntactOrVectorFallback
-    } else {
-        ProbePushdownState::LostForVectorFallback
-    };
-    if let Some(rewritten) = try_rewrite_lazy_sort_probe_join(
-        node,
-        required_ordering,
-        &[],
-        LazySortProbeContext {
-            k,
-            level: BranchLevel::RootJoin,
-            min_rows,
-            pushdown_state,
-            unpushed_join_selectivity: TopKSelectivity::ALL,
-        },
-        &mut eager_fields,
-        &mut Vec::new(),
-    )? {
+    // In `auto` mode, vector joins that decline `RankJoinExec` skip single-stage `lazy_sort`
+    // probing and fall through to `VectorScanLoweringRule` (two-pass `VectorClusterScanExec` +
+    // `VectorScoreExec`); standalone single-table vector scans (`!is_vector_join`) and explicit
+    // `paradedb.vector_join_probe_mode = 'lazy_topk'` continue using `lazy_sort`.
+    let allow_lazy_probe =
+        !is_vector_join || probe_mode == crate::gucs::VectorJoinProbeMode::LazyTopk;
+    if allow_lazy_probe
+        && let Some(rewritten) = try_rewrite_lazy_sort_probe_join(
+            node,
+            required_ordering,
+            &[],
+            LazySortProbeContext {
+                k,
+                level: BranchLevel::RootJoin,
+                min_rows,
+                unpushed_join_selectivity: TopKSelectivity::ALL,
+            },
+            &mut eager_fields,
+            &mut Vec::new(),
+        )?
+    {
         let rewritten =
             crate::scan::deferred_placement_rule::make_fields_eager(rewritten, &eager_fields)?;
         return Ok(Some(rewritten));
@@ -781,7 +756,6 @@ fn try_rewrite_rank_join(
     required_ordering: &LexOrdering,
     k: usize,
     min_rows: usize,
-    selectivity_gate: SelectivityGate,
     eager_fields: &mut Vec<PhysicalDeferredField>,
 ) -> RewriteResult<(Arc<dyn ExecutionPlan>, SubtreeScoreStats)> {
     if k > MAX_RANK_JOIN_K {
@@ -804,7 +778,6 @@ fn try_rewrite_rank_join(
                         min_rows,
                         join_mode,
                         field_sort_policy: FieldSortPolicy::Allowed,
-                        selectivity_gate,
                         level: BranchLevel::RootJoin,
                     },
                     eager_fields,
@@ -832,7 +805,6 @@ fn try_rewrite_rank_join(
             min_rows,
             join_mode,
             field_sort_policy: FieldSortPolicy::Allowed,
-            selectivity_gate,
             level: BranchLevel::RootJoin,
         },
         eager_fields,
@@ -1276,7 +1248,6 @@ struct ScoredBranchContext {
     min_rows: usize,
     join_mode: PartitionMode,
     field_sort_policy: FieldSortPolicy,
-    selectivity_gate: SelectivityGate,
     level: BranchLevel,
 }
 
@@ -1391,7 +1362,6 @@ fn try_rewrite_scored_branch(
         min_rows: ctx.min_rows,
         join_mode: ctx.join_mode,
         field_sort_policy: child_field_sort_policy,
-        selectivity_gate: ctx.selectivity_gate,
         level: BranchLevel::ChildBranch,
     };
 
@@ -1446,13 +1416,8 @@ fn try_rewrite_scored_branch(
         try_rewrite_unscored_branch(join.right(), &right_key_sets, ctx.join_mode)?
     };
 
-    let combined_stats = SubtreeScoreStats::combine(
-        &decomposed.combiner,
-        left_stats,
-        right_stats,
-        ctx.min_rows,
-        ctx.selectivity_gate,
-    )?;
+    let combined_stats =
+        SubtreeScoreStats::combine(&decomposed.combiner, left_stats, right_stats, ctx.min_rows)?;
 
     let rank_join = RankJoinExec::try_new(
         RankJoinInputs {
@@ -1475,7 +1440,7 @@ fn try_rewrite_scored_branch(
     Ok((Arc::new(rank_join), combined_stats))
 }
 
-fn any_scan(
+pub(crate) fn any_scan(
     node: &Arc<dyn ExecutionPlan>,
     mut pred: impl FnMut(&PgSearchScanPlan) -> bool,
 ) -> bool {
@@ -1598,9 +1563,9 @@ fn map_key_sets_through_passthrough(
 /// Returns the number of left-side columns in `join.join_schema()` (`0` for `JoinType::RightSemi`,
 /// whose `join_schema` contains only right-side columns `0..right_len`, and `left_schema.fields().len()`
 /// for `JoinType::Inner` and `JoinType::LeftSemi`).
-fn join_schema_left_len(join_type: JoinType, left_schema: &SchemaRef) -> usize {
+pub(crate) fn join_schema_left_len(join_type: JoinType, left_schema: &SchemaRef) -> usize {
     match join_type {
-        JoinType::RightSemi => 0,
+        JoinType::RightSemi | JoinType::RightAnti => 0,
         _ => left_schema.fields().len(),
     }
 }
@@ -1733,6 +1698,7 @@ fn try_rewrite_unscored_branch(
                 left_stats.tagged_selectivity,
                 right_stats.tagged_selectivity,
             ),
+            ranking_kind: SaRankingKind::Standard,
             score_min: 0.0,
             score_max: 0.0,
         };
@@ -1775,6 +1741,7 @@ fn try_rewrite_unscored_branch(
         ra_selectivity: scan_ra_selectivity(scan, LeafRole::UnscoredRa),
         sa_survival: SaSurvival(TopKSelectivity::ALL),
         tagged_selectivity,
+        ranking_kind: SaRankingKind::Standard,
         score_min: 0.0,
         score_max: 0.0,
     };
@@ -1793,6 +1760,13 @@ fn try_rewrite_unscored_branch(
     Ok((Arc::new(configured_scan), stats))
 }
 
+pub(crate) fn scan_has_bm25_score(scan: &PgSearchScanPlan) -> bool {
+    scan.schema()
+        .fields()
+        .iter()
+        .any(|f| ScoreColumn::is_score_column(f.name()))
+}
+
 fn try_rewrite_scored_leaf(
     scan: &PgSearchScanPlan,
     required_ordering: &LexOrdering,
@@ -1802,6 +1776,9 @@ fn try_rewrite_scored_leaf(
     let required_sort = &required_ordering[0];
     let order_by = resolve_scan_order_by(scan, required_sort, field_sort_policy)
         .ok_or(RankJoinDeclineReason::UnsupportedScoreExpression)?;
+    if order_by.is_vector_distance() && scan_has_bm25_score(scan) {
+        return Err(RankJoinDeclineReason::UnsupportedScoreExpression);
+    }
     let stats = match scan.scan_mode() {
         ScanMode::Standard { .. } => SubtreeScoreStats::from_leaf_queries(
             order_by.is_score(),
@@ -1838,9 +1815,12 @@ fn try_rewrite_scored_leaf(
             return Err(RankJoinDeclineReason::DisjunctiveSingleSidedScoreSort);
         }
     };
-    let stats = stats.ok_or_else(|| RankJoinDeclineReason::ConstantScoreLeaf {
+    let mut stats = stats.ok_or_else(|| RankJoinDeclineReason::ConstantScoreLeaf {
         table: scan.table_alias().to_string(),
     })?;
+    if order_by.is_vector_distance() {
+        stats.ranking_kind = SaRankingKind::Vector;
+    }
     let (orderby_info, leaf_ordering) = if let Some(all_order_bys) =
         resolve_leaf_order_bys(scan, order_by.clone(), required_ordering)
     {
@@ -1872,33 +1852,12 @@ fn try_rewrite_scored_leaf(
 /// Tracks whether dynamic join filter pushdown (`TermSetQuery` / `TermPredicateQuery`) holds along
 /// the probe spine of [`try_rewrite_lazy_sort_probe_join`].
 ///
-/// TODO(<https://github.com/paradedb/paradedb/issues/7496>): Once cluster-ordered
-/// `pdb.vector_score` scans with Top-K dynamic filter pushdown land, vector and non-vector
-/// single-sided joins can share `RequireAll` and fall through to `HashJoinExec` + `SortExec(TopK)`
-/// whenever pushdown is unavailable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProbePushdownState {
-    /// Every join along the probe spine must support dynamic filter pushdown into the leaf
-    /// (`RankJoinExec` was otherwise eligible on a selective vector join; abort on failure so
-    /// [`RankJoinExec`] is preserved).
-    RequireAll,
-    /// Dynamic filter pushdown is intact along the probe spine (`Score`, `Field`, and `VectorDistance`
-    /// leaves are all eligible); if an upstream join cannot push down, transition to
-    /// [`Self::LostForVectorFallback`].
-    IntactOrVectorFallback,
-    /// Dynamic filter pushdown is unavailable (`enable_rank_join = false`, `k > MAX_RANK_JOIN_K`,
-    /// composite join key, or residual `JoinFilter`); only `OrderByFeature::VectorDistance` leaves
-    /// remain allowed because they have no non-`lazy_sort` scan yet (`#7496`).
-    LostForVectorFallback,
-}
-
 /// Top-down context threaded through [`try_rewrite_lazy_sort_probe_join`].
 #[derive(Clone, Copy)]
 struct LazySortProbeContext {
     k: usize,
     level: BranchLevel,
     min_rows: usize,
-    pushdown_state: ProbePushdownState,
     unpushed_join_selectivity: TopKSelectivity,
 }
 
@@ -1968,7 +1927,7 @@ fn wrap_with_pending_visibility(
 
 /// Estimates the combined selectivity `[0.0, 1.0]` of a build-side subtree from its leaf
 /// `PgSearchScanPlan::estimated_selectivity()`.
-fn estimate_subtree_selectivity(plan: &Arc<dyn ExecutionPlan>) -> TopKSelectivity {
+pub(crate) fn estimate_subtree_selectivity(plan: &Arc<dyn ExecutionPlan>) -> TopKSelectivity {
     if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>() {
         return scan.estimated_selectivity();
     }
@@ -2045,6 +2004,9 @@ fn route_probe_join_key_sets(
 }
 
 /// Updates `ctx` and routes `probe_key_sets` when descending into `probe_side` of `join`.
+/// Returns `Ok(None)` when `join` has a residual `JoinFilter` or composite/unpushable keys so
+/// callers fall through to two-pass `VectorClusterScanExec` + `VectorScoreExec` (for vector)
+/// or standard `HashJoinExec` + `SortExec(TopK)` (for BM25/Field).
 fn advance_probe_join_context(
     ctx: LazySortProbeContext,
     join: &HashJoinExec,
@@ -2052,26 +2014,17 @@ fn advance_probe_join_context(
     probe_key_sets: &[Vec<Arc<dyn PhysicalExpr>>],
     probe_side: ExprSide,
 ) -> Result<Option<(LazySortProbeContext, JoinKeySets)>> {
+    if join.filter().is_some() {
+        return Ok(None);
+    }
+    let Some(routed_keys) = route_probe_join_key_sets(join, probe_key_sets, probe_side)? else {
+        return Ok(None);
+    };
     let mut child_ctx = ctx;
     child_ctx.level = BranchLevel::ChildBranch;
     child_ctx.unpushed_join_selectivity = child_ctx
         .unpushed_join_selectivity
         .and(estimate_subtree_selectivity(build_input));
-
-    let routed_keys = if child_ctx.pushdown_state != ProbePushdownState::LostForVectorFallback
-        && join.filter().is_none()
-    {
-        route_probe_join_key_sets(join, probe_key_sets, probe_side)?
-    } else {
-        None
-    };
-    let Some(routed_keys) = routed_keys else {
-        if child_ctx.pushdown_state == ProbePushdownState::RequireAll {
-            return Ok(None);
-        }
-        child_ctx.pushdown_state = ProbePushdownState::LostForVectorFallback;
-        return Ok(Some((child_ctx, Vec::new())));
-    };
     Ok(Some((child_ctx, routed_keys)))
 }
 
@@ -2093,10 +2046,21 @@ fn advance_probe_join_context(
 /// build cardinality when `paradedb.hash_join_filter_pushdown` allows `TermPredicateQuery`
 /// (`auto` or `hash`: `TermSetQuery` for convertible `InListExpr`, `TermPredicateQuery` for
 /// `HashTableLookupExpr` and fallback `InListExpr`). Unpushable joins (such as composite join keys or residual
-/// `JoinFilter`s) fall through to `HashJoinExec` + `SortExec(TopK)` on `Score`/`Field` joins, keep
-/// `RankJoinExec` on vector joins when `RankJoinExec` was otherwise eligible
-/// ([`ProbePushdownState::RequireAll`]), and fall back to selectivity-scaled `lazy_sort` windows
-/// when `RankJoinExec` was already declined ([`ProbePushdownState::LostForVectorFallback`]).
+/// `JoinFilter`s) fall through to `HashJoinExec` + `SortExec(TopK)` on `Score`/`Field` joins
+/// and to two-pass `VectorClusterScanExec` + `VectorScoreExec` on vector joins.
+/// Partition mode for single-stage co-located `lazy_sort` probe joins: preserves
+/// `PartitionMode::Partitioned` only when inputs are range co-partitioned (so the join stays in
+/// the same MPP stage as the probe scan without inserting a `NetworkShuffleExec`, which would
+/// destroy `lazy_sort` probe ordering and prevent in-process `HashTableLookupExpr` pushdown).
+/// Otherwise downgrades to `PartitionMode::CollectLeft`.
+fn single_stage_join_mode(join: &HashJoinExec) -> Result<PartitionMode> {
+    if is_hash_join_range_co_partitioned(join)? {
+        Ok(PartitionMode::Partitioned)
+    } else {
+        Ok(PartitionMode::CollectLeft)
+    }
+}
+
 fn try_rewrite_lazy_sort_probe_join(
     node: &Arc<dyn ExecutionPlan>,
     required_ordering: &LexOrdering,
@@ -2128,20 +2092,14 @@ fn try_rewrite_lazy_sort_probe_join(
     }
 
     if let Some(child_ordering) = map_ordering_through_passthrough(node, required_ordering)? {
-        let mut child_ctx = ctx;
-        let mapped_keys = map_key_sets_through_passthrough(node, probe_key_sets);
-        if mapped_keys.is_none() {
-            if child_ctx.pushdown_state == ProbePushdownState::RequireAll {
-                return Ok(None);
-            }
-            child_ctx.pushdown_state = ProbePushdownState::LostForVectorFallback;
-        }
-        let child_key_sets = mapped_keys.as_deref().unwrap_or(&[]);
+        let Some(mapped_keys) = map_key_sets_through_passthrough(node, probe_key_sets) else {
+            return Ok(None);
+        };
         let Some(new_child) = try_rewrite_lazy_sort_probe_join(
             node.children()[0],
             &child_ordering,
-            child_key_sets,
-            child_ctx,
+            &mapped_keys,
+            ctx,
             eager_fields,
             pending_vis,
         )?
@@ -2177,6 +2135,7 @@ fn try_rewrite_lazy_sort_probe_join(
             && leaf_supports_probe_pushdown(scan, probe_key_sets);
         let selectivity = if primary_ob.is_vector_distance() {
             if scan.vector_order_by().is_none()
+                || scan_has_bm25_score(scan)
                 || !matches!(
                     scan.scan_mode(),
                     ScanMode::Standard { .. } | ScanMode::Tagged { .. }
@@ -2184,14 +2143,17 @@ fn try_rewrite_lazy_sort_probe_join(
             {
                 return Ok(None);
             }
-            if ctx.pushdown_state == ProbePushdownState::RequireAll && !pushdown_ready {
+            // Standalone single-table vector scans (`BranchLevel::RootJoin`) stay on single-pass
+            // `lazy_sort`. Joined vector scans (`BranchLevel::ChildBranch`) require full dynamic
+            // filter pushdown here; unpushable joins fall through to two-pass
+            // `VectorClusterScanExec` + `VectorScoreExec`.
+            if ctx.level == BranchLevel::ChildBranch && !pushdown_ready {
                 return Ok(None);
             }
             scan.estimated_tagged_selectivity()
                 .unwrap_or(TopKSelectivity::ALL)
         } else {
-            if ctx.pushdown_state == ProbePushdownState::LostForVectorFallback
-                || !pushdown_ready
+            if !pushdown_ready
                 || scan.planner_estimated_rows() < ctx.min_rows as u64
                 || !matches!(scan.scan_mode(), ScanMode::Standard { .. })
             {
@@ -2272,11 +2234,7 @@ fn try_rewrite_lazy_sort_probe_join(
                 return Ok(None);
             };
             let build_left = wrap_with_pending_visibility(Arc::clone(join.left()), &build_vis)?;
-            let mode = if is_hash_join_range_co_partitioned(join)? {
-                PartitionMode::Partitioned
-            } else {
-                PartitionMode::CollectLeft
-            };
+            let mode = single_stage_join_mode(join)?;
             let new_join = join
                 .builder()
                 .with_new_children(vec![build_left, new_right])?
@@ -2309,11 +2267,7 @@ fn try_rewrite_lazy_sort_probe_join(
                 return Ok(None);
             };
             let build_left = wrap_with_pending_visibility(Arc::clone(join.right()), &build_vis)?;
-            let mode = if is_hash_join_range_co_partitioned(join)? {
-                PartitionMode::Partitioned
-            } else {
-                PartitionMode::CollectLeft
-            };
+            let mode = single_stage_join_mode(join)?;
             let updated = join
                 .builder()
                 .with_new_children(vec![new_left, build_left])?
@@ -2363,7 +2317,7 @@ fn resolve_scan_order_by(
         // TODO: Support on-demand `pdb.vector_score` evaluation on matched `DocId`s in
         // `search_ra_lookup` so two-sided (`HRJN`) rank joins can `RA`-score vector distances:
         // <https://github.com/paradedb/paradedb/issues/7141>.
-        if !required_sort.options.descending {
+        if !required_sort.options.descending || required_sort.options.nulls_first {
             return None;
         }
         return scan.vector_order_by().cloned();

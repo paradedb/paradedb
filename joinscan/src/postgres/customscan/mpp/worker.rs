@@ -31,9 +31,9 @@ use datafusion::execution::{SessionState, SessionStateBuilder};
 use datafusion::prelude::SessionContext;
 use datafusion_distributed::grpc::{BoxCloneSyncChannel, create_worker_client};
 use datafusion_distributed::{
-    ChannelResolver, DistributedConfig, DistributedExt, SessionStateBuilderExt, Worker,
-    WorkerChannel, WorkerPlanRewriteEvent, WorkerPlanRewriteEventResponse, WorkerQueryContext,
-    WorkerResolver,
+    ChannelResolver, DistributedConfig, DistributedExt, DynamicFilterMergePolicy,
+    SessionStateBuilderExt, Worker, WorkerChannel, WorkerPlanRewriteEvent,
+    WorkerPlanRewriteEventResponse, WorkerQueryContext, WorkerResolver,
 };
 use hyper_util::rt::TokioIo;
 use parking_lot::Mutex;
@@ -62,6 +62,8 @@ use crate::scan::execution_plan::{
     pg_search_scan_desired_task_count, pg_search_scan_scale_up_leaf_node,
 };
 use crate::scan::physical_codec::PgSearchPhysicalExtensionCodec;
+use crate::scan::segmented_topk_exec::SegmentedTopKExec;
+use crate::scan::vector_score_exec::VectorScoreExec;
 
 /// Worker URL resolver mapping active MPP participants to `http://worker-0` (when
 /// `LeaderParticipation::Participating`) followed by `http://worker-1` .. `http://worker-{W}`.
@@ -348,6 +350,12 @@ fn build_mpp_session_context(
 
     let state_builder = state_builder
         .with_distributed_user_codec(PgSearchPhysicalExtensionCodec::default())
+        .with_distributed_dynamic_filter_merge_policy::<VectorScoreExec>(
+            DynamicFilterMergePolicy::IntersectOnUpdate,
+        )
+        .with_distributed_dynamic_filter_merge_policy::<SegmentedTopKExec>(
+            DynamicFilterMergePolicy::IntersectOnUpdate,
+        )
         .with_distributed_desired_task_count_handler(pg_search_scan_desired_task_count)
         .with_distributed_scale_up_leaf_node_handler(pg_search_scan_scale_up_leaf_node)
         .with_distributed_desired_task_count_handler(n_participants)
@@ -359,6 +367,8 @@ fn build_mpp_session_context(
         .expect("with_distributed_worker_connection_buffer_budget_bytes")
         .with_distributed_broadcast_joins(true)
         .expect("with_distributed_broadcast_joins")
+        .with_distributed_shuffle_partitions_per_task(1)
+        .expect("with_distributed_shuffle_partitions_per_task")
         .with_distributed_remote_dynamic_filters(true)
         .expect("with_distributed_remote_dynamic_filters")
         .with_distributed_dynamic_filter_collection(true)
@@ -504,6 +514,12 @@ fn build_mpp_worker(
                 .builder
                 .with_runtime_env(runtime_env)
                 .with_distributed_user_codec(codec)
+                .with_distributed_dynamic_filter_merge_policy::<VectorScoreExec>(
+                    DynamicFilterMergePolicy::IntersectOnUpdate,
+                )
+                .with_distributed_dynamic_filter_merge_policy::<SegmentedTopKExec>(
+                    DynamicFilterMergePolicy::IntersectOnUpdate,
+                )
                 .with_distributed_channel_resolver(peer_resolver)
                 .with_distributed_worker_plan_rewrite_handler(
                     move |ev: WorkerPlanRewriteEvent<'_>| {

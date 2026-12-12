@@ -1832,42 +1832,6 @@ impl RelNode {
         }
     }
 
-    /// Returns true if `target_rti` is reachable through a branch of `Inner`, `Semi` (when in
-    /// `left`), and `RightSemi` (when in `right`) equi-joins (plus optional `Filter` nodes), with
-    /// no `Unnest`, outer, anti, mark, or keyless joins along that branch.
-    pub fn supports_vector_order_by(&self, target_rti: pg_sys::Index) -> bool {
-        match self {
-            RelNode::Scan(s) => s.contains_rti(target_rti),
-            RelNode::Filter(f) => f.input.supports_vector_order_by(target_rti),
-            RelNode::Unnest(_) => false,
-            RelNode::Join(j) => {
-                if j.equi_keys.is_empty() {
-                    return false;
-                }
-                match j.join_type {
-                    JoinType::Inner => {
-                        if j.left.contains_rti(target_rti) {
-                            j.left.supports_vector_order_by(target_rti)
-                        } else if j.right.contains_rti(target_rti) {
-                            j.right.supports_vector_order_by(target_rti)
-                        } else {
-                            false
-                        }
-                    }
-                    JoinType::Semi => {
-                        j.left.contains_rti(target_rti)
-                            && j.left.supports_vector_order_by(target_rti)
-                    }
-                    JoinType::RightSemi => {
-                        j.right.contains_rti(target_rti)
-                            && j.right.supports_vector_order_by(target_rti)
-                    }
-                    _ => false,
-                }
-            }
-        }
-    }
-
     /// Recursively renders a human-readable representation of the join tree.
     pub fn explain(&self) -> String {
         self.explain_internal(true)

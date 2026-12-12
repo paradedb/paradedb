@@ -25,7 +25,7 @@ use crate::scan::deferred_aggregate_rule::{
     LiftableAggCall, NullOnlyArgHook, classify_liftable_agg_call,
 };
 use crate::scan::deferred_lookup::{DecodeTarget, PhysicalDeferredField, decoded_data_type};
-use crate::scan::execution_plan::PgSearchScanPlan;
+use crate::scan::execution_plan::IndexScanNodeRef;
 use crate::scan::table_provider::pg_search_provider_from_scan;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
@@ -922,11 +922,11 @@ fn extract_ff_helper(
     plan: &Arc<dyn ExecutionPlan>,
     helpers: &mut crate::api::HashMap<u32, Arc<FFHelper>>,
 ) {
-    if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>()
+    if let Some(scan) = IndexScanNodeRef::from_plan(plan)
         && scan.has_deferred_fields()
         && let Some(ff) = scan.ffhelper()
     {
-        helpers.insert(scan.indexrelid, ff);
+        helpers.insert(scan.indexrelid(), ff);
     }
 
     for child in plan.children() {

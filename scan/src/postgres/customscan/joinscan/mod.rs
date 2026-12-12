@@ -110,3 +110,28 @@ impl fmt::Display for VectorScoreColumn {
         write!(f, "pdb.vector_score({})", self.0)
     }
 }
+
+/// DataFusion-facing synthetic conservative quantized upper-bound column name helper.
+///
+/// Emitted by `VectorClusterScanExec` as `__vector_score_upper({table})` and replaced in place
+/// with `pdb.vector_score({table})` by `VectorScoreExec`.
+#[derive(Debug, Clone)]
+pub struct VectorScoreUpperColumn(pub String);
+
+impl VectorScoreUpperColumn {
+    pub const PREFIX: &'static str = "__vector_score_upper(";
+
+    pub fn new(table: impl Into<String>) -> Self {
+        Self(table.into())
+    }
+
+    pub fn is_vector_score_upper_column(name: &str) -> bool {
+        name.starts_with(Self::PREFIX) && name.ends_with(')')
+    }
+}
+
+impl fmt::Display for VectorScoreUpperColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "__vector_score_upper({})", self.0)
+    }
+}

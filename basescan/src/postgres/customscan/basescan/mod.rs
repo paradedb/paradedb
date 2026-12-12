@@ -40,7 +40,7 @@ use cost::{
 use std::ffi::CStr;
 use std::num::NonZeroUsize;
 use std::ptr::addr_of_mut;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::api::operator::{
     estimate_query_cost, estimate_selectivity_and_cost, expr_contains_search_predicate,
@@ -73,7 +73,6 @@ use crate::postgres::customscan::builders::custom_state::{
     CustomScanStateBuilder, CustomScanStateWrapper,
 };
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
-use crate::postgres::customscan::mpp::MainThread;
 use crate::postgres::customscan::orderby::{
     PathKeyInfo, UnusableReason, extract_pathkey_styles_with_sortability_check,
 };
@@ -2251,42 +2250,31 @@ impl CustomScan for BaseScan {
         {
             cell.fill(source);
         }
-        // Build the leader's routing plan on first execution; workers wait for publication
-        // only when they need the plan, after evaluating their segment filters.
+        // Attach a lazy DSM-backed routing provider on first execution: whichever participant
+        // (participating leader or worker) first needs routed clusters claims epoch 0 in
+        // `vector_routing_slots[0]`; all others read the published chunk from DSA.
         if state.custom_state().vector_routing_pending {
             let parallel = state
                 .custom_state()
                 .parallel
                 .expect("parallel scan must be attached");
             let area = parallel::query_area(state);
-            if parallel.is_leader() {
-                unsafe {
-                    state
-                        .custom_state_mut()
-                        .leader_publish_vector_routing_plan(area, false)
-                };
-            } else {
-                let plan: Option<Arc<SharedVectorRouting>> = Some(Arc::new(SharedVectorRouting {
-                    budget: unsafe {
-                        (*parallel.dsm_ptr())
-                            .vector_search_budget
-                            .expect("leader must publish the vector budget")
-                    },
-                    shared: Some(MainThread::new((parallel.dsm_ptr(), area))),
-                    results: OnceLock::new(),
-                    work: OnceLock::from(unsafe {
-                        crate::index::reader::vector::shared_vector_work(parallel.dsm_ptr(), 0)
-                    }),
-                }));
-                let custom = state.custom_state_mut();
-                custom.vector_routing_plan = plan.clone();
-                custom.vector_routing_pending = false;
-                custom
-                    .search_reader
-                    .as_mut()
-                    .expect("search reader must be open")
-                    .vector_routing_plan = plan;
-            }
+            let budget = unsafe {
+                (*parallel.dsm_ptr())
+                    .vector_search_budget
+                    .expect("leader must publish the vector budget")
+            };
+            let plan = Some(Arc::new(unsafe {
+                SharedVectorRouting::from_dsm_slot(parallel.dsm_ptr(), Some(area), 0, budget, None)
+            }));
+            let custom = state.custom_state_mut();
+            custom.vector_routing_plan = plan.clone();
+            custom.vector_routing_pending = false;
+            custom
+                .search_reader
+                .as_mut()
+                .expect("search reader must be open")
+                .vector_routing_plan = plan;
         }
 
         loop {

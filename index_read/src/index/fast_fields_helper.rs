@@ -193,6 +193,7 @@ impl FFHelper {
                 | WhichFastField::TableOid
                 | WhichFastField::Score(_)
                 | WhichFastField::VectorScore(_)
+                | WhichFastField::VectorScoreUpper(_)
                 | WhichFastField::Junk(_)
                 | WhichFastField::DeferredCtid(_)
                 | WhichFastField::MatchTag(_)
@@ -750,6 +751,9 @@ pub enum WhichFastField {
     TableOid,
     Score(Option<String>),
     VectorScore(Option<String>),
+    /// Conservative quantized upper bound on `pdb.vector_score`, emitted by
+    /// `VectorClusterScanExec` and replaced in place by `VectorScoreExec`.
+    VectorScoreUpper(Option<String>),
     Named {
         name: String,
         field_type: SearchFieldType,
@@ -808,6 +812,10 @@ impl WhichFastField {
         matches!(self, Self::VectorScore(_))
     }
 
+    pub fn is_vector_score_upper(&self) -> bool {
+        matches!(self, Self::VectorScoreUpper(_))
+    }
+
     pub fn name(&self) -> String {
         match self {
             WhichFastField::Junk(s) => format!("junk({s})"),
@@ -816,6 +824,9 @@ impl WhichFastField {
             WhichFastField::Score(alias) => alias.as_deref().unwrap_or("pdb.score()").into(),
             WhichFastField::VectorScore(alias) => {
                 alias.as_deref().unwrap_or("pdb.vector_score()").into()
+            }
+            WhichFastField::VectorScoreUpper(alias) => {
+                alias.as_deref().unwrap_or("__vector_score_upper()").into()
             }
             WhichFastField::Named { name, .. } => name.clone(),
             WhichFastField::DeferredCtid(alias) => alias.clone(),
@@ -839,7 +850,9 @@ impl WhichFastField {
         match self {
             WhichFastField::Ctid => DataType::UInt64,
             WhichFastField::TableOid => DataType::UInt32,
-            WhichFastField::Score(_) | WhichFastField::VectorScore(_) => DataType::Float32,
+            WhichFastField::Score(_)
+            | WhichFastField::VectorScore(_)
+            | WhichFastField::VectorScoreUpper(_) => DataType::Float32,
             WhichFastField::Named {
                 delivery: FieldDelivery::Eager,
                 field_type,
@@ -922,6 +935,7 @@ impl WhichFastField {
             | WhichFastField::TableOid
             | WhichFastField::Score(_)
             | WhichFastField::VectorScore(_)
+            | WhichFastField::VectorScoreUpper(_)
             | WhichFastField::DeferredCtid(_)
             | WhichFastField::MatchTag(_)
             | WhichFastField::DocAddress => true,
@@ -954,6 +968,9 @@ pub fn build_arrow_schema(which_fast_fields: &[WhichFastField]) -> arrow_schema:
                 delivery: FieldDelivery::Deferred,
                 ..
             } => crate::scan::deferred_encode::deferred_field(name),
+            WhichFastField::VectorScoreUpper(_) => {
+                Field::new(wff.name(), wff.arrow_data_type(), false)
+            }
             _ => Field::new(wff.name(), wff.arrow_data_type(), true),
         })
         .collect();

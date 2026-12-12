@@ -32,12 +32,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll};
 
-use crate::index::reader::vector::{SharedVectorRouting, VectorRoutingResults};
 use crate::scan::vector_metrics::{VectorScanMetrics, collects_vector_metrics};
 use arrow_array::RecordBatch;
 use arrow_schema::{DataType, Schema, SchemaRef};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use datafusion::common::stats::{ColumnStatistics, Precision};
 use datafusion::common::{DataFusionError, Result, Statistics};
 use datafusion::execution::{RecordBatchStream, SendableRecordBatchStream, TaskContext};
@@ -67,16 +64,16 @@ use pgrx::pg_sys;
 use tantivy::Score;
 use tantivy::vector::VectorFilterStrategy;
 
-use crate::api::{HashMap, OrderByFeature, OrderByInfo};
+use crate::api::{OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::fast_fields_helper::{FieldDelivery, WhichFastField};
 use crate::index::mvcc::MvccSatisfies;
-use crate::index::reader::index::{SearchIndexReader, SegmentPruningEstimate, VectorRouting};
+use crate::index::reader::index::{SearchIndexReader, SegmentPruningEstimate};
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::explain::ExplainFormat;
 use crate::postgres::customscan::mpp::interrupt::check_for_cancel;
-use crate::postgres::customscan::mpp::{run_on_main_thread, try_run_on_main_thread};
+use crate::postgres::customscan::mpp::run_on_main_thread;
 use crate::postgres::customscan::parallel::segment_view;
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::rel::PgSearchRelation;
@@ -92,9 +89,8 @@ pub use crate::scan::lazy_sort::{
     LazyParallelMode, LazySortConfig, LazySortTelemetry, LazySortTelemetryState, TopKSelectivity,
 };
 use crate::scan::pre_filter::{
-    DynamicFilterPushdownEligibility, DynamicFilterPushdownOutcome, DynamicFilterStrategySinks,
-    InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown, collect_filters,
-    try_dynamic_filter_pushdown,
+    DynamicFilterPushdownOutcome, DynamicFilterStrategySinks, InListLinearFallback, PreFilter,
+    collect_filters, try_dynamic_filter_pushdown,
 };
 use crate::scan::range_partitioning::{
     RangePartitioning, RangeSplitPoints, RangeSplitPointsDataFusionExt,
@@ -149,8 +145,13 @@ pub enum ExecutionState {
     },
     /// In RangePartitioned mode, we static-partition using RangePartitioning.
     /// A task variant maps its sole local partition to one range before consuming the state.
+    /// `parallel_state` is stamped on MPP/parallel runs so vector routing can share the DSM
+    /// `VectorRoutingSlot` across range partitions without re-running global routing per task.
     RangePartitioned {
         range_boundaries: RangePartitioning,
+        parallel_state: Option<
+            crate::postgres::customscan::mpp::MainThread<*mut crate::postgres::ParallelScanState>,
+        >,
         scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
     },
     /// The state has been consumed by a call to execute().
@@ -160,72 +161,43 @@ pub enum ExecutionState {
     Uninitialized,
 }
 
-/// A DataFusion `ExecutionPlan` for scanning `pg_search` index segments.
-///
-/// Before task specialization, this plan's `output_partitioning` declares the planner-selected
-/// global partition count. Each specialized variant then exposes one local partition while
-/// retaining the global partition count and its `assigned_partition`, so local `execute(0)`
-/// consumes exactly the assigned slice of the workload.
-pub struct PgSearchScanPlan {
+/// Shared leaf-scan state, metadata, dynamic filters, deferred columns, partitioning, and
+/// dispatch serialization plumbing shared between [`PgSearchScanPlan`] and
+/// [`crate::scan::vector_cluster_scan_exec::VectorClusterScanExec`].
+pub struct IndexScanCore {
     /// State consumed exactly once by this plan or one of its task-specialized clones.
-    ///
-    /// Wrapped in a `Mutex` to allow taking ownership of the scanner during `execute()`, with
-    /// inner Postgres/Tantivy fields wrapped in `MainThread` to satisfy `ExecutionPlan`'s
-    /// `Send + Sync` bounds (`MainThread::clone`, `MainThread::drop`, and token-gated
-    /// `run_on_main_thread` access route all inner operations to the backend's main thread).
-    state: Mutex<ExecutionState>,
+    pub(crate) state: Mutex<ExecutionState>,
     /// Estimated row count, computed once at construction.
-    /// Stored separately so `partition_statistics` is deterministic, even after
-    /// the state has been consumed.
-    planner_estimated_rows: u64,
+    pub(crate) planner_estimated_rows: u64,
     /// Candidate and pruned segment counts from this plan's static execution-time proof.
-    /// Seeded from the reader when already cached and computed on demand for EXPLAIN.
-    /// The reader still retains the full manifest/DSM view; this is an estimate and never
-    /// a segment-identity authority.
-    segment_pruning: OnceLock<SegmentPruningEstimate>,
-    /// Number of partitions in the scan before task specialization. A specialized variant's
-    /// `output_partitioning` is always one, so this count is serialized separately and used to
-    /// rebuild the original range boundaries when the variant is decoded on its worker.
-    global_partition_count: usize,
-    properties: Arc<PlanProperties>,
-    resolved_query: Arc<SearchQueryInput>,
-    /// Dynamic filters pushed down from parent operators (e.g. Top K threshold
-    /// from SortExec, join-key bounds from HashJoinExec). Each batch produced
-    /// by the scanner is filtered against all of these expressions so that rows
-    /// which cannot contribute to the final result are pruned early.
-    dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
+    pub(crate) segment_pruning: OnceLock<SegmentPruningEstimate>,
+    /// Number of partitions in the scan before task specialization.
+    pub(crate) global_partition_count: usize,
+    pub(crate) resolved_query: Arc<SearchQueryInput>,
+    /// Dynamic filters pushed down from parent operators (Top-K thresholds, join-key bounds).
+    pub(crate) dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
     /// Metrics for EXPLAIN ANALYZE.
-    metrics: ExecutionPlanMetricsSet,
-    deferred_fields: Vec<DeferredField>,
-    /// String columns the placement rule handed back to the scan to decode, kept for EXPLAIN
-    /// so the decision is visible where it was made.
-    eager_fields: Vec<String>,
+    pub(crate) metrics: ExecutionPlanMetricsSet,
+    pub(crate) deferred_fields: Vec<DeferredField>,
+    /// String columns the placement rule handed back to the scan to decode, kept for EXPLAIN.
+    pub(crate) eager_fields: Vec<String>,
     /// Shared FFHelper for deferred lookup and deferred visibility.
-    ///
-    /// A scan may participate in late materialization, deferred visibility, or both.
-    /// Callers decide whether they should use it by checking the deferred metadata,
-    /// and cloning the Arc is cheap.
-    ffhelper: Option<Arc<FFHelper>>,
+    pub(crate) ffhelper: Option<Arc<FFHelper>>,
     pub indexrelid: u32,
     pub table_alias: String,
     /// The JoinScan source identity when visibility is deferred.
-    deferred_ctid_plan_position: Option<usize>,
-    range_split_points: Option<RangeSplitPoints>,
-    /// Global partition selected for a task-specialized variant. When present, this plan
-    /// exposes one local partition and maps `execute(0)` back to this global partition.
+    pub(crate) deferred_ctid_plan_position: Option<usize>,
+    pub(crate) range_split_points: Option<RangeSplitPoints>,
+    /// Global partition selected for a task-specialized variant.
     pub assigned_partition: Option<usize>,
     pub partition_segments: Option<PartitionSegments>,
     pub scan_mode: crate::scan::ScanMode,
-    /// Optional iterative Top-K windowing configuration.
-    lazy_sort: Option<LazySortConfig>,
-    /// Fallback ExprContext guard created during dispatch decode when heap filters are present
-    /// but no external ExprContext was supplied through the codec. Kept alive on the plan so
-    /// the underlying ExprContext remains valid across execution.
-    _expr_context_guard:
+    /// Fallback ExprContext guard created during dispatch decode when heap filters are present.
+    pub(crate) _expr_context_guard:
         Option<Arc<crate::postgres::customscan::mpp::MainThread<ExprContextGuard>>>,
 }
 
-impl Clone for PgSearchScanPlan {
+impl Clone for IndexScanCore {
     fn clone(&self) -> Self {
         let state_guard = self.state.lock().unwrap();
         let new_state = state_guard.clone();
@@ -234,7 +206,6 @@ impl Clone for PgSearchScanPlan {
             planner_estimated_rows: self.planner_estimated_rows,
             segment_pruning: self.segment_pruning.clone(),
             global_partition_count: self.global_partition_count,
-            properties: Arc::clone(&self.properties),
             resolved_query: self.resolved_query.clone(),
             dynamic_filters: self.dynamic_filters.clone(),
             metrics: self.metrics.clone(),
@@ -248,35 +219,73 @@ impl Clone for PgSearchScanPlan {
             assigned_partition: self.assigned_partition,
             partition_segments: self.partition_segments.clone(),
             scan_mode: self.scan_mode.clone(),
-            lazy_sort: self.lazy_sort.clone(),
             _expr_context_guard: self._expr_context_guard.clone(),
         }
     }
 }
 
-impl std::fmt::Debug for PgSearchScanPlan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PgSearchScanPlan")
-            .field("properties", &self.properties)
-            .finish()
-    }
+/// Unpacked execution state returned by [`IndexScanCore::take_for_execute`].
+pub(crate) struct TakenExecutionState {
+    pub(crate) target_partition: usize,
+    pub(crate) scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
+    pub(crate) parallel_state:
+        Option<crate::postgres::customscan::mpp::MainThread<*mut ParallelScanState>>,
+    pub(crate) range_boundaries: Option<RangePartitioning>,
+    pub(crate) is_parallel: bool,
 }
 
-impl PgSearchScanPlan {
-    /// Creates a new PgSearchScanPlan with pre-opened segments.
-    ///
-    /// # Arguments
-    ///
-    /// * `state` - The pre-opened scan state (or None for tests)
-    /// * `schema` - Arrow schema for the output
-    /// * `resolved_query` - The filter-combined, param-solved query the readers were opened
-    ///   with. Used for EXPLAIN and shipped on dispatch.
-    /// * `partition_count` - Planner-selected number of global partitions. Non-range scans cap
-    ///   this at their segment count; range scans may expose more partitions than segments.
+/// Outcome of merging parent dynamic filters in `handle_child_pushdown_result`.
+pub(crate) enum DynamicFilterMerge {
+    Changed {
+        new_core: Box<IndexScanCore>,
+        filters: Vec<PushedDown>,
+    },
+    Unchanged {
+        filters: Vec<PushedDown>,
+    },
+    NoDynamic,
+}
+
+/// Transport-neutral descriptor for [`IndexScanCore`], embedded inside both
+/// `PgSearchScanPlan` and `VectorClusterScanExec` dispatch payloads.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct IndexScanCoreDescriptor {
+    pub(crate) schema_proto: Vec<u8>,
+    pub(crate) dynamic_filters: Vec<Vec<u8>>,
+    pub(crate) score_needed: bool,
+    pub(crate) indexrelid: u32,
+    pub(crate) table_alias: String,
+    pub(crate) deferred_fields: Vec<DeferredField>,
+    pub(crate) eager_fields: Vec<String>,
+    pub(crate) deferred_ctid_plan_position: Option<usize>,
+    pub(crate) which_fast_fields: Vec<WhichFastField>,
+    pub(crate) heap_relid: u32,
+    pub(crate) batch_size_hint: Option<usize>,
+    pub(crate) source_idx: Option<usize>,
+    pub(crate) planner_estimated_rows: u64,
+    pub(crate) global_partition_count: usize,
+    pub(crate) range_split_points: Option<RangeSplitPoints>,
+    pub(crate) check_visibility: bool,
+    pub(crate) assigned_partition: Option<usize>,
+    pub(crate) partition_segments: Option<PartitionSegments>,
+    pub(crate) scan_mode: crate::scan::ScanMode,
+    pub(crate) vector_filter_strategy: Option<VectorFilterStrategy>,
+}
+
+/// Result of decoding an [`IndexScanCoreDescriptor`] on a worker.
+pub(crate) struct DecodedIndexScanCore {
+    pub(crate) core: IndexScanCore,
+    pub(crate) schema: SchemaRef,
+    pub(crate) partitioning: Partitioning,
+    pub(crate) assigned_partition: Option<usize>,
+    pub(crate) classified: Option<ReceivedClassification>,
+}
+
+impl IndexScanCore {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         state: Option<ScanState>,
-        schema: SchemaRef,
+        schema: &SchemaRef,
         resolved_query: Arc<SearchQueryInput>,
         deferred_fields: Vec<DeferredField>,
         ffhelper: Option<Arc<FFHelper>>,
@@ -285,32 +294,21 @@ impl PgSearchScanPlan {
         partition_count: usize,
         parallel_state: Option<*mut crate::postgres::ParallelScanState>,
         range_split_points: Option<RangeSplitPoints>,
-    ) -> Self {
+    ) -> (Self, Partitioning) {
         let needs_ffhelper = !deferred_fields.is_empty() || deferred_ctid_plan_position.is_some();
         if needs_ffhelper && ffhelper.is_none() {
             panic!("deferred lookup/visibility requires an FFHelper, but ffhelper is None");
         }
-        // The split points seat only so many partitions; a task past them would be empty.
         let partition_count = range_split_points
             .as_ref()
             .map_or(partition_count, |points| {
                 points.partitions_for(partition_count)
             });
-        // Output partitioning tells datafusion-distributed how many tasks this leaf can naturally split into.
-        // If state is None, execute() will return an EmptyStream for this single partition.
         let range_boundaries = range_split_points
             .as_ref()
             .map(|s| s.build(partition_count));
         let partitioning =
-            declared_partitioning(&schema, partition_count, range_split_points.as_ref());
-        let eq_properties = build_equivalence_properties(schema, None);
-
-        let properties = Arc::new(PlanProperties::new(
-            eq_properties,
-            partitioning,
-            EmissionType::Incremental,
-            Boundedness::Bounded,
-        ));
+            declared_partitioning(schema, partition_count, range_split_points.as_ref());
 
         let planner_estimated_rows = state
             .as_ref()
@@ -323,9 +321,6 @@ impl PgSearchScanPlan {
         if range_split_points.is_none()
             && let Some(pruning) = segment_pruning
         {
-            // A partition count exceeding the segment count indicates a bug in
-            // pg_search_scan_desired_task_count, which should cap the tasks
-            // to the segment count when range partitioning is off.
             assert!(
                 partition_count <= pruning.candidate_segments.max(1),
                 "partition_count {} exceeds segment_count {}",
@@ -344,6 +339,8 @@ impl PgSearchScanPlan {
                 if let Some(boundaries) = range_boundaries {
                     ExecutionState::RangePartitioned {
                         range_boundaries: boundaries,
+                        parallel_state: parallel_state
+                            .map(crate::postgres::customscan::mpp::MainThread::new),
                         scan_state: Box::new(crate::postgres::customscan::mpp::MainThread::new(s)),
                     }
                 } else {
@@ -358,12 +355,11 @@ impl PgSearchScanPlan {
             None => ExecutionState::Uninitialized,
         };
 
-        Self {
+        let core = Self {
             state: Mutex::new(exec_state),
             planner_estimated_rows,
             segment_pruning: segment_pruning.map(OnceLock::from).unwrap_or_default(),
             global_partition_count: partition_count,
-            properties,
             resolved_query,
             dynamic_filters: Vec::new(),
             metrics: ExecutionPlanMetricsSet::new(),
@@ -377,134 +373,21 @@ impl PgSearchScanPlan {
             assigned_partition: None,
             partition_segments: None,
             scan_mode,
-            lazy_sort: None,
             _expr_context_guard: None,
-        }
+        };
+        (core, partitioning)
     }
 
-    pub fn with_table_alias(mut self, table_alias: impl Into<String>) -> Self {
-        self.table_alias = table_alias.into();
-        self
-    }
-
-    /// Seeds `lazy_sort` with a vector distance `ORDER BY` pushed down to this scan.
-    /// `RankJoinRule` later populates `ordering`, secondary tie-breakers, and `initial_window`.
-    pub fn with_vector_order_by(mut self, vector_order_by: Option<OrderByInfo>) -> Self {
-        if let Some(order_by) = vector_order_by {
-            // Only the field: a parameter's query vector is resolved at execution, after a plain
-            // EXPLAIN has built this plan.
-            let OrderByFeature::VectorDistance { name: field, .. } = &order_by.feature else {
-                panic!("vector ordering must reference a vector field");
-            };
-            run_on_main_thread(|token| {
-                let mut state = self.state.lock().unwrap();
-                let scan_state = match &mut *state {
-                    ExecutionState::Shared { scan_state, .. }
-                    | ExecutionState::RangePartitioned { scan_state, .. } => {
-                        scan_state.get_mut(token)
-                    }
-                    ExecutionState::Consumed | ExecutionState::Uninitialized => return,
-                };
-                let reader = &mut scan_state.reader;
-                reader.vector_filter_strategy = Some(
-                    reader
-                        .plan_vector_filter(field)
-                        .expect("vector filter planning should succeed"),
-                );
-            });
-            self.lazy_sort = Some(LazySortConfig {
-                orderby_info: Some(vec![order_by]),
-                ordering: None,
-                initial_window: 0.0,
-                unpushed_join_selectivity: TopKSelectivity::ALL,
-                parallel_mode: LazyParallelMode::Unpartitioned,
-                telemetry: None,
-            });
-        }
-        self
-    }
-
-    pub fn vector_order_by(&self) -> Option<&OrderByInfo> {
-        self.lazy_sort
-            .as_ref()?
-            .orderby_info
-            .as_deref()?
-            .first()
-            .filter(|ob| ob.is_vector_distance())
-    }
-
-    /// Configures this scan to execute iterative, expanding-window Top-K pulls via
-    /// `SearchIndexReader::search_top_k_in_segments` (or range-filtered variants when
-    /// range-partitioned) instead of streaming segment-by-segment.
-    pub fn with_lazy_sort(mut self, lazy_sort: LazySortConfig) -> Self {
-        let schema = self.properties.eq_properties.schema().clone();
-        if self.range_split_points.is_none()
-            && lazy_sort.parallel_mode == LazyParallelMode::Unpartitioned
-        {
-            let mut state_guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let ExecutionState::Shared { parallel_state, .. } = &mut *state_guard {
-                *parallel_state = None;
-            }
-        }
-        self.lazy_sort = Some(lazy_sort);
-        self.rebuild_properties_with_schema(schema);
-        self
-    }
-
-    /// Collapses a range-partitioned or multi-partition scan to a single `Shared` partition
-    /// (`UnknownPartitioning(1)`). Used when a rank join cannot be co-partitioned in a single
-    /// stage and therefore falls back to `PartitionMode::CollectLeft`
-    /// (TODO: <https://github.com/paradedb/paradedb/issues/5559>,
-    /// <https://github.com/paradedb/paradedb/issues/7242>).
-    pub fn into_single_shared_partition(mut self) -> Self {
-        self.global_partition_count = 1;
-        self.range_split_points = None;
-        self.assigned_partition = None;
-        self.partition_segments = None;
-        {
-            let mut state_guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let new_state =
-                match std::mem::replace(&mut *state_guard, ExecutionState::Uninitialized) {
-                    ExecutionState::RangePartitioned { scan_state, .. }
-                    | ExecutionState::Shared { scan_state, .. } => ExecutionState::Shared {
-                        is_parallel: false,
-                        parallel_state: None,
-                        scan_state,
-                    },
-                    other => other,
-                };
-            *state_guard = new_state;
-        }
-        let schema = self.properties.eq_properties.schema().clone();
-        self.rebuild_properties_with_schema(schema);
-        self
-    }
-
-    pub fn lazy_sort(&self) -> Option<&LazySortConfig> {
-        self.lazy_sort.as_ref()
-    }
-
-    /// Returns a new copy of this plan resized to support exactly `target_partitions`.
-    ///
-    /// This allows distributed task specialization (`on_task_specialization_event`) to override
-    /// the natural partition count of this plan when limited cluster resources prevent executing
-    /// the original quantity.
-    ///
-    /// - For `Shared` mode, simply modifies the exposed metadata.
-    /// - For `RangePartitioned` mode, it asks the internal `range_split_points` to
-    ///   down-sample the partitioning bounds so the new partition count has roughly
-    ///   uniformly distributed boundaries. The count never exceeds what the points seat.
-    pub fn repartition(&self, target_partitions: usize) -> Result<Arc<dyn ExecutionPlan>> {
+    pub(crate) fn repartition_core(
+        &self,
+        target_partitions: usize,
+        schema: &SchemaRef,
+        op_name: &str,
+    ) -> Result<(Self, Partitioning)> {
         if self.assigned_partition.is_some() {
-            return Err(DataFusionError::Internal(
-                "Cannot repartition a task-specialized PgSearchScanPlan".into(),
-            ));
+            return Err(DataFusionError::Internal(format!(
+                "Cannot repartition a task-specialized {op_name}"
+            )));
         }
         let target_partitions = self
             .range_split_points
@@ -525,55 +408,45 @@ impl PgSearchScanPlan {
                     parallel_state: parallel_state.clone(),
                     scan_state: scan_state.clone(),
                 },
-                ExecutionState::RangePartitioned { scan_state, .. } => {
-                    ExecutionState::RangePartitioned {
-                        range_boundaries: self
-                            .range_split_points
-                            .as_ref()
-                            .unwrap()
-                            .build(target_partitions),
-                        scan_state: scan_state.clone(),
-                    }
-                }
+                ExecutionState::RangePartitioned {
+                    parallel_state,
+                    scan_state,
+                    ..
+                } => ExecutionState::RangePartitioned {
+                    range_boundaries: self
+                        .range_split_points
+                        .as_ref()
+                        .unwrap()
+                        .build(target_partitions),
+                    parallel_state: parallel_state.clone(),
+                    scan_state: scan_state.clone(),
+                },
                 ExecutionState::Uninitialized => ExecutionState::Uninitialized,
                 ExecutionState::Consumed => {
-                    return Err(DataFusionError::Internal(
-                        "Cannot repartition a consumed PgSearchScanPlan".to_string(),
-                    ));
+                    return Err(DataFusionError::Internal(format!(
+                        "Cannot repartition a consumed {op_name}"
+                    )));
                 }
             }
         };
 
-        let partitioning = declared_partitioning(
-            self.properties.eq_properties.schema(),
-            target_partitions,
-            self.range_split_points.as_ref(),
-        );
-        let new_properties = Arc::new(
-            PlanProperties::clone(self.properties.as_ref()).with_partitioning(partitioning),
-        );
-
-        Ok(self.with_overrides(
-            new_state,
-            new_properties,
-            self.dynamic_filters.clone(),
-            target_partitions,
-        ))
+        let partitioning =
+            declared_partitioning(schema, target_partitions, self.range_split_points.as_ref());
+        let mut new_core = self.clone_with_state(new_state, self.dynamic_filters.clone());
+        new_core.global_partition_count = target_partitions;
+        Ok((new_core, partitioning))
     }
 
-    fn with_overrides(
+    pub(crate) fn clone_with_state(
         &self,
         state: ExecutionState,
-        properties: Arc<PlanProperties>,
         dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
-        global_partition_count: usize,
-    ) -> Arc<Self> {
-        Arc::new(Self {
+    ) -> Self {
+        Self {
             state: Mutex::new(state),
             planner_estimated_rows: self.planner_estimated_rows,
             segment_pruning: self.segment_pruning.clone(),
-            global_partition_count,
-            properties,
+            global_partition_count: self.global_partition_count,
             resolved_query: self.resolved_query.clone(),
             dynamic_filters,
             metrics: self.metrics.clone(),
@@ -587,32 +460,19 @@ impl PgSearchScanPlan {
             assigned_partition: self.assigned_partition,
             partition_segments: self.partition_segments.clone(),
             scan_mode: self.scan_mode.clone(),
-            lazy_sort: self.lazy_sort.clone(),
             _expr_context_guard: self._expr_context_guard.clone(),
-        })
+        }
     }
 
-    /// Returns a variant of this plan configured to execute assigned partition `assigned`.
-    ///
-    /// The variant declares `Partitioning::UnknownPartitioning(1)` so DataFusion treats
-    /// it as a single-partition plan, while `assigned_partition` records which partition's
-    /// workload (range bounds or parallel state assignment) this variant executes.
-    pub fn with_assigned_partition(&self, assigned: usize) -> Arc<Self> {
-        self.assign_partition(assigned, None)
-            .expect("assignment without a received classification cannot be rejected")
-    }
-
-    /// Like [`Self::with_assigned_partition`], but reuses a received classification when it
-    /// names exactly this reader's segment view; see [`ReceivedClassification`] for what a
-    /// mismatch means.
-    pub fn assign_partition(
+    pub(crate) fn assign_partition_core(
         &self,
         assigned: usize,
         classified: Option<ReceivedClassification>,
-    ) -> Result<Arc<Self>> {
+        op_name: &str,
+    ) -> Result<Self> {
         assert!(
             self.assigned_partition.is_none(),
-            "PgSearchScanPlan is already task-specialized"
+            "{op_name} is already task-specialized"
         );
         assert!(
             assigned < self.global_partition_count,
@@ -624,11 +484,6 @@ impl PgSearchScanPlan {
         if let ExecutionState::Shared { is_parallel, .. } = variant.state.get_mut().unwrap() {
             *is_parallel = true;
         }
-        let new_properties = Arc::new(
-            PlanProperties::clone(variant.properties.as_ref())
-                .with_partitioning(Partitioning::UnknownPartitioning(1)),
-        );
-        variant.properties = new_properties;
         if let Some(ref range_split_points) = self.range_split_points {
             let boundaries = range_split_points.build(self.global_partition_count);
             let state = self.state.lock().unwrap();
@@ -642,11 +497,10 @@ impl PgSearchScanPlan {
                                 | ReceivedClassification::Snapshot(segments),
                             ) if segments.covers_view(reader) => Ok(segments),
                             Some(ReceivedClassification::SharedView(_)) => {
-                                Err(DataFusionError::Internal(
-                                    "PgSearchScan dispatch: partition classification does not match \
+                                Err(DataFusionError::Internal(format!(
+                                    "{op_name} dispatch: partition classification does not match \
                                      the worker's segment view"
-                                        .into(),
-                                ))
+                                )))
                             }
                             _ => Ok(segments_for_partition(reader, &boundaries, assigned)),
                         }
@@ -655,63 +509,68 @@ impl PgSearchScanPlan {
                 variant.partition_segments = Some(partition_segments);
             }
         }
-        Ok(Arc::new(variant))
+        Ok(variant)
     }
 
-    /// Late-bind the shared `ParallelScanState` into this scan's execution state (#5667).
-    ///
-    /// Under the plan-first MPP launch the leader builds its plan before the DSM exists, so
-    /// `Shared` scans start with `parallel_state: None`. Once the DSM is created and populated,
-    /// the launch stamps the leader's pointer in here — before the first `execute()`, which is
-    /// the only reader of the field. Vector scans also bind their work counter to their source
-    /// in the DSM, including range-partitioned scans.
-    ///
-    /// # Safety
-    /// `ps` must point to initialized scan DSM that outlives this plan and its streams.
-    pub unsafe fn set_parallel_state(&self, ps: *mut ParallelScanState) {
+    pub(crate) unsafe fn set_parallel_state_core(
+        &self,
+        ps: *mut ParallelScanState,
+        bind_shared_parallel_state: bool,
+    ) {
         let mut state_guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let ExecutionState::Shared {
-            is_parallel,
-            parallel_state,
-            ..
-        } = &mut *state_guard
-        {
-            *is_parallel = true;
-            if self
-                .lazy_sort
-                .as_ref()
-                .is_none_or(|ls| ls.parallel_mode != LazyParallelMode::Unpartitioned)
-            {
+        match &mut *state_guard {
+            ExecutionState::Shared {
+                is_parallel,
+                parallel_state,
+                ..
+            } => {
+                *is_parallel = true;
+                if bind_shared_parallel_state {
+                    *parallel_state = Some(crate::postgres::customscan::mpp::MainThread::new(ps));
+                }
+            }
+            ExecutionState::RangePartitioned { parallel_state, .. } => {
                 *parallel_state = Some(crate::postgres::customscan::mpp::MainThread::new(ps));
             }
+            _ => {}
         }
-        run_on_main_thread(|token| {
-            let scan_state = match &*state_guard {
-                ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => scan_state.get(token),
-                _ => return,
-            };
-            if let Some(routing) = &scan_state.reader.vector_routing_plan {
-                routing.work.get_or_init(|| unsafe {
-                    crate::index::reader::vector::shared_vector_work(
-                        ps,
-                        scan_state.source_idx.unwrap_or(0),
-                    )
-                });
-            }
-        });
     }
 
     pub fn has_deferred_fields(&self) -> bool {
         !self.deferred_fields.is_empty()
     }
 
-    /// The `ParallelScanState` pool this scan claims segments from; `None` for a serial scan.
-    /// Only meaningful before execution: a consumed or never-initialized scan has no pool to
-    /// report, and asking is a caller bug.
+    pub fn deferred_fields(&self) -> &[DeferredField] {
+        &self.deferred_fields
+    }
+
+    pub fn ffhelper(&self) -> Option<Arc<FFHelper>> {
+        self.ffhelper.clone()
+    }
+
+    pub fn deferred_ctid_plan_position(&self) -> Option<usize> {
+        self.deferred_ctid_plan_position
+    }
+
+    pub fn table_alias(&self) -> &str {
+        &self.table_alias
+    }
+
+    pub fn planner_estimated_rows(&self) -> u64 {
+        self.planner_estimated_rows
+    }
+
+    pub fn resolved_query(&self) -> &SearchQueryInput {
+        &self.resolved_query
+    }
+
+    pub fn scan_mode(&self) -> &crate::scan::ScanMode {
+        &self.scan_mode
+    }
+
     pub fn source_idx(&self) -> Option<usize> {
         let state_guard = self
             .state
@@ -726,24 +585,14 @@ impl PgSearchScanPlan {
             }
             ExecutionState::Consumed | ExecutionState::Uninitialized => {
                 pgrx::error!(
-                    "PgSearchScan source_idx: scan {} has no execution state to read a pool from",
+                    "IndexScan source_idx: scan {} has no execution state to read a pool from",
                     self.table_alias
                 )
             }
         }
     }
 
-    /// The planner's row estimate for this scan, whole-plan and never divided among the
-    /// partitions the way `partition_statistics` divides it.
-    pub fn planner_estimated_rows(&self) -> u64 {
-        self.planner_estimated_rows
-    }
-
-    pub fn table_alias(&self) -> &str {
-        &self.table_alias
-    }
-
-    fn segment_pruning(&self) -> SegmentPruningEstimate {
+    pub(crate) fn segment_pruning(&self) -> SegmentPruningEstimate {
         *self.segment_pruning.get_or_init(|| {
             let state_guard = self
                 .state
@@ -763,8 +612,6 @@ impl PgSearchScanPlan {
         })
     }
 
-    /// Estimated fraction `[0.0, 1.0]` of index documents matched by this scan
-    /// (`planner_estimated_rows / total_docs`).
     pub fn estimated_selectivity(&self) -> TopKSelectivity {
         let total_docs = {
             let state_guard = self
@@ -792,325 +639,32 @@ impl PgSearchScanPlan {
         }
     }
 
-    /// For `ScanMode::Tagged`, estimates the fraction `[0.0, 1.0]` of documents in this scan
-    /// matching at least one of its `local_queries` (`1 - prod_i (1 - s_i)`).
-    /// Returns `None` when the scan is not in `ScanMode::Tagged`.
-    pub fn estimated_tagged_selectivity(&self) -> Option<TopKSelectivity> {
-        let crate::scan::ScanMode::Tagged { local_queries, .. } = &self.scan_mode else {
-            return None;
-        };
-        if local_queries.is_empty() {
-            return Some(TopKSelectivity(0.0));
-        }
-        let state_guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match &*state_guard {
-            ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
-                let combined = crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                    let reader = &scan_state.get(token).reader;
-                    local_queries
-                        .iter()
-                        .map(|tq| TopKSelectivity(reader.estimate_query_selectivity(&tq.query)))
-                        .fold(TopKSelectivity(0.0), TopKSelectivity::or)
-                });
-                Some(combined)
-            }
-            ExecutionState::Consumed | ExecutionState::Uninitialized => {
-                drop(state_guard);
-                Some(self.estimated_selectivity())
-            }
-        }
-    }
-
-    pub fn resolved_query(&self) -> &SearchQueryInput {
-        &self.resolved_query
-    }
-
-    pub fn scan_mode(&self) -> &crate::scan::ScanMode {
-        &self.scan_mode
-    }
-
-    /// Returns `true` when this scan is in `ScanMode::Disjunctive` (`RankJoinRule`
-    /// elided predicate tagging for an eligible `RankJoinExec` subtree).
-    pub fn is_tagless_disjunctive(&self) -> bool {
-        matches!(self.scan_mode, crate::scan::ScanMode::Disjunctive { .. })
-    }
-
-    /// Converts a `ScanMode::Tagged` scan into a tagless `ScanMode::Disjunctive` scan for
-    /// `RankJoinExec` if `base_query` is answered entirely by the index and all of its
-    /// `local_queries` are in `elided_tags`. Strips the tag columns from the output schema and
-    /// scanner configuration, records the matched tag names in `matched_tags`, and returns the
-    /// positional `old_col_idx -> Option<new_col_idx>` mapping.
-    ///
-    /// The base query becomes a `0.0`-score filter (`prepare_sa_and_ra`), because `RankJoinExec`
-    /// bounds a partner found only by `RA` at `0.0`. Only a constant-score restriction
-    /// (`SearchQueryInput::is_pushdown_filter`) qualifies; a scored base, or one with heap
-    /// filters that `SA` cannot apply before pulling a window, keeps `HashJoinExec` with its
-    /// score intact.
-    pub fn with_elided_disjunctive_tags(
+    pub(crate) fn with_deferred_placement_core(
         &self,
-        elided_tags: &std::collections::BTreeSet<String>,
-        matched_tags: &mut std::collections::BTreeSet<String>,
-    ) -> std::result::Result<(Self, Vec<Option<usize>>), RankJoinDeclineReason> {
-        let crate::scan::ScanMode::Tagged {
-            base_query,
-            local_queries,
-        } = &self.scan_mode
-        else {
-            return Err(RankJoinDeclineReason::DisjunctiveFilterNotPureOr);
-        };
-        if local_queries.is_empty()
-            || !local_queries
-                .iter()
-                .all(|tq| elided_tags.contains(&tq.tag_name))
-        {
-            return Err(RankJoinDeclineReason::DisjunctiveFilterNotPureOr);
-        }
-        if base_query.has_heap_filters() {
-            return Err(RankJoinDeclineReason::DisjunctiveLeafHasHeapFilter {
-                table: self.table_alias.clone(),
-            });
-        }
-        {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let is_pushdown = match &*state {
-                ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => {
-                    crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                        let schema = scan_state.get(token).reader.schema();
-                        base_query
-                            .is_pushdown_filter(&|field| schema.is_term_filter_field(field.root()))
-                    })
-                }
-                ExecutionState::Uninitialized | ExecutionState::Consumed => {
-                    base_query.is_pushdown_filter(&|_| false)
-                }
-            };
-            if !is_pushdown {
-                return Err(
-                    RankJoinDeclineReason::DisjunctiveLeafBaseNotPushdownFilter {
-                        table: self.table_alias.clone(),
-                    },
-                );
-            }
-        }
-        matched_tags.extend(local_queries.iter().map(|tq| tq.tag_name.clone()));
-        let disjunct_queries = local_queries.iter().map(|tq| tq.query.clone()).collect();
-        let new_scan_mode =
-            crate::scan::ScanMode::disjunctive(base_query.clone(), disjunct_queries);
-
-        let old_schema = self.properties.eq_properties.schema();
-        let mut fields = Vec::with_capacity(old_schema.fields().len());
-        let mut old_to_new = Vec::with_capacity(old_schema.fields().len());
-        for f in old_schema.fields() {
-            if elided_tags.contains(f.name()) {
-                old_to_new.push(None);
-            } else {
-                old_to_new.push(Some(fields.len()));
-                fields.push(f.as_ref().clone());
-            }
-        }
-
-        let mut plan = self.clone();
-        plan.scan_mode = new_scan_mode.clone();
-        plan.rebuild_properties_with_schema(Arc::new(arrow_schema::Schema::new(fields)));
-
-        let mut state = plan
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let ExecutionState::Shared { scan_state, .. }
-        | ExecutionState::RangePartitioned { scan_state, .. } = &mut *state
-        {
-            crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                let ss = scan_state.get_mut(token);
-                ss.scanner_config.which_fast_fields.retain(
-                    |wff| !matches!(wff, WhichFastField::MatchTag(name) if elided_tags.contains(name)),
-                );
-                ss.scanner_config.scan_mode = new_scan_mode;
-                ss.ffhelper = Arc::new(FFHelper::with_fields(
-                    &ss.reader,
-                    &ss.scanner_config.which_fast_fields,
-                ));
-            });
-        }
-        drop(state);
-        Ok((plan, old_to_new))
-    }
-
-    fn rebuild_properties_with_schema(&mut self, schema: SchemaRef) {
-        let partitioning = if self.assigned_partition.is_some() {
-            Partitioning::UnknownPartitioning(1)
-        } else {
-            declared_partitioning(
-                &schema,
-                self.global_partition_count,
-                self.range_split_points.as_ref(),
-            )
-        };
-        self.properties = Arc::new(PlanProperties::new(
-            build_equivalence_properties(schema, self.lazy_sort.as_ref()),
-            partitioning,
-            EmissionType::Incremental,
-            Boundedness::Bounded,
-        ));
-    }
-
-    pub fn deferred_fields(&self) -> &[DeferredField] {
-        &self.deferred_fields
-    }
-
-    fn check_scalar_search_field(
-        &self,
-        col_idx: usize,
-        pred: impl FnOnce(
-            crate::index::fast_fields_helper::FieldDelivery,
-            &crate::schema::SearchField,
-        ) -> bool
-        + Send,
-    ) -> bool {
-        let state_guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match &*state_guard {
-            ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
-                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                    let ss = scan_state.get(token);
-                    let Some(WhichFastField::Named {
-                        name,
-                        cardinality: crate::index::fast_fields_helper::FieldCardinality::Scalar,
-                        delivery,
-                        ..
-                    }) = ss.scanner_config.which_fast_fields.get(col_idx)
-                    else {
-                        return false;
-                    };
-                    ss.reader
-                        .schema()
-                        .search_field(name)
-                        .is_some_and(|sf| pred(*delivery, &sf))
-                })
-            }
-            ExecutionState::Uninitialized | ExecutionState::Consumed => false,
-        }
-    }
-
-    /// Returns `true` if `col_idx` refers to a scalar, non-deferred fast-field column backed by
-    /// a static fast-value type (`U64`, `I64`, `F64`, `Bool`, or `Date`) that can be sorted via
-    /// Tantivy's specialized `SortByStaticFastValue` Top-K collector in `LazySortMode`.
-    ///
-    /// TODO: Support `is_raw_sortable()` string and bytes fast fields as the primary sort key in
-    /// `RankJoinExec` (`RankJoinRule`'s lazy-sorted probe path already does):
-    /// <https://github.com/paradedb/paradedb/issues/7244>.
-    pub fn is_sortable_fast_field(&self, col_idx: usize) -> bool {
-        self.check_scalar_search_field(col_idx, |delivery, sf| {
-            delivery == crate::index::fast_fields_helper::FieldDelivery::Eager
-                && sf.is_numeric_fast()
-                && sf.is_raw_sortable()
-        })
-    }
-
-    /// Returns `true` if `col_idx` refers to a scalar, raw-sortable fast-field column that can be
-    /// used as the sort key at `position` in `LazySortConfig`'s `orderby_info`.
-    pub fn is_sortable_at_position(&self, col_idx: usize, position: usize) -> bool {
-        self.check_scalar_search_field(col_idx, |_, sf| {
-            sf.is_raw_sortable()
-                && crate::postgres::customscan::orderby::sortable_at_position(
-                    &sf.field_type(),
-                    position,
-                )
-        })
-    }
-
-    fn check_scalar_eager_column(
-        &self,
-        col_idx: usize,
-        check: impl FnOnce(&str, &DataType, &crate::schema::SearchIndexSchema) -> bool,
-    ) -> bool {
-        let schema = self.schema();
-        let Some(arrow_field) = schema.fields().get(col_idx) else {
-            return false;
-        };
-        let state_guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match &*state_guard {
-            ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
-                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                    let ss = scan_state.get(token);
-                    let Some(WhichFastField::Named {
-                        name,
-                        cardinality: crate::index::fast_fields_helper::FieldCardinality::Scalar,
-                        delivery: crate::index::fast_fields_helper::FieldDelivery::Eager,
-                        ..
-                    }) = ss.scanner_config.which_fast_fields.get(col_idx)
-                    else {
-                        return false;
-                    };
-                    name == arrow_field.name()
-                        && check(name, arrow_field.data_type(), ss.reader.schema())
-                })
-            }
-            ExecutionState::Uninitialized | ExecutionState::Consumed => false,
-        }
-    }
-
-    /// Returns `true` if `col_idx` refers to a scalar, eager index column whose name, Arrow
-    /// [`DataType`], and [`crate::schema::SearchIndexSchema`] entry are supported by
-    /// [`crate::scan::pre_filter::try_convert_rank_lookup_to_query`] for `RA` point lookups.
-    pub fn supports_ra_lookup_column(&self, col_idx: usize) -> bool {
-        self.check_scalar_eager_column(col_idx, crate::scan::pre_filter::supports_ra_lookup_column)
-    }
-
-    /// Returns `true` when `col_idx` is a scalar eager field supported for Tantivy dynamic join
-    /// filter pushdown (`InListExpr` and `HashTableLookupExpr`) at any build-side cardinality.
-    pub fn supports_probe_dynamic_filter_column(&self, col_idx: usize) -> bool {
-        self.check_scalar_eager_column(
-            col_idx,
-            crate::scan::pre_filter::supports_probe_dynamic_filter_column,
-        )
-    }
-
-    /// Rebuilds this scan with deferred columns moved into it: the `fetch_at_scan` names
-    /// leave as term ordinals, the `eager` names leave decoded. An eager column changes the
-    /// scan's output type, so its schema and properties are rebuilt and the scanner reads the
-    /// column as a plain named field, which also gives it the larger decode batch.
-    pub fn with_deferred_placement(
-        &self,
+        old_schema: &SchemaRef,
         fetch_at_scan: &[String],
         eager: &[String],
-    ) -> Result<Arc<Self>> {
-        let mut plan = self.clone();
-        for d in plan.deferred_fields.iter_mut() {
+    ) -> Result<(Self, Option<SchemaRef>)> {
+        let mut core = self.clone();
+        for d in core.deferred_fields.iter_mut() {
             if fetch_at_scan.contains(&d.name) {
                 d.fetch_at_scan = true;
             }
         }
         if eager.is_empty() {
-            return Ok(Arc::new(plan));
+            return Ok((core, None));
         }
 
-        let eager_types: Vec<(String, DataType)> = plan
+        let eager_types: Vec<(String, DataType)> = core
             .deferred_fields
             .iter()
             .filter(|d| eager.contains(&d.name))
             .map(|d| (d.name.clone(), decoded_data_type(d.terms, d.cardinality)))
             .collect();
-        plan.deferred_fields.retain(|d| !eager.contains(&d.name));
-        plan.eager_fields
+        core.deferred_fields.retain(|d| !eager.contains(&d.name));
+        core.eager_fields
             .extend(eager_types.iter().map(|(name, _)| name.clone()));
 
-        let old_schema = self.properties.eq_properties.schema();
         let fields: Vec<arrow_schema::Field> = old_schema
             .fields()
             .iter()
@@ -1121,9 +675,9 @@ impl PgSearchScanPlan {
                 },
             )
             .collect();
-        plan.rebuild_properties_with_schema(Arc::new(arrow_schema::Schema::new(fields)));
+        let new_schema = Arc::new(arrow_schema::Schema::new(fields));
 
-        let mut state = plan.state.lock().unwrap();
+        let mut state = core.state.lock().unwrap();
         if let ExecutionState::Shared { scan_state, .. }
         | ExecutionState::RangePartitioned { scan_state, .. } = &mut *state
         {
@@ -1144,61 +698,196 @@ impl PgSearchScanPlan {
             });
         }
         drop(state);
-        Ok(Arc::new(plan))
+        Ok((core, Some(new_schema)))
     }
 
-    pub fn ffhelper(&self) -> Option<Arc<FFHelper>> {
-        self.ffhelper.clone()
-    }
-
-    pub fn deferred_ctid_plan_position(&self) -> Option<usize> {
-        self.deferred_ctid_plan_position
-    }
-
-    /// Serialize this scan into a transport-neutral descriptor for leader dispatch.
-    ///
-    /// Only the recipe and the reader-rebuild inputs travel; the live `ScanState` (tantivy
-    /// readers, visibility checkers) is process-local and gets rebuilt on the receiving worker
-    /// from its own `ParallelScanState`. `scan_mode` carries the filter-combined,
-    /// param-solved query the reader was opened with, so the receiver needs no `ExprContext`.
-    ///
-    /// Installed dynamic filters travel as proto expression nodes stamped with their
-    /// `expression_id`; decoding the stage plan with a deduplicating proto converter re-shares
-    /// each filter's inner state with the operator that updates it (see
-    /// [`crate::scan::physical_codec::PgSearchPhysicalExtensionCodec::new_worker`]).
-    pub fn encode_for_dispatch(
+    pub(crate) fn merge_dynamic_filters(
         &self,
+        phase: FilterPushdownPhase,
+        child_pushdown_result: &ChildPushdownResult,
+        op_name: &str,
+    ) -> Result<DynamicFilterMerge> {
+        if !matches!(phase, FilterPushdownPhase::Post) {
+            return Ok(DynamicFilterMerge::NoDynamic);
+        }
+
+        let mut dynamic_filters = self.dynamic_filters.clone();
+        let mut filters = Vec::with_capacity(child_pushdown_result.parent_filters.len());
+        let mut saw_dynamic = false;
+        let mut changed = false;
+
+        for filter_result in &child_pushdown_result.parent_filters {
+            if filter_result.filter.is::<DynamicFilterPhysicalExpr>() {
+                saw_dynamic = true;
+                let incoming = &filter_result.filter;
+                let id = incoming.expression_id();
+                match dynamic_filters.iter_mut().find(|f| f.expression_id() == id) {
+                    Some(slot) if !Arc::ptr_eq(incoming, slot) => {
+                        *slot = Arc::clone(incoming);
+                        changed = true;
+                    }
+                    Some(_) => {}
+                    None => {
+                        dynamic_filters.push(Arc::clone(incoming));
+                        changed = true;
+                    }
+                };
+                filters.push(PushedDown::Yes);
+            } else {
+                filters.push(filter_result.any());
+            }
+        }
+
+        if changed {
+            let state = std::mem::take(&mut *self.state.lock().map_err(|e| {
+                DataFusionError::Internal(format!(
+                    "Failed to lock {op_name} state during filter pushdown: {e}"
+                ))
+            })?);
+            let new_core = Box::new(self.clone_with_state(state, dynamic_filters));
+            Ok(DynamicFilterMerge::Changed { new_core, filters })
+        } else if saw_dynamic {
+            Ok(DynamicFilterMerge::Unchanged { filters })
+        } else {
+            Ok(DynamicFilterMerge::NoDynamic)
+        }
+    }
+
+    pub(crate) fn partition_statistics_core(
+        &self,
+        local_partition_count: usize,
+        schema: &SchemaRef,
+        partition: Option<usize>,
+    ) -> Result<Arc<Statistics>> {
+        if let Some(partition) = partition
+            && partition >= local_partition_count
+        {
+            return Err(DataFusionError::Internal(format!(
+                "Partition {} out of range (have {} partitions)",
+                partition, local_partition_count
+            )));
+        }
+
+        let global_partition = self.assigned_partition.or(partition);
+        let num_rows = match global_partition {
+            None => Precision::Inexact(self.planner_estimated_rows as usize),
+            Some(_) => Precision::Inexact(
+                self.planner_estimated_rows as usize / self.global_partition_count.max(1),
+            ),
+        };
+
+        let column_statistics = schema
+            .fields
+            .iter()
+            .map(|_| ColumnStatistics::default())
+            .collect();
+
+        Ok(Arc::new(Statistics {
+            num_rows,
+            total_byte_size: Precision::Absent,
+            column_statistics,
+        }))
+    }
+
+    pub(crate) fn take_for_execute(
+        &self,
+        partition: usize,
+        local_partition_count: usize,
+        op_name: &str,
+    ) -> Result<Option<TakenExecutionState>> {
+        let mut state_guard = self.state.lock().map_err(|e| {
+            DataFusionError::Internal(format!("Failed to lock {op_name} state: {e}"))
+        })?;
+
+        if partition >= local_partition_count {
+            return Err(DataFusionError::Internal(format!(
+                "Partition {} out of range (have {} partitions)",
+                partition, local_partition_count
+            )));
+        }
+
+        let target_partition = self.assigned_partition.unwrap_or(partition);
+        let state = std::mem::replace(&mut *state_guard, ExecutionState::Consumed);
+        drop(state_guard);
+
+        match state {
+            ExecutionState::Shared {
+                is_parallel,
+                parallel_state,
+                scan_state,
+            } => Ok(Some(TakenExecutionState {
+                target_partition,
+                scan_state,
+                parallel_state,
+                range_boundaries: None,
+                is_parallel,
+            })),
+            ExecutionState::RangePartitioned {
+                range_boundaries,
+                parallel_state,
+                scan_state,
+            } => {
+                if target_partition > range_boundaries.split_points.len() {
+                    return Err(DataFusionError::Internal(format!(
+                        "partition {target_partition} lies past the {} split points",
+                        range_boundaries.split_points.len()
+                    )));
+                }
+                Ok(Some(TakenExecutionState {
+                    target_partition,
+                    scan_state,
+                    parallel_state,
+                    range_boundaries: Some(range_boundaries),
+                    is_parallel: true,
+                }))
+            }
+            ExecutionState::Consumed => Err(DataFusionError::Internal(format!(
+                "{op_name} partition {target_partition} executed more than once"
+            ))),
+            ExecutionState::Uninitialized => Ok(None),
+        }
+    }
+
+    pub(crate) fn encode_core_for_dispatch(
+        &self,
+        schema: &SchemaRef,
         codec: &dyn PhysicalExtensionCodec,
         proto_converter: &dyn PhysicalProtoConverterExtension,
-    ) -> Result<Vec<u8>> {
+        op_name: &str,
+    ) -> Result<IndexScanCoreDescriptor> {
         let state_guard = self
             .state
             .lock()
-            .map_err(|e| DataFusionError::Internal(format!("lock PgSearchScanPlan state: {e}")))?;
+            .map_err(|e| DataFusionError::Internal(format!("lock {op_name} state: {e}")))?;
         let state = match &*state_guard {
-            ExecutionState::Shared { scan_state, .. } => scan_state,
-            ExecutionState::RangePartitioned { scan_state, .. } => scan_state,
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => scan_state,
             _ => {
-                return Err(DataFusionError::Internal(
-                    "PgSearchScan dispatch: partition already consumed or uninitialized".into(),
-                ));
+                return Err(DataFusionError::Internal(format!(
+                    "{op_name} dispatch: partition already consumed or uninitialized"
+                )));
             }
         };
-        let (source_idx, planner_estimated_rows, scanner_config, check_visibility) =
-            crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                let ss = state.get(token);
-                (
-                    ss.source_idx,
-                    ss.planner_estimated_rows,
-                    ss.scanner_config.clone(),
-                    ss.visibility.checks_visibility(),
-                )
-            });
+        let (
+            source_idx,
+            planner_estimated_rows,
+            scanner_config,
+            check_visibility,
+            vector_filter_strategy,
+        ) = crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+            let ss = state.get(token);
+            (
+                ss.source_idx,
+                ss.planner_estimated_rows,
+                ss.scanner_config.clone(),
+                ss.visibility.checks_visibility(),
+                ss.reader.vector_filter_strategy,
+            )
+        });
 
-        let schema = self.properties.eq_properties.schema().clone();
         let schema_proto: datafusion_proto::protobuf::Schema =
             schema.as_ref().try_into().map_err(|e| {
-                DataFusionError::Internal(format!("PgSearchScan dispatch: schema encode: {e}"))
+                DataFusionError::Internal(format!("{op_name} dispatch: schema encode: {e}"))
             })?;
 
         let dynamic_filters = self
@@ -1210,53 +899,7 @@ impl PgSearchScanPlan {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let lazy_sort = match self.lazy_sort() {
-            Some(ls) => {
-                let ordering_proto = match &ls.ordering {
-                    Some(ordering) => {
-                        let sort_proto = datafusion_proto::physical_plan::to_proto::serialize_physical_sort_exprs(
-                            ordering.iter().cloned(),
-                            codec,
-                            proto_converter,
-                        )?;
-                        Some(
-                            sort_proto
-                                .iter()
-                                .map(prost::Message::encode_to_vec)
-                                .collect(),
-                        )
-                    }
-                    None => None,
-                };
-                Some(LazySortConfigDescriptor {
-                    orderby_info: ls.orderby_info.clone(),
-                    ordering_proto,
-                    initial_window: ls.initial_window,
-                    unpushed_join_selectivity: ls.unpushed_join_selectivity,
-                    parallel_mode: ls.parallel_mode,
-                })
-            }
-            None => None,
-        };
-
-        let vector_routing_plan = try_run_on_main_thread(|token| {
-            state
-                .get(token)
-                .reader
-                .vector_routing_plan
-                .as_ref()
-                .map(|provider| {
-                    let plan = provider
-                        .get()
-                        .map_err(|e| DataFusionError::External(Box::new(e)))?;
-                    serde_cbor::to_vec(plan)
-                        .map(|bytes| STANDARD.encode(bytes))
-                        .map_err(|e| DataFusionError::External(Box::new(e)))
-                })
-                .transpose()
-        })?;
-
-        let descriptor = ScanDispatchDescriptor {
+        Ok(IndexScanCoreDescriptor {
             schema_proto: prost::Message::encode_to_vec(&schema_proto),
             dynamic_filters,
             score_needed: scanner_config.score_needed,
@@ -1272,63 +915,31 @@ impl PgSearchScanPlan {
             planner_estimated_rows,
             global_partition_count: self.global_partition_count,
             range_split_points: self.range_split_points.clone(),
+            check_visibility,
             assigned_partition: self.assigned_partition,
             partition_segments: self.partition_segments.clone(),
             scan_mode: scanner_config.scan_mode,
-            lazy_sort,
-            vector_routing_plan,
-            vector_filter_strategy: try_run_on_main_thread(|token| {
-                Ok(state.get(token).reader.vector_filter_strategy)
-            })?,
-            check_visibility,
-        };
-        serde_json::to_vec(&descriptor).map_err(|e| {
-            DataFusionError::Internal(format!("PgSearchScan dispatch: serialize: {e}"))
+            vector_filter_strategy,
         })
     }
 
-    /// Rebuild a scan from a dispatch descriptor, injecting the receiving worker's runtime
-    /// state. Mirrors the tail of `PgSearchTableProvider::scan_inner`: open the index reader
-    /// under the worker's MVCC view, build the fast-field helper + visibility checker, and wrap
-    /// a single lazy partition that claims segments at runtime from `parallel_state`.
-    ///
-    /// Dynamic filters decode through `proto_converter` — the fragment-wide deduplicating
-    /// deserializer — so the rebuilt instances share inner state with the copies decoded
-    /// inside the operators that update them (hash-join bounds, aggregate group filters).
-    pub fn decode_for_dispatch(
-        buf: &[u8],
+    pub(crate) fn decode_core_for_dispatch(
+        descriptor: IndexScanCoreDescriptor,
         parallel_state: Option<*mut ParallelScanState>,
         expr_context: Option<*mut pg_sys::ExprContext>,
         ctx: &TaskContext,
         codec: &dyn PhysicalExtensionCodec,
         proto_converter: &dyn PhysicalProtoConverterExtension,
-    ) -> Result<Arc<dyn ExecutionPlan>> {
-        let descriptor: ScanDispatchDescriptor = serde_json::from_slice(buf).map_err(|e| {
-            DataFusionError::Internal(format!("PgSearchScan dispatch: deserialize: {e}"))
-        })?;
-
-        if parallel_state.is_some()
-            && descriptor.lazy_sort.as_ref().is_some_and(|sort| {
-                sort.orderby_info
-                    .as_ref()
-                    .and_then(|orders| orders.first())
-                    .is_some_and(OrderByInfo::is_vector_distance)
-            })
-            && descriptor.vector_routing_plan.is_none()
-        {
-            return Err(DataFusionError::Internal(
-                "PgSearchScan dispatch: vector scan is missing its global routing plan".into(),
-            ));
-        }
-
+        op_name: &str,
+    ) -> Result<DecodedIndexScanCore> {
         let schema_proto = <datafusion_proto::protobuf::Schema as prost::Message>::decode(
             descriptor.schema_proto.as_slice(),
         )
         .map_err(|e| {
-            DataFusionError::Internal(format!("PgSearchScan dispatch: schema decode: {e}"))
+            DataFusionError::Internal(format!("{op_name} dispatch: schema decode: {e}"))
         })?;
         let schema: SchemaRef = Arc::new((&schema_proto).try_into().map_err(|e| {
-            DataFusionError::Internal(format!("PgSearchScan dispatch: schema parse: {e}"))
+            DataFusionError::Internal(format!("{op_name} dispatch: schema parse: {e}"))
         })?);
 
         let decode_ctx = PhysicalPlanDecodeContext::new(ctx, codec);
@@ -1342,7 +953,7 @@ impl PgSearchScanPlan {
                     )
                     .map_err(|e| {
                         DataFusionError::Internal(format!(
-                            "PgSearchScan dispatch: dynamic filter decode: {e}"
+                            "{op_name} dispatch: dynamic filter decode: {e}"
                         ))
                     })?;
                 proto_converter.proto_to_physical_expr(&node, schema.as_ref(), &decode_ctx)
@@ -1352,16 +963,13 @@ impl PgSearchScanPlan {
         let index_rel = PgSearchRelation::open(pg_sys::Oid::from(descriptor.indexrelid));
         let heap_rel = PgSearchRelation::open(pg_sys::Oid::from(descriptor.heap_relid));
 
-        // MVCC view: an MPP source (source_idx Some) reads its per-source frozen segment
-        // list from `ParallelScanState`; a standard parallel scan (source_idx None) reads
-        // the worker's full segment list. Mirrors the MVCC dispatch in `scan_inner`.
         let mvcc = match (descriptor.source_idx, parallel_state) {
             (None, Some(ps)) => MvccSatisfies::ParallelWorker(unsafe { segment_view(ps) }),
             (Some(idx), Some(ps)) => {
                 let source_count = unsafe { (*ps).source_count() };
                 if idx >= source_count {
                     return Err(DataFusionError::Internal(format!(
-                        "PgSearchScan dispatch: scan claims from segment pool {idx} but the DSM holds {source_count} pools"
+                        "{op_name} dispatch: scan claims from segment pool {idx} but the DSM holds {source_count} pools"
                     )));
                 }
                 MvccSatisfies::ParallelWorker(unsafe { (*ps).segment_view_for_source(idx) })
@@ -1371,9 +979,6 @@ impl PgSearchScanPlan {
 
         let query = descriptor.scan_mode.query();
         let needs_tokenizer = descriptor.scan_mode.needs_tokenizer();
-        // If heap filters are present but no ExprContext was threaded through the codec
-        // (e.g. during internal plan roundtrips or standalone deserialization), allocate a fallback
-        // ExprContextGuard and retain it on the plan so the context lives for the duration of execution.
         let (fallback_guard, effective_expr_context) = match expr_context {
             Some(ptr) => (None, Some(ptr)),
             None if query.has_heap_filters() => {
@@ -1394,39 +999,13 @@ impl PgSearchScanPlan {
             descriptor.score_needed,
             mvcc,
             effective_expr_context.and_then(std::ptr::NonNull::new),
-            // TODO: MPP is currently disabled when a scan requires parameter solving: see
-            // https://github.com/paradedb/paradedb/issues/5445.
             None,
             needs_tokenizer,
             None,
         )
-        .map_err(|e| {
-            DataFusionError::Internal(format!("PgSearchScan dispatch: open reader: {e}"))
-        })?;
-
+        .map_err(|e| DataFusionError::Internal(format!("{op_name} dispatch: open reader: {e}")))?;
         reader.vector_filter_strategy = descriptor.vector_filter_strategy;
-        reader.vector_routing_plan = descriptor
-            .vector_routing_plan
-            .map(|encoded| {
-                let bytes = STANDARD
-                    .decode(encoded)
-                    .map_err(|e| DataFusionError::External(Box::new(e)))?;
-                serde_cbor::from_slice::<VectorRoutingResults>(&bytes)
-                    .map(|plan| {
-                        let routing = SharedVectorRouting::from(plan);
-                        if let Some(state) = parallel_state {
-                            routing.work.get_or_init(|| unsafe {
-                                crate::index::reader::vector::shared_vector_work(
-                                    state,
-                                    descriptor.source_idx.unwrap_or(0),
-                                )
-                            });
-                        }
-                        Arc::new(routing)
-                    })
-                    .map_err(|e| DataFusionError::External(Box::new(e)))
-            })
-            .transpose()?;
+
         let ffhelper = Arc::new(FFHelper::with_fields(
             &reader,
             &descriptor.which_fast_fields,
@@ -1474,6 +1053,875 @@ impl PgSearchScanPlan {
             Some(Arc::new(FFHelper::with_fields(&reader, &which)))
         };
 
+        let (mut core, partitioning) = IndexScanCore::new(
+            Some(state),
+            &schema,
+            query,
+            deferred,
+            ffhelper_arg,
+            descriptor.indexrelid,
+            deferred_ctid_plan_position,
+            descriptor.global_partition_count,
+            parallel_state,
+            descriptor.range_split_points,
+        );
+        core.table_alias = descriptor.table_alias;
+        core.dynamic_filters = dynamic_filters;
+        core.eager_fields = descriptor.eager_fields;
+        core._expr_context_guard = fallback_guard;
+
+        let classified = descriptor.partition_segments.map(|segments| {
+            if parallel_state.is_some() {
+                ReceivedClassification::SharedView(segments)
+            } else {
+                ReceivedClassification::Snapshot(segments)
+            }
+        });
+        Ok(DecodedIndexScanCore {
+            core,
+            schema,
+            partitioning,
+            assigned_partition: descriptor.assigned_partition,
+            classified,
+        })
+    }
+
+    pub(crate) fn format_display_prefix(
+        &self,
+        op_name: &str,
+        f: &mut std::fmt::Formatter,
+    ) -> std::fmt::Result {
+        if let Some(ref partition_segments) = self.partition_segments {
+            write!(
+                f,
+                "{op_name}: table={}, segments={{partial={}, included={}, pruned={}}}",
+                self.table_alias,
+                partition_segments.partially_included.len(),
+                partition_segments.included.len(),
+                partition_segments.pruned.len()
+            )?;
+        } else {
+            let segment_pruning = self.segment_pruning();
+            if segment_pruning.pruned_segments > 0 {
+                write!(
+                    f,
+                    "{op_name}: table={}, segments={{included={}, pruned={}}}",
+                    self.table_alias,
+                    segment_pruning.candidate_segments,
+                    segment_pruning.pruned_segments
+                )?;
+            } else {
+                write!(
+                    f,
+                    "{op_name}: table={}, segments={}",
+                    self.table_alias, segment_pruning.candidate_segments
+                )?;
+            }
+        }
+        if let Some(range_split_points) = &self.range_split_points {
+            if let Some(assigned) = self.assigned_partition {
+                let partitioning = range_split_points.build(self.global_partition_count);
+                let lower = if assigned > 0 && assigned - 1 < partitioning.split_points.len() {
+                    partitioning.split_points[assigned - 1]
+                        .plain_display()
+                        .to_string()
+                } else {
+                    "-∞".to_string()
+                };
+                let upper = if assigned < partitioning.split_points.len() {
+                    partitioning.split_points[assigned]
+                        .plain_display()
+                        .to_string()
+                } else {
+                    "∞".to_string()
+                };
+                write!(
+                    f,
+                    ", partition={}[{}..{})",
+                    range_split_points.partition_by.as_ref(),
+                    lower,
+                    upper
+                )?;
+            } else {
+                write!(
+                    f,
+                    ", partition_by={}",
+                    range_split_points.partition_by.as_ref()
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn format_display_suffix(
+        &self,
+        schema: &SchemaRef,
+        f: &mut std::fmt::Formatter,
+    ) -> std::fmt::Result {
+        let scan_fetched: Vec<&str> = self
+            .deferred_fields
+            .iter()
+            .filter(|d| {
+                d.fetch_at_scan
+                    && schema
+                        .column_with_name(&d.name)
+                        .is_some_and(|(_, f)| is_deferred_field(f))
+            })
+            .map(|d| d.name.as_str())
+            .collect();
+        if !scan_fetched.is_empty() {
+            write!(f, ", fetch=[{}]", scan_fetched.join(", "))?;
+        }
+        if !self.eager_fields.is_empty() {
+            write!(f, ", eager=[{}]", self.eager_fields.join(", "))?;
+        }
+        if !self.dynamic_filters.is_empty() {
+            write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?;
+        }
+        if self.deferred_ctid_plan_position.is_none() {
+            write!(f, ", visibility=eager")?;
+        }
+        match &self.scan_mode {
+            crate::scan::ScanMode::Standard { .. } => {
+                write!(f, ", query={}", self.resolved_query.explain_format())?;
+            }
+            crate::scan::ScanMode::Tagged {
+                base_query,
+                local_queries,
+            } => {
+                if !matches!(**base_query, SearchQueryInput::All) {
+                    write!(f, ", query={}", base_query.explain_format())?;
+                } else if local_queries.is_empty() {
+                    write!(f, ", query=\"all\"")?;
+                }
+                for tq in local_queries {
+                    write!(f, ", tag_{}={}", tq.tag_idx.0, tq.query.explain_format())?;
+                }
+            }
+            crate::scan::ScanMode::Disjunctive {
+                base_query,
+                disjunct_queries,
+            } => {
+                let has_base = !matches!(**base_query, SearchQueryInput::All);
+                if has_base {
+                    write!(f, ", query={}", base_query.explain_format())?;
+                } else if disjunct_queries.is_empty() {
+                    write!(f, ", query=\"all\"")?;
+                }
+                for q in disjunct_queries {
+                    write!(f, ", disjunct={}", q.explain_format())?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A DataFusion `ExecutionPlan` for scanning `pg_search` index segments.
+///
+/// Before task specialization, this plan's `output_partitioning` declares the planner-selected
+/// global partition count. Each specialized variant then exposes one local partition while
+/// retaining the global partition count and its `assigned_partition`, so local `execute(0)`
+/// consumes exactly the assigned slice of the workload.
+pub struct PgSearchScanPlan {
+    pub core: IndexScanCore,
+    properties: Arc<PlanProperties>,
+    /// Optional iterative Top-K windowing configuration.
+    lazy_sort: Option<LazySortConfig>,
+}
+
+impl Clone for PgSearchScanPlan {
+    fn clone(&self) -> Self {
+        Self {
+            core: self.core.clone(),
+            properties: Arc::clone(&self.properties),
+            lazy_sort: self.lazy_sort.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for PgSearchScanPlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgSearchScanPlan")
+            .field("properties", &self.properties)
+            .finish()
+    }
+}
+
+impl PgSearchScanPlan {
+    /// Creates a new PgSearchScanPlan with pre-opened segments.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        state: Option<ScanState>,
+        schema: SchemaRef,
+        resolved_query: Arc<SearchQueryInput>,
+        deferred_fields: Vec<DeferredField>,
+        ffhelper: Option<Arc<FFHelper>>,
+        indexrelid: u32,
+        deferred_ctid_plan_position: Option<usize>,
+        partition_count: usize,
+        parallel_state: Option<*mut crate::postgres::ParallelScanState>,
+        range_split_points: Option<RangeSplitPoints>,
+    ) -> Self {
+        let (core, partitioning) = IndexScanCore::new(
+            state,
+            &schema,
+            resolved_query,
+            deferred_fields,
+            ffhelper,
+            indexrelid,
+            deferred_ctid_plan_position,
+            partition_count,
+            parallel_state,
+            range_split_points,
+        );
+        let eq_properties = build_equivalence_properties(schema, None);
+        let properties = Arc::new(PlanProperties::new(
+            eq_properties,
+            partitioning,
+            EmissionType::Incremental,
+            Boundedness::Bounded,
+        ));
+        Self {
+            core,
+            properties,
+            lazy_sort: None,
+        }
+    }
+
+    pub fn with_table_alias(mut self, table_alias: impl Into<String>) -> Self {
+        self.core.table_alias = table_alias.into();
+        self
+    }
+
+    pub fn indexrelid(&self) -> u32 {
+        self.core.indexrelid
+    }
+
+    pub fn partition_segments(&self) -> Option<&PartitionSegments> {
+        self.core.partition_segments.as_ref()
+    }
+
+    /// Seeds `lazy_sort` with a vector distance `ORDER BY` pushed down to this scan.
+    /// `RankJoinRule` later populates `ordering`, secondary tie-breakers, and `initial_window`.
+    pub fn with_vector_order_by(mut self, vector_order_by: Option<OrderByInfo>) -> Self {
+        if let Some(order_by) = vector_order_by {
+            // Only the field: a parameter's query vector is resolved at execution, after a plain
+            // EXPLAIN has built this plan.
+            let OrderByFeature::VectorDistance { name: field, .. } = &order_by.feature else {
+                panic!("vector ordering must reference a vector field");
+            };
+            run_on_main_thread(|token| {
+                let mut state = self.core.state.lock().unwrap();
+                let scan_state = match &mut *state {
+                    ExecutionState::Shared { scan_state, .. }
+                    | ExecutionState::RangePartitioned { scan_state, .. } => {
+                        scan_state.get_mut(token)
+                    }
+                    ExecutionState::Consumed | ExecutionState::Uninitialized => return,
+                };
+                let reader = &mut scan_state.reader;
+                reader.vector_filter_strategy = Some(
+                    reader
+                        .plan_vector_filter(field)
+                        .expect("vector filter planning should succeed"),
+                );
+            });
+            self.lazy_sort = Some(LazySortConfig {
+                orderby_info: Some(vec![order_by]),
+                ordering: None,
+                initial_window: 0.0,
+                unpushed_join_selectivity: TopKSelectivity::ALL,
+                parallel_mode: LazyParallelMode::Unpartitioned,
+                telemetry: None,
+            });
+        }
+        self
+    }
+
+    pub fn vector_order_by(&self) -> Option<&OrderByInfo> {
+        self.lazy_sort
+            .as_ref()?
+            .orderby_info
+            .as_deref()?
+            .first()
+            .filter(|ob| ob.is_vector_distance())
+    }
+
+    /// Converts an unconfigured vector-ordered `PgSearchScanPlan` (whose `lazy_sort` has no
+    /// finalized ordering) into a plain `PgSearchScanPlan` emitting `WhichFastField::DocAddress`
+    /// in place of `WhichFastField::VectorScore`, returning the metadata needed to wrap it in
+    /// [`crate::scan::vector_score_exec::VectorScoreExec`] (`Exact { ReplaceDocAddress }`).
+    #[allow(clippy::type_complexity)]
+    pub fn into_exact_vector_doc_address_scan(
+        &self,
+    ) -> Result<
+        Option<(
+            Self,
+            usize,
+            String,
+            crate::api::FieldName,
+            Arc<[f32]>,
+            Option<usize>,
+            Option<SearchIndexReader>,
+        )>,
+    > {
+        let Some(ob) = self.vector_order_by() else {
+            return Ok(None);
+        };
+        let Some((field, query, _)) = ob.as_vector_distance() else {
+            return Ok(None);
+        };
+        let old_schema = self.properties.eq_properties.schema();
+        let Some(score_col_idx) = old_schema.fields().iter().position(|f| {
+            crate::postgres::customscan::joinscan::VectorScoreColumn::is_vector_score_column(
+                f.name(),
+            )
+        }) else {
+            return Ok(None);
+        };
+        let score_col_name = old_schema.field(score_col_idx).name().clone();
+        let mut fields: Vec<arrow_schema::Field> = old_schema
+            .fields()
+            .iter()
+            .map(|f| f.as_ref().clone())
+            .collect();
+        fields[score_col_idx] = arrow_schema::Field::new(
+            format!("__vector_exact_doc_address({})", self.core.table_alias),
+            arrow_schema::DataType::UInt64,
+            false,
+        );
+
+        let mut plan = self.clone();
+        plan.lazy_sort = None;
+        let mut source_idx = None;
+        let mut reader = None;
+        {
+            let mut state_guard = plan
+                .core
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } = &mut *state_guard
+            {
+                run_on_main_thread(|token| {
+                    let ss = scan_state.get_mut(token);
+                    source_idx = ss.source_idx;
+                    reader = Some(ss.reader.clone());
+                    if let Some(wff) = ss.scanner_config.which_fast_fields.get_mut(score_col_idx) {
+                        *wff = WhichFastField::DocAddress;
+                    }
+                    ss.ffhelper = Arc::new(FFHelper::with_fields(
+                        &ss.reader,
+                        &ss.scanner_config.which_fast_fields,
+                    ));
+                });
+            }
+        }
+        plan.rebuild_properties_with_schema(Arc::new(arrow_schema::Schema::new(fields)));
+        Ok(Some((
+            plan,
+            score_col_idx,
+            score_col_name,
+            field.clone(),
+            Arc::from(query),
+            source_idx,
+            reader,
+        )))
+    }
+
+    /// Configures this scan to execute iterative, expanding-window Top-K pulls via
+    /// `SearchIndexReader::search_top_k_in_segments` (or range-filtered variants when
+    /// range-partitioned) instead of streaming segment-by-segment.
+    pub fn with_lazy_sort(mut self, lazy_sort: LazySortConfig) -> Self {
+        let schema = self.properties.eq_properties.schema().clone();
+        if self.core.range_split_points.is_none()
+            && lazy_sort.parallel_mode == LazyParallelMode::Unpartitioned
+        {
+            let mut state_guard = self
+                .core
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let ExecutionState::Shared { parallel_state, .. } = &mut *state_guard {
+                *parallel_state = None;
+            }
+        }
+        self.lazy_sort = Some(lazy_sort);
+        self.rebuild_properties_with_schema(schema);
+        self
+    }
+
+    /// Collapses a range-partitioned or multi-partition scan to a single `Shared` partition
+    /// (`UnknownPartitioning(1)`). Used when a rank join cannot be co-partitioned in a single
+    /// stage and therefore falls back to `PartitionMode::CollectLeft`
+    /// (TODO: <https://github.com/paradedb/paradedb/issues/5559>,
+    /// <https://github.com/paradedb/paradedb/issues/7242>).
+    pub fn into_single_shared_partition(mut self) -> Self {
+        self.core.global_partition_count = 1;
+        self.core.range_split_points = None;
+        self.core.assigned_partition = None;
+        self.core.partition_segments = None;
+        {
+            let mut state_guard = self
+                .core
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let new_state =
+                match std::mem::replace(&mut *state_guard, ExecutionState::Uninitialized) {
+                    ExecutionState::RangePartitioned { scan_state, .. }
+                    | ExecutionState::Shared { scan_state, .. } => ExecutionState::Shared {
+                        is_parallel: false,
+                        parallel_state: None,
+                        scan_state,
+                    },
+                    other => other,
+                };
+            *state_guard = new_state;
+        }
+        let schema = self.properties.eq_properties.schema().clone();
+        self.rebuild_properties_with_schema(schema);
+        self
+    }
+
+    pub fn lazy_sort(&self) -> Option<&LazySortConfig> {
+        self.lazy_sort.as_ref()
+    }
+
+    pub fn repartition(&self, target_partitions: usize) -> Result<Arc<dyn ExecutionPlan>> {
+        let (new_core, partitioning) = self.core.repartition_core(
+            target_partitions,
+            self.properties.eq_properties.schema(),
+            "PgSearchScanPlan",
+        )?;
+        let new_properties = Arc::new(
+            PlanProperties::clone(self.properties.as_ref()).with_partitioning(partitioning),
+        );
+        Ok(Arc::new(Self {
+            core: new_core,
+            properties: new_properties,
+            lazy_sort: self.lazy_sort.clone(),
+        }))
+    }
+
+    pub fn with_assigned_partition(&self, assigned: usize) -> Arc<Self> {
+        self.assign_partition(assigned, None)
+            .expect("assignment without a received classification cannot be rejected")
+    }
+
+    pub fn assign_partition(
+        &self,
+        assigned: usize,
+        classified: Option<ReceivedClassification>,
+    ) -> Result<Arc<Self>> {
+        let variant_core =
+            self.core
+                .assign_partition_core(assigned, classified, "PgSearchScanPlan")?;
+        let new_properties = Arc::new(
+            PlanProperties::clone(self.properties.as_ref())
+                .with_partitioning(Partitioning::UnknownPartitioning(1)),
+        );
+        Ok(Arc::new(Self {
+            core: variant_core,
+            properties: new_properties,
+            lazy_sort: self.lazy_sort.clone(),
+        }))
+    }
+
+    /// # Safety
+    /// `ps` must point to initialized scan DSM that outlives this plan and its streams.
+    pub unsafe fn set_parallel_state(&self, ps: *mut ParallelScanState) {
+        let bind_shared = self
+            .lazy_sort
+            .as_ref()
+            .is_none_or(|ls| ls.parallel_mode != LazyParallelMode::Unpartitioned);
+        unsafe { self.core.set_parallel_state_core(ps, bind_shared) };
+    }
+
+    pub fn has_deferred_fields(&self) -> bool {
+        self.core.has_deferred_fields()
+    }
+
+    pub fn source_idx(&self) -> Option<usize> {
+        self.core.source_idx()
+    }
+
+    pub fn planner_estimated_rows(&self) -> u64 {
+        self.core.planner_estimated_rows()
+    }
+
+    pub fn table_alias(&self) -> &str {
+        self.core.table_alias()
+    }
+
+    pub fn estimated_selectivity(&self) -> TopKSelectivity {
+        self.core.estimated_selectivity()
+    }
+
+    pub fn estimated_tagged_selectivity(&self) -> Option<TopKSelectivity> {
+        let crate::scan::ScanMode::Tagged { local_queries, .. } = &self.core.scan_mode else {
+            return None;
+        };
+        if local_queries.is_empty() {
+            return Some(TopKSelectivity(0.0));
+        }
+        let state_guard = self
+            .core
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                let combined = crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    let reader = &scan_state.get(token).reader;
+                    local_queries
+                        .iter()
+                        .map(|tq| TopKSelectivity(reader.estimate_query_selectivity(&tq.query)))
+                        .fold(TopKSelectivity(0.0), TopKSelectivity::or)
+                });
+                Some(combined)
+            }
+            ExecutionState::Consumed | ExecutionState::Uninitialized => {
+                drop(state_guard);
+                Some(self.estimated_selectivity())
+            }
+        }
+    }
+
+    pub fn resolved_query(&self) -> &SearchQueryInput {
+        self.core.resolved_query()
+    }
+
+    pub fn scan_mode(&self) -> &crate::scan::ScanMode {
+        self.core.scan_mode()
+    }
+
+    pub fn is_tagless_disjunctive(&self) -> bool {
+        matches!(
+            self.core.scan_mode,
+            crate::scan::ScanMode::Disjunctive { .. }
+        )
+    }
+
+    pub fn with_elided_disjunctive_tags(
+        &self,
+        elided_tags: &std::collections::BTreeSet<String>,
+        matched_tags: &mut std::collections::BTreeSet<String>,
+    ) -> std::result::Result<(Self, Vec<Option<usize>>), RankJoinDeclineReason> {
+        let crate::scan::ScanMode::Tagged {
+            base_query,
+            local_queries,
+        } = &self.core.scan_mode
+        else {
+            return Err(RankJoinDeclineReason::DisjunctiveFilterNotPureOr);
+        };
+        if local_queries.is_empty()
+            || !local_queries
+                .iter()
+                .all(|tq| elided_tags.contains(&tq.tag_name))
+        {
+            return Err(RankJoinDeclineReason::DisjunctiveFilterNotPureOr);
+        }
+        if base_query.has_heap_filters() {
+            return Err(RankJoinDeclineReason::DisjunctiveLeafHasHeapFilter {
+                table: self.core.table_alias.clone(),
+            });
+        }
+        {
+            let state = self
+                .core
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let is_pushdown = match &*state {
+                ExecutionState::Shared { scan_state, .. }
+                | ExecutionState::RangePartitioned { scan_state, .. } => {
+                    crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                        let schema = scan_state.get(token).reader.schema();
+                        base_query
+                            .is_pushdown_filter(&|field| schema.is_term_filter_field(field.root()))
+                    })
+                }
+                ExecutionState::Uninitialized | ExecutionState::Consumed => {
+                    base_query.is_pushdown_filter(&|_| false)
+                }
+            };
+            if !is_pushdown {
+                return Err(
+                    RankJoinDeclineReason::DisjunctiveLeafBaseNotPushdownFilter {
+                        table: self.core.table_alias.clone(),
+                    },
+                );
+            }
+        }
+        matched_tags.extend(local_queries.iter().map(|tq| tq.tag_name.clone()));
+        let disjunct_queries = local_queries.iter().map(|tq| tq.query.clone()).collect();
+        let new_scan_mode =
+            crate::scan::ScanMode::disjunctive(base_query.clone(), disjunct_queries);
+
+        let old_schema = self.properties.eq_properties.schema();
+        let mut fields = Vec::with_capacity(old_schema.fields().len());
+        let mut old_to_new = Vec::with_capacity(old_schema.fields().len());
+        for f in old_schema.fields() {
+            if elided_tags.contains(f.name()) {
+                old_to_new.push(None);
+            } else {
+                old_to_new.push(Some(fields.len()));
+                fields.push(f.as_ref().clone());
+            }
+        }
+
+        let mut plan = self.clone();
+        plan.core.scan_mode = new_scan_mode.clone();
+        plan.rebuild_properties_with_schema(Arc::new(arrow_schema::Schema::new(fields)));
+
+        let mut state = plan
+            .core
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let ExecutionState::Shared { scan_state, .. }
+        | ExecutionState::RangePartitioned { scan_state, .. } = &mut *state
+        {
+            crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                let ss = scan_state.get_mut(token);
+                ss.scanner_config.which_fast_fields.retain(
+                    |wff| !matches!(wff, WhichFastField::MatchTag(name) if elided_tags.contains(name)),
+                );
+                ss.scanner_config.scan_mode = new_scan_mode;
+                ss.ffhelper = Arc::new(FFHelper::with_fields(
+                    &ss.reader,
+                    &ss.scanner_config.which_fast_fields,
+                ));
+            });
+        }
+        drop(state);
+        Ok((plan, old_to_new))
+    }
+
+    fn rebuild_properties_with_schema(&mut self, schema: SchemaRef) {
+        let partitioning = if self.core.assigned_partition.is_some() {
+            Partitioning::UnknownPartitioning(1)
+        } else {
+            declared_partitioning(
+                &schema,
+                self.core.global_partition_count,
+                self.core.range_split_points.as_ref(),
+            )
+        };
+        self.properties = Arc::new(PlanProperties::new(
+            build_equivalence_properties(schema, self.lazy_sort.as_ref()),
+            partitioning,
+            EmissionType::Incremental,
+            Boundedness::Bounded,
+        ));
+    }
+
+    pub fn deferred_fields(&self) -> &[DeferredField] {
+        self.core.deferred_fields()
+    }
+
+    fn check_scalar_search_field(
+        &self,
+        col_idx: usize,
+        pred: impl FnOnce(
+            crate::index::fast_fields_helper::FieldDelivery,
+            &crate::schema::SearchField,
+        ) -> bool
+        + Send,
+    ) -> bool {
+        let state_guard = self
+            .core
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    let ss = scan_state.get(token);
+                    let Some(WhichFastField::Named {
+                        name,
+                        cardinality: crate::index::fast_fields_helper::FieldCardinality::Scalar,
+                        delivery,
+                        ..
+                    }) = ss.scanner_config.which_fast_fields.get(col_idx)
+                    else {
+                        return false;
+                    };
+                    ss.reader
+                        .schema()
+                        .search_field(name)
+                        .is_some_and(|sf| pred(*delivery, &sf))
+                })
+            }
+            ExecutionState::Uninitialized | ExecutionState::Consumed => false,
+        }
+    }
+
+    pub fn is_sortable_fast_field(&self, col_idx: usize) -> bool {
+        self.check_scalar_search_field(col_idx, |delivery, sf| {
+            delivery == crate::index::fast_fields_helper::FieldDelivery::Eager
+                && sf.is_numeric_fast()
+                && sf.is_raw_sortable()
+        })
+    }
+
+    pub fn is_sortable_at_position(&self, col_idx: usize, position: usize) -> bool {
+        self.check_scalar_search_field(col_idx, |_, sf| {
+            sf.is_raw_sortable()
+                && crate::postgres::customscan::orderby::sortable_at_position(
+                    &sf.field_type(),
+                    position,
+                )
+        })
+    }
+
+    fn check_scalar_eager_column(
+        &self,
+        col_idx: usize,
+        check: impl FnOnce(&str, &DataType, &crate::schema::SearchIndexSchema) -> bool,
+    ) -> bool {
+        let schema = self.schema();
+        let Some(arrow_field) = schema.fields().get(col_idx) else {
+            return false;
+        };
+        let state_guard = self
+            .core
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    let ss = scan_state.get(token);
+                    let Some(WhichFastField::Named {
+                        name,
+                        cardinality: crate::index::fast_fields_helper::FieldCardinality::Scalar,
+                        delivery: crate::index::fast_fields_helper::FieldDelivery::Eager,
+                        ..
+                    }) = ss.scanner_config.which_fast_fields.get(col_idx)
+                    else {
+                        return false;
+                    };
+                    name == arrow_field.name()
+                        && check(name, arrow_field.data_type(), ss.reader.schema())
+                })
+            }
+            ExecutionState::Uninitialized | ExecutionState::Consumed => false,
+        }
+    }
+
+    pub fn supports_ra_lookup_column(&self, col_idx: usize) -> bool {
+        self.check_scalar_eager_column(col_idx, crate::scan::pre_filter::supports_ra_lookup_column)
+    }
+
+    pub fn supports_probe_dynamic_filter_column(&self, col_idx: usize) -> bool {
+        self.check_scalar_eager_column(
+            col_idx,
+            crate::scan::pre_filter::supports_probe_dynamic_filter_column,
+        )
+    }
+
+    pub fn with_deferred_placement(
+        &self,
+        fetch_at_scan: &[String],
+        eager: &[String],
+    ) -> Result<Arc<Self>> {
+        let old_schema = self.properties.eq_properties.schema();
+        let (core, new_schema) =
+            self.core
+                .with_deferred_placement_core(old_schema, fetch_at_scan, eager)?;
+        let mut plan = Self {
+            core,
+            properties: Arc::clone(&self.properties),
+            lazy_sort: self.lazy_sort.clone(),
+        };
+        if let Some(schema) = new_schema {
+            plan.rebuild_properties_with_schema(schema);
+        }
+        Ok(Arc::new(plan))
+    }
+
+    pub fn ffhelper(&self) -> Option<Arc<FFHelper>> {
+        self.core.ffhelper()
+    }
+
+    pub fn deferred_ctid_plan_position(&self) -> Option<usize> {
+        self.core.deferred_ctid_plan_position()
+    }
+
+    pub fn encode_for_dispatch(
+        &self,
+        codec: &dyn PhysicalExtensionCodec,
+        proto_converter: &dyn PhysicalProtoConverterExtension,
+    ) -> Result<Vec<u8>> {
+        let schema = self.properties.eq_properties.schema();
+        let core =
+            self.core
+                .encode_core_for_dispatch(schema, codec, proto_converter, "PgSearchScan")?;
+        let lazy_sort = match self.lazy_sort() {
+            Some(ls) => {
+                let ordering_proto = match &ls.ordering {
+                    Some(ordering) => {
+                        let sort_proto = datafusion_proto::physical_plan::to_proto::serialize_physical_sort_exprs(
+                            ordering.iter().cloned(),
+                            codec,
+                            proto_converter,
+                        )?;
+                        Some(
+                            sort_proto
+                                .iter()
+                                .map(prost::Message::encode_to_vec)
+                                .collect(),
+                        )
+                    }
+                    None => None,
+                };
+                Some(LazySortConfigDescriptor {
+                    orderby_info: ls.orderby_info.clone(),
+                    ordering_proto,
+                    initial_window: ls.initial_window,
+                    unpushed_join_selectivity: ls.unpushed_join_selectivity,
+                    parallel_mode: ls.parallel_mode,
+                })
+            }
+            None => None,
+        };
+
+        let descriptor = ScanDispatchDescriptor { core, lazy_sort };
+        serde_json::to_vec(&descriptor).map_err(|e| {
+            DataFusionError::Internal(format!("PgSearchScan dispatch: serialize: {e}"))
+        })
+    }
+
+    pub fn decode_for_dispatch(
+        buf: &[u8],
+        parallel_state: Option<*mut ParallelScanState>,
+        expr_context: Option<*mut pg_sys::ExprContext>,
+        ctx: &TaskContext,
+        codec: &dyn PhysicalExtensionCodec,
+        proto_converter: &dyn PhysicalProtoConverterExtension,
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        let descriptor: ScanDispatchDescriptor = serde_json::from_slice(buf).map_err(|e| {
+            DataFusionError::Internal(format!("PgSearchScan dispatch: deserialize: {e}"))
+        })?;
+
+        let decoded = IndexScanCore::decode_core_for_dispatch(
+            descriptor.core,
+            parallel_state,
+            expr_context,
+            ctx,
+            codec,
+            proto_converter,
+            "PgSearchScan",
+        )?;
+
+        let decode_ctx = PhysicalPlanDecodeContext::new(ctx, codec);
         let decoded_lazy_sort = match descriptor.lazy_sort {
             Some(ls) => {
                 let ordering = match ls.ordering_proto {
@@ -1495,7 +1943,7 @@ impl PgSearchScanPlan {
                             datafusion_proto::physical_plan::from_proto::parse_physical_sort_exprs(
                                 &sort_proto,
                                 &decode_ctx,
-                                schema.as_ref(),
+                                decoded.schema.as_ref(),
                                 proto_converter,
                             )?;
                         LexOrdering::new(exprs)
@@ -1514,34 +1962,23 @@ impl PgSearchScanPlan {
             None => None,
         };
 
-        let mut plan = PgSearchScanPlan::new(
-            Some(state),
-            schema,
-            query,
-            deferred,
-            ffhelper_arg,
-            descriptor.indexrelid,
-            descriptor.deferred_ctid_plan_position,
-            descriptor.global_partition_count,
-            parallel_state,
-            descriptor.range_split_points,
-        )
-        .with_table_alias(descriptor.table_alias);
+        let eq_properties = build_equivalence_properties(decoded.schema, None);
+        let properties = Arc::new(PlanProperties::new(
+            eq_properties,
+            decoded.partitioning,
+            EmissionType::Incremental,
+            Boundedness::Bounded,
+        ));
+        let mut plan = Self {
+            core: decoded.core,
+            properties,
+            lazy_sort: None,
+        };
         if let Some(ls) = decoded_lazy_sort {
             plan = plan.with_lazy_sort(ls);
         }
-        plan.dynamic_filters = dynamic_filters;
-        plan.eager_fields = descriptor.eager_fields;
-        plan._expr_context_guard = fallback_guard;
-        let final_plan = if let Some(assigned) = descriptor.assigned_partition {
-            let classified = descriptor.partition_segments.map(|segments| {
-                if parallel_state.is_some() {
-                    ReceivedClassification::SharedView(segments)
-                } else {
-                    ReceivedClassification::Snapshot(segments)
-                }
-            });
-            plan.assign_partition(assigned, classified)?
+        let final_plan = if let Some(assigned) = decoded.assigned_partition {
+            plan.assign_partition(assigned, decoded.classified)?
         } else {
             Arc::new(plan)
         };
@@ -1558,45 +1995,10 @@ struct LazySortConfigDescriptor {
     parallel_mode: LazyParallelMode,
 }
 
-/// Transport-neutral description of a `PgSearchScanPlan` for leader dispatch. Carries the
-/// recipe plus the inputs needed to re-open the reader on the receiving worker; the live tantivy
-/// state is rebuilt there from the worker's own `ParallelScanState`.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct ScanDispatchDescriptor {
-    /// Arrow schema, `datafusion_proto::protobuf::Schema`-encoded (arrow schema isn't serde).
-    schema_proto: Vec<u8>,
-    /// Installed dynamic filters (join-key bounds, top-k thresholds), each a prost-encoded
-    /// `PhysicalExprNode`. Their `expr_id` lets a deduplicating decode re-share one instance
-    /// with the operator that updates it.
-    dynamic_filters: Vec<Vec<u8>>,
-    score_needed: bool,
-    indexrelid: u32,
-    table_alias: String,
-    deferred_fields: Vec<DeferredField>,
-    eager_fields: Vec<String>,
-    deferred_ctid_plan_position: Option<usize>,
-    which_fast_fields: Vec<WhichFastField>,
-    heap_relid: u32,
-    batch_size_hint: Option<usize>,
-    /// `Some(i)` for an MPP source (claims from source `i`'s pool); `None` for
-    /// single-counter checkout (basescan and non-MPP parallel joins). All-sources position.
-    source_idx: Option<usize>,
-    planner_estimated_rows: u64,
-    /// Number of partitions before task specialization. This remains global even when an
-    /// assigned variant advertises one local output partition to DataFusion.
-    global_partition_count: usize,
-    range_split_points: Option<RangeSplitPoints>,
-    /// Whether the scan checks the heap for snapshot visibility. Decided on the
-    /// leader; see `PgSearchTableProvider::scan_inner`.
-    check_visibility: bool,
-    assigned_partition: Option<usize>,
-    /// The leader's segment classification for `assigned_partition`, so a reconstructed task
-    /// neither reopens statistics nor classifies again. Absent for unassigned plans.
-    partition_segments: Option<PartitionSegments>,
-    scan_mode: crate::scan::ScanMode,
+    core: IndexScanCoreDescriptor,
     lazy_sort: Option<LazySortConfigDescriptor>,
-    vector_routing_plan: Option<String>,
-    vector_filter_strategy: Option<VectorFilterStrategy>,
 }
 
 /// A classification received with a dispatched task, tagged by the view it is checked
@@ -1613,7 +2015,7 @@ pub enum ReceivedClassification {
 /// `Partitioning::Range` is declared only when the points translate faithfully to
 /// DataFusion's sample-backed range model. Otherwise `UnknownPartitioning` preserves
 /// the requested count.
-fn declared_partitioning(
+pub(crate) fn declared_partitioning(
     schema: &SchemaRef,
     partition_count: usize,
     range_split_points: Option<&RangeSplitPoints>,
@@ -1662,133 +2064,12 @@ fn strategy_name(strategy: tantivy::query::StrategyTag) -> &'static str {
 
 impl DisplayAs for PgSearchScanPlan {
     fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        if let Some(ref partition_segments) = self.partition_segments {
-            write!(
-                f,
-                "PgSearchScan: table={}, segments={{partial={}, included={}, pruned={}}}",
-                self.table_alias,
-                partition_segments.partially_included.len(),
-                partition_segments.included.len(),
-                partition_segments.pruned.len()
-            )?;
-        } else {
-            let segment_pruning = self.segment_pruning();
-            if segment_pruning.pruned_segments > 0 {
-                write!(
-                    f,
-                    "PgSearchScan: table={}, segments={{included={}, pruned={}}}",
-                    self.table_alias,
-                    segment_pruning.candidate_segments,
-                    segment_pruning.pruned_segments
-                )?;
-            } else {
-                write!(
-                    f,
-                    "PgSearchScan: table={}, segments={}",
-                    self.table_alias, segment_pruning.candidate_segments
-                )?;
-            }
-        }
-        if let Some(range_split_points) = &self.range_split_points {
-            if let Some(assigned) = self.assigned_partition {
-                let partitioning = range_split_points.build(self.global_partition_count);
-
-                let lower = if assigned > 0 && assigned - 1 < partitioning.split_points.len() {
-                    partitioning.split_points[assigned - 1]
-                        .plain_display()
-                        .to_string()
-                } else {
-                    "-∞".to_string()
-                };
-
-                let upper = if assigned < partitioning.split_points.len() {
-                    partitioning.split_points[assigned]
-                        .plain_display()
-                        .to_string()
-                } else {
-                    "∞".to_string()
-                };
-
-                write!(
-                    f,
-                    ", partition={}[{}..{})",
-                    range_split_points.partition_by.as_ref(),
-                    lower,
-                    upper
-                )?;
-            } else {
-                write!(
-                    f,
-                    ", partition_by={}",
-                    range_split_points.partition_by.as_ref()
-                )?;
-            }
-        }
+        self.core.format_display_prefix("PgSearchScan", f)?;
         if let Some(ref lazy_sort) = self.lazy_sort {
             write!(f, ", lazy_sort={}", lazy_sort.initial_window as usize)?;
         }
-        // Only a projected deferred column leaves the scan as ordinals; a string column the
-        // plan did not defer is decoded here whatever the setting says.
-        let schema = self.properties.eq_properties.schema();
-        let scan_fetched: Vec<&str> = self
-            .deferred_fields
-            .iter()
-            .filter(|d| {
-                d.fetch_at_scan
-                    && schema
-                        .column_with_name(&d.name)
-                        .is_some_and(|(_, f)| is_deferred_field(f))
-            })
-            .map(|d| d.name.as_str())
-            .collect();
-        if !scan_fetched.is_empty() {
-            write!(f, ", fetch=[{}]", scan_fetched.join(", "))?;
-        }
-        if !self.eager_fields.is_empty() {
-            write!(f, ", eager=[{}]", self.eager_fields.join(", "))?;
-        }
-        if !self.dynamic_filters.is_empty() {
-            write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?;
-        }
-        // A deferred check is already named by the `VisibilityFilterExec` that
-        // runs it. A scan that checks itself has no such witness, so only that
-        // case is marked.
-        if self.deferred_ctid_plan_position.is_none() {
-            write!(f, ", visibility=eager")?;
-        }
-        match &self.scan_mode {
-            crate::scan::ScanMode::Standard { .. } => {
-                write!(f, ", query={}", self.resolved_query.explain_format())?;
-            }
-            crate::scan::ScanMode::Tagged {
-                base_query,
-                local_queries,
-            } => {
-                if !matches!(**base_query, SearchQueryInput::All) {
-                    write!(f, ", query={}", base_query.explain_format())?;
-                } else if local_queries.is_empty() {
-                    write!(f, ", query=\"all\"")?;
-                }
-                for tq in local_queries {
-                    write!(f, ", tag_{}={}", tq.tag_idx.0, tq.query.explain_format())?;
-                }
-            }
-            crate::scan::ScanMode::Disjunctive {
-                base_query,
-                disjunct_queries,
-            } => {
-                let has_base = !matches!(**base_query, SearchQueryInput::All);
-                if has_base {
-                    write!(f, ", query={}", base_query.explain_format())?;
-                } else if disjunct_queries.is_empty() {
-                    write!(f, ", query=\"all\"")?;
-                }
-                for q in disjunct_queries {
-                    write!(f, ", disjunct={}", q.explain_format())?;
-                }
-            }
-        }
-        Ok(())
+        self.core
+            .format_display_suffix(self.properties.eq_properties.schema(), f)
     }
 }
 
@@ -1802,40 +2083,11 @@ impl ExecutionPlan for PgSearchScanPlan {
     }
 
     fn partition_statistics(&self, partition: Option<usize>) -> Result<Arc<Statistics>> {
-        let local_partition_count = self.properties.output_partitioning().partition_count();
-        if let Some(partition) = partition
-            && partition >= local_partition_count
-        {
-            return Err(DataFusionError::Internal(format!(
-                "Partition {} out of range (have {} partitions)",
-                partition, local_partition_count
-            )));
-        }
-
-        // `None` means the whole visible plan. For a specialized variant, that whole plan is its
-        // one assigned global partition; for the original plan it is all global partitions.
-        let global_partition = self.assigned_partition.or(partition);
-        let num_rows = match global_partition {
-            None => Precision::Inexact(self.planner_estimated_rows as usize),
-            Some(_) => Precision::Inexact(
-                self.planner_estimated_rows as usize / self.global_partition_count.max(1),
-            ),
-        };
-
-        let column_statistics = self
-            .properties
-            .eq_properties
-            .schema()
-            .fields
-            .iter()
-            .map(|_| ColumnStatistics::default())
-            .collect();
-
-        Ok(Arc::new(Statistics {
-            num_rows,
-            total_byte_size: Precision::Absent,
-            column_statistics,
-        }))
+        self.core.partition_statistics_core(
+            self.properties.output_partitioning().partition_count(),
+            self.properties.eq_properties.schema(),
+            partition,
+        )
     }
 
     fn children(&self) -> Vec<&Arc<dyn ExecutionPlan>> {
@@ -1848,7 +2100,7 @@ impl ExecutionPlan for PgSearchScanPlan {
             &Arc<dyn PhysicalExpr>,
         ) -> Result<datafusion::common::tree_node::TreeNodeRecursion>,
     ) -> Result<datafusion::common::tree_node::TreeNodeRecursion> {
-        datafusion::physical_plan::apply_expression_roots(&self.dynamic_filters, f)
+        datafusion::physical_plan::apply_expression_roots(&self.core.dynamic_filters, f)
     }
 
     fn with_new_children(
@@ -1859,13 +2111,8 @@ impl ExecutionPlan for PgSearchScanPlan {
     }
 
     fn reset_state(self: Arc<Self>) -> Result<Arc<dyn ExecutionPlan>> {
-        // When `parallel_leader_participation = on`, `datafusion-distributed` runs stages assigned
-        // to `worker-0` in-process via `LocalWorkerContext`, calling `isolate_stage_plan_state` ->
-        // `ExecutionPlan::reset_state` per task. Because `PgSearchScanPlan::with_new_children` is a
-        // leaf no-op (`Ok(self)`), override `reset_state` to clone a fresh `ExecutionState` and
-        // `ExecutionPlanMetricsSet` so in-process tasks do not share `Consumed` state or metrics.
         let mut cloned = (*self).clone();
-        cloned.metrics = ExecutionPlanMetricsSet::new();
+        cloned.core.metrics = ExecutionPlanMetricsSet::new();
         Ok(Arc::new(cloned))
     }
 
@@ -1880,7 +2127,7 @@ impl ExecutionPlan for PgSearchScanPlan {
     }
 
     fn metrics(&self) -> Option<MetricsSet> {
-        Some(self.metrics.clone_inner())
+        Some(self.core.metrics.clone_inner())
     }
 
     fn handle_child_pushdown_result(
@@ -1889,78 +2136,27 @@ impl ExecutionPlan for PgSearchScanPlan {
         child_pushdown_result: ChildPushdownResult,
         _config: &datafusion::common::config::ConfigOptions,
     ) -> Result<FilterPushdownPropagation<Arc<dyn ExecutionPlan>>> {
-        // Only handle dynamic filters in the Post phase (Top K pushdown happens here).
-        if !matches!(phase, FilterPushdownPhase::Post) {
-            return Ok(FilterPushdownPropagation::if_all(child_pushdown_result));
-        }
-
-        // Collect all DynamicFilterPhysicalExpr instances from the parent filters.
-        // Multiple sources may push dynamic filters (e.g. Top K from SortExec,
-        // join-key bounds from HashJoinExec). We accept and apply all of them.
-        //
-        // The pushdown pass can potentially run more than once. Producers assume
-        // pushed-down filters remain installed between passes and may not re-push
-        // already-pushed filters on subsequent passes. To handle this, we merge and
-        // dedupe the filter list on each pass.
-        //
-        // Dedupe by `expression_id`, not pointer identity: remapping a filter's
-        // columns on its way down the tree (`DynamicFilterPhysicalExpr::
-        // with_new_children`) mints a fresh wrapper per pass, but wrappers of the
-        // same logical filter share an id. On a match, keep the incoming wrapper —
-        // its column remap reflects the current tree shape.
-        let mut dynamic_filters = self.dynamic_filters.clone();
-        let mut filters = Vec::with_capacity(child_pushdown_result.parent_filters.len());
-        let mut saw_dynamic = false;
-        let mut changed = false;
-
-        for filter_result in &child_pushdown_result.parent_filters {
-            if filter_result.filter.is::<DynamicFilterPhysicalExpr>() {
-                saw_dynamic = true;
-                let incoming = &filter_result.filter;
-                let id = incoming.expression_id();
-                match dynamic_filters.iter_mut().find(|f| f.expression_id() == id) {
-                    Some(slot) if !Arc::ptr_eq(incoming, slot) => {
-                        *slot = Arc::clone(incoming);
-                        changed = true;
-                    }
-                    Some(_) => {}
-                    None => {
-                        dynamic_filters.push(Arc::clone(incoming));
-                        changed = true;
-                    }
-                };
-                filters.push(PushedDown::Yes);
-            } else {
-                filters.push(filter_result.any());
+        match self
+            .core
+            .merge_dynamic_filters(phase, &child_pushdown_result, "PgSearchScanPlan")?
+        {
+            DynamicFilterMerge::Changed { new_core, filters } => {
+                let new_plan = Arc::new(Self {
+                    core: *new_core,
+                    properties: self.properties.clone(),
+                    lazy_sort: self.lazy_sort.clone(),
+                });
+                Ok(
+                    FilterPushdownPropagation::with_parent_pushdown_result(filters)
+                        .with_updated_node(new_plan as Arc<dyn ExecutionPlan>),
+                )
             }
-        }
-
-        if changed {
-            // Transfer state from the old plan to the new one.
-            let state = std::mem::take(&mut *self.state.lock().map_err(|e| {
-                DataFusionError::Internal(format!(
-                    "Failed to lock PgSearchScanPlan state during filter pushdown: {e}"
-                ))
-            })?);
-
-            let new_plan = self.with_overrides(
-                state,
-                self.properties.clone(),
-                dynamic_filters,
-                self.global_partition_count,
-            );
-            Ok(
-                FilterPushdownPropagation::with_parent_pushdown_result(filters)
-                    .with_updated_node(new_plan as Arc<dyn ExecutionPlan>),
-            )
-        } else if saw_dynamic {
-            // Every delivered dynamic filter was already installed by an earlier
-            // pass; acknowledge them without rebuilding the node.
-            Ok(FilterPushdownPropagation::with_parent_pushdown_result(
-                filters,
-            ))
-        } else {
-            Ok(FilterPushdownPropagation::if_all(child_pushdown_result))
+            DynamicFilterMerge::Unchanged { filters } => Ok(
+                FilterPushdownPropagation::with_parent_pushdown_result(filters),
+            ),
+            DynamicFilterMerge::NoDynamic => {
+                Ok(FilterPushdownPropagation::if_all(child_pushdown_result))
+            }
         }
     }
 }
@@ -1973,9 +2169,6 @@ impl PgSearchScanPlan {
     ) -> Result<SendableRecordBatchStream> {
         #[cfg(debug_assertions)]
         crate::postgres::customscan::mpp::try_run_on_main_thread(|_token| {
-            // Gate on `is_parallel_worker()` so `mpp_test_panic_in_worker` tests remote background
-            // worker error propagation over DSM/gRPC even when the leader also participates as
-            // `worker-0`.
             if crate::gucs::mpp_test_panic_in_worker()
                 && crate::postgres::customscan::mpp::is_parallel_worker()
             {
@@ -1984,59 +2177,31 @@ impl PgSearchScanPlan {
             Ok(())
         })?;
 
-        let mut state_guard = self.state.lock().map_err(|e| {
-            DataFusionError::Internal(format!("Failed to lock PgSearchScanPlan state: {e}"))
-        })?;
-
-        if partition >= self.properties.output_partitioning().partition_count() {
-            return Err(DataFusionError::Internal(format!(
-                "Partition {} out of range (have {} partitions)",
-                partition,
-                self.properties.output_partitioning().partition_count()
-            )));
-        }
-
-        let target_partition = self.assigned_partition.unwrap_or(partition);
-        let state = std::mem::replace(&mut *state_guard, ExecutionState::Consumed);
-        drop(state_guard);
-
-        // Handle state transitions for execution.
-        let (scan_state, parallel_state, range_boundaries, is_parallel) = match state {
-            ExecutionState::Shared {
-                is_parallel,
-                parallel_state,
-                scan_state,
-            } => (scan_state, parallel_state, None, is_parallel),
-            ExecutionState::RangePartitioned {
-                range_boundaries,
-                scan_state,
-            } => {
-                // The plan never declares more partitions than its split points seat.
-                if target_partition > range_boundaries.split_points.len() {
-                    return Err(DataFusionError::Internal(format!(
-                        "partition {target_partition} lies past the {} split points",
-                        range_boundaries.split_points.len()
-                    )));
-                }
-
-                (scan_state, None, Some(range_boundaries), true)
-            }
-            ExecutionState::Consumed => {
-                return Err(DataFusionError::Internal(format!(
-                    "PgSearchScanPlan partition {target_partition} executed more than once"
-                )));
-            }
-            ExecutionState::Uninitialized => {
-                let schema = self.properties.eq_properties.schema().clone();
-                return Ok(Box::pin(unsafe {
-                    UnsafeSendStream::new(futures::stream::empty(), schema)
-                }));
-            }
+        let Some(taken) = self.core.take_for_execute(
+            partition,
+            self.properties.output_partitioning().partition_count(),
+            "PgSearchScanPlan",
+        )?
+        else {
+            let schema = self.properties.eq_properties.schema().clone();
+            return Ok(Box::pin(unsafe {
+                UnsafeSendStream::new(futures::stream::empty(), schema)
+            }));
         };
+        let TakenExecutionState {
+            target_partition,
+            scan_state,
+            parallel_state,
+            range_boundaries,
+            is_parallel,
+        } = taken;
 
         let lazy_sort = self.lazy_sort.clone();
         if lazy_sort.is_none()
-            && matches!(self.scan_mode, crate::scan::ScanMode::Disjunctive { .. })
+            && matches!(
+                self.core.scan_mode,
+                crate::scan::ScanMode::Disjunctive { .. }
+            )
         {
             return Err(DataFusionError::Internal(
                 "ScanMode::Disjunctive cannot execute without lazy_sort (RankJoinExec)".to_string(),
@@ -2060,49 +2225,34 @@ impl PgSearchScanPlan {
             ));
         }
 
-        let has_dynamic_filters = !self.dynamic_filters.is_empty();
-        let rows_scanned = has_dynamic_filters
-            .then(|| MetricBuilder::new(&self.metrics).counter("rows_scanned", target_partition));
-        let rows_pruned = has_dynamic_filters
-            .then(|| MetricBuilder::new(&self.metrics).counter("rows_pruned", target_partition));
-        let baseline_metrics = BaselineMetrics::new(&self.metrics, target_partition);
-        let plan_metrics = self.metrics.clone();
+        let has_dynamic_filters = !self.core.dynamic_filters.is_empty();
+        let rows_scanned = has_dynamic_filters.then(|| {
+            MetricBuilder::new(&self.core.metrics).counter("rows_scanned", target_partition)
+        });
+        let rows_pruned = has_dynamic_filters.then(|| {
+            MetricBuilder::new(&self.core.metrics).counter("rows_pruned", target_partition)
+        });
+        let baseline_metrics = BaselineMetrics::new(&self.core.metrics, target_partition);
+        let plan_metrics = self.core.metrics.clone();
         let schema = self.properties.eq_properties.schema().clone();
-        let dynamic_filters = self.dynamic_filters.clone();
+        let dynamic_filters = self.core.dynamic_filters.clone();
         let scan_fetched_fields: Vec<String> = self
+            .core
             .deferred_fields
             .iter()
             .filter(|d| d.fetch_at_scan)
             .map(|d| d.name.clone())
             .collect();
-        let assigned_partition_segments = self.partition_segments.clone();
-
-        let vector_routing = if self.vector_order_by().is_some() && is_parallel {
-            crate::postgres::customscan::mpp::try_run_on_main_thread(|token| {
-                scan_state
-                    .get(token)
-                    .reader
-                    .vector_routing_plan
-                    .clone()
-                    .map(|plan| VectorRouting::Shared(plan, Default::default()))
-                    .ok_or_else(|| {
-                        DataFusionError::Internal(
-                            "shared vector scan requires a prepared global routing plan".into(),
-                        )
-                    })
-            })?
-        } else {
-            VectorRouting::Local
-        };
+        let assigned_partition_segments = self.core.partition_segments.clone();
 
         let vector_metrics = (self.vector_order_by().is_some()
             && collects_vector_metrics(context.session_config()))
-        .then(|| VectorScanMetrics::new(&self.metrics, target_partition));
+        .then(|| VectorScanMetrics::new(&self.core.metrics, target_partition));
 
         let stream_ctx = ScanStreamContext {
             vector_metrics,
-            vector_filtered: !self.resolved_query.is_match_all(),
-            vector_routing,
+            vector_filtered: !self.core.resolved_query.is_match_all(),
+            is_parallel,
             scan_state,
             parallel_state,
             range_boundaries,
@@ -2137,7 +2287,7 @@ pub(super) struct ScanStreamContext {
     pub(super) vector_metrics: Option<VectorScanMetrics>,
     /// Whether the scan's own query filters the vector search.
     pub(super) vector_filtered: bool,
-    pub(super) vector_routing: VectorRouting,
+    pub(super) is_parallel: bool,
     pub(super) scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
     pub(super) parallel_state:
         Option<crate::postgres::customscan::mpp::MainThread<*mut ParallelScanState>>,
@@ -2352,7 +2502,7 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
     let ScanStreamContext {
         vector_metrics: _,
         vector_filtered: _,
-        vector_routing: _,
+        is_parallel: _,
         mut scan_state,
         parallel_state,
         range_boundaries,
@@ -2641,38 +2791,118 @@ impl<T: Stream<Item = Result<RecordBatch>> + 'static> RecordBatchStream for Unsa
     }
 }
 
-/// Caps a `PgSearchScanPlan` or `RankJoinExec` stage at its `output_partitioning().partition_count()`
-/// tasks: `1` task for single-partition (`CollectLeft` / `Shared` lazy-sort) plans so all
-/// components of a non-co-partitioned rank join execute in a single task, and `N` tasks for
-/// range-partitioned (`Partitioned` / `RangePartitioned`) plans.
+/// Borrowed handle to any leaf index scan execution plan ([`PgSearchScanPlan`] or
+/// [`crate::scan::vector_cluster_scan_exec::VectorClusterScanExec`]).
+#[derive(Clone, Copy)]
+pub enum IndexScanNodeRef<'a> {
+    PgSearch(&'a PgSearchScanPlan),
+    VectorCluster(&'a crate::scan::vector_cluster_scan_exec::VectorClusterScanExec),
+}
+
+impl<'a> IndexScanNodeRef<'a> {
+    pub fn from_plan(plan: &'a Arc<dyn ExecutionPlan>) -> Option<Self> {
+        if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>() {
+            Some(Self::PgSearch(scan))
+        } else {
+            plan.downcast_ref::<crate::scan::vector_cluster_scan_exec::VectorClusterScanExec>()
+                .map(Self::VectorCluster)
+        }
+    }
+
+    pub fn core(&self) -> &'a IndexScanCore {
+        match self {
+            Self::PgSearch(s) => &s.core,
+            Self::VectorCluster(s) => &s.core,
+        }
+    }
+
+    pub fn indexrelid(&self) -> u32 {
+        self.core().indexrelid
+    }
+
+    pub fn table_alias(&self) -> &'a str {
+        &self.core().table_alias
+    }
+
+    pub fn planner_estimated_rows(&self) -> u64 {
+        self.core().planner_estimated_rows()
+    }
+
+    pub fn deferred_fields(&self) -> &'a [DeferredField] {
+        self.core().deferred_fields()
+    }
+
+    pub fn has_deferred_fields(&self) -> bool {
+        self.core().has_deferred_fields()
+    }
+
+    pub fn ffhelper(&self) -> Option<Arc<FFHelper>> {
+        self.core().ffhelper()
+    }
+
+    pub fn deferred_ctid_plan_position(&self) -> Option<usize> {
+        self.core().deferred_ctid_plan_position()
+    }
+
+    pub fn repartition(&self, target_partitions: usize) -> Result<Arc<dyn ExecutionPlan>> {
+        match self {
+            Self::PgSearch(s) => s.repartition(target_partitions),
+            Self::VectorCluster(s) => s.repartition(target_partitions),
+        }
+    }
+
+    pub fn with_assigned_partition(&self, assigned: usize) -> Arc<dyn ExecutionPlan> {
+        match self {
+            Self::PgSearch(s) => s.with_assigned_partition(assigned) as Arc<dyn ExecutionPlan>,
+            Self::VectorCluster(s) => s.with_assigned_partition(assigned) as Arc<dyn ExecutionPlan>,
+        }
+    }
+
+    pub fn with_deferred_placement(
+        &self,
+        fetch_at_scan: &[String],
+        eager: &[String],
+    ) -> Result<Arc<dyn ExecutionPlan>> {
+        match self {
+            Self::PgSearch(s) => Ok(s.with_deferred_placement(fetch_at_scan, eager)?),
+            Self::VectorCluster(s) => Ok(s.with_deferred_placement(fetch_at_scan, eager)?),
+        }
+    }
+
+    /// # Safety
+    /// `ps` must point to initialized scan DSM that outlives this plan and its streams.
+    pub unsafe fn set_parallel_state(&self, ps: *mut ParallelScanState) {
+        match self {
+            Self::PgSearch(s) => unsafe { s.set_parallel_state(ps) },
+            Self::VectorCluster(s) => unsafe { s.set_parallel_state(ps) },
+        }
+    }
+}
+
+/// Caps a `PgSearchScanPlan`, `VectorClusterScanExec`, or `RankJoinExec` stage at its
+/// `output_partitioning().partition_count()` tasks.
 pub fn pg_search_scan_desired_task_count(
     ev: DesiredTaskCountEvent,
 ) -> Option<datafusion::error::Result<DesiredTaskCountEventResponse>> {
     if !ev.plan.is::<crate::scan::rank_join_exec::RankJoinExec>()
-        && !ev.plan.is::<PgSearchScanPlan>()
+        && IndexScanNodeRef::from_plan(ev.plan).is_none()
     {
         return None;
     }
     let partition_count = ev.plan.properties().output_partitioning().partition_count();
     let partition_count = NonZeroUsize::new(partition_count)?;
-    // `maximum` rather than `desired`: `partition_count` is already clamped to the number
-    // of physical index segments (when range partitioning is off). A single segment cannot
-    // be concurrently scanned by multiple workers, so scaling the stage past it would just
-    // starve tasks with useless setup work (like building empty hash tables) for zero rows.
     Some(Ok(DesiredTaskCountEventResponse::max(
         partition_count,
         partition_count.get(),
     )))
 }
 
-/// Replaces a `PgSearchScanPlan` leaf with per-task variants once its stage's task
-/// count is final. One partition per task is the distributed contract: the plan is
-/// repartitioned so the counts match, and each variant consumes exactly its own
-/// partition. The split points cap the count, so no task is empty.
+/// Replaces a leaf index scan (`PgSearchScanPlan` or `VectorClusterScanExec`) with per-task
+/// variants once its stage's task count is final.
 pub fn pg_search_scan_scale_up_leaf_node(
     ev: ScaleUpLeafNodeEvent,
 ) -> Option<datafusion::error::Result<ScaleUpLeafNodeEventResponse>> {
-    let scan_plan = ev.plan.downcast_ref::<PgSearchScanPlan>()?;
+    let scan_plan = IndexScanNodeRef::from_plan(ev.plan)?;
 
     let scale = || -> datafusion::error::Result<ScaleUpLeafNodeEventResponse> {
         let current_partitions = ev.plan.properties().output_partitioning().partition_count();
@@ -2682,13 +2912,10 @@ pub fn pg_search_scan_scale_up_leaf_node(
             Arc::clone(ev.plan)
         };
 
-        // Downcast back because repartition returns `Arc<dyn ExecutionPlan>`
-        let final_scan_plan = final_plan.downcast_ref::<PgSearchScanPlan>().unwrap();
+        let final_scan_plan = IndexScanNodeRef::from_plan(&final_plan).unwrap();
 
-        // Assign each task its explicit execution partition to ensure it is the only one
-        // executing it.
         let variants = (0..ev.task_count)
-            .map(|i| final_scan_plan.with_assigned_partition(i) as Arc<dyn ExecutionPlan>)
+            .map(|i| final_scan_plan.with_assigned_partition(i))
             .collect::<Vec<_>>();
 
         Ok(ScaleUpLeafNodeEventResponse::new(Arc::new(
@@ -2698,216 +2925,47 @@ pub fn pg_search_scan_scale_up_leaf_node(
     Some(scale())
 }
 
-/// Stamp the leader's `ParallelScanState` pointer into every `PgSearchScanPlan` reachable from
+/// Stamp the leader's `ParallelScanState` pointer into every leaf index scan reachable from
 /// `plan` (#5667).
-///
-/// The plan-first MPP launch builds the leader's plan before the DSM exists; this walk binds the
-/// pointer afterwards, mirroring core PG's `ExecParallelInitializeDSM` (plans are address-free,
-/// execution state binds late). Network boundaries expose their stage plan through `children()`,
-/// so the walk reaches nested stages too — stamping worker-bound stage plans is inert: dispatch
-/// encodes are context-free recipes and workers inject their own pointer at decode.
-///
-/// `DistributedLeafExec` needs explicit descent: its `children()` is empty, and when
-/// `scale_up_leaf_node` repartitioned the scan, the wrapper's `original`/`variants` are a *new*
-/// `PgSearchScanPlan` instance — the wrapper is the only live path to it. The leader executes
-/// `original` (its `DistributedTaskContext` is `task_count = 1`), but stamp the variants too:
-/// they are usually clones of the same instance, and a future divergence must not silently
-/// un-stamp them.
 ///
 /// # Safety
 /// `ps` must point to initialized scan DSM that outlives the plan and its streams.
 pub unsafe fn stamp_parallel_state(plan: &Arc<dyn ExecutionPlan>, ps: *mut ParallelScanState) {
-    visit_scan_nodes(plan, &mut |scan| unsafe { scan.set_parallel_state(ps) });
+    visit_index_scans(plan, &mut |scan| unsafe { scan.set_parallel_state(ps) });
 }
 
-/// Visit every [`PgSearchScanPlan`] reachable from `plan`, including scans wrapped in
-/// [`DistributedLeafExec`] — whose `children()` is empty, and whose `original`/`variants` may be
-/// a repartitioned instance not present anywhere else in the tree. Split from
-/// [`stamp_parallel_state`] so the traversal is unit-testable without a live
-/// `ParallelScanState`.
-///
-/// [`DistributedLeafExec`]: datafusion_distributed::DistributedLeafExec
-pub fn visit_scan_nodes(plan: &Arc<dyn ExecutionPlan>, visit: &mut impl FnMut(&PgSearchScanPlan)) {
-    if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>() {
+/// Visit every leaf index scan (`PgSearchScanPlan` or `VectorClusterScanExec`) reachable from
+/// `plan`, descending into `DistributedLeafExec` and `FilterPassthroughExec`.
+pub fn visit_index_scans(
+    plan: &Arc<dyn ExecutionPlan>,
+    visit: &mut impl FnMut(IndexScanNodeRef<'_>),
+) {
+    if let Some(scan) = IndexScanNodeRef::from_plan(plan) {
         visit(scan);
     }
     if let Some(leaf) = plan.downcast_ref::<datafusion_distributed::DistributedLeafExec>() {
-        visit_scan_nodes(leaf.original(), visit);
+        visit_index_scans(leaf.original(), visit);
         for variant in leaf.variants() {
-            visit_scan_nodes(variant, visit);
+            visit_index_scans(variant, visit);
         }
         return;
     }
-    // `FilterPassthroughExec::children()` forwards to its inner node's children, skipping the
-    // inner node itself. Today it only ever wraps `SortPreservingMergeExec` (never a scan), so
-    // the plain walk would still reach every scan — but that invariant lives in
-    // `segmented_topk_rule`, not here. Descend through `inner()` explicitly so a future
-    // wrapping of a scan cannot silently escape the stamp.
     if let Some(fp) = plan.downcast_ref::<FilterPassthroughExec>() {
-        visit_scan_nodes(fp.inner(), visit);
+        visit_index_scans(fp.inner(), visit);
         return;
     }
     for child in plan.children() {
-        visit_scan_nodes(child, visit);
+        visit_index_scans(child, visit);
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct RoutingSelectivityInputs {
-    base_match_fraction: f64,
-    join_filter: DynamicJoinFilter,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum DynamicJoinFilter {
-    /// No pushable dynamic join filter exists on this scan; the static query is final.
-    None,
-    /// A dynamic join filter can push down on workers with estimated selectivity
-    /// `join_selectivity` and known shortlist post-filter eligibility.
-    Present {
-        join_selectivity: TopKSelectivity,
-        shortlist_post_filter: ShortlistPostFilter,
-        pushdown: JoinFilterPushdownCertainty,
-    },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum JoinFilterPushdownCertainty {
-    /// Pushdown is guaranteed regardless of build-side cardinality (`Auto` / `Hash`).
-    Guaranteed,
-    /// Pushdown depends on runtime build-side cardinality fitting in `InListExpr`; route
-    /// conservatively for the smaller of the pushed and unpushed match fractions so workers
-    /// never under-provision clusters if pushdown does not fire.
-    Conditional,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ShortlistPostFilter {
-    /// Workers will select `PostFilterStage::AfterQuantizedScoring` (each opened cluster charges
-    /// `1.0` work unit regardless of true join selectivity).
-    Eligible,
-    /// Workers will use `Pre` or `PostFilterStage::BeforeQuantizedScoring`.
-    Ineligible,
-}
-
-fn routing_match_fraction(inputs: RoutingSelectivityInputs) -> f64 {
-    let base = inputs.base_match_fraction.clamp(0.0, 1.0);
-    match inputs.join_filter {
-        DynamicJoinFilter::None => base,
-        DynamicJoinFilter::Present {
-            join_selectivity,
-            shortlist_post_filter,
-            pushdown,
-        } => {
-            let pushed = match shortlist_post_filter {
-                ShortlistPostFilter::Eligible => 1.0,
-                ShortlistPostFilter::Ineligible => (base * join_selectivity.0).clamp(0.0, 1.0),
-            };
-            match pushdown {
-                JoinFilterPushdownCertainty::Guaranteed => pushed,
-                JoinFilterPushdownCertainty::Conditional => pushed.min(base),
-            }
+/// Visit every [`PgSearchScanPlan`] reachable from `plan`, including scans wrapped in
+/// [`DistributedLeafExec`].
+pub fn visit_scan_nodes(plan: &Arc<dyn ExecutionPlan>, visit: &mut impl FnMut(&PgSearchScanPlan)) {
+    visit_index_scans(plan, &mut |scan| {
+        if let IndexScanNodeRef::PgSearch(pg_scan) = scan {
+            visit(pg_scan);
         }
-    }
-}
-
-fn estimate_routing_match_fraction(
-    scan: &PgSearchScanPlan,
-    reader: &SearchIndexReader,
-    field_name: &crate::api::FieldName,
-) -> f64 {
-    let base_match_fraction = reader.estimate_vector_match_fraction();
-    let eligibility = classify_dynamic_filter_pushdown(
-        &scan.dynamic_filters,
-        &scan.schema(),
-        reader.schema(),
-        crate::gucs::hash_join_filter_pushdown(),
-    );
-
-    let (pushdown, dyn_uses_fast_fields) = match eligibility {
-        DynamicFilterPushdownEligibility::None => {
-            return routing_match_fraction(RoutingSelectivityInputs {
-                base_match_fraction,
-                join_filter: DynamicJoinFilter::None,
-            });
-        }
-        DynamicFilterPushdownEligibility::Conditional { uses_fast_fields } => {
-            (JoinFilterPushdownCertainty::Conditional, uses_fast_fields)
-        }
-        DynamicFilterPushdownEligibility::Guaranteed { uses_fast_fields } => {
-            (JoinFilterPushdownCertainty::Guaranteed, uses_fast_fields)
-        }
-    };
-
-    let join_selectivity = scan
-        .lazy_sort()
-        .map_or(TopKSelectivity::ALL, |ls| ls.unpushed_join_selectivity);
-    let estimated_matches = (reader.estimate_vector_matches() * join_selectivity.0).ceil() as usize;
-    let static_uses_fast_fields = match reader.vector_filter_strategy {
-        Some(VectorFilterStrategy::Post { .. }) => true,
-        Some(VectorFilterStrategy::Pre { uses_fast_fields }) => uses_fast_fields,
-        None => reader.weight().uses_fast_fields(),
-    };
-    let uses_fast_fields = static_uses_fast_fields || dyn_uses_fast_fields;
-    let shortlist_post_filter = if reader
-        .supports_shortlist_post_filter(field_name, estimated_matches, uses_fast_fields)
-        .unwrap_or(false)
-    {
-        ShortlistPostFilter::Eligible
-    } else {
-        ShortlistPostFilter::Ineligible
-    };
-
-    routing_match_fraction(RoutingSelectivityInputs {
-        base_match_fraction,
-        join_filter: DynamicJoinFilter::Present {
-            join_selectivity,
-            shortlist_post_filter,
-            pushdown,
-        },
-    })
-}
-
-pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
-    run_on_main_thread(|token| {
-        let mut plans = HashMap::default();
-        visit_scan_nodes(plan, &mut |scan| {
-            let Some((name, query, _)) = scan
-                .lazy_sort()
-                .and_then(|sort| sort.orderby_info.as_ref())
-                .and_then(|orders| orders.first())
-                .and_then(OrderByInfo::as_vector_distance)
-            else {
-                return;
-            };
-            let mut state = scan.state.lock().unwrap();
-            let scan_state = match &mut *state {
-                ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => scan_state.get_mut(token),
-                ExecutionState::Consumed | ExecutionState::Uninitialized => return,
-            };
-            let match_fraction = estimate_routing_match_fraction(scan, &scan_state.reader, name);
-            let key = serde_json::to_vec(&(
-                scan_state.source_idx,
-                scan.indexrelid,
-                name,
-                query,
-                scan.resolved_query(),
-                match_fraction.to_bits(),
-            ))
-            .expect("vector routing identity must serialize");
-            let plan = plans.entry(key).or_insert_with(|| {
-                Arc::new(SharedVectorRouting::from(
-                    scan_state.reader.vector_routing_plan(
-                        name,
-                        query,
-                        match_fraction,
-                        scan_state.reader.vector_search_budget(name),
-                    ),
-                ))
-            });
-            scan_state.reader.vector_routing_plan = Some(Arc::clone(plan) as Arc<_>);
-        });
     });
 }
 
@@ -2947,12 +3005,12 @@ pub fn find_ctid_resolver_for_plan_position(
     plan_position: usize,
 ) -> Option<CtidResolver> {
     let mut found = None;
-    visit_scan_nodes(plan, &mut |scan| {
+    visit_index_scans(plan, &mut |scan| {
         if found.is_none()
             && scan.deferred_ctid_plan_position() == Some(plan_position)
             && let Some(ffhelper) = scan.ffhelper()
         {
-            found = Some(CtidResolver::new(scan.indexrelid, ffhelper));
+            found = Some(CtidResolver::new(scan.indexrelid(), ffhelper));
         }
     });
     found
@@ -3065,7 +3123,7 @@ mod tests {
                 None,
             )
             .with_table_alias("items");
-            plan.segment_pruning = std::sync::OnceLock::from(estimate);
+            plan.core.segment_pruning = std::sync::OnceLock::from(estimate);
             format!(
                 "{}",
                 datafusion::physical_plan::display::DisplayableExecutionPlan::new(&plan).one_line()

@@ -21,6 +21,7 @@ pub mod scorer;
 pub use storage::index::segment_component;
 pub mod sort_by_range;
 pub mod vector;
+pub mod vector_router;
 pub mod vector_scan_stats;
 
 use anyhow::{Context, Result, bail};

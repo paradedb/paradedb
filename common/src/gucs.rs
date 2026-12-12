@@ -36,6 +36,16 @@ pub const MAX_TARGET_SEGMENT_COUNT: i32 = 1024;
 /// `bitset.len()` under `BitsetFromPostings`, and text queries use segment `doc_freq` counts.
 pub const UNSCORED_SELECTIVITY_THRESHOLD: f64 = 0.08;
 
+/// Default value for `paradedb.vector_rank_join_unscored_selectivity_threshold` (`0.40`).
+///
+/// Vector `RankJoinExec` performs full-precision `SA` scoring before probing the join partner,
+/// whereas two-pass `VectorClusterScanExec` + `VectorScoreExec` pushes the join dynamic filter
+/// into pass-1 quantized scanning and defers exact scoring to post-join survivors. Empirically
+/// on Stack Overflow 1M (both INT and UUID joins), two-pass wins up through ~35% estimated build
+/// selectivity (including correlated multi-predicate filters) and `RankJoinExec` wins cleanly
+/// above ~40% where avoiding the build-side hash broadcast dominates.
+pub const VECTOR_UNSCORED_SELECTIVITY_THRESHOLD: f64 = 0.40;
+
 #[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlannerWarnings {
     Off,
@@ -253,6 +263,13 @@ static RANK_JOIN_MIN_ROWS: GucSetting<i32> = GucSetting::<i32>::new(10_000);
 static RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD: GucSetting<f64> =
     GucSetting::<f64>::new(UNSCORED_SELECTIVITY_THRESHOLD);
 
+/// Minimum estimated selectivity (`planner_estimated_rows / total_docs`) required across
+/// unscored (`RA`) inputs of a vector-ordered single-sided (`NRJN`) join when
+/// `rank_join_min_rows > 0`. Below this threshold, `auto` mode prefers two-pass
+/// `VectorClusterScanExec` + `VectorScoreExec` over `RankJoinExec`.
+static VECTOR_RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD: GucSetting<f64> =
+    GucSetting::<f64>::new(VECTOR_UNSCORED_SELECTIVITY_THRESHOLD);
+
 /// Forces JoinScan to compute ORDER BY + LIMIT through the `topk_as_agg` aggregate
 /// instead of a `SortExec(fetch)`. Development switch for the Top-K-as-aggregate path;
 /// a window query with a LIMIT takes that path regardless.
@@ -326,6 +343,27 @@ pub enum HashJoinFilterPushdown {
 
 static HASH_JOIN_FILTER_PUSHDOWN: GucSetting<HashJoinFilterPushdown> =
     GucSetting::<HashJoinFilterPushdown>::new(HashJoinFilterPushdown::Auto);
+
+/// Controls which probe-side strategy ParadeDB selects for vector distance Top-K joins.
+#[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VectorJoinProbeMode {
+    /// Automatically choose `RankJoinExec`, pushed `lazy_sort` probe join, or two-pass
+    /// `VectorClusterScanExec` + `VectorScoreExec`.
+    #[default]
+    #[name = c"auto"]
+    Auto,
+    /// Prefer single-pass `lazy_sort` probe join when join filter pushdown is intact; fall back
+    /// to two-pass `VectorClusterScanExec` + `VectorScoreExec` when pushdown is unavailable.
+    #[name = c"lazy_topk"]
+    LazyTopk,
+    /// Force two-pass `VectorClusterScanExec` + `VectorScoreExec` on vector Top-K joins (useful
+    /// for benchmarking against `RankJoinExec` and `lazy_topk`).
+    #[name = c"two_pass"]
+    TwoPass,
+}
+
+static VECTOR_JOIN_PROBE_MODE: GucSetting<VectorJoinProbeMode> =
+    GucSetting::<VectorJoinProbeMode>::new(VectorJoinProbeMode::Auto);
 
 /// Maximum byte size of a build-side `InListExpr` dynamic filter materialized by DataFusion's
 /// `HashJoinExec` before falling back to `HashTableLookupExpr`.
@@ -1067,9 +1105,23 @@ pub fn init() {
         c"Minimum estimated selectivity on unscored join inputs and disjunctive base filters for RankJoinExec",
         c"Minimum estimated selectivity (matched_rows / total_docs) across unscored (RA) \
           inputs of a single-sided (NRJN) join and peer unscored base filters of a disjunctive \
-          (ScanMode::Disjunctive) join when paradedb.rank_join_min_rows > 0 (single-sided vector \
-          joins keep RankJoinExec below this threshold when join keys cannot push down).",
+          (ScanMode::Disjunctive) join when paradedb.rank_join_min_rows > 0 (vector-ordered joins \
+          use paradedb.vector_rank_join_unscored_selectivity_threshold).",
         &RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD,
+        0.0,
+        1.0,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_float_guc(
+        c"paradedb.vector_rank_join_unscored_selectivity_threshold",
+        c"Minimum estimated selectivity on unscored join inputs for vector RankJoinExec",
+        c"Minimum estimated selectivity (matched_rows / total_docs) across unscored (RA) \
+          inputs of a vector-ordered single-sided (NRJN) join when paradedb.rank_join_min_rows > 0. \
+          Below this threshold, paradedb.vector_join_probe_mode = 'auto' selects two-pass \
+          VectorClusterScanExec + VectorScoreExec.",
+        &VECTOR_RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD,
         0.0,
         1.0,
         GucContext::Userset,
@@ -1091,6 +1143,15 @@ pub fn init() {
         c"Controls Tantivy pushdown of hash-join dynamic filters ('auto', 'inlist', 'hash', 'off').",
         c"'auto' (default) pushes InList filters up to paradedb.hash_join_inlist_max_distinct_values and hash-table lookup filters above it; 'inlist' pushes InList filters only; 'hash' always uses hash-table lookup filters; 'off' disables Tantivy pushdown of hash-join dynamic filters.",
         &HASH_JOIN_FILTER_PUSHDOWN,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_enum_guc(
+        c"paradedb.vector_join_probe_mode",
+        c"Controls probe-side vector join execution ('auto', 'lazy_topk', 'two_pass').",
+        c"'auto' (default) selects RankJoinExec above paradedb.vector_rank_join_unscored_selectivity_threshold or two-pass VectorClusterScanExec + VectorScoreExec below it; 'lazy_topk' prefers lazy_sort probe when join pushdown is intact; 'two_pass' forces VectorClusterScanExec + VectorScoreExec on vector Top-K joins.",
+        &VECTOR_JOIN_PROBE_MODE,
         GucContext::Userset,
         GucFlags::default(),
     );
@@ -1580,6 +1641,12 @@ pub fn rank_join_unscored_selectivity_threshold() -> f64 {
         .clamp(0.0, 1.0)
 }
 
+pub fn vector_rank_join_unscored_selectivity_threshold() -> f64 {
+    VECTOR_RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD
+        .get()
+        .clamp(0.0, 1.0)
+}
+
 pub fn joinscan_force_topk_as_agg() -> bool {
     JOINSCAN_FORCE_TOPK_AS_AGG.get()
 }
@@ -1615,6 +1682,10 @@ pub fn mpp_queue_size() -> usize {
 
 pub fn hash_join_filter_pushdown() -> HashJoinFilterPushdown {
     HASH_JOIN_FILTER_PUSHDOWN.get()
+}
+
+pub fn vector_join_probe_mode() -> VectorJoinProbeMode {
+    VECTOR_JOIN_PROBE_MODE.get()
 }
 
 pub fn hash_join_inlist_max_size() -> i32 {

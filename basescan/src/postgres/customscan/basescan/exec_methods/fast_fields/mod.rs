@@ -284,6 +284,7 @@ pub fn is_all_special_or_junk_fields<'a>(
                 | WhichFastField::Ctid
                 | WhichFastField::Score(_)
                 | WhichFastField::VectorScore(_)
+                | WhichFastField::VectorScoreUpper(_)
         )
     })
 }

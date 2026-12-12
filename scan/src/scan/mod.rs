@@ -38,7 +38,10 @@ pub mod segmented_topk_rule;
 pub mod table_provider;
 pub mod tantivy_decode_exec;
 pub mod tantivy_fetch_exec;
+pub mod vector_cluster_scan_exec;
 pub mod vector_metrics;
+pub mod vector_scan_lowering_rule;
+pub mod vector_score_exec;
 pub mod visibility_ctid_resolver_rule;
 
 pub use batch_scanner::Scanner;

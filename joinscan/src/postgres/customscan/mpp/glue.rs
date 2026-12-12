@@ -148,6 +148,60 @@ pub struct WorkerSession {
     pub worker_proc: ServerProc,
 }
 
+/// Leader-owned PostgreSQL DSA area backing DSM-shared vector routing (`DsmVectorRouter`)
+/// for an MPP launch.
+pub struct VectorRoutingDsaGuard {
+    handle: pg_sys::dsa_handle,
+    area: *mut pg_sys::dsa_area,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
+}
+
+impl VectorRoutingDsaGuard {
+    /// Creates a new DSA area for shared vector routing and registers it in the leader's
+    /// process-local attachment map so leader-participating tasks never call `dsa_attach` twice.
+    ///
+    /// # Safety
+    /// Must be called on the leader's main PostgreSQL backend thread while a ResourceOwner is active.
+    pub unsafe fn create() -> Self {
+        let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
+        let area = unsafe { crate::query::tid_bitmap_stream::create_area() };
+        let handle = unsafe { pg_sys::dsa_get_handle(area) };
+        unsafe { crate::postgres::register_external_dsa_area(handle, area) };
+        Self {
+            handle,
+            area,
+            owner,
+        }
+    }
+
+    pub fn handle(&self) -> pg_sys::dsa_handle {
+        self.handle
+    }
+
+    /// Unregisters and detaches the DSA area once all workers and leader tasks have exited.
+    pub fn detach(mut self) {
+        if !self.area.is_null() {
+            let area = self.area;
+            self.area = std::ptr::null_mut();
+            unsafe { crate::postgres::unregister_external_dsa_area(self.handle) };
+            self.owner.run_if_live(|| unsafe {
+                pg_sys::dsa_detach(area);
+            });
+        }
+    }
+}
+
+crate::impl_safe_drop!(VectorRoutingDsaGuard, |self| {
+    if !self.area.is_null() {
+        let area = self.area;
+        self.area = std::ptr::null_mut();
+        unsafe { crate::postgres::unregister_external_dsa_area(self.handle) };
+        self.owner.run_if_live(|| unsafe {
+            pg_sys::dsa_detach(area);
+        });
+    }
+});
+
 /// Returned to the leader from [`leader_setup`]. The customscan stashes this on its execution
 /// state and consults it during `exec_custom_scan`.
 pub struct MppLeaderState {
@@ -165,6 +219,8 @@ pub struct MppLeaderState {
     /// to join the workers and destroy the parallel context. `None` until `launch` installs it on
     /// the success path, and again after that teardown.
     pub finish: Option<crate::parallel_worker::builder::ParallelProcessFinish>,
+    /// Optional DSA area backing `DsmVectorRouter` for vector scans in this launch.
+    pub vector_routing_dsa: Option<VectorRoutingDsaGuard>,
     /// Per-phase launch timing the leader fills in as it commits, for `EXPLAIN ANALYZE`.
     pub timing: MppLaunchTiming,
 }
@@ -298,6 +354,7 @@ pub unsafe fn leader_setup(
         bg_workers,
         leader_participation,
         finish: None,
+        vector_routing_dsa: None,
         timing: MppLaunchTiming::default(),
     })
 }
@@ -627,6 +684,9 @@ pub fn shutdown_mpp_scan(
         && let Some(finish) = leader.finish.take()
     {
         finish_parallel_context(finish, &leader.session, spilled);
+        if let Some(routing_dsa) = leader.vector_routing_dsa.take() {
+            routing_dsa.detach();
+        }
     }
     warn_if_spilled(spilled);
 }
@@ -661,10 +721,13 @@ pub fn teardown_mpp_scan(
         }
     };
     let finish = match std::mem::replace(mpp, next_state) {
-        MppLifecycle::Active(mut leader) => leader
-            .finish
-            .take()
-            .map(|finish| (finish, Arc::clone(&leader.session))),
+        MppLifecycle::Active(mut leader) => {
+            let routing_dsa = leader.vector_routing_dsa.take();
+            leader
+                .finish
+                .take()
+                .map(|finish| (finish, Arc::clone(&leader.session), routing_dsa))
+        }
         MppLifecycle::Disabled | MppLifecycle::Eligible => None,
     };
     // Drop order: the physical plan and session hold DSM stream references, so both must go before
@@ -672,8 +735,11 @@ pub fn teardown_mpp_scan(
     *current_batch = None;
     *physical_plan = None;
     *runtime = None;
-    if let Some((finish, session)) = finish {
+    if let Some((finish, session, routing_dsa)) = finish {
         finish_parallel_context(finish, &session, spilled);
+        if let Some(routing_dsa) = routing_dsa {
+            routing_dsa.detach();
+        }
     }
 }
 

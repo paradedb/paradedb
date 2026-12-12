@@ -532,12 +532,15 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
         let co_partitioned_rule =
             Arc::new(super::range_partitioning_rule::RangeCoPartitionedJoinRule);
         let rank_join_rule = Arc::new(crate::scan::rank_join_rule::RankJoinRule::new());
+        let vector_lowering_rule =
+            Arc::new(crate::scan::vector_scan_lowering_rule::VectorScanLoweringRule::new());
         let pos = physical_rules
             .iter()
             .position(|r| r.name() == "EnsureRequirements")
             .expect("EnsureRequirements physical optimizer rule not found");
         physical_rules.insert(pos, co_partitioned_rule);
         physical_rules.insert(pos + 1, rank_join_rule);
+        physical_rules.insert(pos + 2, vector_lowering_rule);
         builder = builder.with_physical_optimizer_rules(physical_rules);
 
         let null_only_hook = pdb_agg_null_only_hook();
@@ -1985,10 +1988,10 @@ fn build_sort_exprs(
         };
 
         if info.is_vector_distance() {
-            // Vector similarity scores produced by `SearchIndexReader::search_top_k_in_segments`
-            // are higher for closer vectors (smaller distance), so ascending vector distance
-            // corresponds to descending similarity score (`DESC NULLS LAST`).
-            sort_exprs.push(expr.sort(false, false));
+            // Vector similarity scores are higher for closer vectors (smaller distance), so
+            // ascending distance corresponds to descending similarity and descending distance
+            // corresponds to ascending similarity, preserving Postgres's NULLS FIRST/LAST choice.
+            sort_exprs.push(expr.sort(!info.direction.is_asc(), info.direction.is_nulls_first()));
         } else {
             sort_exprs.push(expr.sort(info.direction.is_asc(), info.direction.is_nulls_first()));
         }

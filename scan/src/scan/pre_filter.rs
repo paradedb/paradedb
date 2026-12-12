@@ -737,7 +737,7 @@ pub fn collect_filters(
     }
 
     let threshold = match (
-        try_extract_score_threshold(expr, score_col_schema_idx),
+        try_extract_score_threshold(expr, score_col_schema_idx, ScoreNullability::NonNull),
         &score_threshold,
     ) {
         (Some(new), Some(existing)) => Some(new.min(*existing)),
@@ -761,14 +761,62 @@ pub fn collect_filters(
     Ok(())
 }
 
+/// Whether the score column referenced by a threshold predicate can contain SQL NULLs.
+///
+/// Leaf BM25 scans (`pdb.score`) and `VectorClusterScanExec` (`__vector_score_upper`) emit a
+/// non-null `Float32` for every row, so `score IS NULL` is always false and `score IS NULL OR
+/// score > T` still implies `score > T`. `VectorScoreExec` emits a nullable `pdb.vector_score`
+/// (missing vectors or outer-join NULLs), so under `NULLS FIRST` `score IS NULL` can be true
+/// and no threshold may be extracted from that disjunction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScoreNullability {
+    NonNull,
+    Nullable,
+}
+
+/// Extract the tightest safe `score > T` lower bound across a list of dynamic (or static)
+/// filter expressions, taking snapshots of any `DynamicFilterPhysicalExpr`s.
+pub fn extract_score_threshold(
+    dynamic_filters: &[Arc<dyn PhysicalExpr>],
+    score_col_schema_idx: Option<usize>,
+    nullability: ScoreNullability,
+) -> datafusion::error::Result<Option<Score>> {
+    let Some(score_idx) = score_col_schema_idx else {
+        return Ok(None);
+    };
+    let mut best: Option<Score> = None;
+    for filter in dynamic_filters {
+        let current = if let Some(df) =
+            filter
+                .downcast_ref::<datafusion::physical_expr::expressions::DynamicFilterPhysicalExpr>()
+        {
+            df.current()?
+        } else {
+            Arc::clone(filter)
+        };
+        if let Some(t) = try_extract_score_threshold(&current, Some(score_idx), nullability) {
+            best = Some(match best {
+                Some(prev) => prev.max(t),
+                None => t,
+            });
+        }
+    }
+    Ok(best)
+}
+
 /// Check for expressions that we know always evaluate to false
-fn expr_always_false(expr: &Arc<dyn PhysicalExpr>, score_col_schema_idx: usize) -> bool {
+fn expr_always_false(
+    expr: &Arc<dyn PhysicalExpr>,
+    score_col_schema_idx: usize,
+    nullability: ScoreNullability,
+) -> bool {
     // FALSE literals are obviously always false
     if let Some(lit) = expr.downcast_ref::<Literal>() {
         return matches!(lit.value(), ScalarValue::Boolean(Some(false)));
     }
-    // score is never null, so 'score IS NULL' is always false
-    if let Some(is_null_expr) = expr.downcast_ref::<IsNullExpr>()
+    // Only treat `score IS NULL` as always false when the score column is known non-null.
+    if nullability == ScoreNullability::NonNull
+        && let Some(is_null_expr) = expr.downcast_ref::<IsNullExpr>()
         && let Some(col) = is_null_expr.arg().downcast_ref::<Column>()
     {
         return col.index() == score_col_schema_idx;
@@ -779,7 +827,8 @@ fn expr_always_false(expr: &Arc<dyn PhysicalExpr>, score_col_schema_idx: usize) 
 /// Attempt to extract a minimum score threshold from the expression. Bounds propagate as:
 /// - `score > t`  => `t`
 /// - `score = t`  => `t.next_down()` (rows at exactly `t` must survive)
-/// - `AND`        => the minimum of the bounds from either side (so it holds for the whole conjunction)
+/// - `AND` => the maximum of the bounds from either side (both conjuncts must hold, so the
+///   tighter lower bound applies, e.g. intersected distributed Top-K bounds)
 /// - `OR`  
 ///     - If both sides contain a bound, keep the minimum. If one side has a bound, use
 ///       it only in the case the other side always evaluates to false. Any OR with a
@@ -791,9 +840,10 @@ fn expr_always_false(expr: &Arc<dyn PhysicalExpr>, score_col_schema_idx: usize) 
 /// on the left.
 ///
 /// This is necessary for using the blockmax-wand optimization in joins
-fn try_extract_score_threshold(
+pub fn try_extract_score_threshold(
     expr: &Arc<dyn PhysicalExpr>,
     score_col_schema_idx: Option<usize>,
+    nullability: ScoreNullability,
 ) -> Option<Score> {
     let score_col_schema_idx = score_col_schema_idx?;
     let binary_expr = expr.downcast_ref::<BinaryExpr>()?;
@@ -824,10 +874,18 @@ fn try_extract_score_threshold(
         }
         Operator::And => {
             match (
-                try_extract_score_threshold(binary_expr.left(), Some(score_col_schema_idx)),
-                try_extract_score_threshold(binary_expr.right(), Some(score_col_schema_idx)),
+                try_extract_score_threshold(
+                    binary_expr.left(),
+                    Some(score_col_schema_idx),
+                    nullability,
+                ),
+                try_extract_score_threshold(
+                    binary_expr.right(),
+                    Some(score_col_schema_idx),
+                    nullability,
+                ),
             ) {
-                (Some(left), Some(right)) => Some(left.min(right)),
+                (Some(left), Some(right)) => Some(left.max(right)),
                 (Some(v), None) | (None, Some(v)) => Some(v),
                 (None, None) => None,
             }
@@ -835,16 +893,32 @@ fn try_extract_score_threshold(
         Operator::Or => {
             // Members of an OR expression that are always false can be safely ignored, so we can
             // try to pull the score threshold from the other side.
-            if expr_always_false(binary_expr.left(), score_col_schema_idx) {
-                try_extract_score_threshold(binary_expr.right(), Some(score_col_schema_idx))
-            } else if expr_always_false(binary_expr.right(), score_col_schema_idx) {
-                try_extract_score_threshold(binary_expr.left(), Some(score_col_schema_idx))
+            if expr_always_false(binary_expr.left(), score_col_schema_idx, nullability) {
+                try_extract_score_threshold(
+                    binary_expr.right(),
+                    Some(score_col_schema_idx),
+                    nullability,
+                )
+            } else if expr_always_false(binary_expr.right(), score_col_schema_idx, nullability) {
+                try_extract_score_threshold(
+                    binary_expr.left(),
+                    Some(score_col_schema_idx),
+                    nullability,
+                )
             }
             // If both sides have a threshold-containing part, take the lower threshold: then any matching
             // row satisfies one of the arms and therefore exceeds the smaller bound, so pruning by it is safe
             else if let (Some(left), Some(right)) = (
-                try_extract_score_threshold(binary_expr.left(), Some(score_col_schema_idx)),
-                try_extract_score_threshold(binary_expr.right(), Some(score_col_schema_idx)),
+                try_extract_score_threshold(
+                    binary_expr.left(),
+                    Some(score_col_schema_idx),
+                    nullability,
+                ),
+                try_extract_score_threshold(
+                    binary_expr.right(),
+                    Some(score_col_schema_idx),
+                    nullability,
+                ),
             ) {
                 Some(left.min(right))
             } else {
@@ -2361,7 +2435,7 @@ pub fn try_dynamic_filter_pushdown(
 
 #[cfg(test)]
 mod tests {
-    use super::try_extract_score_threshold;
+    use super::{ScoreNullability, try_extract_score_threshold};
     use datafusion::logical_expr::Operator;
     use datafusion::physical_expr::PhysicalExpr;
     use datafusion::physical_expr::expressions::{BinaryExpr, Column, is_not_null, is_null, lit};
@@ -2402,7 +2476,7 @@ mod tests {
         // displace it, so the scorer's strict `score > t` mirrors the filter exactly.
         let expr = bin(score(), Operator::Gt, f32_lit(1.5));
         assert_eq!(
-            try_extract_score_threshold(&expr, Some(SCORE_IDX)),
+            try_extract_score_threshold(&expr, Some(SCORE_IDX), ScoreNullability::NonNull),
             Some(1.5f32)
         );
     }
@@ -2422,7 +2496,7 @@ mod tests {
             ),
         );
         assert_eq!(
-            try_extract_score_threshold(&chain, Some(SCORE_IDX)),
+            try_extract_score_threshold(&chain, Some(SCORE_IDX), ScoreNullability::NonNull),
             Some(1.5f32.next_down())
         );
     }
@@ -2430,15 +2504,21 @@ mod tests {
     #[test]
     fn score_threshold_nulls_first_wrapper() {
         // DESC NULLS FIRST publish: score IS NULL OR score > t. The IS NULL arm can
-        // never match (every scored doc has a score), so the bound still holds.
+        // never match when the score is non-null, so the bound still holds.
         let expr = bin(
             is_null(score()).unwrap(),
             Operator::Or,
             bin(score(), Operator::Gt, f32_lit(1.5)),
         );
         assert_eq!(
-            try_extract_score_threshold(&expr, Some(SCORE_IDX)),
+            try_extract_score_threshold(&expr, Some(SCORE_IDX), ScoreNullability::NonNull),
             Some(1.5f32)
+        );
+        // Nullable score columns (e.g. VectorScoreExec) must not treat `score IS NULL` as
+        // always false under NULLS FIRST.
+        assert_eq!(
+            try_extract_score_threshold(&expr, Some(SCORE_IDX), ScoreNullability::Nullable),
+            None
         );
     }
 
@@ -2452,8 +2532,53 @@ mod tests {
             bin(score(), Operator::Gt, f32_lit(1.5)),
         );
         assert_eq!(
-            try_extract_score_threshold(&expr, Some(SCORE_IDX)),
+            try_extract_score_threshold(&expr, Some(SCORE_IDX), ScoreNullability::NonNull),
             Some(1.5f32)
+        );
+        assert_eq!(
+            try_extract_score_threshold(&expr, Some(SCORE_IDX), ScoreNullability::Nullable),
+            Some(1.5f32)
+        );
+
+        // Intersected Top-K dynamic filters (e.g. merged across sibling distributed tasks via
+        // `AND`): a row must satisfy both bounds, so the tighter (maximum) threshold applies.
+        let intersected = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::And,
+            bin(score(), Operator::Gt, f32_lit(2.5)),
+        );
+        assert_eq!(
+            try_extract_score_threshold(&intersected, Some(SCORE_IDX), ScoreNullability::NonNull),
+            Some(2.5f32)
+        );
+        let intersected_with_tiebreakers = bin(
+            bin(
+                bin(score(), Operator::Gt, f32_lit(1.5)),
+                Operator::Or,
+                bin(
+                    bin(score(), Operator::Eq, f32_lit(1.5)),
+                    Operator::And,
+                    bin(id(), Operator::Lt, int_lit(5)),
+                ),
+            ),
+            Operator::And,
+            bin(
+                bin(score(), Operator::Gt, f32_lit(2.5)),
+                Operator::Or,
+                bin(
+                    bin(score(), Operator::Eq, f32_lit(2.5)),
+                    Operator::And,
+                    bin(id(), Operator::Lt, int_lit(3)),
+                ),
+            ),
+        );
+        assert_eq!(
+            try_extract_score_threshold(
+                &intersected_with_tiebreakers,
+                Some(SCORE_IDX),
+                ScoreNullability::NonNull,
+            ),
+            Some(2.5f32.next_down())
         );
     }
 
@@ -2471,7 +2596,10 @@ mod tests {
                 bin(score(), Operator::Gt, f32_lit(1.5)),
             ),
         );
-        assert_eq!(try_extract_score_threshold(&chain, Some(SCORE_IDX)), None);
+        assert_eq!(
+            try_extract_score_threshold(&chain, Some(SCORE_IDX), ScoreNullability::NonNull),
+            None
+        );
     }
 
     #[test]
@@ -2479,19 +2607,22 @@ mod tests {
         // Gt on a non-score column.
         let other_col = bin(id(), Operator::Gt, f32_lit(1.5));
         assert_eq!(
-            try_extract_score_threshold(&other_col, Some(SCORE_IDX)),
+            try_extract_score_threshold(&other_col, Some(SCORE_IDX), ScoreNullability::NonNull),
             None
         );
 
         // Non-Float32 literal: the score column is always Float32, so a Float64
         // comparison (e.g. cast-normalized by an optimizer pass) must not parse.
         let f64_cmp = bin(score(), Operator::Gt, lit(ScalarValue::Float64(Some(1.5))));
-        assert_eq!(try_extract_score_threshold(&f64_cmp, Some(SCORE_IDX)), None);
+        assert_eq!(
+            try_extract_score_threshold(&f64_cmp, Some(SCORE_IDX), ScoreNullability::NonNull),
+            None
+        );
 
         // The lit(true) placeholder every dynamic filter holds before the first
         // TopK publish.
         assert_eq!(
-            try_extract_score_threshold(&lit(true), Some(SCORE_IDX)),
+            try_extract_score_threshold(&lit(true), Some(SCORE_IDX), ScoreNullability::NonNull),
             None
         );
     }

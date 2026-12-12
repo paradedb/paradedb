@@ -39,12 +39,14 @@ use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::datafusion::udaf_by_name;
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
 use crate::scan::CtidResolver;
-use crate::scan::execution_plan::PgSearchScanPlan;
+use crate::scan::execution_plan::{IndexScanNodeRef, PgSearchScanPlan};
 use crate::scan::rank_join_exec::RankJoinExec;
 use crate::scan::segmented_topk_exec::SegmentedTopKExec;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 use crate::scan::udf_codec::{try_decode_pg_search_udf, try_encode_pg_search_udf};
+use crate::scan::vector_cluster_scan_exec::VectorClusterScanExec;
+use crate::scan::vector_score_exec::VectorScoreExec;
 
 /// Byte tags identifying each custom exec in the extension payload. The composed codec already
 /// records which codec decoded a node; the tag picks the exec within this codec.
@@ -54,6 +56,8 @@ const TAG_TANTIVY_FETCH: u8 = 5;
 const TAG_SEGMENTED_TOPK: u8 = 6;
 const TAG_TANTIVY_DECODE: u8 = 7;
 const TAG_RANK_JOIN: u8 = 8;
+const TAG_VECTOR_CLUSTER_SCAN: u8 = 9;
+const TAG_VECTOR_SCORE: u8 = 10;
 
 #[derive(Debug, Default)]
 struct WorkerDecodeContext {
@@ -181,6 +185,22 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                 TAG_RANK_JOIN => {
                     RankJoinExec::decode_for_dispatch(payload, inputs, ctx, self, proto_converter)
                 }
+                TAG_VECTOR_CLUSTER_SCAN => VectorClusterScanExec::decode_for_dispatch(
+                    payload,
+                    wctx.parallel_state,
+                    wctx.expr_context,
+                    ctx,
+                    self,
+                    proto_converter,
+                ),
+                TAG_VECTOR_SCORE => VectorScoreExec::decode_for_dispatch(
+                    payload,
+                    inputs,
+                    wctx.parallel_state,
+                    ctx,
+                    self,
+                    proto_converter,
+                ),
                 other => Err(DataFusionError::NotImplemented(format!(
                     "PgSearchPhysicalExtensionCodec: unknown physical node tag {other}"
                 ))),
@@ -223,6 +243,16 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             if let Some(rank_join) = node.downcast_ref::<RankJoinExec>() {
                 buf.push(TAG_RANK_JOIN);
                 buf.extend_from_slice(&rank_join.encode_for_dispatch(self, proto_converter)?);
+                return Ok(());
+            }
+            if let Some(cluster_scan) = node.downcast_ref::<VectorClusterScanExec>() {
+                buf.push(TAG_VECTOR_CLUSTER_SCAN);
+                buf.extend_from_slice(&cluster_scan.encode_for_dispatch(self, proto_converter)?);
+                return Ok(());
+            }
+            if let Some(score_exec) = node.downcast_ref::<VectorScoreExec>() {
+                buf.push(TAG_VECTOR_SCORE);
+                buf.extend_from_slice(&score_exec.encode_for_dispatch(self, proto_converter)?);
                 return Ok(());
             }
             Err(DataFusionError::NotImplemented(format!(
@@ -289,9 +319,9 @@ struct ScanRuntime {
 /// Binding a resolver to any reader it finds is fine: canonical segment sets give every proc
 /// the same `segment_ord` layout.
 fn collect_scan_runtime(plan: &Arc<dyn ExecutionPlan>, out: &mut Vec<ScanRuntime>) {
-    if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>() {
+    if let Some(scan) = IndexScanNodeRef::from_plan(plan) {
         out.push(ScanRuntime {
-            indexrelid: scan.indexrelid,
+            indexrelid: scan.indexrelid(),
             ffhelper: scan.ffhelper(),
             ctid_plan_position: scan.deferred_ctid_plan_position(),
         });

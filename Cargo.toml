@@ -95,7 +95,7 @@ pgrx-tests = "=0.20.1"
 
 # Keep the Git revisions for `tantivy`, `tantivy-common`, and the crates.io
 # patches in sync.
-tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", branch = "main", features = [
+tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", branch = "stuhood.vector-scan", features = [
   "columnar-zstd-compression",
   "lz4-compression",
   "paradedb",
@@ -104,7 +104,7 @@ tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy"
   "stemmer",
   "stopwords",
 ], default-features = false }
-tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", branch = "main" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", branch = "stuhood.vector-scan" }
 tantivy-jieba = "0.21.0"
 
 async-trait = "0.1.92"
@@ -180,7 +180,7 @@ bytes = { version = "1", features = ["serde"] }
 # both point to the same datafusion ref.
 datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
 datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
-datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", ref = "snapshot-main-2026-12-09-191636", default-features = false, features = [
+datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", branch = "stuhood.dynamic-filter-within-stage", default-features = false, features = [
   "grpc",
 ] }
 futures = "0.3.34"
@@ -190,8 +190,8 @@ rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]
-tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", branch = "main" }
-tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", branch = "main" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", branch = "stuhood.vector-scan" }
+tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", branch = "stuhood.vector-scan" }
 
 [workspace.lints.cargo]
 missing_lints_inheritance = "deny"

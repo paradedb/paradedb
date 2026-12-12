@@ -87,6 +87,7 @@ These settings affect `pdb.agg`, `GROUP BY`, and faceted search. See [Aggregate 
 | ---------------------------------------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `paradedb.max_term_agg_buckets`                | `65000`   | user    | Maximum number of terms aggregation buckets or groups before ParadeDB errors.                                                                                     |
 | `paradedb.max_window_aggregate_response_bytes` | `1048576` | user    | Maximum serialized response size for a window aggregate during a parallel scan, in bytes.                                                                         |
+| `paradedb.enable_aggregate_filter_pushdown`    | `on`      | user    | Pushes a `FILTER` shared by every aggregate of a query without `GROUP BY` into the search query; disable to run it as a filter aggregation.                       |
 | `paradedb.enable_bitmap_postings`              | `on`      | user    | Uses posting bitmaps for eligible counts; disable to use ordinary postings.                                                                                       |
 | `paradedb.visibility_threshold`                | `10000`   | user    | With aggregate visibility set to `threshold`, applies transaction visibility checks below this estimated matching row count. Reads raw index data at or above it. |
 

@@ -382,6 +382,52 @@ impl AggregateCSClause {
         self.quals.query_mut()
     }
 
+    /// Pushes the FILTER that every aggregate shares into the search query, as
+    /// if it were written in `WHERE`. The aggregates see the same rows either
+    /// way, and the index intersects the two, where a filter aggregation tests
+    /// every row the search matches.
+    ///
+    /// A `GROUP BY` keeps its FILTERs: a group none of whose rows pass still
+    /// has to be returned.
+    fn push_shared_filter_into_query(&mut self) {
+        if self.has_groupby() {
+            return;
+        }
+        let shared = {
+            let mut filters = self.aggregates().map(AggregateType::filter_expr);
+            let Some(Some(shared)) = filters.next() else {
+                return;
+            };
+            if !filters.all(|filter| filter.as_ref() == Some(&shared)) {
+                return;
+            }
+            shared
+        };
+        // Evaluated on the heap for every row it is given: the index has
+        // nothing to intersect.
+        if shared.has_heap_filters() {
+            return;
+        }
+        for aggregate in self.aggregates_mut() {
+            aggregate.remove_filter();
+        }
+        // Like a security qual, the clause filters and adds no score.
+        let filter = SearchQueryInput::ConstScore {
+            query: Box::new(Arc::unwrap_or_clone(shared)),
+            score: 0.0,
+        };
+        let search = std::mem::take(self.quals.query_mut());
+        *self.quals.query_mut() = match search {
+            SearchQueryInput::All => filter,
+            search => SearchQueryInput::Boolean {
+                must: vec![search, filter],
+                should: Vec::new(),
+                must_not: Vec::new(),
+                minimum_should_match: None,
+            },
+        };
+    }
+
     pub fn visit_queries(&self, f: &mut impl FnMut(&SearchQueryInput)) {
         f(&self.query());
         for agg in self.targetlist.aggregates() {
@@ -536,7 +582,7 @@ impl CustomScanClause for AggregateCSClause {
             None
         };
 
-        Ok(Self {
+        let mut clause = Self {
             targetlist,
             orderby,
             limit_offset,
@@ -545,7 +591,11 @@ impl CustomScanClause for AggregateCSClause {
             index_created_by_version: index.created_by_version(),
             is_execution_time: false,
             aggregate_orderby,
-        })
+        };
+        if gucs::enable_aggregate_filter_pushdown() {
+            clause.push_shared_filter_into_query();
+        }
+        Ok(clause)
     }
 }
 

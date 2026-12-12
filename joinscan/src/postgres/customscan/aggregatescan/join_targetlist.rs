@@ -1262,6 +1262,18 @@ unsafe fn extract_raw_aggregate_entry(
             "{agg_kind} uses a collation whose ordering cannot be pushed down"
         ));
     }
+
+    // PostgreSQL's group pathkeys can include sort keys from one aggregate.
+    // Check each aggregate's DISTINCT keys directly.
+    for clause in PgList::<pg_sys::SortGroupClause>::from_pg((*aggref).aggdistinct).iter_ptr() {
+        let expr = pg_sys::get_sortgroupclause_expr(clause, (*aggref).args);
+        if !collation_supports(pg_sys::exprCollation(expr), CollationOperation::Equality) {
+            return Err(
+                "aggregate DISTINCT uses a collation whose equality cannot be pushed down".into(),
+            );
+        }
+    }
+
     let is_string_agg = matches!(agg_kind, AggKind::StringAgg(_));
     if is_string_agg {
         agg_kind = AggKind::StringAgg(extract_string_agg_separator(aggref).ok_or(
@@ -1269,8 +1281,15 @@ unsafe fn extract_raw_aggregate_entry(
         )?);
     }
     let field_refs = extract_aggref_field_refs(context, aggref, is_string_agg)?;
-    let order_by =
-        extract_aggref_order_by(aggref, context.sources, context.plan, context.outer_root_id)?;
+    // Only these aggregates use the ORDER BY keys during DataFusion execution.
+    let uses_ordering = is_string_agg || matches!(agg_kind, AggKind::ArrayAgg);
+    let order_by = extract_aggref_order_by(
+        aggref,
+        context.sources,
+        context.plan,
+        context.outer_root_id,
+        uses_ordering,
+    )?;
     let numeric = numeric_agg_field_type(&agg_kind, &field_refs, has_distinct)?;
     Ok(JoinAggregateEntry {
         func_oid: aggfnoid,
@@ -1500,6 +1519,7 @@ unsafe fn extract_aggref_order_by(
     sources: &[SourceContext],
     plan: &crate::postgres::customscan::joinscan::build::RelNode,
     outer_root_id: crate::postgres::customscan::joinscan::build::PlannerRootId,
+    uses_ordering: bool,
 ) -> Result<Vec<AggOrderByEntry>, String> {
     if (*aggref).aggorder.is_null() {
         return Ok(Vec::new());
@@ -1529,6 +1549,17 @@ unsafe fn extract_aggref_order_by(
 
         let var = unwrap_to_var((*te).expr as *mut pg_sys::Node)
             .ok_or("ORDER BY within aggregate must reference a direct column")?;
+
+        if uses_ordering
+            && !collation_supports(
+                pg_sys::exprCollation((*te).expr.cast()),
+                CollationOperation::Ordering,
+            )
+        {
+            return Err(
+                "aggregate ORDER BY uses a collation whose ordering cannot be pushed down".into(),
+            );
+        }
 
         let rti = (*var).varno as pg_sys::Index;
         let attno = (*var).varattno;

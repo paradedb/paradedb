@@ -45,6 +45,7 @@ use crate::scan::segmented_topk_exec::SegmentedTopKExec;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 use crate::scan::udf_codec::{try_decode_pg_search_udf, try_encode_pg_search_udf};
+use crate::scan::vector_distinct::DistinctKeyLimitExec;
 
 /// Byte tags identifying each custom exec in the extension payload. The composed codec already
 /// records which codec decoded a node; the tag picks the exec within this codec.
@@ -54,6 +55,7 @@ const TAG_TANTIVY_FETCH: u8 = 5;
 const TAG_SEGMENTED_TOPK: u8 = 6;
 const TAG_TANTIVY_DECODE: u8 = 7;
 const TAG_RANK_JOIN: u8 = 8;
+const TAG_DISTINCT_KEY_LIMIT: u8 = 9;
 
 #[derive(Debug, Default)]
 struct WorkerDecodeContext {
@@ -181,6 +183,13 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                 TAG_RANK_JOIN => {
                     RankJoinExec::decode_for_dispatch(payload, inputs, ctx, self, proto_converter)
                 }
+                TAG_DISTINCT_KEY_LIMIT => DistinctKeyLimitExec::decode_for_dispatch(
+                    payload,
+                    single_input(inputs)?,
+                    ctx,
+                    self,
+                    proto_converter,
+                ),
                 other => Err(DataFusionError::NotImplemented(format!(
                     "PgSearchPhysicalExtensionCodec: unknown physical node tag {other}"
                 ))),
@@ -223,6 +232,11 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             if let Some(rank_join) = node.downcast_ref::<RankJoinExec>() {
                 buf.push(TAG_RANK_JOIN);
                 buf.extend_from_slice(&rank_join.encode_for_dispatch(self, proto_converter)?);
+                return Ok(());
+            }
+            if let Some(limit) = node.downcast_ref::<DistinctKeyLimitExec>() {
+                buf.push(TAG_DISTINCT_KEY_LIMIT);
+                buf.extend_from_slice(&limit.encode_for_dispatch(self, proto_converter)?);
                 return Ok(());
             }
             Err(DataFusionError::NotImplemented(format!(

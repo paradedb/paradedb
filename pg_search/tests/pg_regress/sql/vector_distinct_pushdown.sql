@@ -10,6 +10,10 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
 
+-- One backend, except in the section that forces parallel workers: a pushed query over two or
+-- more segments otherwise plans across workers.
+SET max_parallel_workers_per_gather = 0;
+
 CREATE TABLE vdp (
     id       int PRIMARY KEY,
     doc_id   int,
@@ -167,6 +171,31 @@ SELECT * FROM vdp_vector_search(:'q');
 RESET paradedb.hash_join_filter_pushdown;
 
 -- ============================================================
+-- Across parallel workers, forced on these small tables. Every key has a chunk in each of
+-- `vdj`'s two segments. The tasks divide the segments between them and each stops after four
+-- keys; one aggregate above the tasks keeps each key once, at its nearest distance.
+-- ============================================================
+SET max_parallel_workers_per_gather = 3;
+SET max_parallel_workers = 8;
+SET min_parallel_table_scan_size = 0;
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
+SET max_parallel_workers_per_gather = 0;
+RESET max_parallel_workers;
+RESET min_parallel_table_scan_size;
+RESET parallel_setup_cost;
+RESET parallel_tuple_cost;
+
+-- ============================================================
 -- Shapes that plan as with the setting off
 -- ============================================================
 -- A second aggregate.
@@ -294,3 +323,4 @@ DROP FUNCTION vdp_plan;
 DROP FUNCTION vdp_vector_search;
 DROP FUNCTION vdp_compare;
 DROP TABLE vdp;
+RESET max_parallel_workers_per_gather;

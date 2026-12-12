@@ -1727,6 +1727,13 @@ impl DisplayAs for PgSearchScanPlan {
         if let Some(ref lazy_sort) = self.lazy_sort {
             write!(f, ", lazy_sort={}", lazy_sort.initial_window as usize)?;
         }
+        if let Some(OrderByFeature::VectorDistance {
+            distinct_by: Some(key),
+            ..
+        }) = self.vector_order_by().map(|order_by| &order_by.feature)
+        {
+            write!(f, ", distinct_by={key}")?;
+        }
         // Only a projected deferred column leaves the scan as ordinals; a string column the
         // plan did not defer is decoded here whatever the setting says.
         let schema = self.properties.eq_properties.schema();

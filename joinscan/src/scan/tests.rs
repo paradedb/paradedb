@@ -209,6 +209,7 @@ mod tests {
                         rti: 0,
                         query_vector: QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                         metric: VectorMetric::L2,
+                        distinct_by: None,
                     },
                     direction: SortDirection::AscNullsLast,
                 }]),

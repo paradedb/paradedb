@@ -67,7 +67,7 @@ use crate::postgres::customscan::joinscan::build::{
 use crate::postgres::customscan::joinscan::scan_state::{
     create_datafusion_session_context, optimize_logical_plan, register_source_table,
 };
-use crate::postgres::customscan::joinscan::{CtidColumn, ScoreColumn};
+use crate::postgres::customscan::joinscan::{CtidColumn, ScoreColumn, VectorScoreColumn};
 use crate::postgres::customscan::limit_offset::{LimitClauseKind, LimitOffset};
 use crate::postgres::customscan::pg_expr_udf::InputDecode;
 use crate::scan::PgSearchTableProvider;
@@ -281,6 +281,8 @@ pub async fn build_join_aggregate_plan(
                 }),
                 AggKind::Min => agg_field_col(agg, plan).map(min),
                 AggKind::Max => agg_field_col(agg, plan).map(max),
+                // The highest score is the nearest row; the projection maps it to the distance.
+                AggKind::VectorDistance(_) => agg_field_col(agg, plan).map(max),
                 AggKind::StddevSamp => agg_field_col(agg, plan).map(stddev),
                 AggKind::StddevPop => agg_field_col(agg, plan).map(stddev_pop),
                 AggKind::VarSamp => agg_field_col(agg, plan).map(var_sample),
@@ -425,7 +427,13 @@ pub async fn build_join_aggregate_plan(
                 .iter()
                 .map(|(target, dir)| {
                     let sort_column = target.resolve_sort_column(targetlist, plan);
-                    Expr::Column(sort_column).sort(dir.is_asc(), dir.is_nulls_first())
+                    // A distance aggregate holds the score, which orders the other way.
+                    let flips = matches!(
+                        target,
+                        TopKSortTarget::Aggregate(idx)
+                            if matches!(targetlist.aggregates[*idx].agg_kind, AggKind::VectorDistance(_))
+                    );
+                    Expr::Column(sort_column).sort(dir.is_asc() != flips, dir.is_nulls_first())
                 })
                 .collect()
         })
@@ -1539,7 +1547,21 @@ async fn build_source_df(
     let display_alias =
         RelationAlias::new(source.scan_info.alias.as_deref()).display(plan_position);
 
+    // A distinct vector scan's key is read at the scan, so rows reach the aggregate with values
+    // that compare across segments.
+    if let Some(crate::api::OrderByFeature::VectorDistance {
+        distinct_by: Some(key),
+        ..
+    }) = source
+        .scan_info
+        .vector_order_by
+        .as_ref()
+        .map(|ob| &ob.feature)
+    {
+        required_early.insert(key.to_string());
+    }
     provider.set_score_alias(&ScoreColumn::new(&display_alias).to_string());
+    provider.set_vector_score_alias(&VectorScoreColumn::new(&display_alias).to_string());
     provider.configure_deferred_outputs(&required_early, crate::scan::VisibilityMode::Eager);
 
     let df = register_source_table(ctx, alias.as_str(), provider).await?;

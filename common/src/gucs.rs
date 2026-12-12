@@ -242,6 +242,11 @@ static ENABLE_SEGMENTED_TOPK: GucSetting<bool> = GucSetting::<bool>::new(true);
 /// Allows the user to enable or disable `RankJoinExec` (SA + RA Rank Join) for top-K scored joins.
 static ENABLE_RANK_JOIN: GucSetting<bool> = GucSetting::<bool>::new(true);
 
+/// Pushes `GROUP BY key ORDER BY MIN(distance) LIMIT K` into the vector scan as a top-K over
+/// distinct keys. Row visibility is checked above the scan, so a deleted or updated row version
+/// can hold its key's slot and hide the key's live row until `VACUUM`.
+static ENABLE_VECTOR_DISTINCT_PUSHDOWN: GucSetting<bool> = GucSetting::<bool>::new(true);
+
 /// Minimum estimated matching rows on both join inputs required before `RankJoinRule`
 /// replaces a one-pass `HashJoinExec` with `RankJoinExec`. Set to 0 in tests to bypass
 /// the row-count floor.
@@ -1050,6 +1055,18 @@ pub fn init() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_bool_guc(
+        c"paradedb.enable_vector_distinct_pushdown",
+        c"Push GROUP BY key ORDER BY MIN(vector distance) LIMIT K into the vector scan",
+        c"When enabled, the aggregate scan asks the vector index for the K keys with the nearest \
+          rows, one row per key, and keeps the aggregate above it. Row visibility is checked \
+          above the scan, so a deleted or updated row version can hold its key's slot and hide \
+          the key's live row until VACUUM; turn the setting off where that matters.",
+        &ENABLE_VECTOR_DISTINCT_PUSHDOWN,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_int_guc(
         c"paradedb.rank_join_min_rows",
         c"Minimum estimated matching rows on both join inputs for RankJoinExec",
@@ -1568,6 +1585,10 @@ pub fn enable_segmented_topk() -> bool {
 
 pub fn enable_rank_join() -> bool {
     ENABLE_RANK_JOIN.get()
+}
+
+pub fn enable_vector_distinct_pushdown() -> bool {
+    ENABLE_VECTOR_DISTINCT_PUSHDOWN.get()
 }
 
 pub fn rank_join_min_rows() -> usize {

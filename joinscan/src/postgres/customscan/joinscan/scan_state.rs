@@ -531,13 +531,17 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
             datafusion::physical_optimizer::optimizer::PhysicalOptimizer::default().rules;
         let co_partitioned_rule =
             Arc::new(super::range_partitioning_rule::RangeCoPartitionedJoinRule);
+        let vector_distinct_rule = Arc::new(crate::scan::vector_distinct::VectorDistinctRule);
         let rank_join_rule = Arc::new(crate::scan::rank_join_rule::RankJoinRule::new());
         let pos = physical_rules
             .iter()
             .position(|r| r.name() == "EnsureRequirements")
             .expect("EnsureRequirements physical optimizer rule not found");
         physical_rules.insert(pos, co_partitioned_rule);
-        physical_rules.insert(pos + 1, rank_join_rule);
+        // Configures a distinct vector scan's ordering before `RankJoinRule` checks that every
+        // vector scan has one.
+        physical_rules.insert(pos + 1, vector_distinct_rule);
+        physical_rules.insert(pos + 2, rank_join_rule);
         builder = builder.with_physical_optimizer_rules(physical_rules);
 
         let null_only_hook = pdb_agg_null_only_hook();

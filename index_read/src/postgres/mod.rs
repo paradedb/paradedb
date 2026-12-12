@@ -1478,7 +1478,7 @@ mod tests {
 mod segment_info_tests {
     use super::{SEGMENT_INFO_BYTES_PER_SEGMENT, copy_segment_info};
     use serde_json::{Map, Value};
-    use tantivy::vector::{ProbeSummary, ProbeValue};
+    use tantivy::vector::{ProbeField, ProbeSummary, ProbeValue};
 
     fn insert_counter(fields: &mut Map<String, Value>, name: impl Into<String>) {
         fields.insert(name.into(), u64::MAX.into());
@@ -1531,6 +1531,10 @@ mod segment_info_tests {
             "centroid_bytes_read",
             "centroid_storage_blocks",
             "located_cap",
+            "distinct_groups",
+            "distinct_key_reads",
+            "distinct_term_decodes",
+            "distinct_key_read_ns",
         ] {
             insert_counter(&mut fields, name);
         }
@@ -1614,10 +1618,24 @@ mod segment_info_tests {
             );
         }
 
-        // A worker's slot carries the segment's JSON and its three-layer summary.
+        // A worker's slot carries the segment's JSON and its three-layer summary, with a distinct
+        // search's fields.
         let mut summary = ProbeSummary::default();
         summary.ensure_layers(3);
-        let summary = ProbeSummary::from_fields(summary.fields().into_iter().map(|mut field| {
+        let distinct = [
+            ("Time", "key_read", ProbeValue::Nanos(0)),
+            ("Distinct", "groups", ProbeValue::Count(0)),
+            ("Distinct", "key_reads", ProbeValue::Count(0)),
+            ("Distinct", "term_decodes", ProbeValue::Count(0)),
+        ]
+        .map(|(group, name, value)| ProbeField {
+            group,
+            name: name.to_string(),
+            value,
+            detail: false,
+        });
+        let fields_of = summary.fields().into_iter().chain(distinct);
+        let summary = ProbeSummary::from_fields(fields_of.map(|mut field| {
             field.value = match field.value {
                 ProbeValue::Count(_) => ProbeValue::Count(u64::MAX),
                 ProbeValue::Work(_) => ProbeValue::Work(f64::MAX),

@@ -2323,6 +2323,7 @@ impl CustomScan for BaseScan {
 
                             // the ctid is not visible
                             None => {
+                                exec_method.record_invisible(doc_address);
                                 continue;
                             }
                         };

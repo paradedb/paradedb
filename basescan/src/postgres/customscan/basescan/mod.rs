@@ -875,6 +875,31 @@ unsafe fn is_limit_pushdown_safe(
         && !classify_target_list_srf(root).is_unsafe()
 }
 
+unsafe fn without_vector_not_null(
+    restrictions: &PgList<pg_sys::RestrictInfo>,
+    rti: pg_sys::Index,
+    vector_attno: pg_sys::AttrNumber,
+    user_security_level: pg_sys::Index,
+) -> Option<PgList<pg_sys::RestrictInfo>> {
+    let mut kept = PgList::new();
+    for ri in restrictions.iter_ptr() {
+        // Keep policy quals: heap filters may see rows before vector scoring.
+        if (*ri).security_level >= user_security_level
+            && let Some(test) = nodecast!(NullTest, (*ri).clause)
+            && (*test).nulltesttype == pg_sys::NullTestType::IS_NOT_NULL
+            && !(*test).argisrow
+            && let Some(var) = nodecast!(Var, (*test).arg)
+            && (*var).varno as pg_sys::Index == rti
+            && (*var).varlevelsup == 0
+            && (*var).varattno == vector_attno
+        {
+            continue;
+        }
+        kept.push(ri);
+    }
+    (kept.len() != restrictions.len()).then_some(kept)
+}
+
 fn finish_result_assembly_accounting(
     state: &mut CustomScanStateWrapper<BaseScan>,
     accounting: Option<(std::time::Instant, u64)>,
@@ -957,14 +982,16 @@ impl CustomScan for BaseScan {
             let paradedb_index = source_context.indexrel().unwrap();
             let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
             let raw_limit_offset = LimitOffset::from_root(root);
-            let has_vector_orderby = raw_limit_offset.is_some()
-                && topk_pathkey_info
-                    .pathkeys()
-                    .and_then(|orders| orders.first())
-                    .is_some_and(|order| {
-                        matches!(order, OrderByStyle::VectorDistance { .. })
-                            && order.direction().is_asc()
-                    });
+            let ascending_vector_field = topk_pathkey_info
+                .pathkeys()
+                .and_then(|orders| orders.first())
+                .and_then(|order| match order {
+                    OrderByStyle::VectorDistance { name, .. } if order.direction().is_asc() => {
+                        Some(name)
+                    }
+                    _ => None,
+                });
+            let has_vector_orderby = raw_limit_offset.is_some() && ascending_vector_field.is_some();
 
             if matches!(ri_type, RestrictInfoType::None)
                 && !has_window_aggs
@@ -1010,7 +1037,7 @@ impl CustomScan for BaseScan {
                 filter_implied_predicates(paradedb_index.rd_indpred, &restrict_info);
 
             // SECURITY: keep leaky clauses out of the scan; they run in `plan.qual` instead.
-            let (pushable_restrict_info, mut deferred_plan_quals) = split_leaky_quals(
+            let (pushable_restrict_info, deferred_plan_quals) = split_leaky_quals(
                 root,
                 rel,
                 rti,
@@ -1020,18 +1047,84 @@ impl CustomScan for BaseScan {
                 is_select,
             )?;
 
-            let quals = Self::extract_all_possible_quals(
-                &mut builder,
-                root,
-                rti,
-                pushable_restrict_info,
-                ri_type,
-                paradedb_index,
-                maybe_needs_const_projections,
-                has_vector_orderby,
-                is_select,
-                &mut deferred_plan_quals,
-            );
+            #[cfg(feature = "pg15")]
+            let baserels = (*root).all_baserels;
+            #[cfg(not(feature = "pg15"))]
+            let baserels = (*root).all_query_rels;
+
+            let parse = (*root).parse;
+            // Push the LIMIT/OFFSET into this scan when one of:
+            //   - PG already proved it safe (`limit_tuples > -1.0`)
+            //   - The value is a Param (PG can't evaluate at plan time but
+            //     we can at exec time)
+            //   - A row-preserving `unnest` of a ParadeDB snippet SRF zeroed
+            //     PG's `limit_tuples`, but `limit + offset` rows here is
+            //     still enough (the paradedb SRF is non-empty by
+            //     construction on matching rows). `unnest` of a user
+            //     expression is NOT covered by this override — see #5573.
+            // `is_limit_pushdown_safe` then gates on topology + predicates +
+            // unsafe SRFs.
+            let can_push_limit = |lo: &LimitOffset, quals: &Option<Qual>, has_deferred_quals| {
+                let pg_says_pushable = (*root).limit_tuples > -1.0;
+                let unnest_override = classify_target_list_srf(root).is_safe();
+
+                // PG zeroes `limit_tuples` whenever a WindowAgg sits between the LIMIT and the
+                // scan, because in general a window function needs every row. When the window is
+                // a bare ranking over the same order as the LIMIT, the top N rows *are* the first
+                // N in window order, so feeding the WindowAgg only those N is result-preserving.
+                // This is what makes the natural RRF hybrid-search shape a Top K scan. See #5742.
+                let window_override = window_limit_pushdown_is_safe(parse);
+
+                (pg_says_pushable || lo.has_any_param() || unnest_override || window_override)
+                    && is_limit_pushdown_safe(
+                        root,
+                        rel,
+                        baserels,
+                        rti,
+                        &topk_pathkey_info,
+                        quals,
+                        has_deferred_quals,
+                    )
+            };
+
+            let mut extract_scan_quals = |restrictions, mut deferred: Vec<String>| {
+                let quals = Self::extract_all_possible_quals(
+                    &mut builder,
+                    root,
+                    rti,
+                    restrictions,
+                    ri_type,
+                    paradedb_index,
+                    maybe_needs_const_projections,
+                    has_vector_orderby,
+                    is_select,
+                    &mut deferred,
+                );
+                (quals, deferred)
+            };
+
+            // The ANN collector only visits documents with a vector. Window aggregates
+            // can also read matches outside the ANN collector.
+            let ann_quals = if is_select
+                && !has_window_aggs
+                && deferred_plan_quals.is_empty()
+                && matches!(ri_type, RestrictInfoType::BaseRelation)
+                && let (Some(lo), Some(field)) = (&raw_limit_offset, ascending_vector_field)
+                && let Some(attno) = source_context.get_attno_by_name(field.as_ref())
+                && let Some(restrictions) = without_vector_not_null(
+                    &pushable_restrict_info,
+                    rti,
+                    attno,
+                    (*root).qual_security_level,
+                ) {
+                let (quals, deferred) = extract_scan_quals(restrictions, Vec::new());
+                (quals.is_some() && can_push_limit(lo, &quals, !deferred.is_empty()))
+                    .then_some((quals, deferred))
+            } else {
+                None
+            };
+            let (quals, deferred_plan_quals) = ann_quals
+                .unwrap_or_else(|| extract_scan_quals(pushable_restrict_info, deferred_plan_quals));
             // Computed after extraction, which may defer clauses of its own.
             let has_deferred_quals = !deferred_plan_quals.is_empty();
 
@@ -1073,11 +1166,6 @@ impl CustomScan for BaseScan {
             // states. Should consider having a separate builder for PrivateData.
             let mut custom_private = PrivateData::default();
 
-            #[cfg(feature = "pg15")]
-            let baserels = (*builder.args().root).all_baserels;
-            #[cfg(not(feature = "pg15"))]
-            let baserels = (*builder.args().root).all_query_rels;
-
             // Detect if we are in a join context (more than 1 base relation in the query)
             // If so, we want to be aggressive with parallelism to enable Parallel Hash Join
             let is_join_context = pg_sys::bms_num_members(baserels) > 1;
@@ -1085,43 +1173,11 @@ impl CustomScan for BaseScan {
             // GROUP BY (`groupClause`) or SELECT DISTINCT (`distinctClause`) above this scan: PG
             // under-costs the serial HashAggregate (see `decide_scan_parallelism`), so route these
             // through the row heuristic. Scalar aggregates leave both empty and stay cost-chosen.
-            let parse = (*builder.args().root).parse;
             let has_grouping = !parse.is_null()
                 && (!(*parse).groupClause.is_null() || !(*parse).distinctClause.is_null());
 
-            // Push the LIMIT/OFFSET into this scan when one of:
-            //   - PG already proved it safe (`limit_tuples > -1.0`)
-            //   - The value is a Param (PG can't evaluate at plan time but
-            //     we can at exec time)
-            //   - A row-preserving `unnest` of a ParadeDB snippet SRF zeroed
-            //     PG's `limit_tuples`, but `limit + offset` rows here is
-            //     still enough (the paradedb SRF is non-empty by
-            //     construction on matching rows). `unnest` of a user
-            //     expression is NOT covered by this override — see #5573.
-            // `is_limit_pushdown_safe` then gates on topology + predicates +
-            // unsafe SRFs.
-            let limit_offset = raw_limit_offset.filter(|lo| {
-                let pg_says_pushable = (*builder.args().root).limit_tuples > -1.0;
-                let unnest_override = classify_target_list_srf(builder.args().root).is_safe();
-
-                // PG zeroes `limit_tuples` whenever a WindowAgg sits between the LIMIT and the
-                // scan, because in general a window function needs every row. When the window is
-                // a bare ranking over the same order as the LIMIT, the top N rows *are* the first
-                // N in window order, so feeding the WindowAgg only those N is result-preserving.
-                // This is what makes the natural RRF hybrid-search shape a Top K scan. See #5742.
-                let window_override = window_limit_pushdown_is_safe(parse);
-
-                (pg_says_pushable || lo.has_any_param() || unnest_override || window_override)
-                    && is_limit_pushdown_safe(
-                        builder.args().root,
-                        rel,
-                        baserels,
-                        rti,
-                        &topk_pathkey_info,
-                        &Some(quals.clone()),
-                        has_deferred_quals,
-                    )
-            });
+            let limit_offset = raw_limit_offset
+                .filter(|lo| can_push_limit(lo, &Some(quals.clone()), has_deferred_quals));
 
             // Get all columns referenced by this RTE throughout the entire query
             let referenced_columns = collect_maybe_fast_field_referenced_columns(rti, rel);

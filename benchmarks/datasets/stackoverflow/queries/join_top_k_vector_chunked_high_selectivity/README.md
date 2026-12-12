@@ -1,7 +1,7 @@
 # Chunked Vector Top K with High Selectivity
 
 - Join: `comments` -> `stackoverflow_posts` -> `users`
-- Description: High-selectivity tier of `join_top_k_vector_chunked_low_selectivity` (`p.body ||| 'code developer' AND u.about_me ||| 'security'`). Isolates pure 3-table chunked vector join performance without a `lexical` CTE under a narrow filter well below `paradedb.rank_join_unscored_selectivity_threshold` (8%).
+- Description: High-selectivity tier of `join_top_k_vector_chunked_low_selectivity` (`p.body ||| 'code developer' AND u.about_me ||| 'security'`). Isolates pure 3-table chunked vector join performance without a `lexical` CTE under a narrow filter well below `paradedb.vector_rank_join_unscored_selectivity_threshold` (40%).
 
 ## Query Info
 

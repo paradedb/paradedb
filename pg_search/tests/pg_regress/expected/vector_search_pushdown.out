@@ -997,10 +997,10 @@ LIMIT 2;
  40 |         4
 (2 rows)
 
--- Threshold GUC (`paradedb.rank_join_unscored_selectivity_threshold`) switches between
+-- Threshold GUC (`paradedb.vector_rank_join_unscored_selectivity_threshold`) switches between
 -- `RankJoinExec` and `HashJoinExec` when `rank_join_min_rows > 0`
 SET paradedb.rank_join_min_rows = 1;
-SET paradedb.rank_join_unscored_selectivity_threshold = 0.0;
+SET paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0;
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT c.id, c.parent_id
 FROM vsp_children c
@@ -1034,7 +1034,8 @@ LIMIT 2;
      :           PgSearchScan: table=c, segments=1, lazy_sort=16, query={"with_index":{"query":{"all":{"field":"id"}}}}, metrics=[output_rows=6, output_bytes=168.0 B, output_batches=1, queries=1, vector_work_budget=0, vector_work_charged=0, vector_access_located=0, vector_access_routed=0, vector_clusters_probed=0, vector_clusters_total=0, vector_rows_scored_flat=6, vector_rows_scored_full_precision=0, vector_rows_visited_deleted=0, vector_rows_visited_filter=0, vector_rows_visited_total=0, vector_segments_empty=0, vector_segments_flat=1, vector_segments_ivf=0, vector_stop_budget=0, vector_stop_exhausted=0, vector_stop_recall=0]
 (20 rows)
 
-SET paradedb.rank_join_unscored_selectivity_threshold = 0.99;
+-- Default `vector_rank_join_unscored_selectivity_threshold` (0.40) exceeds 25% selectivity (`p.category = 'beta'`).
+RESET paradedb.vector_rank_join_unscored_selectivity_threshold;
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT c.id, c.parent_id
 FROM vsp_children c
@@ -1070,7 +1071,6 @@ LIMIT 2;
 (21 rows)
 
 RESET paradedb.rank_join_min_rows;
-RESET paradedb.rank_join_unscored_selectivity_threshold;
 -- Cross-table OR filter (`ScanMode::Tagged`) + residual filter with vector ORDER BY
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT c.id, c.parent_id, p.category
@@ -1718,7 +1718,7 @@ LIMIT 2;
  40 |         4
 (2 rows)
 
--- Edge Case 7: Selective parent filter (2 / 100 = 2% < rank_join_unscored_selectivity_threshold)
+-- Edge Case 7: Selective parent filter (2 / 100 = 2% < vector_rank_join_unscored_selectivity_threshold)
 -- over an IVF segment where build distinct-key count exceeds
 -- `hash_join_inlist_max_distinct_values` (`HashTableLookupExpr` -> `TermPredicateQuery`).
 INSERT INTO vsp_parents

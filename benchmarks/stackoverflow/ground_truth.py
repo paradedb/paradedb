@@ -14,6 +14,7 @@ DATASET = Path(__file__).resolve().parents[1] / "datasets/stackoverflow"
 CORPUS = "comments"
 VECTOR_COLUMN = "embedding"
 QUERY_ID = 0
+EXACT_SETTINGS = {"paradedb.enable_join_custom_scan": "off", "enable_nestloop": "off"}
 RECALL = re.compile(r"^[ \t]*--[ \t]*@recall\b(.*)$", re.MULTILINE)
 VECTOR = re.compile(r"\bbench_query_vector\(\s*'([a-z][a-z0-9_]*)'\s*\)")
 SETTING = re.compile(
@@ -33,7 +34,7 @@ class RecallQuery(NamedTuple):
     sql: str
 
 
-def recall_queries():
+def recall_queries(selected=None):
     """Read opted-in queries and render a single statement for pdbench."""
     root = DATASET / "queries"
     queries = {}
@@ -42,6 +43,17 @@ def recall_queries():
         tags = RECALL.findall(content)
         if not tags:
             continue
+        if selected is not None:
+            name = path.stem
+            if path.parent != root:
+                name = path.parent.name
+                if (
+                    path.stem not in ("default", "query", name)
+                    or len(list(path.parent.glob("*.sql"))) > 1
+                ):
+                    name += f" - {path.stem}"
+            if name not in selected:
+                continue
         if len(tags) != 1 or not re.fullmatch(r"[1-9][0-9]*", tags[0].strip()):
             raise ValueError(f"{path}: expected one -- @recall <positive integer> tag")
         parts = path.relative_to(root).with_suffix("").parts
@@ -67,11 +79,10 @@ def recall_queries():
             path,
             int(tags[0]),
             vectors.pop(),
-            settings
-            | {"paradedb.enable_join_custom_scan": "off", "enable_nestloop": "off"},
+            settings,
             f"SELECT result.recall_id::text AS _id\nFROM (\n{sql}\n) AS result(recall_id);\n",
         )
-    if not queries:
+    if not queries and selected is None:
         raise ValueError("No Stack Overflow queries have an @recall tag")
     return queries
 
@@ -91,8 +102,20 @@ def fixture_file(path, output):
     }
 
 
-def profile_toml(manifest, root, query, dims):
-    """Render the profile used to generate one workload's ground truth."""
+def workload_fixtures(root, stem, size):
+    """Paths also expected by the pdbench fixture loader."""
+    return {
+        "query_vectors": root / "queries/stackoverflow_queries.parquet",
+        "ground_truth": root / f"queries/ground_truth_{stem}_{size}.parquet",
+    }
+
+
+def profile_toml(manifest, root, query, dims, index_options=None):
+    """Render the pdbench profile for one workload."""
+    index = "\n".join(
+        f"{json.dumps(name)} = {json.dumps(value)}"
+        for name, value in (index_options or {}).items()
+    )
     return f"""[dataset]
 name = "stackoverflow"
 size = {json.dumps(manifest["size"])}
@@ -105,6 +128,7 @@ s3_base_path = {json.dumps(str(root.resolve()))}
 [postgres.build]
 [postgres.search]
 [index]
+{index}
 
 [search]
 k = {query.k}
@@ -115,6 +139,7 @@ param = "paradedb.vector_cluster_max_probe"
 min = 1
 max = 100000
 start = 100
+integer = true
 
 [search.session]
 """ + "".join(
@@ -123,27 +148,35 @@ start = 100
     )
 
 
+def write_pdbench_inputs(work, stem, query, config):
+    """Write the query asset and profile consumed by pdbench."""
+    assets = work / "assets"
+    asset_path = assets / f"stackoverflow/queries/{stem}.sql"
+    asset_path.parent.mkdir(parents=True, exist_ok=True)
+    asset_path.write_text(query.sql, encoding="utf-8")
+    profile = work / f"{stem}.toml"
+    profile.write_text(config, encoding="utf-8")
+    return assets, profile
+
+
 def export_workload(args, manifest, stem, query, vector):
     """Run pdbench for a tagged query and export its vector and exact IDs."""
     root = args.output / stem
     fixture_dir = root / "queries"
     fixture_dir.mkdir(parents=True)
-    assets = args.work / "assets"
-    asset_path = assets / f"stackoverflow/queries/{stem}.sql"
-    asset_path.parent.mkdir(parents=True, exist_ok=True)
-    asset_path.write_text(query.sql, encoding="utf-8")
-    profile = args.work / f"{stem}.toml"
-    profile.write_text(
-        profile_toml(manifest, root, query, len(vector)), encoding="utf-8"
+    exact = query._replace(settings=query.settings | EXACT_SETTINGS)
+    assets, profile = write_pdbench_inputs(
+        args.work, stem, exact, profile_toml(manifest, root, exact, len(vector))
     )
-    vectors_path = fixture_dir / "stackoverflow_queries.parquet"
-    gt_path = fixture_dir / f"ground_truth_{stem}_{manifest['size']}.parquet"
+    fixtures = workload_fixtures(root, stem, manifest["size"])
     with duckdb.connect() as db:
         db.execute(
             "CREATE TABLE vectors AS SELECT ?::INTEGER AS id, ?::FLOAT[] AS emb",
             [QUERY_ID, vector],
         )
-        db.execute("COPY vectors TO ? (FORMAT PARQUET)", [str(vectors_path)])
+        db.execute(
+            "COPY vectors TO ? (FORMAT PARQUET)", [str(fixtures["query_vectors"])]
+        )
         subprocess.run(
             [
                 "pdbench",
@@ -179,13 +212,12 @@ def export_workload(args, manifest, stem, query, vector):
             "CREATE TABLE gt AS SELECT ?::INTEGER AS query_id, ?::VARCHAR[] AS gt_ids",
             [QUERY_ID, ids],
         )
-        db.execute("COPY gt TO ? (FORMAT PARQUET)", [str(gt_path)])
+        db.execute("COPY gt TO ? (FORMAT PARQUET)", [str(fixtures["ground_truth"])])
     return {
         "sql": fixture_file(query.source, DATASET),
         "k": query.k,
         "vector": query.vector_name,
-        "query_vectors": fixture_file(vectors_path, args.output),
-        "ground_truth": fixture_file(gt_path, args.output),
+        **{kind: fixture_file(path, args.output) for kind, path in fixtures.items()},
     }
 
 

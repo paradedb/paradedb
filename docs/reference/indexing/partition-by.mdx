@@ -93,7 +93,11 @@ modelBuilder.Entity<MockItem>()
 
 <Note>
   When an index includes a vector field, `partition_by` defaults to that field
-  unless explicitly set.
+  unless explicitly set, and `''` leaves the index unpartitioned. Any other
+  column needs `paradedb.vector_allow_scalar_partition` on when the index is
+  built and when it is queried. Each partition then has its own clusters: recall
+  holds for queries that filter to one partition (for example `tenant_id = 42`),
+  and queries that span partitions lose recall.
 </Note>
 
 Partitioning an index provides two key benefits:
@@ -140,6 +144,8 @@ Choosing the right column(s) for `partition_by` depends on your query patterns a
 | Large-Scale Joins (e.g. `orders` JOIN `items`)       | Equi-join key on both tables (e.g. `orders.item_id` and `items.id`)              | Co-Partitioned Joins: Joins and downstream operations (aggregates, Top-K) execute worker-locally without inter-worker data exchange.          |
 | Multi-Tenant with Joins                              | Shared tenant key on both tables (e.g. `orders.tenant_id` and `items.tenant_id`) | Dual Benefit: Segment pruning for single-tenant searches and worker-local joins within a tenant.                                              |
 | Multiple Query Filters                               | Multiple columns (e.g. `tenant_id, created_at`)                                  | Multi-Dimensional Pruning: Enables pruning on tenant equality, timestamp ranges, or both, with segment granularity divided among the columns. |
+
+On an index with a vector field, a tenant key needs `paradedb.vector_allow_scalar_partition` on, and vector queries keep their recall when they filter to one tenant.
 
 You don't need to add `ctid` to reach target_segment_count. When the listed columns can't split a partition any further, `CREATE INDEX` splits it by heap position. If you list `ctid`, it competes with the other columns as an equal, and the fallback doesn't apply.
 

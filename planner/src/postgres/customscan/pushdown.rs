@@ -22,7 +22,9 @@ use crate::api::{FieldName, fieldname_typoid};
 use crate::nodecast;
 use crate::postgres::catalog::{is_ltree_oid, lookup_procoid, lookup_typoid};
 use crate::postgres::customscan::collation_semantics::collation_supports;
-use crate::postgres::customscan::opexpr::{OpExpr, TantivyOperatorExt, lookup_operator};
+use crate::postgres::customscan::opexpr::{
+    OpExpr, TantivyOperator, TantivyOperatorExt, lookup_operator,
+};
 use crate::postgres::customscan::qual_inspect::{PlannerContext, Qual};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::node::NodeExt;
@@ -303,6 +305,19 @@ pub unsafe fn try_build_pushdown_qual(
 
     match lookup_operator(opexpr.opno()) {
         Some(pgsearch_operator) => {
+            // `<value> <op> ANY(<array field>)` holds when some element `e` satisfies
+            // `<value> <op> e`, which the index answers as `e <commuted op> <value>`.
+            // `ALL` needs every element to match and `<> ANY` needs some element to
+            // differ, which no per-element query expresses, so leave them to PostgreSQL.
+            let pgsearch_operator = if field_is_array {
+                if opexpr.use_or() != Some(true) {
+                    return None;
+                }
+                commute_any_operator(pgsearch_operator)?
+            } else {
+                pgsearch_operator
+            };
+
             // can't push down tokenized text (but NumericBytes fields are untokenized decimal-bytes)
             if (search_field.is_text() || opexpr.is_text_binary())
                 && !search_field.is_keyword()
@@ -359,6 +374,19 @@ pub unsafe fn try_build_pushdown_qual(
             }
         }
         None => None,
+    }
+}
+
+/// The operator that matches an array element `e` when `<value> <operator> e` holds,
+/// or `None` when one element cannot decide `<value> <operator> ANY(<array>)`.
+fn commute_any_operator(operator: TantivyOperator) -> Option<TantivyOperator> {
+    match operator {
+        "=" => Some("="),
+        "<" => Some(">"),
+        "<=" => Some(">="),
+        ">" => Some("<"),
+        ">=" => Some("<="),
+        _ => None,
     }
 }
 

@@ -76,6 +76,7 @@ use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
 use crate::postgres::customscan::mpp::MainThread;
 use crate::postgres::customscan::orderby::{
     PathKeyInfo, UnusableReason, extract_pathkey_styles_with_sortability_check,
+    reject_scalar_partitioned_vector_search,
 };
 use crate::postgres::customscan::parallel::{
     QualParallelDependency, RelParallelWorkers, RowEstimate, ScanParallelStructure,
@@ -1130,6 +1131,16 @@ impl CustomScan for BaseScan {
             custom_private.set_referenced_columns_count(referenced_columns.len());
 
             let has_any_limit = limit_offset.is_some();
+            // Without the check, this scan would run the vector Top K on an index whose segments
+            // do not partition the vector space.
+            if has_any_limit
+                && matches!(
+                    topk_pathkey_info,
+                    PathKeyInfo::Unusable(UnusableReason::VectorScalarPartition)
+                )
+            {
+                reject_scalar_partitioned_vector_search(paradedb_index);
+            }
             let is_maybe_topk = has_any_limit && topk_pathkey_info.is_usable();
 
             // When collecting which_fast_fields, analyze the entire set of referenced columns,
@@ -2701,6 +2712,8 @@ fn validate_topk_expectation(
             );
             return;
         }
+        // Planning refuses a vector Top K on this index.
+        PathKeyInfo::Unusable(UnusableReason::VectorScalarPartition) => return,
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
             "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
                 .to_string(),

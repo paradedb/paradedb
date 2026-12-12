@@ -84,6 +84,10 @@ pub enum SortExpressionType {
         field_metric: VectorMetric,
         op_metric: VectorMetric,
     },
+    /// Sorting by vector distance on an index partitioned by a scalar key. Each range partition
+    /// holds its own clusters, while vector search routes and budgets probes as if the segments
+    /// partitioned the vector space, so the index cannot rank by this distance.
+    VectorScalarPartition,
 }
 
 /// Reason why pathkeys cannot be used for Top K execution
@@ -102,6 +106,8 @@ pub enum UnusableReason {
         field_metric: VectorMetric,
         op_metric: VectorMetric,
     },
+    /// ORDER BY leads with a vector distance on an index partitioned by a scalar key.
+    VectorScalarPartition,
     /// We cannot pushdown collations that are not byte-ordered (C-like)
     UnsafeCollation,
     /// ORDER BY uses an unsupported expression shape containing pdb.score()
@@ -270,6 +276,47 @@ unsafe fn resolve_vector_expr(
     None
 }
 
+/// Whether the index is partitioned by a key other than its vector field while
+/// `paradedb.vector_allow_scalar_partition` is off. A vector index built before such a
+/// `partition_by` was refused, or built with the setting on, still carries it.
+fn partitioned_by_scalar(index: &PgSearchRelation) -> bool {
+    let options = index.options();
+    let partition_by = options.partition_by();
+    !crate::gucs::vector_allow_scalar_partition()
+        && !partition_by.is_empty()
+        && !partition_by.iter().all(|field| {
+            matches!(
+                options.get_field_type(field),
+                Some(SearchFieldType::Vector(..))
+            )
+        })
+}
+
+/// Refuses a vector search on an index partitioned by a scalar key: it would return rows outside
+/// the exact top K with nothing to signal it.
+pub fn reject_scalar_partitioned_vector_search(index: &PgSearchRelation) -> ! {
+    let name = index.name();
+    let fields = index
+        .options()
+        .partition_by()
+        .iter()
+        .map(|field| field.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    pgrx::pg_sys::panic::ErrorReport::new(
+        pgrx::PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
+        format!(
+            "vector search is not supported on index \"{name}\" with partition_by = '{fields}'"
+        ),
+        pgrx::function_name!(),
+    )
+    .set_hint(format!(
+        "If every query filters to one partition, run SET paradedb.vector_allow_scalar_partition = on; otherwise run ALTER INDEX {name} RESET (partition_by); REINDEX INDEX {name};"
+    ))
+    .report(pgrx::PgLogLevel::ERROR);
+    unreachable!("an ERROR report does not return")
+}
+
 /// Detect `col <-> '[...]'` vector distance expression.
 /// Returns (column Var, sort expression descriptor) on match.
 ///
@@ -312,6 +359,10 @@ pub unsafe fn extract_vector_distance(
                 op_metric,
             },
         ));
+    }
+
+    if source.indexrel().is_some_and(partitioned_by_scalar) {
+        return Some((var_node, SortExpressionType::VectorScalarPartition));
     }
 
     if let Some(const_node) = nodecast!(Const, value_node) {
@@ -579,6 +630,12 @@ where
                             op_metric,
                         });
                     }
+                    SortExpressionType::VectorScalarPartition => {
+                        // Only a leading vector distance runs a vector search on the index.
+                        if pathkey_styles.is_empty() {
+                            return PathKeyInfo::Unusable(UnusableReason::VectorScalarPartition);
+                        }
+                    }
                 }
             }
         }
@@ -754,6 +811,9 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
             }
             SortExpressionType::VectorMetricMismatch { .. } => {
                 // Operator/opclass disagreement; not pushable.
+                return false;
+            }
+            SortExpressionType::VectorScalarPartition => {
                 return false;
             }
         }

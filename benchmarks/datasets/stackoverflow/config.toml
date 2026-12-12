@@ -31,6 +31,11 @@ join_col = "id"
 query_sets = ["vector"]
 statement_timeout_ms = 60000
 
+# The build and the vector queries both refuse a vector index partitioned by a scalar key without
+# this setting.
+[indexes.vector_by_join_key.database_settings]
+"paradedb.vector_allow_scalar_partition" = "on"
+
 [indexes.vector_by_embedding]
 query_sets = ["vector"]
 statement_timeout_ms = 60000

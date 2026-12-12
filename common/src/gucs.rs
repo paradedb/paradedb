@@ -460,6 +460,16 @@ pub fn vector_stats() -> bool {
     VECTOR_STATS.get()
 }
 
+/// Allows a `partition_by` other than the vector field on an index with a vector field.
+static VECTOR_ALLOW_SCALAR_PARTITION: GucSetting<bool> = GucSetting::<bool>::new(false);
+
+/// Whether an index with a vector field may be partitioned by another column, at build and at
+/// query time. Each partition has its own clusters, so recall holds only for queries that filter
+/// to one partition.
+pub fn vector_allow_scalar_partition() -> bool {
+    VECTOR_ALLOW_SCALAR_PARTITION.get()
+}
+
 /// Registered for compatibility. Nothing reads it.
 static VECTOR_ROUTER_RECALL_TARGET: GucSetting<f64> = GucSetting::<f64>::new(1.0);
 
@@ -943,6 +953,15 @@ pub fn init() {
         c"Show per-segment vector scan statistics in EXPLAIN (ANALYZE, VERBOSE)",
         c"Adds the Segment Info block with per-segment probe, layer, exact-scoring, and IO counters for vector ORDER BY queries. Intended for diagnosing vector search performance.",
         &VECTOR_STATS,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
+        c"paradedb.vector_allow_scalar_partition",
+        c"Allow a partition_by other than the vector field on an index with a vector field",
+        c"Checked when an index is built and when a vector search plans against it. Each partition has its own clusters, so recall holds only for queries that filter to one partition.",
+        &VECTOR_ALLOW_SCALAR_PARTITION,
         GucContext::Userset,
         GucFlags::default(),
     );

@@ -125,4 +125,11 @@ statement_timeout_ms = 60000
 
 With these settings, `--index vector_by_embedding` runs the `vector` queries only. A query that reaches the 60-second timeout does not run again, even with `--fail-on-error true`. Its result is the timeout, marked `timed_out=true`, and the next query runs.
 
+`[indexes.{index}.database_settings]` lists settings that the build stores with `ALTER DATABASE ... SET` before it creates the index. Every later session has them, including the query sessions and the sessions of a run restored from the index snapshot:
+
+```toml
+[indexes.vector_by_join_key.database_settings]
+"paradedb.vector_allow_scalar_partition" = "on"
+```
+
 To onboard a new dataset or refresh heap snapshots in CI, see [DATASET_PREPARATION.md](DATASET_PREPARATION.md).

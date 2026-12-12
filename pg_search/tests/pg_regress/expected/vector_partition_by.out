@@ -1,0 +1,184 @@
+-- A vector index is partitioned by its vector field or not at all, unless
+-- paradedb.vector_allow_scalar_partition is on. Each range partition of a scalar `partition_by` gets its own
+-- clusters, while the router and the probe budget assume the segments partition the vector space,
+-- so recall holds only for queries that filter to one partition.
+\set VERBOSITY default
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pg_search;
+CREATE TABLE vpb (
+    id        int PRIMARY KEY,
+    tenant_id int,
+    embedding vector(3)
+);
+INSERT INTO vpb
+SELECT g, g % 4, ARRAY[g::real, (g % 7)::real, 1.0]::vector(3)
+FROM generate_series(1, 40) g;
+-- ============================================================
+-- Rejected: any scalar partition_by with the setting off
+-- ============================================================
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = 'tenant_id');
+ERROR:  partition_by = 'tenant_id' is not supported on an index with a vector field
+HINT:  Each partition gets its own clusters, so recall holds only for queries that filter to one partition; to build it anyway, SET paradedb.vector_allow_scalar_partition = on; otherwise leave partition_by unset (or set it to 'embedding') to partition by the vector field, or set partition_by = ''.
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = 'tenant_id, id');
+ERROR:  partition_by = 'tenant_id, id' is not supported on an index with a vector field
+HINT:  Each partition gets its own clusters, so recall holds only for queries that filter to one partition; to build it anyway, SET paradedb.vector_allow_scalar_partition = on; otherwise leave partition_by unset (or set it to 'embedding') to partition by the vector field, or set partition_by = ''.
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = 'ctid');
+ERROR:  partition_by = 'ctid' is not supported on an index with a vector field
+HINT:  Each partition gets its own clusters, so recall holds only for queries that filter to one partition; to build it anyway, SET paradedb.vector_allow_scalar_partition = on; otherwise leave partition_by unset (or set it to 'embedding') to partition by the vector field, or set partition_by = ''.
+CREATE INDEX CONCURRENTLY vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = 'tenant_id');
+ERROR:  partition_by = 'tenant_id' is not supported on an index with a vector field
+HINT:  Each partition gets its own clusters, so recall holds only for queries that filter to one partition; to build it anyway, SET paradedb.vector_allow_scalar_partition = on; otherwise leave partition_by unset (or set it to 'embedding') to partition by the vector field, or set partition_by = ''.
+-- A failed CONCURRENTLY build leaves an invalid index behind.
+SELECT count(*) FROM pg_class WHERE relname = 'vpb_idx';
+ count 
+-------
+     1
+(1 row)
+
+DROP INDEX IF EXISTS vpb_idx;
+-- ============================================================
+-- Accepted: unset, empty, and the vector field
+-- ============================================================
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops);
+SELECT count(*) > 0 AS built FROM pdb.index_info('vpb_idx');
+ built 
+-------
+ t
+(1 row)
+
+DROP INDEX vpb_idx;
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = '');
+SELECT count(*) > 0 AS built FROM pdb.index_info('vpb_idx');
+ built 
+-------
+ t
+(1 row)
+
+DROP INDEX vpb_idx;
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = 'embedding');
+SELECT count(*) > 0 AS built FROM pdb.index_info('vpb_idx');
+ built 
+-------
+ t
+(1 row)
+
+DROP INDEX vpb_idx;
+-- ============================================================
+-- Allowed: a scalar partition_by with the setting on
+-- ============================================================
+CREATE TABLE vpb_tenants (id int PRIMARY KEY, name text);
+INSERT INTO vpb_tenants VALUES (0, 'zero'), (1, 'one'), (2, 'two'), (3, 'three');
+CREATE INDEX vpb_tenants_idx ON vpb_tenants USING paradedb (id, name);
+SET paradedb.vector_allow_scalar_partition = on;
+CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
+WITH (partition_by = 'tenant_id');
+SELECT count(*) > 0 AS built FROM pdb.index_info('vpb_idx');
+ built 
+-------
+ t
+(1 row)
+
+-- A vector Top K that filters to one partition runs. The second query is the exact answer.
+EXPLAIN (COSTS OFF)
+SELECT id FROM vpb WHERE tenant_id = 1 AND id @@@ pdb.all()
+ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on vpb
+         Table: vpb
+         Index: vpb_idx
+         Vector Search:
+           Filtering: Pre (postings)
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: embedding <-> vector asc
+            TopK Limit: 3
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"tenant_id","value":1}}]}}
+(11 rows)
+
+SELECT id FROM vpb WHERE tenant_id = 1 AND id @@@ pdb.all()
+ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+ id 
+----
+  1
+  5
+  9
+(3 rows)
+
+SELECT id FROM vpb WHERE tenant_id = 1 ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+ id 
+----
+  1
+  5
+  9
+(3 rows)
+
+-- ============================================================
+-- Query time: the setting is checked again when a query plans
+-- ============================================================
+RESET paradedb.vector_allow_scalar_partition;
+-- A base scan vector Top K with a search predicate is refused.
+SELECT id FROM vpb WHERE id @@@ pdb.all() ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+ERROR:  vector search is not supported on index "vpb_idx" with partition_by = 'tenant_id'
+HINT:  If every query filters to one partition, run SET paradedb.vector_allow_scalar_partition = on; otherwise run ALTER INDEX vpb_idx RESET (partition_by); REINDEX INDEX vpb_idx;
+-- A join scan vector Top K is refused.
+SET paradedb.enable_join_custom_scan = on;
+SELECT v.id
+FROM vpb v JOIN vpb_tenants t ON v.tenant_id = t.id
+WHERE t.name ||| 'one two three'
+ORDER BY v.embedding <-> '[1,0,0]', v.id
+LIMIT 3;
+ERROR:  vector search is not supported on index "vpb_idx" with partition_by = 'tenant_id'
+HINT:  If every query filters to one partition, run SET paradedb.vector_allow_scalar_partition = on; otherwise run ALTER INDEX vpb_idx RESET (partition_by); REINDEX INDEX vpb_idx;
+RESET paradedb.enable_join_custom_scan;
+-- Without a search predicate, PostgreSQL sorts the rows and the answer is exact.
+EXPLAIN (COSTS OFF)
+SELECT id FROM vpb ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+                      QUERY PLAN                       
+-------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((embedding <-> '[1,0,0]'::vector))
+         ->  Seq Scan on vpb
+(4 rows)
+
+SELECT id FROM vpb ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+-- First remedy: turn the setting on, for queries that each filter to one partition.
+SET paradedb.vector_allow_scalar_partition = on;
+SELECT id FROM vpb WHERE id @@@ pdb.all() ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+RESET paradedb.vector_allow_scalar_partition;
+-- Second remedy: partition by the vector field.
+ALTER INDEX vpb_idx RESET (partition_by);
+REINDEX INDEX vpb_idx;
+SELECT id FROM vpb WHERE id @@@ pdb.all() ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+DROP INDEX vpb_idx;
+DROP TABLE vpb_tenants;
+DROP TABLE vpb;

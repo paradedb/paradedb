@@ -1,0 +1,6 @@
+---
+header: breaking
+title: partition_by on an index with a vector field
+---
+
+An index with a vector field can only be partitioned by that field. Building one with any other `partition_by`, or running a vector search on an existing one, now errors. Set `paradedb.vector_allow_scalar_partition = on` to allow it when every vector query filters to one partition. Otherwise, run `ALTER INDEX <index> RESET (partition_by)` and `REINDEX INDEX <index>`.

@@ -5604,6 +5604,7 @@ mod tests {
         use crate::vector::metric::VectorMetric;
         Spi::run(
             "CREATE TABLE candidate_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
+             SET paradedb.vector_allow_scalar_partition = on;
              CREATE INDEX candidate_vectors_idx ON candidate_vectors
              USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (partition_by = 'id', target_segment_count = 8, background_layer_sizes = '0');
@@ -5767,6 +5768,7 @@ mod tests {
              SET paradedb.global_mutable_segment_rows = 0;
              SET paradedb.vector_cluster_max_probe = 1;
              CREATE TABLE retry_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
+             SET paradedb.vector_allow_scalar_partition = on;
              CREATE INDEX retry_vectors_idx ON retry_vectors
              USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (partition_by = 'id', target_segment_count = 1, background_layer_sizes = '0');

@@ -75,6 +75,8 @@ ANALYZE mpp_join_pages;
 
 -- A serial build keeps the worker-count warning deterministic.
 SET max_parallel_maintenance_workers TO 0;
+-- mpp_join_pages_idx is a vector index partitioned by its join key.
+SET paradedb.vector_allow_scalar_partition = on;
 
 CREATE INDEX mpp_join_files_idx ON mpp_join_files
 USING paradedb (id, (title::pdb.unicode_words('columnar=true')), content) WITH (target_segment_count=3, partition_by='id');
@@ -687,6 +689,7 @@ LIMIT 10;
 
 RESET paradedb.rank_join_min_rows;
 RESET paradedb.vector_cluster_max_probe;
+RESET paradedb.vector_allow_scalar_partition;
 DROP FUNCTION mpp_explain_analyze_lines(text);
 
 -- =====================================================================

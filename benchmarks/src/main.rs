@@ -21,7 +21,7 @@ use paradedb::{Window, confidence_interval_half_width, mean, percentile};
 use regex::Regex;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -716,6 +716,35 @@ async fn eval_param(
         .with_context(|| format!("Failed to evaluate [params] `{name}` = `{expr}`"))
 }
 
+/// Stores `settings` on the current database, for the sessions that follow, and sets them on
+/// `conn`, which the database's settings do not reach.
+async fn apply_database_settings(
+    conn: &mut PgConnection,
+    settings: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    for (name, value) in settings {
+        let alter: String = sqlx::query_scalar(
+            "SELECT format('ALTER DATABASE %I SET %s = %L', current_database(), $1::text, $2::text)",
+        )
+        .bind(name)
+        .bind(value)
+        .fetch_one(&mut *conn)
+        .await
+        .with_context(|| format!("Failed to format the database setting `{name}`"))?;
+        sqlx::raw_sql(AssertSqlSafe(alter))
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("Failed to store the database setting `{name}`"))?;
+        sqlx::query("SELECT set_config($1, $2, false)")
+            .bind(name)
+            .bind(value)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("Failed to set `{name}`"))?;
+    }
+    Ok(())
+}
+
 async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<IndexCreationResult>> {
     let mut conn = PgConnection::connect(&args.url)
         .await
@@ -759,6 +788,9 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
             )?;
         }
     }
+
+    let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
+    apply_database_settings(&mut conn, &config.index(&args.index).database_settings).await?;
 
     let index_sql = format!("datasets/{}/indexes/{}.sql", args.dataset, args.index);
     let statements = queries(Path::new(&index_sql));

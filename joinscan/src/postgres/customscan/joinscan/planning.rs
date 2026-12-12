@@ -2242,6 +2242,18 @@ pub(super) unsafe fn validate_order_by(
                                     op_metric.opclass_name(),
                                 )));
                             }
+                            crate::postgres::customscan::orderby::SortExpressionType::VectorScalarPartition => {
+                                // A leading ascending distance is the vector Top K this join
+                                // would run on the index.
+                                if relevant_pathkey_idx == 0 && is_asc && !is_null_test
+                                    && let Some(index) = source.indexrel()
+                                {
+                                    crate::postgres::customscan::orderby::reject_scalar_partitioned_vector_search(index);
+                                }
+                                return Err(JoinDeclineReason::new(
+                                    "JoinScan not used: vector distance ORDER BY on an index partitioned by a scalar key",
+                                ));
+                            }
                             crate::postgres::customscan::orderby::SortExpressionType::VectorDistance { .. } => {
                                 if is_null_test {
                                     return Err(JoinDeclineReason::new(

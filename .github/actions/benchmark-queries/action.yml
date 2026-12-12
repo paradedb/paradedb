@@ -76,6 +76,7 @@ runs:
           echo "::notice::No query of index \`${INDEX}\` matches \`${QUERY_FILTER}\`. Skipping this size."
           echo "skip=true" >> "$GITHUB_OUTPUT"
         fi
+        printf 'queries<<EOF\n%s\nEOF\n' "$queries" >> "$GITHUB_OUTPUT"
 
     - name: Restore Snapshot and Prepare Index
       id: prep
@@ -131,7 +132,8 @@ runs:
             builder_commit=""
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
             (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- restore-snapshot \
-              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA" --pg-major "$PG_VERSION")
+              --heap-only --dataset "$DATASET" --size "$SIZE" --pgdata "$PGDATA" --pg-major "$PG_VERSION" \
+              --backup "$(jq -er '.manifest.heap_id' "$state_file")")
             (cd "${REPO_ROOT}/pg_search" && cargo pgrx start "pg${PG_VERSION}")
           fi
         fi
@@ -244,6 +246,37 @@ runs:
         path: ${{ inputs.source_directory }}/benchmarks/results_${{ env.DATASET }}_${{ env.INDEX }}_${{ env.SIZE }}.json
         retention-days: 1 # Fallback if publishing fails
         if-no-files-found: warn
+
+    - name: Sweep Recall with pdbench
+      id: recall
+      if: env.STACKOVERFLOW_RECALL_PYTHON != '' && steps.select.outputs.skip != 'true'
+      continue-on-error: ${{ inputs.fail_on_error != 'true' }}
+      working-directory: ${{ inputs.source_directory }}
+      shell: bash
+      env:
+        INDEX: ${{ inputs.index }}
+        SIZE: ${{ inputs.size }}
+        PG_VERSION: ${{ inputs.pg_version }}
+        STATE_FILE: ${{ steps.prep.outputs.state_file }}
+        QUERIES: ${{ steps.select.outputs.queries }}
+      run: |
+        set -euo pipefail
+        url="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
+        output="$RUNNER_TEMP/stackoverflow-recall-${INDEX}-${SIZE}"
+        "$STACKOVERFLOW_RECALL_PYTHON" benchmarks/stackoverflow/recall_sweep.py \
+          --url "$url" --snapshot-state "$STATE_FILE" --queries "$QUERIES" \
+          --work "$output-work" --output "$output"
+        if [ -f "$output/operating_points.md" ]; then
+          cat "$output/operating_points.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+    - name: Upload Recall Sweep Reports
+      if: always() && steps.recall.outcome != 'skipped'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: stackoverflow-recall-${{ inputs.index }}-${{ inputs.size }}-${{ github.run_attempt }}
+        path: ${{ runner.temp }}/stackoverflow-recall-${{ inputs.index }}-${{ inputs.size }}
+        if-no-files-found: ignore
 
     - name: Print the Postgres Logs
       if: failure()

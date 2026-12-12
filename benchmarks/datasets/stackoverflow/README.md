@@ -57,6 +57,12 @@ The job writes a versioned bundle under the dataset's S3 prefix at
 The job summary reports the S3 path, and `manifest.json` records the heap backup,
 query hashes, and fixture checksums. The manifest is uploaded after the Parquets.
 
+Vector benchmark jobs sweep `paradedb.vector_cluster_max_probe` with pdbench for
+the selected `@recall` queries. The job summary shows the probe value and median
+latency at R90, R95, and R99, and the recall artifact contains the plans and full
+reports. Sweeps require a fixture that matches the restored heap and query
+hash, and a plan that pushes vector search into the index.
+
 ## Comparison Strategy
 
 Queries are split into three families with different comparison strategies:

@@ -180,7 +180,7 @@ bytes = { version = "1", features = ["serde"] }
 # both point to the same datafusion ref.
 datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
 datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
-datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", ref = "snapshot-main-2026-12-08-164503", default-features = false, features = [
+datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", ref = "snapshot-main-2026-12-09-191636", default-features = false, features = [
   "grpc",
 ] }
 futures = "0.3.34"

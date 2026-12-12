@@ -29,7 +29,7 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 - `join_vector_comments_posts_large_limit`: chunked vector join with `LIMIT 2000` (`> MAX_RANK_JOIN_K`), exercising `HashJoinExec` with a `lazy_sort` probe when `RankJoinExec` declines on `K`.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
 - `top_k_vector_chunked`: fetches 400 comment vectors and ranks up to 100 posts by their closest matching comment.
-- `join_top_k_vector_chunked_{high,low,very_low,ultra_low}_selectivity{,_uuid}`: 3-table chunked vector joins (`comments -> posts -> users`) without a `lexical` CTE across ~0.5%, ~13.5%, ~30%, and ~54% selectivities (both INT and UUID `post_uuid` join keys), each with `default.sql`, forced `lazy_topk.sql` (`paradedb.enable_rank_join = off`), and forced `rank_join.sql` (`paradedb.rank_join_unscored_selectivity_threshold = 0.0`) variants to track heuristic crossover behavior cleanly.
+- `join_top_k_vector_chunked_{high,low,very_low,ultra_low}_selectivity{,_uuid}`: 3-table chunked vector joins (`comments -> posts -> users`) without a `lexical` CTE across ~0.5%, ~13.5%, ~30%, and ~54% selectivities (both INT and UUID `post_uuid` join keys), each with `default.sql`, forced `lazy_topk.sql` (`paradedb.enable_rank_join = off`, `paradedb.vector_join_probe_mode = 'lazy_topk'`), forced `two_pass.sql` (`paradedb.vector_join_probe_mode = 'two_pass'`), and forced `rank_join.sql` (`paradedb.rank_join_unscored_selectivity_threshold = 0.0`, `paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0`) variants to track heuristic crossover behavior cleanly.
 
 A hybrid query has one variant per fusion method (`rrf.sql` is reciprocal rank fusion, running with default planner heuristics).
 

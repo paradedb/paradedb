@@ -6,4 +6,4 @@
 ## Query Info
 
 - `u.about_me ||| 'code developer software engineer web programming work years'` joined to `stackoverflow_posts`: 306,707 / 1.03M posts (~29.7% on 1M; ~6M on 20M).
-- Includes `default.sql` alongside forced `lazy_topk.sql` and `rank_join.sql` variants.
+- Includes `default.sql` alongside forced `lazy_topk.sql`, `two_pass.sql`, and `rank_join.sql` variants.

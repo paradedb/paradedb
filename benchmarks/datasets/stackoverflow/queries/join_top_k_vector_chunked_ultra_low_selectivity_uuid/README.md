@@ -6,4 +6,4 @@
 ## Query Info
 
 - `p.score >= 1` joined to `users`: 556,295 / 1.03M posts (~53.9% on 1M; ~10.8M on 20M).
-- Includes `default.sql` alongside forced `lazy_topk.sql` and `rank_join.sql` variants.
+- Includes `default.sql` alongside forced `lazy_topk.sql`, `two_pass.sql`, and `rank_join.sql` variants.

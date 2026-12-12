@@ -6,4 +6,4 @@
 ## Query Info
 
 - `p.body ||| 'code developer' AND u.about_me ||| 'code developer'`: ~13.5% of posts (~2.71M joined posts on 20M; 139.9K on 1M).
-- Isolates the ~13.5% string-encoded UUID join crossover without a `lexical` CTE, with `default.sql`, `lazy_topk.sql`, and `rank_join.sql` variants.
+- Isolates the ~13.5% string-encoded UUID join crossover without a `lexical` CTE, with `default.sql`, `lazy_topk.sql`, `two_pass.sql`, and `rank_join.sql` variants.

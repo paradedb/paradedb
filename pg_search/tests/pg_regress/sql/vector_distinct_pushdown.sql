@@ -1,5 +1,4 @@
--- Distinct vector top-K: `GROUP BY key ORDER BY MIN(vec <op> q) LIMIT K` under
--- `paradedb.enable_vector_distinct_pushdown`, which is on by default.
+-- Distinct vector top-K: `GROUP BY key ORDER BY MIN(vec <op> q) LIMIT K`.
 --
 -- The scan returns one row per key, its nearest, and the aggregate keeps the best per key.
 -- Every pushed query first shows its plan and is then compared with the same query under
@@ -166,8 +165,17 @@ SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
 RESET paradedb.hash_join_filter_pushdown;
 
+BEGIN;
+DELETE FROM vdj WHERE id = 13;
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0.132,0.2499]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
+\pset format unaligned
+SELECT line FROM vdp_vector_search(:'q') AS line WHERE line LIKE 'Windows:%';
+SELECT * FROM vdp_compare(:'q');
+\pset format aligned
+ROLLBACK;
+
 -- ============================================================
--- Shapes that plan as with the setting off
+-- Shapes that fall back to ordinary aggregation
 -- ============================================================
 -- A second aggregate.
 EXPLAIN (COSTS OFF)
@@ -229,12 +237,6 @@ SELECT tags, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY tags ORDER BY d, tags
 EXPLAIN (COSTS OFF)
 SELECT doc_id, MIN(vec <=> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d LIMIT 3;
 
--- The setting off.
-SET paradedb.enable_vector_distinct_pushdown = off;
-EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5;
-RESET paradedb.enable_vector_distinct_pushdown;
-
 RESET paradedb.enable_join_custom_scan;
 DROP TABLE vdj;
 DROP TABLE vdj_docs;
@@ -264,12 +266,17 @@ SELECT * FROM vdp_compare(:'q');
 DROP INDEX vdp_idx;
 
 -- ============================================================
--- Row visibility, on a vacuumed table: key 1's nearest row is deleted and key 2's is moved
+-- Row visibility before and after VACUUM: key 1's nearest row is deleted and key 2's is moved
 -- away, so each key ranks by its next chunk.
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp USING paradedb (id, doc_id, vec vector_l2_ops);
 DELETE FROM vdp WHERE id = 1;
 UPDATE vdp SET vec = '[0, 0.2, 0.8]' WHERE id = 5;
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+\pset format unaligned
+SELECT line FROM vdp_vector_search(:'q') AS line WHERE line LIKE 'Windows:%';
+SELECT * FROM vdp_compare(:'q');
+\pset format aligned
 VACUUM vdp;
 
 -- The plan without its segment count, which depends on when the updated row's segment merges.

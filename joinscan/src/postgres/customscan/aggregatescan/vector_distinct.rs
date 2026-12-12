@@ -52,9 +52,6 @@ pub(super) unsafe fn plan_pushdown(
     shape: GroupingShape,
     multi_table_clauses: &[*mut pg_sys::Expr],
 ) -> Option<(ExtractedDataFusionTarget, FieldName)> {
-    if !crate::gucs::enable_vector_distinct_pushdown() {
-        return None;
-    }
     // SAFETY: the planner's parse tree outlives planning, and is checked for null.
     let parse = unsafe { args.root().parse.as_ref() }?;
     if parse.sortClause.is_null() || parse.limitCount.is_null() || !parse.havingQual.is_null() {

@@ -1,5 +1,4 @@
--- Distinct vector top-K: `GROUP BY key ORDER BY MIN(vec <op> q) LIMIT K` under
--- `paradedb.enable_vector_distinct_pushdown`, which is on by default.
+-- Distinct vector top-K: `GROUP BY key ORDER BY MIN(vec <op> q) LIMIT K`.
 --
 -- The scan returns one row per key, its nearest, and the aggregate keeps the best per key.
 -- Every pushed query first shows its plan and is then compared with the same query under
@@ -383,8 +382,22 @@ SELECT * FROM vdp_vector_search(:'q');
 (11 rows)
 
 RESET paradedb.hash_join_filter_pushdown;
+BEGIN;
+DELETE FROM vdj WHERE id = 13;
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0.132,0.2499]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
+\pset format unaligned
+SELECT line FROM vdp_vector_search(:'q') AS line WHERE line LIKE 'Windows:%';
+line
+Windows: 2
+(1 row)
+SELECT * FROM vdp_compare(:'q');
+pushed|reference|same
+14:0.25003, 13:0.25011, 15:0.25055, 16:0.25146|14:0.25003, 13:0.25011, 15:0.25055, 16:0.25146|t
+(1 row)
+\pset format aligned
+ROLLBACK;
 -- ============================================================
--- Shapes that plan as with the setting off
+-- Shapes that fall back to ordinary aggregation
 -- ============================================================
 -- A second aggregate.
 EXPLAIN (COSTS OFF)
@@ -597,22 +610,6 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
                ->  Seq Scan on vdp
 (6 rows)
 
--- The setting off.
-SET paradedb.enable_vector_distinct_pushdown = off;
-EXPLAIN (COSTS OFF)
-SELECT doc_id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
-                          QUERY PLAN                          
---------------------------------------------------------------
- Limit
-   ->  Sort
-         Sort Key: (min((vec <-> '[1,0,0]'::vector))), doc_id
-         ->  HashAggregate
-               Group Key: doc_id
-               ->  Seq Scan on vdp
-(6 rows)
-
-RESET paradedb.enable_vector_distinct_pushdown;
 RESET paradedb.enable_join_custom_scan;
 DROP TABLE vdj;
 DROP TABLE vdj_docs;
@@ -677,12 +674,23 @@ SELECT * FROM vdp_compare(:'q');
 
 DROP INDEX vdp_idx;
 -- ============================================================
--- Row visibility, on a vacuumed table: key 1's nearest row is deleted and key 2's is moved
+-- Row visibility before and after VACUUM: key 1's nearest row is deleted and key 2's is moved
 -- away, so each key ranks by its next chunk.
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp USING paradedb (id, doc_id, vec vector_l2_ops);
 DELETE FROM vdp WHERE id = 1;
 UPDATE vdp SET vec = '[0, 0.2, 0.8]' WHERE id = 5;
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+\pset format unaligned
+SELECT line FROM vdp_vector_search(:'q') AS line WHERE line LIKE 'Windows:%';
+line
+Windows: 2
+(1 row)
+SELECT * FROM vdp_compare(:'q');
+pushed|reference|same
+NULL:0.01414, 2:0.14142, 6:0.50990, 1:0.70711, 4:0.76158|NULL:0.01414, 2:0.14142, 6:0.50990, 1:0.70711, 4:0.76158|t
+(1 row)
+\pset format aligned
 VACUUM vdp;
 -- The plan without its segment count, which depends on when the updated row's segment merges.
 CREATE FUNCTION vdp_plan(q text)

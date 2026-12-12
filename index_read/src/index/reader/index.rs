@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
+use crate::api::{
+    CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
+};
 use crate::gucs;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
@@ -189,6 +191,9 @@ pub struct TopKWindow {
     pub limit: TopKLimit,
     pub offset: TopKOffset,
 }
+
+/// Candidates already visited by lazy Top-K. The flag records membership in a ranked window.
+pub type TopKEmittedDocs = HashMap<DocAddress, bool>;
 
 pub enum VectorRouting {
     Local,
@@ -449,7 +454,7 @@ fn collect_lookup_only_segment(
     base_filter_weight: Option<&Arc<LazyWeight>>,
     disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
-    emitted_docs: &mut crate::api::HashSet<DocAddress>,
+    emitted_docs: &mut TopKEmittedDocs,
     results: &mut Vec<(SearchIndexScore, DocAddress)>,
 ) {
     let alive_bitset = segment_reader.alive_bitset();
@@ -467,12 +472,12 @@ fn collect_lookup_only_segment(
     while doc_id != tantivy::TERMINATED {
         let addr = DocAddress::new(segment_ord, doc_id);
         if alive_bitset.is_none_or(|b| b.is_alive(doc_id))
-            && !emitted_docs.contains(&addr)
+            && !emitted_docs.contains_key(&addr)
             && base_filter.matches(doc_id)
         {
             let score = disjunct_scorer.score_for(doc_id);
             if score_threshold.is_none_or(|t| score > t) {
-                emitted_docs.insert(addr);
+                emitted_docs.insert(addr, false);
                 results.push((SearchIndexScore::new(score), addr));
             }
         }
@@ -493,7 +498,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
     disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
     base_filter_weight: Option<&Arc<LazyWeight>>,
-    emitted_docs: &mut crate::api::HashSet<DocAddress>,
+    emitted_docs: &mut TopKEmittedDocs,
     results: &mut Vec<(SearchIndexScore, DocAddress)>,
 ) {
     if driver.doc() == tantivy::TERMINATED {
@@ -557,7 +562,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
             tantivy::SeekDangerResult::Found => {
                 let addr = DocAddress::new(segment_ord, doc_id);
                 if alive_bitset.is_none_or(|b| b.is_alive(doc_id))
-                    && !emitted_docs.contains(&addr)
+                    && !emitted_docs.contains_key(&addr)
                     && base_filter.matches(doc_id)
                 {
                     let base_score = if driver_contributes_score {
@@ -567,7 +572,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
                     };
                     let score = base_score + disjunct_scorer.score_for(doc_id);
                     if score_threshold.is_none_or(|t| score > t) {
-                        emitted_docs.insert(addr);
+                        emitted_docs.insert(addr, false);
                         results.push((SearchIndexScore::new(score), addr));
                     }
                 }
@@ -769,6 +774,7 @@ pub struct SearchIndexReader {
     vector_segments_valid: OnceCell<tantivy::Result<()>>,
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_filter_strategy: Option<VectorFilterStrategy>,
+    topk_rejected_docs: HashSet<DocAddress>,
     /// Whether a Top K vector search returns per-segment scan statistics in
     /// [`TopKSearch::vector_stats`]. A scan whose statistics nothing reads turns it off.
     pub vector_segment_info: bool,
@@ -821,6 +827,7 @@ impl Clone for SearchIndexReader {
             vector_segments_valid: self.vector_segments_valid.clone(),
             vector_routing_plan: self.vector_routing_plan.clone(),
             vector_filter_strategy: self.vector_filter_strategy,
+            topk_rejected_docs: self.topk_rejected_docs.clone(),
             vector_segment_info: self.vector_segment_info,
             pruning_estimate: self.pruning_estimate.clone(),
             candidate_segments: Arc::clone(&self.candidate_segments),
@@ -1012,6 +1019,16 @@ impl SearchIndexReader {
     pub fn vector_filter_strategy(&self) -> VectorFilterStrategy {
         self.vector_filter_strategy
             .expect("vector filter strategy must be selected before routing or collection")
+    }
+
+    pub fn set_topk_rejected_docs(&mut self, docs: HashSet<DocAddress>) {
+        self.topk_rejected_docs = docs;
+    }
+
+    fn top_docs(&self, limit: usize, offset: usize) -> TopDocs {
+        TopDocs::with_limit(limit)
+            .and_offset(offset)
+            .ignore(self.topk_rejected_docs.iter().copied())
     }
 
     pub fn plan_vector_filter(&self, name: &FieldName) -> Result<VectorFilterStrategy> {
@@ -1447,6 +1464,7 @@ impl SearchIndexReader {
             vector_segments_valid: OnceCell::new(),
             vector_routing_plan: None,
             vector_filter_strategy: None,
+            topk_rejected_docs: Default::default(),
             vector_segment_info: true,
             pruning_estimate: OnceLock::new(),
             candidate_segments,
@@ -2168,7 +2186,7 @@ impl SearchIndexReader {
         weights: &RaLookupWeights,
         lookup_query: Box<dyn Query>,
         score_threshold: Option<Score>,
-        emitted_docs: &mut crate::api::HashSet<DocAddress>,
+        emitted_docs: &mut TopKEmittedDocs,
     ) -> Vec<(SearchIndexScore, DocAddress)> {
         let lookup_weight = lookup_query
             .weight(EnableScoring::disabled_from_searcher(&self.searcher))
@@ -2232,7 +2250,7 @@ impl SearchIndexReader {
         disjunct_weight: Option<&Arc<LazyWeight>>,
         lookup_weight: &dyn Weight,
         score_threshold: Option<Score>,
-        emitted_docs: &mut crate::api::HashSet<DocAddress>,
+        emitted_docs: &mut TopKEmittedDocs,
         results: &mut Vec<(SearchIndexScore, DocAddress)>,
     ) {
         if let Some(base_weight) = base_filter.scored() {
@@ -2715,8 +2733,8 @@ impl SearchIndexReader {
                     .expect("vector ORDER BY query vector was never resolved")
                     .to_vec();
                 let max_scan_levels = gucs::vector_max_scan_levels();
-                let mut collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
+                let mut collector = self
+                    .top_docs(n, offset)
                     .order_by_similarity(tantivy_field, query_vector)
                     .with_probe_params(probe_params(self))
                     .with_max_scan_levels(max_scan_levels);
@@ -2862,8 +2880,8 @@ impl SearchIndexReader {
         // if last erased feature is score, then we need to return the score
         match erased_features.len() {
             0 => {
-                let top_docs_collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
+                let top_docs_collector = self
+                    .top_docs(n, offset)
                     .order_by::<S::SortKey>(first_feature);
 
                 let (top_docs, aggregation_results) = self.collect_maybe_auxiliary(
@@ -2883,8 +2901,8 @@ impl SearchIndexReader {
             }
             1 => {
                 let erased_feature = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
+                let top_docs_collector = self
+                    .top_docs(n, offset)
                     .order_by((first_feature, erased_feature));
 
                 let (top_docs, aggregation_results) = self.collect_maybe_auxiliary(
@@ -2908,7 +2926,7 @@ impl SearchIndexReader {
             2 => {
                 let erased_feature2 = erased_features.pop().unwrap();
                 let erased_feature1 = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).order_by((
+                let top_docs_collector = self.top_docs(n, offset).order_by((
                     first_feature,
                     erased_feature1,
                     erased_feature2,
@@ -2936,7 +2954,7 @@ impl SearchIndexReader {
                 let erased_feature3 = erased_features.pop().unwrap();
                 let erased_feature2 = erased_features.pop().unwrap();
                 let erased_feature1 = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).order_by((
+                let top_docs_collector = self.top_docs(n, offset).order_by((
                     first_feature,
                     erased_feature1,
                     erased_feature2,
@@ -2967,7 +2985,7 @@ impl SearchIndexReader {
                 let erased_feature3 = erased_features.pop().unwrap();
                 let erased_feature2 = erased_features.pop().unwrap();
                 let erased_feature1 = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).order_by((
+                let top_docs_collector = self.top_docs(n, offset).order_by((
                     first_feature,
                     erased_feature1,
                     erased_feature2,
@@ -3041,7 +3059,7 @@ impl SearchIndexReader {
         match sortdir {
             // requires tweaking the score, which is a bit slower
             SortDirection::AscNullsFirst | SortDirection::AscNullsLast => {
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).tweak_score(
+                let top_docs_collector = self.top_docs(n, offset).tweak_score(
                     move |_segment_reader: &tantivy::SegmentReader| {
                         move |_doc: DocId, original_score: Score| AscendingScore {
                             score: original_score,
@@ -3074,9 +3092,7 @@ impl SearchIndexReader {
                         )));
                 }
 
-                let top_docs_collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
-                    .order_by::<Score>(computer);
+                let top_docs_collector = self.top_docs(n, offset).order_by::<Score>(computer);
 
                 let (top_docs, aggregation_results) = self.collect_maybe_auxiliary(
                     readers,

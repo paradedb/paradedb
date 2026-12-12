@@ -761,26 +761,28 @@ impl PgSearchScanPlan {
         })
     }
 
+    /// Total document count across the opened index reader (falling back to
+    /// `planner_estimated_rows` if execution state is uninitialized or consumed).
+    pub fn total_docs(&self) -> u64 {
+        let state_guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    scan_state.get(token).reader.total_docs()
+                })
+            }
+            ExecutionState::Consumed | ExecutionState::Uninitialized => self.planner_estimated_rows,
+        }
+    }
+
     /// Estimated fraction `[0.0, 1.0]` of index documents matched by this scan
     /// (`planner_estimated_rows / total_docs`).
     pub fn estimated_selectivity(&self) -> TopKSelectivity {
-        let total_docs = {
-            let state_guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match &*state_guard {
-                ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => {
-                    crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                        scan_state.get(token).reader.total_docs()
-                    })
-                }
-                ExecutionState::Consumed | ExecutionState::Uninitialized => {
-                    self.planner_estimated_rows
-                }
-            }
-        };
+        let total_docs = self.total_docs();
         if total_docs == 0 {
             TopKSelectivity::ALL
         } else {

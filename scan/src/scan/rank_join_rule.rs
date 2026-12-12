@@ -59,15 +59,22 @@
 //! 3. **Gate 3 (Cardinality, Unscored Selectivity & Initial Window Scaling)**:
 //!    - Requires `K <= 1,000` ([`MAX_RANK_JOIN_K`]), estimated rows `>=`
 //!      `paradedb.rank_join_min_rows` on every joined input, and worst-case candidate survival
-//!      `sa_survival >= paradedb.rank_join_unscored_selectivity_threshold` (default `0.08`,
-//!      [`crate::gucs::UNSCORED_SELECTIVITY_THRESHOLD`]) across unscored (`RA`) inputs of
-//!      single-sided (`NRJN`) joins and peer `base_query` filters of `ScanMode::Disjunctive` joins.
+//!      `sa_survival >= threshold` across unscored (`RA`) inputs of single-sided (`NRJN`) joins
+//!      and peer `base_query` filters of `ScanMode::Disjunctive` joins, where `threshold` is:
+//!      - `paradedb.rank_join_unscored_selectivity_threshold` (default `0.08`,
+//!        [`crate::gucs::UNSCORED_SELECTIVITY_THRESHOLD`]) for BM25/field and two-sided joins,
+//!      - `paradedb.vector_rank_join_unscored_selectivity_threshold` (default `0.40`,
+//!        [`crate::gucs::VECTOR_UNSCORED_SELECTIVITY_THRESHOLD`]) for single-sided vector joins
+//!        with fixed-width keys or `< 1,000,000` estimated string/bytes build rows, capped back to
+//!        `paradedb.rank_join_unscored_selectivity_threshold` when a string/bytes/dictionary join
+//!        key's estimated build cardinality is `>= 1,000,000`
+//!        ([`VECTOR_STRING_KEY_MAX_LAZY_SORT_BUILD_ROWS`]).
 //!    - Scales each `SA` leaf's `initial_window` inversely by the product of its peer subtrees'
 //!      [`RaSelectivity`] (and any `ScanMode::Tagged` selectivity) via
 //!      [`TopKSelectivity::compute_initial_window`], excluding the leaf's own `base_query`
 //!      because its `SA` scan already applies it.
 //!    - When `RankJoinExec` is declined on a single-sided top-K join (e.g. when the unscored
-//!      build side is selective `< paradedb.rank_join_unscored_selectivity_threshold`, or for
+//!      build side is selective below the effective threshold, or for
 //!      `OrderByFeature::VectorDistance` when `K > 1,000` or `paradedb.enable_rank_join = false`),
 //!      [`try_rewrite_lazy_sort_probe_join`] places the sorted branch on the probe (right) side of
 //!      `HashJoinExec` (`PartitionMode::Partitioned` when range co-partitioned, or
@@ -182,6 +189,16 @@ const MAX_RANK_JOIN_K: usize = 1_000;
 /// required by Gate 2 so heavily lopsided two-sided score queries do not force `RankJoinExec`
 /// to scan the weaker-scored input to completion.
 const SCORE_BALANCE_THRESHOLD: f64 = 0.20;
+
+/// Maximum estimated build-side rows on a string/bytes/dictionary join key before a single-sided
+/// vector join caps `paradedb.vector_rank_join_unscored_selectivity_threshold` back to
+/// `paradedb.rank_join_unscored_selectivity_threshold` so large string-dictionary decodes stay
+/// on `RankJoinExec` rather than materializing millions of strings into a `HashJoinExec` build
+/// side.
+///
+/// Revisit once <https://github.com/quickwit-oss/tantivy/issues/3298> reduces string dictionary
+/// decode cost.
+const VECTOR_STRING_KEY_MAX_LAZY_SORT_BUILD_ROWS: u64 = 1_000_000;
 
 /// Physical optimizer rule that replaces top-K scored `HashJoinExec`s with `RankJoinExec`.
 #[derive(Debug, Default)]
@@ -438,19 +455,119 @@ enum SelectivityGate {
     DeferUntilProbeCheck,
 }
 
+/// Maximum total document count (`PgSearchScanPlan::total_docs`) among leaves in a subtree,
+/// combined with [`RaSelectivity`] to estimate the build-side cardinality of an unscored join
+/// subtree (e.g. `u JOIN p` scales with `p.total_docs * (u_sel * p_sel)` rather than
+/// `min(u.est, p.est)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct MaxLeafTotalDocs(u64);
+
+/// Maximum estimated build-side row count across any join in a subtree whose equi-join keys
+/// include a string, bytes, or dictionary column (`is_string_like_field`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct StringKeyBuildRows(u64);
+
+/// Whether a `HashJoinExec` joins on any string/bytes/dictionary column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JoinKeyKind {
+    FixedWidth,
+    StringLike,
+}
+
+/// Primary ordering family of a `RankJoinExec` subtree for Gate 3 selectivity calibration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RankOrderingKind {
+    ScoreOrField,
+    VectorDistance,
+}
+
+/// Configured selectivity cutoffs from `paradedb.rank_join_unscored_selectivity_threshold` and
+/// `paradedb.vector_rank_join_unscored_selectivity_threshold`.
+#[derive(Debug, Clone, Copy)]
+struct UnscoredSelectivityThresholds {
+    score_or_field: TopKSelectivity,
+    vector: TopKSelectivity,
+}
+
+impl UnscoredSelectivityThresholds {
+    fn from_gucs() -> Self {
+        Self {
+            score_or_field: TopKSelectivity(crate::gucs::rank_join_unscored_selectivity_threshold()),
+            vector: TopKSelectivity(crate::gucs::vector_rank_join_unscored_selectivity_threshold()),
+        }
+    }
+}
+
+/// Computes the effective Gate 3 selectivity cutoff for a single-sided top-K join.
+///
+/// Single-sided vector joins use `paradedb.vector_rank_join_unscored_selectivity_threshold`
+/// (default `0.40`) for numeric keys and small (`< 1M` row) string/bytes builds, and cap back to
+/// `paradedb.rank_join_unscored_selectivity_threshold` (`0.08`) when a string/bytes join key's
+/// build side is estimated at `>= 1M` rows (unless the vector threshold is explicitly set to
+/// `1.0` to force `lazy_sort` probe joins).
+fn effective_unscored_selectivity_threshold(
+    ordering_kind: RankOrderingKind,
+    string_key_build_rows: StringKeyBuildRows,
+    thresholds: UnscoredSelectivityThresholds,
+) -> f64 {
+    match ordering_kind {
+        RankOrderingKind::ScoreOrField => thresholds.score_or_field.0,
+        RankOrderingKind::VectorDistance => {
+            let vector = thresholds.vector.0;
+            if vector >= 1.0 {
+                return vector;
+            }
+            if string_key_build_rows.0 >= VECTOR_STRING_KEY_MAX_LAZY_SORT_BUILD_ROWS {
+                vector.min(thresholds.score_or_field.0)
+            } else {
+                vector
+            }
+        }
+    }
+}
+
+fn classify_hash_join_key_kind(join: &HashJoinExec) -> JoinKeyKind {
+    let left_schema = join.left().schema();
+    let right_schema = join.right().schema();
+    let has_string_key = join.on().iter().any(|(l, r)| {
+        let left_is_str = l
+            .downcast_ref::<Column>()
+            .and_then(|c| left_schema.fields().get(c.index()))
+            .is_some_and(|f| crate::scan::pre_filter::is_string_like_field(f));
+        let right_is_str = r
+            .downcast_ref::<Column>()
+            .and_then(|c| right_schema.fields().get(c.index()))
+            .is_some_and(|f| crate::scan::pre_filter::is_string_like_field(f));
+        left_is_str || right_is_str
+    });
+    if has_string_key {
+        JoinKeyKind::StringLike
+    } else {
+        JoinKeyKind::FixedWidth
+    }
+}
+
 /// Statistics and score range for a join input subtree used by Gates 2 and 3
 /// and for sizing per-leaf initial `SA` windows via [`TopKSelectivity`].
 #[derive(Debug, Clone, Copy)]
 struct SubtreeScoreStats {
     estimated_rows: u64,
+    max_leaf_total_docs: MaxLeafTotalDocs,
     ra_selectivity: RaSelectivity,
     sa_survival: SaSurvival,
+    max_string_key_build_rows: StringKeyBuildRows,
     tagged_selectivity: Option<TopKSelectivity>,
     score_min: f64,
     score_max: f64,
 }
 
 impl SubtreeScoreStats {
+    fn estimated_build_rows(&self) -> u64 {
+        (self.max_leaf_total_docs.0 as f64 * self.ra_selectivity.0.0)
+            .round()
+            .max(0.0) as u64
+    }
+
     /// Verifies Gate 1 (non-constant BM25 score when `is_score_sort` is true) and computes
     /// `[0.0, score_max]` for a leaf scan.
     pub fn from_leaf_queries(
@@ -458,6 +575,7 @@ impl SubtreeScoreStats {
         base_query: &SearchQueryInput,
         disjunct_queries: &[Arc<SearchQueryInput>],
         estimated_rows: u64,
+        total_docs: MaxLeafTotalDocs,
     ) -> Option<Self> {
         // TODO: Remove this constant-score restriction once `RankJoinExec` and `LazySortExec`
         // can handle constant-score inputs (e.g. `pdb.all()` or negated predicates lowered to
@@ -487,8 +605,10 @@ impl SubtreeScoreStats {
         };
         Some(Self {
             estimated_rows,
+            max_leaf_total_docs: total_docs,
             ra_selectivity: RaSelectivity(TopKSelectivity::ALL),
             sa_survival: SaSurvival(TopKSelectivity::ALL),
+            max_string_key_build_rows: StringKeyBuildRows(0),
             tagged_selectivity: None,
             score_min: 0.0,
             score_max,
@@ -514,6 +634,7 @@ impl SubtreeScoreStats {
         combiner: &ScoreCombiner,
         left: Self,
         right: Self,
+        join_key_kind: JoinKeyKind,
         min_rows: usize,
         selectivity_gate: SelectivityGate,
     ) -> std::result::Result<Self, RankJoinDeclineReason> {
@@ -550,6 +671,7 @@ impl SubtreeScoreStats {
         }
 
         let min_matched = left.estimated_rows.min(right.estimated_rows);
+        let max_leaf_total_docs = left.max_leaf_total_docs.max(right.max_leaf_total_docs);
         let ra_selectivity = RaSelectivity(left.ra_selectivity.0.and(right.ra_selectivity.0));
         let sa_survival = match (uses_left, uses_right) {
             (true, false) => SaSurvival(left.sa_survival.0.and(right.ra_selectivity.0)),
@@ -561,6 +683,19 @@ impl SubtreeScoreStats {
             }
             (false, false) => SaSurvival(TopKSelectivity::ALL),
         };
+        let unscored_string_build_rows = match (uses_left, uses_right, join_key_kind) {
+            (true, false, JoinKeyKind::StringLike) => {
+                StringKeyBuildRows(right.estimated_build_rows())
+            }
+            (false, true, JoinKeyKind::StringLike) => {
+                StringKeyBuildRows(left.estimated_build_rows())
+            }
+            _ => StringKeyBuildRows(0),
+        };
+        let max_string_key_build_rows = left
+            .max_string_key_build_rows
+            .max(right.max_string_key_build_rows)
+            .max(unscored_string_build_rows);
         let tagged_selectivity =
             Self::combine_tagged(left.tagged_selectivity, right.tagged_selectivity);
 
@@ -600,8 +735,10 @@ impl SubtreeScoreStats {
         ];
         Ok(Self {
             estimated_rows: min_matched,
+            max_leaf_total_docs,
             ra_selectivity,
             sa_survival,
+            max_string_key_build_rows,
             tagged_selectivity,
             score_min: corners.into_iter().fold(f64::INFINITY, f64::min),
             score_max: corners.into_iter().fold(f64::NEG_INFINITY, f64::max),
@@ -683,14 +820,23 @@ fn try_rewrite_under_sort(
             &mut eager_fields,
         ) {
             Ok((rewritten, root_stats)) => {
-                let threshold = crate::gucs::rank_join_unscored_selectivity_threshold();
-                let below_threshold = min_rows > 0 && root_stats.sa_survival.0.0 < threshold;
                 let is_vector_rank_join = any_scan(&rewritten, |s| {
                     s.lazy_sort()
                         .and_then(|ls| ls.orderby_info.as_ref())
                         .and_then(|obs| obs.first())
                         .is_some_and(OrderByInfo::is_vector_distance)
                 });
+                let ordering_kind = if is_vector_rank_join {
+                    RankOrderingKind::VectorDistance
+                } else {
+                    RankOrderingKind::ScoreOrField
+                };
+                let threshold = effective_unscored_selectivity_threshold(
+                    ordering_kind,
+                    root_stats.max_string_key_build_rows,
+                    UnscoredSelectivityThresholds::from_gucs(),
+                );
+                let below_threshold = min_rows > 0 && root_stats.sa_survival.0.0 < threshold;
                 if below_threshold && !is_vector_rank_join {
                     decline_reason = Some(RankJoinDeclineReason::LowUnscoredSelectivity {
                         selectivity: root_stats.sa_survival.0.0,
@@ -1450,6 +1596,7 @@ fn try_rewrite_scored_branch(
         &decomposed.combiner,
         left_stats,
         right_stats,
+        classify_hash_join_key_kind(join),
         ctx.min_rows,
         ctx.selectivity_gate,
     )?;
@@ -1720,15 +1867,23 @@ fn try_rewrite_unscored_branch(
             try_rewrite_unscored_branch(join.left(), &left_key_sets, join_mode)?;
         let (new_right, right_stats) =
             try_rewrite_unscored_branch(join.right(), &right_key_sets, join_mode)?;
-        let stats = SubtreeScoreStats {
+        let max_leaf_total_docs = left_stats
+            .max_leaf_total_docs
+            .max(right_stats.max_leaf_total_docs);
+        let ra_selectivity = RaSelectivity(
+            left_stats
+                .ra_selectivity
+                .0
+                .and(right_stats.ra_selectivity.0),
+        );
+        let mut stats = SubtreeScoreStats {
             estimated_rows: left_stats.estimated_rows.min(right_stats.estimated_rows),
-            ra_selectivity: RaSelectivity(
-                left_stats
-                    .ra_selectivity
-                    .0
-                    .and(right_stats.ra_selectivity.0),
-            ),
+            max_leaf_total_docs,
+            ra_selectivity,
             sa_survival: SaSurvival(TopKSelectivity::ALL),
+            max_string_key_build_rows: left_stats
+                .max_string_key_build_rows
+                .max(right_stats.max_string_key_build_rows),
             tagged_selectivity: SubtreeScoreStats::combine_tagged(
                 left_stats.tagged_selectivity,
                 right_stats.tagged_selectivity,
@@ -1736,6 +1891,11 @@ fn try_rewrite_unscored_branch(
             score_min: 0.0,
             score_max: 0.0,
         };
+        if classify_hash_join_key_kind(join) == JoinKeyKind::StringLike {
+            stats.max_string_key_build_rows = stats
+                .max_string_key_build_rows
+                .max(StringKeyBuildRows(stats.estimated_build_rows()));
+        }
         let dummy_zero = zero_sort_expr(SortOptions {
             descending: true,
             nulls_first: false,
@@ -1772,8 +1932,10 @@ fn try_rewrite_unscored_branch(
     };
     let stats = SubtreeScoreStats {
         estimated_rows: scan.planner_estimated_rows(),
+        max_leaf_total_docs: MaxLeafTotalDocs(scan.total_docs()),
         ra_selectivity: scan_ra_selectivity(scan, LeafRole::UnscoredRa),
         sa_survival: SaSurvival(TopKSelectivity::ALL),
+        max_string_key_build_rows: StringKeyBuildRows(0),
         tagged_selectivity,
         score_min: 0.0,
         score_max: 0.0,
@@ -1802,12 +1964,14 @@ fn try_rewrite_scored_leaf(
     let required_sort = &required_ordering[0];
     let order_by = resolve_scan_order_by(scan, required_sort, field_sort_policy)
         .ok_or(RankJoinDeclineReason::UnsupportedScoreExpression)?;
+    let total_docs = MaxLeafTotalDocs(scan.total_docs());
     let stats = match scan.scan_mode() {
         ScanMode::Standard { .. } => SubtreeScoreStats::from_leaf_queries(
             order_by.is_score(),
             scan.resolved_query(),
             &[],
             scan.planner_estimated_rows(),
+            total_docs,
         ),
         ScanMode::Tagged { base_query, .. } if !order_by.is_score() => {
             SubtreeScoreStats::from_leaf_queries(
@@ -1815,6 +1979,7 @@ fn try_rewrite_scored_leaf(
                 base_query,
                 &[],
                 scan.planner_estimated_rows(),
+                total_docs,
             )
             .map(|mut s| {
                 s.tagged_selectivity = scan.estimated_tagged_selectivity();
@@ -1829,6 +1994,7 @@ fn try_rewrite_scored_leaf(
             &SearchQueryInput::All,
             disjunct_queries,
             scan.planner_estimated_rows(),
+            total_docs,
         )
         .map(|mut s| {
             s.ra_selectivity = scan_ra_selectivity(scan, LeafRole::ScoredSa);
@@ -2077,7 +2243,8 @@ fn advance_probe_join_context(
 
 /// Rewrites a single-sided top-K `HashJoinExec` branch into a `lazy_sort`-probe `HashJoinExec`
 /// when `RankJoinExec` is declined (e.g. when the unscored build side is selective
-/// `< rank_join_unscored_selectivity_threshold`, or for `OrderByFeature::VectorDistance` when
+/// `< rank_join_unscored_selectivity_threshold` / `vector_rank_join_unscored_selectivity_threshold`,
+/// or for `OrderByFeature::VectorDistance` when
 /// `estimated_rows < rank_join_min_rows`, `k > MAX_RANK_JOIN_K`, or `enable_rank_join = false`).
 ///
 /// Places the sorted branch on the probe (right) side of `HashJoinExec`
@@ -2202,6 +2369,7 @@ fn try_rewrite_lazy_sort_probe_join(
                 scan.resolved_query(),
                 &[],
                 scan.planner_estimated_rows(),
+                MaxLeafTotalDocs(scan.total_docs()),
             ) else {
                 return Ok(None);
             };

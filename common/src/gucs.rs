@@ -35,6 +35,12 @@ pub const MAX_TARGET_SEGMENT_COUNT: i32 = 1024;
 /// `TermSetQuery` / `TermPredicateQuery` report `~1.0` under `Gallop` / `LinearScan` and exact
 /// `bitset.len()` under `BitsetFromPostings`, and text queries use segment `doc_freq` counts.
 pub const UNSCORED_SELECTIVITY_THRESHOLD: f64 = 0.08;
+/// Default value for `paradedb.vector_rank_join_unscored_selectivity_threshold` (`0.40`).
+///
+/// Single-sided vector Top-K joins pay significantly higher `SA` window expansion and serial `RA`
+/// lookup cost than BM25 Block-Max WAND, so numeric-key (and small string-key) vector joins
+/// prefer `HashJoinExec` with a `lazy_sort` dynamic-filter-pushed probe up to ~40% survival.
+pub const VECTOR_UNSCORED_SELECTIVITY_THRESHOLD: f64 = 0.40;
 
 #[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PlannerWarnings {
@@ -252,6 +258,12 @@ static RANK_JOIN_MIN_ROWS: GucSetting<i32> = GucSetting::<i32>::new(10_000);
 /// `ScanMode::Disjunctive` joins when `rank_join_min_rows > 0`.
 static RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD: GucSetting<f64> =
     GucSetting::<f64>::new(UNSCORED_SELECTIVITY_THRESHOLD);
+
+/// Minimum estimated selectivity (`planner_estimated_rows / total_docs`) required across
+/// unscored (`RA`) inputs of a single-sided vector Top-K join when `rank_join_min_rows > 0`
+/// (capped to `rank_join_unscored_selectivity_threshold` for large string/bytes build sides).
+static VECTOR_RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD: GucSetting<f64> =
+    GucSetting::<f64>::new(VECTOR_UNSCORED_SELECTIVITY_THRESHOLD);
 
 /// Forces JoinScan to compute ORDER BY + LIMIT through the `topk_as_agg` aggregate
 /// instead of a `SortExec(fetch)`. Development switch for the Top-K-as-aggregate path;
@@ -1066,10 +1078,26 @@ pub fn init() {
         c"paradedb.rank_join_unscored_selectivity_threshold",
         c"Minimum estimated selectivity on unscored join inputs and disjunctive base filters for RankJoinExec",
         c"Minimum estimated selectivity (matched_rows / total_docs) across unscored (RA) \
-          inputs of a single-sided (NRJN) join and peer unscored base filters of a disjunctive \
-          (ScanMode::Disjunctive) join when paradedb.rank_join_min_rows > 0 (single-sided vector \
-          joins keep RankJoinExec below this threshold when join keys cannot push down).",
+          inputs of a single-sided (NRJN) BM25/field join and peer unscored base filters of a \
+          disjunctive (ScanMode::Disjunctive) join when paradedb.rank_join_min_rows > 0. Also \
+          caps paradedb.vector_rank_join_unscored_selectivity_threshold for large string/bytes \
+          build sides.",
         &RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD,
+        0.0,
+        1.0,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_float_guc(
+        c"paradedb.vector_rank_join_unscored_selectivity_threshold",
+        c"Minimum estimated selectivity on unscored join inputs for vector RankJoinExec",
+        c"Minimum estimated selectivity (matched_rows / total_docs) across unscored (RA) \
+          inputs of a single-sided vector Top-K join before preferring HashJoinExec with a \
+          lazy_sort dynamic-filter-pushed probe when paradedb.rank_join_min_rows > 0 (capped to \
+          paradedb.rank_join_unscored_selectivity_threshold for large string/bytes build sides; \
+          keeps RankJoinExec when join keys cannot push down).",
+        &VECTOR_RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD,
         0.0,
         1.0,
         GucContext::Userset,
@@ -1576,6 +1604,12 @@ pub fn rank_join_min_rows() -> usize {
 
 pub fn rank_join_unscored_selectivity_threshold() -> f64 {
     RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD
+        .get()
+        .clamp(0.0, 1.0)
+}
+
+pub fn vector_rank_join_unscored_selectivity_threshold() -> f64 {
+    VECTOR_RANK_JOIN_UNSCORED_SELECTIVITY_THRESHOLD
         .get()
         .clamp(0.0, 1.0)
 }

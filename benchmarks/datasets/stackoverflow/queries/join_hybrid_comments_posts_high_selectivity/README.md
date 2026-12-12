@@ -1,7 +1,7 @@
 # Hybrid Search over Posts and Comments, High Selectivity
 
 - Join: `comments` -> `stackoverflow_posts`
-- Description: The query of `join_hybrid_comments_posts_low_selectivity` with a narrow filter. Less than `paradedb.rank_join_unscored_selectivity_threshold` (8%) of the posts pass the filter, so `RankJoinRule` runs the semantic side as a `HashJoinExec` that sends the keys of the posts to the comments scan as a dynamic filter.
+- Description: The query of `join_hybrid_comments_posts_low_selectivity` with a narrow filter. Less than `paradedb.vector_rank_join_unscored_selectivity_threshold` (40%) of the posts pass the filter, so `RankJoinRule` runs the semantic side as a `HashJoinExec` that sends the keys of the posts to the comments scan as a dynamic filter.
 
 ## Query Info (statistics from the 20M dataset)
 

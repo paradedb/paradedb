@@ -1,7 +1,7 @@
 # Hybrid Search over Posts and Comments, Low Selectivity
 
 - Join: `comments` -> `stackoverflow_posts`
-- Description: The retrieval query of a RAG application over a normalized schema, with posts as documents and comments as their chunks. It fuses a lexical Top 100 on posts and a semantic Top 100 on comments. The semantic side takes the 400 nearest comments on posts that pass the filter, and groups them by post. Both sides search for the same question. More than `paradedb.rank_join_unscored_selectivity_threshold` (8%) of the posts pass the filter, so `RankJoinRule` can run the semantic side as a `RankJoinExec`.
+- Description: The retrieval query of a RAG application over a normalized schema, with posts as documents and comments as their chunks. It fuses a lexical Top 100 on posts and a semantic Top 100 on comments. The semantic side takes the 400 nearest comments on posts that pass the filter, and groups them by post. Both sides search for the same question. Roughly 25% of the posts pass the filter, which stays below `paradedb.vector_rank_join_unscored_selectivity_threshold` (40%) for INT keys (`HashJoinExec` with a `lazy_sort` probe) while crossing the large string-key cap (`paradedb.rank_join_unscored_selectivity_threshold`, 8%) on 20M UUID keys (`RankJoinExec`).
 
 ## Query Info (statistics from the 20M dataset)
 

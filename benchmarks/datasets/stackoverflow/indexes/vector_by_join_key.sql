@@ -1,4 +1,6 @@
 -- Vector layout that partitions each table by its join key.
+-- Partitioning a vector index by its join key is deliberate here; see #7802. config.toml turns on
+-- paradedb.vector_allow_scalar_partition for this layout.
 
 CREATE INDEX stackoverflow_posts_idx ON stackoverflow_posts
 USING paradedb (

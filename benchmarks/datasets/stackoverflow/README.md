@@ -8,12 +8,12 @@ This directory contains schemas, indexes, and queries for benchmarking ParadeDB 
 
 ParadeDB allows one index per table, so each layout is a separate `--index` over the same heap. Each layout has its own label, index cache entry and runner.
 
-| `--index`              | `stackoverflow_posts` and `comments`             | `users` and `badges` | Queries       |
-| ---------------------- | ------------------------------------------------ | -------------------- | ------------- |
-| `bm25`                 | no `embedding`, partitioned by join key          | partitioned by key   | `default` set |
-| `vector_by_join_key`   | text and `embedding`, partitioned by join key    | `users.about_me`     | `vector` set  |
-| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding` | `users.about_me`     | `vector` set  |
-| `vector_unpartitioned` | text and `embedding`, no partition key           | `users.about_me`     | `vector` set  |
+| `--index`              | `stackoverflow_posts` and `comments`                                                           | `users` and `badges` | Queries       |
+| ---------------------- | ---------------------------------------------------------------------------------------------- | -------------------- | ------------- |
+| `bm25`                 | no `embedding`, partitioned by join key                                                        | partitioned by key   | `default` set |
+| `vector_by_join_key`   | text and `embedding`, partitioned by join key with `paradedb.vector_allow_scalar_partition` on | `users.about_me`     | `vector` set  |
+| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding`                                               | `users.about_me`     | `vector` set  |
+| `vector_unpartitioned` | text and `embedding`, no partition key                                                         | `users.about_me`     | `vector` set  |
 
 A vector layout indexes only the columns that the `vector` set reads. `vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The vector layouts run the same queries, so a difference between them comes from the partition key or the segment count.
 

@@ -117,6 +117,119 @@ pub mod interrupt_collector {
     }
 }
 
+pub mod capped_counts_collector {
+    use tantivy::collector::{Collector, SegmentCollector};
+    use tantivy::query::Weight;
+    use tantivy::schema::Schema;
+    use tantivy::{
+        BLOCK_NUM_TINYBITSETS, BLOCK_WINDOW, COLLECT_BLOCK_BUFFER_LEN, DocSet, SegmentOrdinal,
+        SegmentReader, TERMINATED,
+    };
+
+    use crate::api::aggregate::CountTotals;
+
+    /// Stops feeding `inner` once every capped count has the rows that settle
+    /// it. `inner` adds to `totals` as it counts. This is the outermost
+    /// wrapper because it replaces the loop that walks a segment's matches,
+    /// Tantivy's `default_collect_segment_impl`, which has no way to stop.
+    ///
+    /// The fruit then covers only some of the matching rows, so this is for
+    /// requests made of capped counts alone.
+    pub struct StopWhenReached<C: Collector> {
+        inner: C,
+        totals: CountTotals,
+    }
+
+    impl<C: Collector> StopWhenReached<C> {
+        /// Wraps `inner`, which adds to `totals` as it counts and needs no scores.
+        pub fn new(inner: C, totals: CountTotals) -> Self {
+            assert!(
+                !inner.requires_scoring(),
+                "stopping early does not compute scores"
+            );
+            Self { inner, totals }
+        }
+    }
+
+    impl<C: Collector> Collector for StopWhenReached<C> {
+        type Fruit = C::Fruit;
+        type Child = C::Child;
+
+        fn check_schema(&self, schema: &Schema) -> tantivy::Result<()> {
+            self.inner.check_schema(schema)
+        }
+
+        fn for_segment(
+            &self,
+            segment_local_id: SegmentOrdinal,
+            segment: &SegmentReader,
+        ) -> tantivy::Result<Self::Child> {
+            self.inner.for_segment(segment_local_id, segment)
+        }
+
+        fn requires_scoring(&self) -> bool {
+            false
+        }
+
+        fn supports_bitmap_collection(&self) -> bool {
+            self.inner.supports_bitmap_collection()
+        }
+
+        fn merge_fruits(
+            &self,
+            segment_fruits: Vec<<Self::Child as SegmentCollector>::Fruit>,
+        ) -> tantivy::Result<Self::Fruit> {
+            self.inner.merge_fruits(segment_fruits)
+        }
+
+        fn collect_segment(
+            &self,
+            weight: &dyn Weight,
+            segment_ord: SegmentOrdinal,
+            reader: &SegmentReader,
+        ) -> tantivy::Result<<Self::Child as SegmentCollector>::Fruit> {
+            let mut segment_collector = self.inner.for_segment(segment_ord, reader)?;
+            let mut scorer = weight.scorer(reader, 1.0)?;
+            let alive = reader.alive_bitset();
+            if segment_collector.supports_bitmap_collection() && scorer.has_fast_bitset() {
+                while scorer.doc() < TERMINATED {
+                    let base = scorer.doc() / BLOCK_WINDOW * BLOCK_WINDOW;
+                    let mut mask = [tantivy_common::TinySet::EMPTY; BLOCK_NUM_TINYBITSETS];
+                    scorer.fill_bitset_block(base, &mut mask);
+                    if let Some(alive) = alive {
+                        alive.intersect_bitmap(base, &mut mask);
+                    }
+                    segment_collector.collect_bitmap(base, &mask);
+                    if self.totals.all_reached() {
+                        break;
+                    }
+                }
+                return Ok(segment_collector.harvest());
+            }
+            let mut buffer = [0; COLLECT_BLOCK_BUFFER_LEN];
+            loop {
+                let filled = scorer.fill_buffer(&mut buffer);
+                let mut len = filled;
+                if let Some(alive) = alive {
+                    len = 0;
+                    let block = buffer;
+                    for &doc in &block[..filled] {
+                        if alive.is_alive(doc) {
+                            buffer[len] = doc;
+                            len += 1;
+                        }
+                    }
+                }
+                segment_collector.collect_block(&buffer[..len]);
+                if filled < buffer.len() || self.totals.all_reached() {
+                    break;
+                }
+            }
+            Ok(segment_collector.harvest())
+        }
+    }
+}
+
 pub mod mvcc_collector {
     use parking_lot::Mutex;
     use std::sync::Arc;

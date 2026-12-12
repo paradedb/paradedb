@@ -26,7 +26,7 @@
 //! own, so a query reads the same on either backend.
 
 use crate::aggregate::{NULL_SENTINEL_MAX, scrub_missing_sentinel_value};
-use crate::api::{HashMap, HashSet, MvccVisibility};
+use crate::api::{CountLimit, HashMap, HashSet, MvccVisibility};
 use crate::postgres::customscan::aggregatescan::json_rewrite::rewrite_aggregate_result_json_timestamps_with;
 use crate::postgres::customscan::datafusion::cardinality_agg::decode_sketch;
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
@@ -208,20 +208,30 @@ pub struct PdbAggRequest {
     /// The spec as written, beside its parsed form: EXPLAIN prints it, and the
     /// result rewrites look their fields up by path in it.
     pub agg_json: serde_json::Value,
+    pub count_limit: Option<CountLimit>,
 }
 
 impl PartialEq for PdbAggRequest {
     /// `agg_json` is left out: it is `agg` as written, so two requests with the
     /// same `agg` compute the same document.
     fn eq(&self, other: &Self) -> bool {
-        self.agg == other.agg && self.fields == other.fields && self.visibility == other.visibility
+        self.agg == other.agg
+            && self.fields == other.fields
+            && self.visibility == other.visibility
+            && self.count_limit == other.count_limit
     }
 }
 
 impl PdbAggRequest {
+    /// The spec as the user wrote it, for EXPLAIN.
+    pub fn written(&self) -> serde_json::Value {
+        CountLimit::written(&self.agg_json, self.count_limit)
+    }
+
     pub fn lower(
         agg_json: serde_json::Value,
         visibility: MvccVisibility,
+        count_limit: Option<CountLimit>,
         resolve: &PdbAggFieldResolver,
     ) -> Result<Self, String> {
         let agg: Aggregation = serde_json::from_value(agg_json.clone())
@@ -233,6 +243,7 @@ impl PdbAggRequest {
             fields,
             visibility,
             agg_json,
+            count_limit,
         })
     }
 
@@ -256,6 +267,20 @@ impl PdbAggRequest {
     /// True when the spec groups, which turns the plan into grouping sets.
     pub fn has_terms(&self) -> bool {
         matches!(self.agg.agg, AggregationVariants::Terms(_))
+    }
+
+    /// The joined rows this request must count before its result is settled.
+    /// `None` when it needs every joined row, as a count over an array field
+    /// does: its rows carry any number of values, down to none.
+    pub fn rows_needed(&self) -> Option<u64> {
+        let limit = self.count_limit?;
+        let AggregationVariants::Count(count) = &self.agg.agg else {
+            return None;
+        };
+        if count.missing.is_some() || !self.agg.sub_aggregation.is_empty() {
+            return None;
+        }
+        (!self.field(&count.field).is_array).then(|| limit.rows_needed())
     }
 
     pub fn fields(&self) -> impl Iterator<Item = &PdbAggFieldRef> {
@@ -473,6 +498,7 @@ struct PdbAggEntryLayout {
     root: PdbAggNodeLayout,
     agg: Aggregation,
     agg_json: serde_json::Value,
+    count_limit: Option<CountLimit>,
     datetime_fields: HashSet<String>,
 }
 
@@ -644,6 +670,7 @@ impl PdbAggPlan {
                 root,
                 agg: request.agg.clone(),
                 agg_json: request.agg_json.clone(),
+                count_limit: request.count_limit,
                 datetime_fields: request
                     .fields
                     .iter()
@@ -757,6 +784,26 @@ impl PdbAggPlan {
     fn key_col(&self, key_idx: usize) -> usize {
         self.column_of(PdbAggColumn::Key(key_idx))
             .unwrap_or_else(|| pgrx::error!("BUG: the plan has no key {key_idx}"))
+    }
+
+    /// The rows that settle each metric, given those that settle each entry.
+    /// Entries that count the same rows share one metric, which takes the
+    /// most any of them needs. `None` unless every entry is a single count.
+    pub fn rows_per_metric(&self, rows_per_entry: &[u64]) -> Option<Vec<u64>> {
+        let mut rows = vec![0; self.metrics.len()];
+        for (entry, &needed) in self.entries.iter().zip(rows_per_entry) {
+            let PdbAggNodeLayout::Metric {
+                count_col: Some(col),
+                value_col: None,
+                ..
+            } = &entry.root
+            else {
+                return None;
+            };
+            let metric = col - self.metric_col(0);
+            rows[metric] = rows[metric].max(needed);
+        }
+        Some(rows)
     }
 
     fn metric_col(&self, metric_idx: usize) -> usize {
@@ -1095,6 +1142,9 @@ impl Assembler<'_> {
                 Ok(())
             })?;
         }
+        if let Some(limit) = entry.count_limit {
+            limit.apply(&mut json);
+        }
         Ok(json)
     }
 }
@@ -1268,6 +1318,7 @@ mod tests {
                 .collect(),
             visibility: MvccVisibility::default(),
             agg_json: spec,
+            count_limit: None,
         }
     }
 

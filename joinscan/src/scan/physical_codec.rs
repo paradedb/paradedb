@@ -36,6 +36,7 @@ use crate::api::HashMap;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::mvcc::SegmentView;
 use crate::postgres::ParallelScanState;
+use crate::postgres::customscan::datafusion::capped_counts::{CappedCountsExec, LeasedTotals};
 use crate::postgres::customscan::datafusion::udaf_by_name;
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
 use crate::scan::CtidResolver;
@@ -54,6 +55,7 @@ const TAG_TANTIVY_FETCH: u8 = 5;
 const TAG_SEGMENTED_TOPK: u8 = 6;
 const TAG_TANTIVY_DECODE: u8 = 7;
 const TAG_RANK_JOIN: u8 = 8;
+const TAG_CAPPED_COUNTS: u8 = 9;
 
 #[derive(Debug, Default)]
 struct WorkerDecodeContext {
@@ -65,6 +67,9 @@ struct WorkerDecodeContext {
     index_segment_views: Vec<SegmentView>,
     /// The `ExprContext` workers use to evaluate heap filters.
     expr_context: Option<*mut pgrx::pg_sys::ExprContext>,
+    /// Where the query keeps the totals of its capped counts, for the tasks
+    /// of every participant to stop together.
+    count_totals: Option<LeasedTotals>,
 }
 
 /// [`PhysicalExtensionCodec`] for the `pg_search` custom execs, carrying the runtime context a
@@ -93,6 +98,7 @@ impl PgSearchPhysicalExtensionCodec {
         parallel_state: Option<*mut ParallelScanState>,
         index_segment_views: Vec<SegmentView>,
         expr_context: Option<*mut pgrx::pg_sys::ExprContext>,
+        count_totals: Option<LeasedTotals>,
     ) -> Self {
         Self {
             worker_ctx: Arc::new(crate::postgres::customscan::mpp::MainThread::new(
@@ -100,6 +106,7 @@ impl PgSearchPhysicalExtensionCodec {
                     parallel_state,
                     index_segment_views,
                     expr_context,
+                    count_totals,
                 },
             )),
         }
@@ -181,6 +188,14 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                 TAG_RANK_JOIN => {
                     RankJoinExec::decode_for_dispatch(payload, inputs, ctx, self, proto_converter)
                 }
+                TAG_CAPPED_COUNTS => CappedCountsExec::decode_for_dispatch(
+                    payload,
+                    single_input(inputs)?,
+                    ctx,
+                    self,
+                    proto_converter,
+                    wctx.count_totals.clone(),
+                ),
                 other => Err(DataFusionError::NotImplemented(format!(
                     "PgSearchPhysicalExtensionCodec: unknown physical node tag {other}"
                 ))),
@@ -223,6 +238,11 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             if let Some(rank_join) = node.downcast_ref::<RankJoinExec>() {
                 buf.push(TAG_RANK_JOIN);
                 buf.extend_from_slice(&rank_join.encode_for_dispatch(self, proto_converter)?);
+                return Ok(());
+            }
+            if let Some(capped) = node.downcast_ref::<CappedCountsExec>() {
+                buf.push(TAG_CAPPED_COUNTS);
+                buf.extend_from_slice(&capped.encode_for_dispatch(self, proto_converter)?);
                 return Ok(());
             }
             Err(DataFusionError::NotImplemented(format!(

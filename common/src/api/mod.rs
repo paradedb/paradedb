@@ -29,8 +29,9 @@ use pgrx::{
 };
 
 pub use aggregate::{
-    MvccVisibility, agg_fn_oid, agg_funcoid, agg_funcoids, combine_agg_funcoid, is_agg_funcoid,
-    is_combine_agg_funcoid, pdb_agg_spec, visibility_from_agg_arg,
+    CountLimit, MvccVisibility, PdbAggSpec, agg_fn_oid, agg_funcoid, agg_funcoids,
+    combine_agg_funcoid, is_agg_funcoid, is_combine_agg_funcoid, pdb_agg_spec,
+    visibility_from_agg_arg,
 };
 pub use rustc_hash::FxHashMap as HashMap;
 pub use rustc_hash::FxHashSet as HashSet;

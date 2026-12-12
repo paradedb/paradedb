@@ -18,7 +18,7 @@
 
 use crate::api::SortDirection;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, MvccVisibility, OrderByFeature};
+use crate::api::{CTID_FIELD_NAME, CountLimit, FieldName, HashSet, MvccVisibility, OrderByFeature};
 use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
@@ -321,6 +321,12 @@ impl AggregateCSClause {
         AggregateType::resolve_visibility(self.aggregates())
     }
 
+    /// The rows that settle every aggregate of this clause, when all of them
+    /// are capped counts: under a FILTER, or of a field's values.
+    pub fn capped_rows(&self) -> Option<u64> {
+        AggregateType::capped_rows(self.aggregates())
+    }
+
     /// True when this clause is a single doc-count aggregate with no GROUP BY,
     /// FILTER, or ORDER BY: the shape answerable by `Weight::count` alone.
     /// Matches `COUNT(*)` and pdb.agg value_count over the internal ctid field,
@@ -527,6 +533,14 @@ impl CustomScanClause for AggregateCSClause {
             && !unsafe { search_operator_relations::applies_to(args.root, context.heap_rti) }
         {
             return Err(CustomScanBuildError::NotInteresting);
+        }
+
+        if !targetlist.grouping_columns().is_empty()
+            && targetlist
+                .aggregates()
+                .any(|aggregate| aggregate.count_limit().is_some())
+        {
+            return Err(CountLimit::WITH_GROUP_BY.into());
         }
 
         // Detect ORDER BY on aggregate for TopK optimization

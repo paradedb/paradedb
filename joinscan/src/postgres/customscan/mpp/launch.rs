@@ -45,6 +45,11 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use crate::api::aggregate::SharedTotals;
+use crate::postgres::customscan::datafusion::capped_counts::{
+    LeasedTotals, shared_totals_len, stamp_shared_totals,
+};
+
 use pgrx::{check_for_interrupts, pg_sys};
 
 use crate::parallel_worker::builder::ParallelProcessBuilder;
@@ -69,6 +74,7 @@ use crate::scan::info::RowEstimate;
 const MESH_IDX: usize = 0;
 pub(super) const SCAN_IDX: usize = 1;
 const GO_IDX: usize = 2;
+const COUNT_TOTALS_IDX: usize = 3;
 
 /// Go-flag states. The leader sets `RUN` once the mesh is initialized, or `ABORT` if too few
 /// workers attached for an MPP mesh.
@@ -90,6 +96,8 @@ struct MppParallelProcess {
     mesh_region: crate::parallel_worker::UninitializedBytesParallelState,
     scan_state: Vec<u8>,
     go: u32,
+    /// Room for what the capped counts of the query reach over every participant.
+    count_totals: Vec<u64>,
 }
 
 /// The only launch outcomes that preserve the MPP mesh invariant.
@@ -126,7 +134,12 @@ fn mpp_attach_outcome(
 
 impl ParallelProcess for MppParallelProcess {
     fn state_values(&self) -> Vec<&dyn ParallelState> {
-        vec![&self.mesh_region, &self.scan_state, &self.go]
+        vec![
+            &self.mesh_region,
+            &self.scan_state,
+            &self.go,
+            &self.count_totals,
+        ]
     }
 }
 
@@ -138,6 +151,17 @@ unsafe fn go_flag(sm: &ParallelStateManager) -> &'static AtomicU32 {
         _ => pgrx::error!("mpp: go flag entry missing from parallel state"),
     };
     &*(ptr as *const AtomicU32)
+}
+
+/// Where the query keeps the totals of its capped counts, for the leader and the workers alike.
+///
+/// # Safety
+/// The DSM segment behind `sm` must outlive every use of the returned handle.
+pub(super) unsafe fn shared_count_totals(sm: &ParallelStateManager) -> SharedTotals {
+    match sm.slice_mut::<u64>(COUNT_TOTALS_IDX) {
+        Ok(Some(totals)) => unsafe { SharedTotals::over(totals) },
+        _ => pgrx::error!("mpp: count totals missing from parallel state"),
+    }
 }
 
 /// MPP parallel worker entry point. PG resolves this symbol by name (passed to
@@ -196,6 +220,7 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 
     let inputs = MppWorkerInputs {
         parallel_state: scan_ptr,
+        count_totals: unsafe { shared_count_totals(&state_manager) },
         session: worker,
     };
 
@@ -386,6 +411,7 @@ pub unsafe fn launch_mpp(
         },
         scan_state: vec![0u8; scan_size],
         go: GO_WAIT,
+        count_totals: vec![0; SharedTotals::len_for(shared_totals_len(physical))],
     };
 
     let launcher = ParallelProcessBuilder::build(
@@ -497,6 +523,16 @@ pub unsafe fn launch_mpp(
         };
     timing.leader_setup_us = t_setup.elapsed().as_micros() as u64;
     leader.timing = timing;
+
+    // The leader's own tasks count into the totals the workers share. Like the scan state above,
+    // this stays below the last serial fallback.
+    stamp_shared_totals(
+        physical,
+        &LeasedTotals::new(
+            unsafe { shared_count_totals(finish.state_manager()) },
+            leader.session.shutdown_handle.lease(),
+        ),
+    );
 
     // Registered here (not in `leader_setup`) because this is the first point with both the segment
     // (`finish`) and the leader streams (`leader`) in hand.

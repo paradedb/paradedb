@@ -199,6 +199,8 @@ struct AggregatesPayloadHeader {
     watermark: usize,
     received_count: usize,
     serialized_aggregations_len: usize,
+    /// Nonzero once a participant has taken on the aggregation of every segment.
+    claimed_by_one: usize,
 }
 
 #[derive(Debug)]
@@ -956,6 +958,24 @@ impl ParallelScanState {
         }
 
         Ok(())
+    }
+
+    /// True for the first participant to ask. It aggregates every segment by itself and reports
+    /// with [`Self::aggregation_append_all`]; the others only [`Self::aggregation_wait`].
+    pub fn aggregation_claim_all(&mut self) -> bool {
+        let _lock = self.acquire_mutex();
+        let (Some(agg_header), _) = self.payload.aggregates_mut_parts() else {
+            panic!("No aggregations expected!");
+        };
+        std::mem::replace(&mut agg_header.claimed_by_one, 1) == 0
+    }
+
+    /// [`Self::aggregation_append`] for a result that covers every segment.
+    pub fn aggregation_append_all(
+        &mut self,
+        result: IntermediateAggregationResults,
+    ) -> anyhow::Result<()> {
+        self.aggregation_append(result, self.nsegments)
     }
 
     /// Wait for intermediate aggregation results to have been reported for all segments, and then

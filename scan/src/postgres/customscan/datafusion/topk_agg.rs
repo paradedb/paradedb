@@ -66,6 +66,8 @@ use datafusion::logical_expr::utils::AggregateOrderSensitivity;
 use datafusion::logical_expr::{
     Accumulator, AggregateUDF, AggregateUDFImpl, LogicalPlan, Signature, SortExpr, Volatility,
 };
+use datafusion::physical_expr::aggregate::AggregateFunctionExpr;
+use datafusion::physical_expr::expressions::Literal;
 use datafusion::prelude::{Expr, lit};
 use datafusion::scalar::ScalarValue;
 use std::sync::{Arc, LazyLock};
@@ -594,6 +596,23 @@ fn topk_as_agg_with_k_arg(
         sort_exprs,
         None,
     ))
+}
+
+/// The rows a Top-K aggregate keeps when any `k` of its input rows will do: it has no
+/// ORDER BY and is not DISTINCT. `None` otherwise, and while `k` is unbound.
+pub fn rows_in_any_order(aggregate: &AggregateFunctionExpr) -> Option<u64> {
+    if aggregate.fun().name() != TOPK_AS_AGG_NAME
+        || aggregate.is_distinct()
+        || !aggregate.order_bys().is_empty()
+    {
+        return None;
+    }
+    let args = aggregate.expressions();
+    let k = args.get(args.len().checked_sub(NUM_TRAILING_ARG_LITERALS)?)?;
+    match k.downcast_ref::<Literal>()?.value() {
+        ScalarValue::UInt64(Some(k)) => Some(*k),
+        _ => None,
+    }
 }
 
 /// Replace a text K in the topk-as-agg udaf (representing a parameterized K not known at planning time) with an integer

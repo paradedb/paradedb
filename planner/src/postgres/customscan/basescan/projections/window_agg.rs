@@ -73,7 +73,7 @@
 //! ```
 
 use crate::api::window_aggregate::window_agg_oid;
-use crate::api::{is_agg_funcoid, pdb_agg_spec};
+use crate::api::{PdbAggSpec, is_agg_funcoid, pdb_agg_spec};
 use crate::nodecast;
 use crate::postgres::customscan::aggregatescan::aggregate_type::{
     AggregateType, ParsedAggregateField,
@@ -298,8 +298,11 @@ unsafe fn convert_window_func_to_aggregate_type(
             return None;
         }
 
-        let (json_value, mvcc_visibility) =
-            pdb_agg_spec(aggfnoid, args.get_ptr(0)?, args.get_ptr(1))?;
+        let PdbAggSpec {
+            spec: json_value,
+            visibility: mvcc_visibility,
+            count_limit,
+        } = pdb_agg_spec(aggfnoid, args.get_ptr(0)?, args.get_ptr(1))?;
 
         // Validate that the JSON is a valid Tantivy aggregation
         // It should be a single aggregation definition (e.g., {"terms": {...}}, {"avg": {...}})
@@ -325,6 +328,7 @@ unsafe fn convert_window_func_to_aggregate_type(
             filter,
             indexrelid: pg_sys::InvalidOid, // Will be filled in during planning
             mvcc_visibility,
+            count_limit,
         });
     }
 

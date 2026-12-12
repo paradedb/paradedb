@@ -42,8 +42,10 @@ use tonic::transport::{Endpoint, Server, Uri};
 use tower::service_fn;
 use url::Url;
 
+use crate::api::aggregate::SharedTotals;
 use crate::index::mvcc::SegmentView;
 use crate::postgres::ParallelScanState;
+use crate::postgres::customscan::datafusion::capped_counts::LeasedTotals;
 use crate::postgres::customscan::datafusion::memory::{WorkMemMemoryPool, build_runtime_env};
 use crate::postgres::customscan::datafusion::{all_pg_search_udafs, all_pg_search_udfs};
 use crate::postgres::customscan::mpp::dsm_stream::{
@@ -55,7 +57,7 @@ use crate::postgres::customscan::mpp::glue::{
 use crate::postgres::customscan::mpp::interrupt::{
     HeldInterrupts, PgTokioRuntime, check_for_interrupts,
 };
-use crate::postgres::customscan::mpp::launch::SCAN_IDX;
+use crate::postgres::customscan::mpp::launch::{SCAN_IDX, shared_count_totals};
 use crate::postgres::customscan::mpp::wakeup::WakeupDispatcher;
 use crate::postgres::utils::ExprContextGuard;
 use crate::scan::execution_plan::{
@@ -437,6 +439,7 @@ fn worker_base_session_state() -> SessionState {
 /// Inputs passed to [`run_mpp_worker`] by `launch::run_launched_worker`.
 pub(crate) struct MppWorkerInputs {
     pub parallel_state: *mut ParallelScanState,
+    pub count_totals: SharedTotals,
     pub session: WorkerSession,
 }
 
@@ -467,6 +470,7 @@ pub fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
 
 fn build_mpp_worker(
     parallel_state: *mut ParallelScanState,
+    count_totals: LeasedTotals,
     expr_context: Option<*mut pg_sys::ExprContext>,
     peer_resolver: Arc<DsmGrpcChannelResolver>,
     on_spill: Arc<dyn Fn() + Send + Sync>,
@@ -484,6 +488,7 @@ fn build_mpp_worker(
         Some(parallel_state),
         index_segment_views,
         expr_context,
+        Some(count_totals),
     );
 
     Worker::from_session_builder(move |ctx: WorkerQueryContext| {
@@ -551,6 +556,10 @@ fn setup_leader_worker(
     });
     let worker = build_mpp_worker(
         scan_ptr,
+        LeasedTotals::new(
+            unsafe { shared_count_totals(finish.state_manager()) },
+            leader.session.shutdown_handle.lease(),
+        ),
         None,
         Arc::clone(&leader.session.resolver),
         on_spill,
@@ -592,6 +601,7 @@ fn setup_leader_worker(
 pub(crate) fn run_mpp_worker(inputs: MppWorkerInputs, runtime: &PgTokioRuntime) {
     let MppWorkerInputs {
         parallel_state,
+        count_totals,
         session: worker_session,
     } = inputs;
 
@@ -639,6 +649,7 @@ pub(crate) fn run_mpp_worker(inputs: MppWorkerInputs, runtime: &PgTokioRuntime) 
     let spill_state = SpillNotifier::new(parallel_state, detach_handle.lease());
     let worker = build_mpp_worker(
         parallel_state,
+        LeasedTotals::new(count_totals, detach_handle.lease()),
         Some(expr_context_guard.as_ptr()),
         Arc::clone(&peer_resolver),
         Arc::new(move || spill_state.mark_spilled()),

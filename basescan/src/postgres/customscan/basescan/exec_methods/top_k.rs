@@ -21,6 +21,7 @@ use arrow_array::{Float32Array, RecordBatch, UInt64Array};
 use datafusion::execution::SendableRecordBatchStream;
 use datafusion::physical_plan::ExecutionPlan;
 
+use crate::aggregate::capped_counts::CappedCountScan;
 use crate::aggregate::exec::AggregationExec;
 use crate::api::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
@@ -219,6 +220,36 @@ impl TopKScanExecState {
             .collect()
     }
 
+    /// Capped counts settle with a scan of their own that stops at the limit,
+    /// so the Top K scan need not feed them every matching row. Under a
+    /// parallel scan one participant runs it and the others take its result.
+    fn capped_window_counts(
+        state: &BaseScanState,
+        prepared: &PreparedAggregations,
+        agg_limits: &AggregationLimitsGuard,
+    ) -> Option<IntermediateAggregationResults> {
+        let rows_needed = AggregateType::capped_rows(prepared.combined_agg_types.iter())?;
+        let scan = CappedCountScan::new(&prepared.aggregations, rows_needed)?;
+        let count = || {
+            scan.run(
+                state.search_reader.as_ref().unwrap(),
+                state.heaprel(),
+                prepared.mvcc_enabled,
+                agg_limits.clone(),
+            )
+        };
+        let Some(parallel_state) = state.parallel_state() else {
+            return Some(count());
+        };
+        let parallel_state = unsafe { &mut *parallel_state };
+        if parallel_state.aggregation_claim_all() {
+            parallel_state
+                .aggregation_append_all(count())
+                .expect("Failed to append aggregation result");
+        }
+        Some(parallel_state.aggregation_wait())
+    }
+
     fn create_lazy_sorted_stream(
         &mut self,
         state: &mut BaseScanState,
@@ -228,12 +259,31 @@ impl TopKScanExecState {
         }
         self.did_query = true;
 
-        let prepared = self.prepare_aggregations(state);
         let bucket_limit: u32 = gucs::max_term_agg_buckets() as u32;
         let agg_limits = AggregationLimitsGuard::new(
             Some(WorkMem::Tantivy.bytes().try_into().unwrap()),
             Some(bucket_limit),
         );
+        let prepared = match self.prepare_aggregations(state) {
+            Some(prepared) => match Self::capped_window_counts(state, &prepared, &agg_limits) {
+                Some(counted) => {
+                    let search_reader = state.search_reader.as_ref().unwrap();
+                    let index_info = AggIndexInfo {
+                        created_by_version: search_reader.index_created_by_version(),
+                        schema: search_reader.schema().clone(),
+                    };
+                    state.window_aggregate_results = Some(self.finalize_aggregates(
+                        prepared,
+                        agg_limits.clone(),
+                        counted,
+                        &index_info,
+                    ));
+                    None
+                }
+                None => Some(prepared),
+            },
+            None => None,
+        };
 
         let first_pull_aux_collector = prepared.as_ref().map(|prepared| {
             let search_reader = state.search_reader.as_ref().unwrap();
@@ -242,6 +292,7 @@ impl TopKScanExecState {
                 state.heaprel(),
                 prepared.mvcc_enabled,
                 agg_limits.clone(),
+                None,
                 None,
             );
             TopKAuxiliaryCollector {

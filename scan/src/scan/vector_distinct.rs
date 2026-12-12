@@ -19,14 +19,17 @@
 //!
 //! The planner asks a vector scan for one row per key (`distinct_by`) when the query is
 //! `GROUP BY key ORDER BY MIN(distance) LIMIT K`, and plans the aggregate as `MAX` of the vector
-//! score. This rule streams that scan in score order with windows sized for `K` keys, and puts a
-//! [`DistinctKeyLimitExec`] under the aggregate so the stream ends once `K` keys have arrived.
+//! score. This rule delegates the aggregate input to `try_rewrite_under_sort` (choosing either
+//! `RankJoinExec` or a `lazy_sort`-probe `HashJoinExec` per `RankJoinRule`'s heuristics, or
+//! `lazy_sort` on a single-table scan) so the stream arrives in descending score order with
+//! windows sized for `K` keys, and puts a [`DistinctKeyLimitExec`] under the aggregate so the
+//! stream ends once `K` keys have arrived.
 //!
 //! ```text
 //! SortExec(fetch=K, sort=[agg DESC])          SortExec(fetch=K, sort=[agg DESC])
 //!   AggregateExec(group=[key], max(score))      AggregateExec(group=[key], max(score))
 //!     ... joins ...                    ==>        DistinctKeyLimitExec(key, K)
-//!       PgSearchScanPlan(distinct_by=key)           ... joins ...
+//!       PgSearchScanPlan(distinct_by=key)           ... RankJoinExec / HashJoinExec ...
 //!                                                     PgSearchScanPlan(lazy_sort: score DESC)
 //! ```
 //!
@@ -61,7 +64,7 @@ use futures::StreamExt;
 use crate::api::{HashSet, OrderByFeature};
 use crate::postgres::customscan::joinscan::VectorScoreColumn;
 use crate::scan::execution_plan::PgSearchScanPlan;
-use crate::scan::rank_join_rule::rewrite_vector_probe_spine;
+use crate::scan::rank_join_rule::try_rewrite_under_sort;
 
 // --- Rule ---
 
@@ -202,7 +205,13 @@ fn rewrite_aggregate(agg: &AggregateExec, k: usize) -> Result<Option<Arc<dyn Exe
         },
     )])
     .expect("one sort expression");
-    let spine = rewrite_vector_probe_spine(input, &ordering, k)?.ok_or_else(|| {
+    let spine = try_rewrite_under_sort(
+        input,
+        &ordering,
+        k.max(1),
+        crate::gucs::rank_join_min_rows(),
+    )?
+    .ok_or_else(|| {
         DataFusionError::Internal(
             "distinct vector scan could not be streamed in score order under its aggregate".into(),
         )

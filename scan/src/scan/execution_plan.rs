@@ -67,7 +67,7 @@ use pgrx::pg_sys;
 use tantivy::Score;
 use tantivy::vector::VectorFilterStrategy;
 
-use crate::api::{HashMap, OrderByInfo};
+use crate::api::{HashMap, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::fast_fields_helper::{FieldDelivery, WhichFastField};
 use crate::index::mvcc::MvccSatisfies;
@@ -391,9 +391,11 @@ impl PgSearchScanPlan {
     /// `RankJoinRule` later populates `ordering`, secondary tie-breakers, and `initial_window`.
     pub fn with_vector_order_by(mut self, vector_order_by: Option<OrderByInfo>) -> Self {
         if let Some(order_by) = vector_order_by {
-            let (field, _, _) = order_by
-                .as_vector_distance()
-                .expect("vector ordering must reference a vector field");
+            // Only the field: a parameter's query vector is resolved at execution, after a plain
+            // EXPLAIN has built this plan.
+            let OrderByFeature::VectorDistance { name: field, .. } = &order_by.feature else {
+                panic!("vector ordering must reference a vector field");
+            };
             run_on_main_thread(|token| {
                 let mut state = self.state.lock().unwrap();
                 let scan_state = match &mut *state {

@@ -871,6 +871,36 @@ EXECUTE vsp_join_prep('[1,0,0]'::vector);
  40 |         4
 (2 rows)
 
+-- A generic plan keeps the query vector a Param: plain EXPLAIN builds the join's plan before the
+-- Param is resolved.
+SET plan_cache_mode = force_generic_plan;
+EXPLAIN (COSTS OFF) EXECUTE vsp_join_prep('[1,0,0]'::vector);
+                                                                                                                                                                          QUERY PLAN                                                                                                                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: c INNER p
+   Join Cond: p.id = c.parent_id
+   Limit: 2
+   Order By: vec <=> vector asc, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, parent_id@1)], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5], fetch=2
+     :     VisibilityFilterExec: tables=[p]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}
+     :     VisibilityFilterExec: tables=[c]
+     :       CooperativeExec
+     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(14 rows)
+
+EXECUTE vsp_join_prep('[1,0,0]'::vector);
+ id | parent_id 
+----+-----------
+ 20 |         2
+ 40 |         4
+(2 rows)
+
+RESET plan_cache_mode;
 DEALLOCATE vsp_join_prep;
 SELECT set_config('vsp.join_qvec', '[1,0,0]', false);
  set_config 

@@ -77,7 +77,8 @@ pub struct TopKScanExecState {
     // Window aggregates to compute
     window_aggregates: Vec<WindowAggregateInfo>,
     /// The query-level visibility setting of the window aggregates, for this execution.
-    agg_visibility: MvccVisibility,
+    /// Resolved in `init`.
+    agg_visibility: Option<MvccVisibility>,
 
     stream: Option<SendableRecordBatchStream>,
     telemetry: Option<LazySortTelemetry>,
@@ -102,7 +103,7 @@ impl TopKScanExecState {
             stop_at_limit: true,
             visibility_selectivity,
             window_aggregates: Vec::new(),
-            agg_visibility: MvccVisibility::default(),
+            agg_visibility: None,
             runtime: None,
             stream: None,
             telemetry: None,
@@ -139,11 +140,10 @@ impl TopKScanExecState {
         }
 
         // Resolve the query-level visibility setting against this execution.
-        let mvcc_enabled = self.agg_visibility.resolve_filtering(
-            state.indexrel(),
-            state.search_query_input(),
-            None,
-        );
+        let mvcc_enabled = self
+            .agg_visibility
+            .expect("window aggregate visibility must be resolved before query execution")
+            .resolve_filtering(state.indexrel(), state.search_query_input(), None);
 
         // Convert aggregates to Tantivy Aggregations
         let mut aggregations: tantivy::aggregation::agg_req::Aggregations = Default::default();
@@ -420,10 +420,10 @@ impl ExecMethod for TopKScanExecState {
         // Only Custom aggregates (pdb.agg) carry a setting; standard SQL aggregates
         // always use the default.
         let aggregates = self.window_aggregates.iter();
-        self.agg_visibility = AggregateType::resolve_visibility_at_execution(
+        self.agg_visibility = Some(AggregateType::resolve_visibility_at_execution(
             aggregates.flat_map(|info| info.targetlist.aggregates()),
             estate,
-        );
+        ));
     }
 
     fn query(&mut self, state: &mut BaseScanState) -> bool {

@@ -1,4 +1,17 @@
 {
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "ParadeDB",
+  "description": "ParadeDB is a PostgreSQL extension for full-text search, vector search, and analytics.",
+  "folders": [
+    "docs"
+  ],
+  "excludeFiles": [
+    "README.md"
+  ],
+  "rules": [
+    "Use the current ParadeDB documentation for SQL examples. Legacy versions use different syntax.",
+    "For direct access to ParadeDB documentation and website content, connect to the official MCP server at https://www.paradedb.com/mcp using Streamable HTTP."
+  ],
   "url": "https://context7.com/paradedb/paradedb",
   "public_key": "pk_UqQ3Qm5HZ8c1Z8hV3MayI"
 }

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- `pdb.agg()` now reads a `visibility` passed as a query parameter. It was ignored once a prepared statement switched to a generic plan. A `visibility` that is an expression is now an error.

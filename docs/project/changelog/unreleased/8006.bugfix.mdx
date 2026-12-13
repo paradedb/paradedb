@@ -1,5 +1,5 @@
-﻿---
+---
 header: stability
 ---
 
-- Indexing a tokenizer cast without options on a ->> expression, such as ((metadata->>'k')::pdb.simple), no longer crashes CREATE INDEX on a table with rows. The field is now indexed as text instead of JSON.
+- Indexing a tokenizer cast without options on a `->>` expression, such as `((metadata->>'k')::pdb.simple)`, no longer crashes `CREATE INDEX` on a table with rows. The field is now indexed as text instead of JSON.

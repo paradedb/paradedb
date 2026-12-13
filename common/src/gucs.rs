@@ -463,9 +463,9 @@ pub fn vector_stats() -> bool {
 /// Allows a `partition_by` other than the vector field on an index with a vector field.
 static VECTOR_ALLOW_SCALAR_PARTITION: GucSetting<bool> = GucSetting::<bool>::new(false);
 
-/// Whether an index with a vector field may be partitioned by another column, at build and at
-/// query time. Each partition has its own clusters, so recall holds only for queries that filter
-/// to one partition.
+/// Whether `CREATE INDEX` and `REINDEX` accept a `partition_by` other than the vector field on an
+/// index with a vector field. Each partition has its own clusters, so recall holds only for
+/// queries that filter to one partition.
 pub fn vector_allow_scalar_partition() -> bool {
     VECTOR_ALLOW_SCALAR_PARTITION.get()
 }
@@ -960,7 +960,7 @@ pub fn init() {
     GucRegistry::define_bool_guc(
         c"paradedb.vector_allow_scalar_partition",
         c"Allow a partition_by other than the vector field on an index with a vector field",
-        c"Checked when an index is built and when a vector search plans against it. Each partition has its own clusters, so recall holds only for queries that filter to one partition.",
+        c"Checked when an index is built. Each partition has its own clusters, so recall holds only for queries that filter to one partition.",
         &VECTOR_ALLOW_SCALAR_PARTITION,
         GucContext::Userset,
         GucFlags::default(),

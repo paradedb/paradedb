@@ -716,25 +716,12 @@ async fn eval_param(
         .with_context(|| format!("Failed to evaluate [params] `{name}` = `{expr}`"))
 }
 
-/// Stores `settings` on the current database, for the sessions that follow, and sets them on
-/// `conn`, which the database's settings do not reach.
-async fn apply_database_settings(
+/// Sets `settings` on the index build session.
+async fn apply_build_settings(
     conn: &mut PgConnection,
     settings: &BTreeMap<String, String>,
 ) -> anyhow::Result<()> {
     for (name, value) in settings {
-        let alter: String = sqlx::query_scalar(
-            "SELECT format('ALTER DATABASE %I SET %s = %L', current_database(), $1::text, $2::text)",
-        )
-        .bind(name)
-        .bind(value)
-        .fetch_one(&mut *conn)
-        .await
-        .with_context(|| format!("Failed to format the database setting `{name}`"))?;
-        sqlx::raw_sql(AssertSqlSafe(alter))
-            .execute(&mut *conn)
-            .await
-            .with_context(|| format!("Failed to store the database setting `{name}`"))?;
         sqlx::query("SELECT set_config($1, $2, false)")
             .bind(name)
             .bind(value)
@@ -790,7 +777,7 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
     }
 
     let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
-    apply_database_settings(&mut conn, &config.index(&args.index).database_settings).await?;
+    apply_build_settings(&mut conn, &config.index(&args.index).build_settings).await?;
 
     let index_sql = format!("datasets/{}/indexes/{}.sql", args.dataset, args.index);
     let statements = queries(Path::new(&index_sql));

@@ -82,6 +82,7 @@ CREATE INDEX mpp_join_files_idx ON mpp_join_files
 USING paradedb (id, (title::pdb.unicode_words('columnar=true')), content) WITH (target_segment_count=3, partition_by='id');
 CREATE INDEX mpp_join_pages_idx ON mpp_join_pages
 USING paradedb (id, file_id, page_text, size_bytes, embedding vector_cosine_ops) WITH (target_segment_count=3, partition_by='file_id');
+RESET paradedb.vector_allow_scalar_partition;
 
 -- =====================================================================
 -- Pass 1: serial baseline (max_parallel_workers_per_gather = 0)
@@ -689,7 +690,6 @@ LIMIT 10;
 
 RESET paradedb.rank_join_min_rows;
 RESET paradedb.vector_cluster_max_probe;
-RESET paradedb.vector_allow_scalar_partition;
 DROP FUNCTION mpp_explain_analyze_lines(text);
 
 -- =====================================================================

@@ -1,7 +1,7 @@
 -- A vector index is partitioned by its vector field or not at all, unless
--- paradedb.vector_allow_scalar_partition is on. Each range partition of a scalar `partition_by` gets its own
--- clusters, while the router and the probe budget assume the segments partition the vector space,
--- so recall holds only for queries that filter to one partition.
+-- paradedb.vector_allow_scalar_partition is on when it is built. Each range partition of a scalar
+-- `partition_by` gets its own clusters, while the router and the probe budget assume the segments
+-- partition the vector space, so recall holds only for queries that filter to one partition.
 
 \set VERBOSITY default
 
@@ -57,16 +57,14 @@ DROP INDEX vpb_idx;
 -- ============================================================
 -- Allowed: a scalar partition_by with the setting on
 -- ============================================================
-CREATE TABLE vpb_tenants (id int PRIMARY KEY, name text);
-INSERT INTO vpb_tenants VALUES (0, 'zero'), (1, 'one'), (2, 'two'), (3, 'three');
-CREATE INDEX vpb_tenants_idx ON vpb_tenants USING paradedb (id, name);
-
 SET paradedb.vector_allow_scalar_partition = on;
 CREATE INDEX vpb_idx ON vpb USING paradedb (id, tenant_id, embedding vector_l2_ops)
 WITH (partition_by = 'tenant_id');
 SELECT count(*) > 0 AS built FROM pdb.index_info('vpb_idx');
+RESET paradedb.vector_allow_scalar_partition;
 
--- A vector Top K that filters to one partition runs. The second query is the exact answer.
+-- The setting is read at build time only: a vector Top K that filters to one partition runs
+-- with it off. The second query is the exact answer.
 EXPLAIN (COSTS OFF)
 SELECT id FROM vpb WHERE tenant_id = 1 AND id @@@ pdb.all()
 ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
@@ -74,38 +72,11 @@ SELECT id FROM vpb WHERE tenant_id = 1 AND id @@@ pdb.all()
 ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
 SELECT id FROM vpb WHERE tenant_id = 1 ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
 
--- ============================================================
--- Query time: the setting is checked again when a query plans
--- ============================================================
-RESET paradedb.vector_allow_scalar_partition;
-
--- A base scan vector Top K with a search predicate is refused.
-SELECT id FROM vpb WHERE id @@@ pdb.all() ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
-
--- A join scan vector Top K is refused.
-SET paradedb.enable_join_custom_scan = on;
-SELECT v.id
-FROM vpb v JOIN vpb_tenants t ON v.tenant_id = t.id
-WHERE t.name ||| 'one two three'
-ORDER BY v.embedding <-> '[1,0,0]', v.id
-LIMIT 3;
-RESET paradedb.enable_join_custom_scan;
-
--- Without a search predicate, PostgreSQL sorts the rows and the answer is exact.
-EXPLAIN (COSTS OFF)
-SELECT id FROM vpb ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
-SELECT id FROM vpb ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
-
--- First remedy: turn the setting on, for queries that each filter to one partition.
-SET paradedb.vector_allow_scalar_partition = on;
-SELECT id FROM vpb WHERE id @@@ pdb.all() ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
-RESET paradedb.vector_allow_scalar_partition;
-
--- Second remedy: partition by the vector field.
-ALTER INDEX vpb_idx RESET (partition_by);
+-- REINDEX builds again, so it needs the setting too.
 REINDEX INDEX vpb_idx;
-SELECT id FROM vpb WHERE id @@@ pdb.all() ORDER BY embedding <-> '[1,0,0]' LIMIT 3;
+SET paradedb.vector_allow_scalar_partition = on;
+REINDEX INDEX vpb_idx;
+RESET paradedb.vector_allow_scalar_partition;
 
 DROP INDEX vpb_idx;
-DROP TABLE vpb_tenants;
 DROP TABLE vpb;

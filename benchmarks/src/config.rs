@@ -78,11 +78,9 @@ pub struct IndexConfig {
     /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
     #[serde(default)]
     pub statement_timeout_ms: Option<u64>,
-    /// Settings stored on the database with `ALTER DATABASE ... SET` before this index variant is
-    /// built, so every later session has them: the queries' sessions, and those of a run restored
-    /// from the index snapshot.
+    /// Settings set on the session that builds this index variant.
     #[serde(default)]
-    pub database_settings: BTreeMap<String, String>,
+    pub build_settings: BTreeMap<String, String>,
 }
 
 fn default_query_sets() -> Vec<String> {
@@ -94,7 +92,7 @@ impl Default for IndexConfig {
         Self {
             query_sets: default_query_sets(),
             statement_timeout_ms: None,
-            database_settings: BTreeMap::new(),
+            build_settings: BTreeMap::new(),
         }
     }
 }
@@ -268,7 +266,7 @@ mod tests {
             query_sets = ["vector"]
             statement_timeout_ms = 60000
 
-            [indexes.vector.database_settings]
+            [indexes.vector.build_settings]
             "paradedb.vector_allow_scalar_partition" = "on"
             "#,
         )
@@ -279,7 +277,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec!["vector".to_owned()],
                 statement_timeout_ms: Some(60000),
-                database_settings: BTreeMap::from([(
+                build_settings: BTreeMap::from([(
                     "paradedb.vector_allow_scalar_partition".to_owned(),
                     "on".to_owned()
                 )]),
@@ -290,7 +288,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
                 statement_timeout_ms: None,
-                database_settings: BTreeMap::new(),
+                build_settings: BTreeMap::new(),
             }
         );
     }

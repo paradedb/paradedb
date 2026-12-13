@@ -50,6 +50,7 @@ pub struct HeapFieldFilter {
 struct HeapFieldFilterState {
     initialized_expression: Option<(*mut pg_sys::ExprState, Option<NonNull<pg_sys::PlanState>>)>,
     heap_fetch_state: Option<HeapFetchState>,
+    needs_heap_slot: Option<bool>,
     scratch_context: Option<(
         pg_sys::MemoryContext,
         crate::postgres::resowner::ResourceOwnerStamp,
@@ -134,6 +135,14 @@ impl HeapFieldFilterState {
             .get_or_insert_with(|| HeapFetchState::new(relation));
         let econtext = expr_context.as_ptr();
 
+        let needs_heap_slot = *self.needs_heap_slot.get_or_insert_with(|| {
+            expr_node.any(|node| {
+                (*node).type_ == pg_sys::NodeTag::T_Var
+                    && (pg_sys::MaxCommandIdAttributeNumber
+                        ..=pg_sys::MinTransactionIdAttributeNumber)
+                        .contains(&i32::from((*node.cast::<pg_sys::Var>()).varattno))
+            })
+        });
         // Fetch the tuple and present it as a virtual slot suitable for expression
         // evaluation (see `HeapFetchState::fetch_eval_slot`).
         let Some(eval_slot) =
@@ -144,7 +153,12 @@ impl HeapFieldFilterState {
 
         // Store the original scan tuple to restore later if we're using a provided context
         let original_scan_tuple = (*econtext).ecxt_scantuple;
-        (*econtext).ecxt_scantuple = eval_slot;
+        (*econtext).ecxt_scantuple = if needs_heap_slot {
+            // fetch_eval_slot already deformed the ordinary attributes in this slot.
+            heap_fetch_state.slot()
+        } else {
+            eval_slot
+        };
 
         let eval_result = (|| {
             // Initialize the expression for execution with proper planstate for subquery support
@@ -206,8 +220,25 @@ impl HeapFieldFilterState {
         planstate: Option<NonNull<pg_sys::PlanState>>,
     ) -> *mut pg_sys::ExprState {
         let planstate_ptr = planstate.map_or(std::ptr::null_mut(), |ps| ps.as_ptr());
-        let new_state = PgMemoryContexts::TopTransactionContext
-            .switch_to(|_| pg_sys::ExecInitExpr(expr_node.cast(), planstate_ptr));
+        let new_state = PgMemoryContexts::TopTransactionContext.switch_to(|_| {
+            let init = || pg_sys::ExecInitExpr(expr_node.cast(), planstate_ptr);
+            if self.needs_heap_slot != Some(true)
+                || planstate_ptr.is_null()
+                || !(*planstate_ptr).scanopsfixed
+                || !std::ptr::eq((*planstate_ptr).scanops, &raw const pg_sys::TTSOpsVirtual)
+            {
+                return init();
+            }
+
+            // PG16 can compile a SubPlan argument separately as ExecJustScanVarVirt.
+            // Keep the parent for SubPlans, but let the filter supply a heap slot.
+            pgrx::PgTryBuilder::new(std::panic::AssertUnwindSafe(|| {
+                (*planstate_ptr).scanopsfixed = false;
+                init()
+            }))
+            .finally(|| (*planstate_ptr).scanopsfixed = true)
+            .execute()
+        });
         self.initialized_expression = Some((new_state, planstate));
         new_state
     }

@@ -163,7 +163,10 @@ pub unsafe fn extract_field_attributes(
 
                     if attname.is_none() && vars.len() == 1 {
                         let var = vars[0];
-                        inner_typoid = pg_sys::exprType(var as *mut pg_sys::Node);
+                        // an expression between the cast and the column (e.g. `->>`) keeps its own type
+                        if nodecast!(Var, strip_tokenizer_cast(expression.cast())).is_some() {
+                            inner_typoid = pg_sys::exprType(var as *mut pg_sys::Node);
+                        }
                         // Only an untransformed `uuid` stores terms that parse back into its
                         // 16 bytes.
                         if pg_sys::getBaseType(inner_typoid) == pg_sys::UUIDOID {

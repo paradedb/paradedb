@@ -135,8 +135,8 @@ ORDER BY 1;
 
 SET ROLE permission_access_reader;
 SELECT permission_access.assert_denied(permission_access.read_queries()) AS no_grant_denials;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.validate_checksum() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.validate_checksum() uses the deprecated ParadeDB V1 API. Replace this call with the pdb function shown in the HINT.
  no_grant_denials 
 ------------------
                24
@@ -230,8 +230,8 @@ SELECT * FROM pdb.index_segments('permission_access.docs_idx');
 ERROR:  direct index reads are not supported when row-level security applies to table permission_access.docs
 ROLLBACK TO SAVEPOINT named_rls_error;
 SELECT permission_access.assert_denied(permission_access.read_queries()) AS rls_denials;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.validate_checksum() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.validate_checksum() uses the deprecated ParadeDB V1 API. Replace this call with the pdb function shown in the HINT.
  rls_denials 
 -------------
           24

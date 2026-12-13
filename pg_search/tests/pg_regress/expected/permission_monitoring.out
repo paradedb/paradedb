@@ -99,8 +99,8 @@ LANGUAGE sql IMMUTABLE AS $$ SELECT ARRAY[
 ] $$;
 SET ROLE permission_monitoring_reader;
 SELECT permission_monitoring.assert_denied(permission_monitoring.metadata_queries()) AS nonmember_denials;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
  nonmember_denials 
 -------------------
                 27
@@ -116,8 +116,8 @@ RESET ROLE;
 GRANT SELECT(id) ON permission_monitoring.docs TO permission_monitoring_reader;
 SET ROLE permission_monitoring_reader;
 SELECT permission_monitoring.assert_denied(permission_monitoring.metadata_queries()) AS column_only_denials;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
  column_only_denials 
 ---------------------
                   27
@@ -127,8 +127,8 @@ RESET ROLE;
 -- Direct pg_stat_scan_tables membership, with no table SELECT.
 SET ROLE permission_monitoring_scan;
 SELECT permission_monitoring.assert_allowed(permission_monitoring.metadata_queries()) AS metadata_calls;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
  metadata_calls 
 ----------------
              27
@@ -208,8 +208,8 @@ RESET ROLE;
 -- pg_monitor inherits the diagnostic privilege, including through another role.
 SET ROLE permission_monitoring_inherited;
 SELECT permission_monitoring.assert_allowed(permission_monitoring.metadata_queries()) AS inherited_metadata_calls;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
  inherited_metadata_calls 
 --------------------------
                        27
@@ -251,8 +251,8 @@ SELECT permission_monitoring.assert_denied(ARRAY['EXECUTE permission_monitoring_
 (1 row)
 
 SELECT permission_monitoring.assert_denied(permission_monitoring.metadata_queries()) AS revoked_metadata_denials;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
  revoked_metadata_denials 
 --------------------------
                        27
@@ -285,8 +285,8 @@ SELECT pg_has_role(current_user, 'pg_stat_scan_tables', 'MEMBER') AS is_member,
 (1 row)
 
 SELECT permission_monitoring.assert_denied(permission_monitoring.metadata_queries()) AS noinherit_denials;
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
-WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
+WARNING:  paradedb.is_merging() uses the deprecated ParadeDB V1 API. Replace this call with the EXISTS query shown in the HINT.
  noinherit_denials 
 -------------------
                 27

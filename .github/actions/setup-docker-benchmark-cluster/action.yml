@@ -357,3 +357,21 @@ runs:
           echo "needs_snapshot=true"
           echo "cache_summary=Index cache (\`${DATASET}\` / \`${SIZE}\` / \`${INDEX_NAME}\`): \`MISS\` (reason: \`extension_refresh_failed\`, fingerprint: \`${FINGERPRINT}\`)"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Verify Restored Visibility Map
+      if: inputs.snapshot_format == 'pgbackrest'
+      shell: bash
+      env:
+        DATASET: ${{ inputs.dataset }}
+        CACHE_HIT: ${{ steps.verify_cache.outputs.cache_hit || steps.restore.outputs.cache_hit || 'false' }}
+      run: |
+        set -euo pipefail
+        args=(--url "$PARADEDB_URL" --dataset "$DATASET" --level all-frozen)
+        # Cached index snapshots are always frozen before publication; fail fast if one restores stale.
+        # TODO: After regenerating the `cohere` (and PG18 `hackernews/vector`) heap snapshots via
+        # `.github/workflows/generate-benchmark-snapshots.yml`, pass `--fail-on-stale`
+        # unconditionally for heap restores too and remove this `CACHE_HIT` gate.
+        if [ "$CACHE_HIT" = "true" ]; then
+          args+=(--fail-on-stale)
+        fi
+        (cd benchmarks && cargo run --release -- check-visibility-map "${args[@]}")

@@ -249,6 +249,8 @@ jobs:
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' \
             -c 'VACUUM (FREEZE, ANALYZE);' -c 'CHECKPOINT;' \
             | tee benchmark-artifacts/index-vacuum.log
+          (cd benchmarks && cargo run --release -- check-visibility-map \
+            --url "$PARADEDB_URL" --dataset msmarco --level all-frozen --fail-on-stale)
 
       - name: Publish Index Snapshot to S3 Cache
         if: steps.cluster.outputs.needs_snapshot == 'true'

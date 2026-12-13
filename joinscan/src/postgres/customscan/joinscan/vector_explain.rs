@@ -57,7 +57,7 @@ fn scan_leaves<'a>(
 
 /// Adds a `Vector Search` group per table read by vector distance, from the sum of that table's
 /// leaf metrics.
-pub(super) fn explain_vector_tables(plan: &Arc<dyn ExecutionPlan>, explainer: &mut Explainer) {
+pub(crate) fn explain_vector_tables(plan: &Arc<dyn ExecutionPlan>, explainer: &mut Explainer) {
     let mut leaves = Vec::new();
     scan_leaves(plan, &mut leaves);
     if leaves

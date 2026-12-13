@@ -15,6 +15,8 @@ Get started locally with our Curlbash installer, Docker, or Postgres.app.
 <Tabs>
 <Tab title="Curlbash">
 
+ParadeDB supports PostgreSQL 15 through 19. The Curlbash installer uses the PostgreSQL 19 ParadeDB Docker image by default.
+
 ```bash
 curl -fsSL https://paradedb.com/install.sh | sh
 ```
@@ -29,6 +31,8 @@ docker exec -it paradedb psql -U postgres -d paradedb
 
 </Tab>
 <Tab title="Docker">
+
+ParadeDB supports PostgreSQL 15 through 19. The `latest` tag uses PostgreSQL 19. To deploy a different PostgreSQL version, see the [available Docker tags](https://hub.docker.com/r/paradedb/paradedb/tags).
 
 ```bash
 docker run \
@@ -51,7 +55,7 @@ docker exec -it paradedb psql -U postgres -d paradedb -W
 </Tab>
 <Tab title="Postgres.app (macOS)">
 
-These steps assume you have [Postgres.app](https://postgresapp.com/) running PostgreSQL 18 or 19.
+ParadeDB supports PostgreSQL 15 through 19. The [Postgres.app](https://postgresapp.com/) installer for `pg_search` is available for PostgreSQL 18 and 19. For other self-hosted installations, see the [Self-Hosted PostgreSQL guide](/operate/deploy/self-hosted/extension).
 
 1. Download the `pg_search` installer from the [Postgres.app extensions page](https://postgresapp.com/extensions/) and install it.
 2. Connect to your database via `psql`, run `SHOW config_file;` to locate `postgresql.conf`, then add `pg_search` to `shared_preload_libraries`:

@@ -19,8 +19,8 @@
 //!
 //! A deferred string/bytes column moves through three states: a packed doc address
 //! (State 0), a term ordinal in one segment's dictionary (State 1), and the decoded
-//! `Utf8View` / `BinaryView` value. `TantivyFetchExec` takes State 0 to State 1 and
-//! `TantivyDecodeExec` takes State 1 to the value. The two run as separate nodes because
+//! `Utf8View` / `BinaryView` / `FixedSizeBinary` value. `TantivyFetchExec` takes State 0 to
+//! State 1 and `TantivyDecodeExec` takes State 1 to the value. The two run as separate nodes because
 //! a fast-field fetch wants doc order while a dictionary decode is random access either
 //! way, so a planner can place each where it costs least. A list column skips State 1: one
 //! row of it holds many terms, so `TantivyDecodeExec` reads it from its doc address.
@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::api::{HashMap, HashSet};
 use crate::index::fast_fields_helper::{
-    CanonicalColumn, FFHelper, FFIndex, FieldCardinality, WhichFastField,
+    CanonicalColumn, FFHelper, FFIndex, FieldCardinality, TermKind, WhichFastField,
 };
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
@@ -88,7 +88,7 @@ pub struct PhysicalDeferredField {
     pub target: DecodeTarget,
     /// A human-readable name used purely for `EXPLAIN` formatting
     pub display_name: String,
-    pub is_bytes: bool,
+    pub terms: TermKind,
     /// See [`DeferredField`].
     ///
     /// [`DeferredField`]: crate::scan::late_materialization::DeferredField
@@ -104,19 +104,15 @@ pub struct PhysicalDeferredField {
 
 impl PhysicalDeferredField {
     pub fn output_data_type(&self) -> DataType {
-        decoded_data_type(self.is_bytes, self.cardinality)
+        decoded_data_type(self.terms, self.cardinality)
     }
 }
 
 /// The type a deferred column decodes to. The logical plan's view of a decoded column and
 /// the decode node's output both read it here, because DataFusion requires an extension
 /// node's physical schema to match its logical one, and a list type includes its item field.
-pub fn decoded_data_type(is_bytes: bool, cardinality: FieldCardinality) -> DataType {
-    cardinality.wrap(if is_bytes {
-        DataType::BinaryView
-    } else {
-        DataType::Utf8View
-    })
+pub fn decoded_data_type(terms: TermKind, cardinality: FieldCardinality) -> DataType {
+    cardinality.wrap(terms.data_type())
 }
 
 /// The fast-field helper that reads a deferred column's index.
@@ -337,7 +333,7 @@ mod tests {
             col_idx: ff_index,
             target: DecodeTarget::Column,
             display_name: name.into(),
-            is_bytes: false,
+            terms: TermKind::Str,
             cardinality,
             canonical: CanonicalColumn {
                 indexrelid,

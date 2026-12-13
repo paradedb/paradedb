@@ -46,22 +46,35 @@ async fn setup(conn: &mut PgConnection) {
     }
 }
 
+/// The number of connections that add rows in parallel. Most of the insert time is the cast
+/// to `pdb.vector`, and one connection uses only one core.
+const WRITERS: i64 = 8;
+
 /// Adds the rows with ids `first..=last`.
-async fn add_rows(conn: &mut PgConnection, first: i64, last: i64) {
-    sqlx::query(
-        r#"
-        INSERT INTO build_status
-        SELECT i, (SELECT array_agg(random()::real) FROM generate_series(1, 64) d WHERE d > i * 0)::pdb.vector(64)
-        FROM generate_series($1::bigint, $2::bigint) i;
-        "#,
-    )
-    .bind(first)
-    .bind(last)
-    .execute(&mut *conn)
-    .await
-    .expect("add rows");
+async fn add_rows(database: &Db, first: i64, last: i64) {
+    let rows_per_writer = (last - first + WRITERS) / WRITERS;
+    let writers = (0..WRITERS).map(|writer| async move {
+        let writer_first = first + writer * rows_per_writer;
+        let writer_last = (writer_first + rows_per_writer - 1).min(last);
+        let mut conn = database.connection().await;
+        sqlx::query(
+            r#"
+            INSERT INTO build_status
+            SELECT i, (SELECT array_agg(random()::real) FROM generate_series(1, 64) d WHERE d > i * 0)::pdb.vector(64)
+            FROM generate_series($1::bigint, $2::bigint) i;
+            "#,
+        )
+        .bind(writer_first)
+        .bind(writer_last)
+        .execute(&mut conn)
+        .await
+        .expect("add rows");
+    });
+    futures::future::join_all(writers).await;
+
+    let mut conn = database.connection().await;
     sqlx::query("ANALYZE build_status;")
-        .execute(&mut *conn)
+        .execute(&mut conn)
         .await
         .expect("analyze");
 }
@@ -208,7 +221,7 @@ async fn workers_report_their_build_status(database: Db) -> Result<()> {
 
     let mut rows = 0;
     for size in SIZES {
-        add_rows(&mut builder, rows + 1, size).await;
+        add_rows(&database, rows + 1, size).await;
         rows = size;
         let (lines, leader_queries, elapsed) =
             watched_build(&mut builder, &mut watcher, builder_pid).await;

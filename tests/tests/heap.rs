@@ -134,7 +134,7 @@ fn read_only_scan_sets_visibility_map(mut conn: PgConnection) {
 
 #[rstest]
 #[tokio::test]
-async fn visibility_map_shortcuts(database: Db) {
+async fn visibility_map_shortcuts(database: Db, #[values(1, 2)] _part: u32) {
     let pool = MutexObjectPool::<PgConnection>::new(
         move || block_on(async { database.connection().await }),
         |_| {},
@@ -144,7 +144,8 @@ async fn visibility_map_shortcuts(database: Db) {
         "SHOW paradedb.enable_visibility_map_shortcuts".fetch_one(&mut pool.pull());
     assert_eq!(default.0, "on");
 
-    proptest!(ProptestConfig::with_cases(32), |(
+    // The two parts run as parallel tests, 32 cases in total.
+    proptest!(ProptestConfig::with_cases(16), |(
         num_docs in 256u32..2048,
         padding in 32u32..600,
         fillfactor in 50u32..100,

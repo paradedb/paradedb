@@ -87,7 +87,7 @@ cargo run -- index-fingerprint \
   --index bm25
 ```
 
-CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `snapshot-index`, `refresh-extension`) are documented in `cargo run -- --help`.
+CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `snapshot-index`, `refresh-extension`, `check-visibility-map`) are documented in `cargo run -- --help`.
 
 ### Notable `benchmark` Options
 
@@ -95,11 +95,12 @@ CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `sn
 - `--index` (required): Index variant to build/benchmark, `datasets/{dataset}/indexes/{index}.sql` (e.g. `bm25`). It also selects the queries by their `-- @query_set` tag. An index runs the sets that `[indexes.{index}]` in `config.toml` lists. A query file without the tag is in the `default` set.
 - `--size`: Optional dataset size label (e.g. `100k`, `1m`, `20m`), used to scale size-dependent index parameters.
 - `--clear-caches`: Must be set to `false` on non-Linux systems (defaults to `true`). The runner clears the OS page cache and the Postgres buffer cache before the first run of each query. A query file with a `-- @cache_sensitive` line also gets a `{query} (cold)` result, which clears both caches before every run. A query file that is also `-- @mvcc_sensitive` gets the same for its dirty variant.
-- `--skip-index`: Skips index creation, `after_create_index.sql`, and `VACUUM FULL`. Checks visibility-map coverage, runs `VACUUM ANALYZE`, and still records index size and segment count in JSON output.
+- `--skip-index`: Skips index creation and `after_create_index.sql`. Inspects actual visibility-map pages (`pg_visibility_map_summary`) across dataset and ParadeDB-indexed tables, skips `VACUUM ANALYZE` when all tables are already clean, and still records index size and segment count in JSON output.
+- `--require-clean-vm`: Fails instead of repairing with `VACUUM` if `--skip-index` sees any stale visibility-map pages or missing catalog stats (used in CI against restored index snapshots).
 - `--runs`: Number of warm samples to capture per query (defaults to `3`).
 - `--query-filter`: Runs only queries whose name (`{query}` or `{query} - {variant}`) matches this regex (including dirty `% visible` variants for matching queries).
 - `--list-queries`: Prints the names of the queries that `--index` and `--query-filter` select, and exits. A filter that matches no query of the dataset is an error.
-- `--vacuum`: Controls whether vacuum runs (`VACUUM FULL ANALYZE` before index creation on full builds, `VACUUM ANALYZE` before queries). Defaults to `true`.
+- `--vacuum`: Controls whether vacuum/freeze steps run (`VACUUM FULL` + `VACUUM (FREEZE, ANALYZE)` before index creation only when a restored heap has a stale VM, `PageIsNew` holes, or missing stats; `VACUUM (FREEZE, ANALYZE)` after index creation; and `VACUUM ANALYZE` under `--skip-index` only when the VM is stale). Defaults to `true`.
 
 ## Datasets
 

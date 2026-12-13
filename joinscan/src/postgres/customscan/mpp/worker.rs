@@ -359,11 +359,9 @@ fn build_mpp_session_context(
         .expect("with_distributed_worker_connection_buffer_budget_bytes")
         .with_distributed_broadcast_joins(true)
         .expect("with_distributed_broadcast_joins")
-        // Disable the use of distributed dynamic filters until we fix
-        // https://github.com/paradedb/datafusion-distributed/issues/107
-        .with_distributed_remote_dynamic_filters(false)
+        .with_distributed_remote_dynamic_filters(true)
         .expect("with_distributed_remote_dynamic_filters")
-        .with_distributed_dynamic_filter_collection(false)
+        .with_distributed_dynamic_filter_collection(true)
         .expect("with_distributed_dynamic_filter_collection")
         .with_distributed_metrics_collection(metrics.is_enabled())
         .expect("with_distributed_metrics_collection")

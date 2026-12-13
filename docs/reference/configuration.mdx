@@ -24,6 +24,16 @@ ALTER ROLE app_user SET paradedb.vector_cluster_max_probe = 500;
   recall. Change them deliberately and prefer session-level `SET` while testing.
 </Warning>
 
+## psql Login Banner
+
+On PostgreSQL 17 and newer, `pdb.enable_connect_banner` defaults to `on`. To turn off the ParadeDB notice for future psql connections to a database:
+
+```sql
+ALTER DATABASE app SET pdb.enable_connect_banner = off;
+```
+
+Use `ALTER ROLE app_user SET pdb.enable_connect_banner = off` for a per-role preference. Creating the extension in psql still displays the welcome message.
+
 ## Query Planning
 
 These settings control whether ParadeDB proposes custom plans for eligible queries.

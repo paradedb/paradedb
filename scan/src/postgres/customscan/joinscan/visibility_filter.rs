@@ -1197,7 +1197,7 @@ impl VisibilityFilterExec {
             })?;
             let ffhelper =
                 open_rebuilt_ffhelper(indexrelid, &[], MvccSatisfies::ParallelWorker(view))?;
-            exec.set_ctid_resolver(plan_pos, CtidResolver::new(indexrelid, ffhelper));
+            exec.set_ctid_resolver(plan_pos, CtidResolver::new(indexrelid, ffhelper, None));
         }
         Ok(Arc::new(exec))
     }
@@ -1409,7 +1409,7 @@ impl ExecutionPlan for VisibilityFilterExec {
                     let heaprel = PgSearchRelation::open(heap_oid);
                     let resolver = resolvers
                         .get(plan_pos)
-                        .and_then(|r| r.as_ref().map(|res| Arc::clone(&res.ffhelper)))
+                        .and_then(|r| r.as_ref())
                         .ok_or_else(|| {
                             DataFusionError::Execution(format!(
                                 "VisibilityFilterExec: no ctid resolver wired for \
@@ -1417,8 +1417,9 @@ impl ExecutionPlan for VisibilityFilterExec {
                                  VisibilityCtidResolverRule must run before execute."
                             ))
                         })?;
-                    let visibility = VisibilityChecker::with_rel_and_snap(&heaprel, snapshot)
-                        .with_ffhelper(resolver);
+                    let mut visibility = VisibilityChecker::with_rel_and_snap(&heaprel, snapshot)
+                        .with_ffhelper(Arc::clone(&resolver.ffhelper));
+                    visibility.set_topk_retry_state(resolver.topk_retry_state.clone());
                     let is_pruned = self
                         .projection
                         .as_ref()

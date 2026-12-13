@@ -68,6 +68,14 @@ fn qgen_proptest_config() -> proptest::test_runner::Config {
     config
 }
 
+/// The configuration of a test that runs as `parts` parallel tests, each on a separate database.
+/// Together the parts run the same number of cases as one test with `qgen_proptest_config()`.
+fn qgen_proptest_config_for_part(parts: u32) -> proptest::test_runner::Config {
+    let mut config = qgen_proptest_config();
+    config.cases = config.cases.div_ceil(parts);
+    config
+}
+
 /// Report one case outcome as a per-test DST property, then collapse it to a proptest
 /// result. The single `Always` assertion doubles as a reachability check: cataloged, it fails as
 /// unreached if the generator never produces a case. No-op under a plain `cargo test`.
@@ -790,7 +798,7 @@ async fn generated_paging_small(database: Db) {
 /// to use a large segment count rather than a large table size.
 #[rstest]
 #[tokio::test]
-async fn generated_paging_large(database: Db) {
+async fn generated_paging_large(database: Db, #[values(1, 2)] _part: u32) {
     let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
@@ -802,7 +810,7 @@ async fn generated_paging_large(database: Db) {
         &columns_named(vec!["id", "uuid", "name", "age", "quantity"]),
     );
 
-    proptest!(qgen_proptest_config(), |(
+    proptest!(qgen_proptest_config_for_part(2), |(
         paging_exprs in arb_paging_exprs(table_name, vec![], vec!["uuid"], 100),
         gucs in any::<PgGucs>(),
     )| {
@@ -1670,7 +1678,7 @@ enum RankJoinOrderKind {
 /// `RankJoinExec` (`paradedb.enable_rank_join = on`, `paradedb.rank_join_min_rows = 0`).
 #[rstest]
 #[tokio::test]
-async fn generated_rank_join(database: Db) {
+async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
     let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 40), ("products", 40), ("orders", 40)];
@@ -1744,7 +1752,7 @@ async fn generated_rank_join(database: Db) {
             }),
     ];
 
-    proptest!(qgen_proptest_config(), |(
+    proptest!(qgen_proptest_config_for_part(2), |(
         (join, table_wheres, extra_base_where, order_parts) in join_and_where_strategy,
         semi_exists in proptest::option::of(proptest::bool::ANY),
         disjunctive in proptest::bool::ANY,

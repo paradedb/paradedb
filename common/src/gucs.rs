@@ -62,6 +62,8 @@ static DISJUNCTION_PRUNING: GucSetting<DisjunctionPruning> =
 /// a `BufFile` temp file on `work_mem` overflow, instead of erroring. Off by default.
 static SPILL_TO_DISK: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+static ENABLE_CONNECT_BANNER: GucSetting<bool> = GucSetting::<bool>::new(true);
+
 /// Allows the user to toggle the use of our "ParadeDB Base Scan".
 static ENABLE_CUSTOM_SCAN: GucSetting<bool> = GucSetting::<bool>::new(true);
 
@@ -486,6 +488,15 @@ pub fn vector_adaptive_probing(budget: usize) -> Option<AdaptiveProbeParams> {
 }
 
 pub fn init() {
+    GucRegistry::define_bool_guc(
+        c"pdb.enable_connect_banner",
+        c"Show the ParadeDB banner when psql connects",
+        c"Applies to psql connections on PostgreSQL 17 and newer.",
+        &ENABLE_CONNECT_BANNER,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_bool_guc(
         c"paradedb.vector_adaptive_probing",
         c"Stop vector probing early using admission-rate decay",

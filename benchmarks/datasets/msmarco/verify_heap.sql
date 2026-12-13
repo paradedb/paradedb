@@ -8,5 +8,3 @@ BEGIN
     END IF;
 END
 $$;
-
-VACUUM (FREEZE, ANALYZE) msmarco;

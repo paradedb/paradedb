@@ -9,11 +9,34 @@
    "license": "agpl_3",
    "provides": {
       "pg_search": {
-         "abstract": "Just use Postgres",
+         "abstract": "@CRATE_DESC@",
          "file": "pg_search/src/lib.rs",
          "docfile": "pg_search/README.md",
          "version": "@CRATE_VERSION@"
       }
+   },
+   "no_index": {
+      "directory": [
+         "benchmarks",
+         "common",
+         "docker",
+         "docs",
+         "joinscan",
+         "pg_search/proptest-regressions",
+         "pg_search/tests",
+         "schemabot",
+         "stressgres",
+         "tests"
+      ],
+      "file": [
+         "AGENTS.md",
+         "CHANGELOG.md",
+         "CODE_OF_CONDUCT.md",
+         "CONTRIBUTING.md",
+         "RELEASE.md",
+         "SECURITY.md",
+         "THANKYOU.md"
+      ]
    },
    "prereqs": {
       "runtime": {
@@ -23,6 +46,7 @@
       }
    },
    "resources": {
+      "homepage": "https://www.paradedb.com/",
       "bugtracker": {
          "web": "https://github.com/paradedb/paradedb/issues/"
       },

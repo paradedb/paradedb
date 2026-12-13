@@ -208,13 +208,15 @@ ANALYZE scalar_array_test;
 
 #[rstest]
 #[tokio::test]
-async fn scalar_array_pushdown_correctness(database: Db) {
+async fn scalar_array_pushdown_correctness(database: Db, #[values(1, 2, 3, 4)] _part: u32) {
     let pool = MutexObjectPool::<PgConnection>::new(
         move || block_on(async { database.connection().await }),
         |_| {},
     );
 
-    proptest!(|(
+    // The four parts run as parallel tests. Each part runs a quarter of the cases.
+    let config = ProptestConfig::with_cases(ProptestConfig::default().cases.div_ceil(4));
+    proptest!(config, |(
         (expr, selected_values) in any::<ScalarArrayExpr>()
             .prop_flat_map(|expr| {
                 let values_strategy = proptest::collection::vec(expr.sample_values(), 1..4);

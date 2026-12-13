@@ -123,7 +123,7 @@ gh workflow run generate-benchmark-snapshots.yml \
   -f dataset=stackoverflow -f size=100k
 ```
 
-Leave `-f size` blank to snapshot all registered sizes for that dataset. The workflow provisions a `c8gd.metal-24xl` cluster, runs `load-heap`, clears any prior heap snapshot at that prefix, stops Postgres, and uploads a cold pgBackRest backup via `snapshot-heap`.
+Leave `-f size` blank to snapshot all registered sizes for that dataset. The workflow provisions a `c8gd.metal-24xl` cluster, runs `load-heap` (which loads the data, compacts with `VACUUM FULL` to eliminate bulk-extended `PageIsNew` pages, runs `VACUUM (FREEZE, ANALYZE)` + `CHECKPOINT`, and verifies 100% visibility-map coverage via `pg_visibility_map_summary`), clears any prior heap snapshot at that prefix, stops Postgres, and uploads a cold pgBackRest backup via `snapshot-heap`.
 
 ## Step 6: How Benchmark CI Uses the Snapshots
 
@@ -131,8 +131,8 @@ Once heap snapshots exist in S3, benchmark workflows handle everything downstrea
 
 1. Each benchmark run computes an index fingerprint from `index_write`'s Cargo closure, index DDL/load configs, the active heap backup label, and build settings.
 2. `restore-snapshot --index <name>` checks `s3://paradedb-benchmark/index-cache/v1/{dataset}/{size}/{index}/pg{major}-{arch}/{fingerprint}/ready.json`:
-   - On a hit, it restores the cached indexed cluster and verifies the freshly built `pg_search` binary in place (`refresh-extension --mode index`) without rebuilding the index.
-   - On a miss (including after a heap snapshot refresh, since the heap backup label enters the fingerprint), it restores the heap snapshot, builds the index, freezes and checkpoints the database, and (on `main`) publishes the indexed snapshot to `index-cache/` via `.github/actions/publish-index-snapshot`.
+   - On a hit, it restores the cached indexed cluster, verifies the freshly built `pg_search` binary in place (`refresh-extension --mode index`), and verifies 100% visibility-map coverage directly via `pg_visibility_map_summary` without rebuilding the index or re-running `VACUUM ANALYZE`.
+   - On a miss (including after a heap snapshot refresh, since the heap backup label enters the fingerprint), it restores the heap snapshot, builds the index, freezes, checkpoints, and verifies the visibility map before (on `main`) publishing the indexed snapshot to `index-cache/` via `.github/actions/publish-index-snapshot`.
 
 ## Final S3 Layout
 

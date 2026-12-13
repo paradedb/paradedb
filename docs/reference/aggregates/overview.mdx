@@ -439,6 +439,12 @@ The estimate is made for the query as a whole, so a bucketed aggregation such as
 </Note>
 
 <Note>
+  `visibility` takes a constant or a query parameter, such as `$1` in a
+  prepared statement. An expression, including a cast of a parameter, is an
+  error.
+</Note>
+
+<Note>
   The `solve_mvcc` argument is deprecated in favor of `visibility`. Passing a
   boolean is still accepted, where `true` means `'transaction'` and `false`
   means `'raw'`.

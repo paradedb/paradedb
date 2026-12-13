@@ -1810,6 +1810,9 @@ impl CustomScan for JoinScan {
         eflags: i32,
     ) {
         if eflags & (pg_sys::EXEC_FLAG_EXPLAIN_ONLY as i32) == 0 {
+            for window_agg in state.custom_state().join_clause.window_aggs.iter() {
+                window_agg.agg_def.check_visibility(estate);
+            }
             unsafe {
                 let planstate = state.planstate();
                 // Always assign an ExprContext — heap filters, runtime

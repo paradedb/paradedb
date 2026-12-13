@@ -101,8 +101,13 @@ where
         }
 
         if let Some(const_node) = unsafe { nodecast!(Const, node) } {
-            let value =
-                unsafe { T::from_datum((*const_node).constvalue, (*const_node).constisnull)? };
+            let value = unsafe {
+                T::from_polymorphic_datum(
+                    (*const_node).constvalue,
+                    (*const_node).constisnull,
+                    (*const_node).consttype,
+                )?
+            };
             return Some(ParameterizedValue::Static(value));
         }
 
@@ -123,7 +128,7 @@ where
                     return None;
                 }
                 let param = fetch_extern_param(unsafe { (*estate).es_param_list_info }, *param_id)?;
-                unsafe { T::from_datum(param.value, param.isnull) }
+                unsafe { T::from_polymorphic_datum(param.value, param.isnull, param.ptype) }
             }
         }
     }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "ParadeDB",
-  "description": "ParadeDB is a PostgreSQL extension for full-text search, vector search, and analytics.",
+  "description": "ParadeDB is a PostgreSQL extension that lets you use one Postgres database for your application data, full-text search, vector retrieval, and aggregations.",
   "folders": [
     "docs"
   ],
@@ -9,8 +9,20 @@
     "README.md"
   ],
   "rules": [
-    "Use the current ParadeDB documentation for SQL examples. Legacy versions use different syntax.",
-    "For direct access to ParadeDB documentation and website content, connect to the official MCP server at https://www.paradedb.com/mcp using Streamable HTTP."
+    "ParadeDB runs inside PostgreSQL as the pg_search extension. You can install it on an existing supported Postgres server without moving your data or running a separate search service.",
+    "For self-hosted Postgres, install pg_search for the server's major version, append pg_search to shared_preload_libraries, restart Postgres, then run CREATE EXTENSION pg_search in each target database.",
+    "Prefer runnable SQL. Use current docs unless targeting an older release. When syntax depends on the version, state your assumptions or check with `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`",
+    "On ParadeDB 0.28.0+, create a ParadeDB index with `CREATE INDEX search_idx ON mock_items USING paradedb (id, description, rating);` Omit the deprecated key_field option. Use BM25 to refer to the scoring algorithm.",
+    "Include the columns used for search, filtering, sorting and aggregation in the ParadeDB index. Text uses Unicode tokenization by default. Use (category::pdb.literal) to index a whole value as one token.",
+    "Use current search operators and pdb.* functions for queries, scoring and highlighting. Keep documented paradedb.* names for runtime settings and operational functions.",
+    "Use description ||| 'running shoes' to match any term and description &&& 'running shoes' to match all terms. Use pdb.snippet(description) to highlight matches.",
+    "For BM25 ranking, pass an indexed column to pdb.score. For example, `SELECT id FROM mock_items WHERE description ||| 'running shoes' ORDER BY pdb.score(id) DESC, id LIMIT 10;`",
+    "On 0.28.0+, use pdb.vector(N) for new embeddings. For cosine distance, index with pdb.vector_cosine_ops and query with `ORDER BY embedding <=> $1 LIMIT 10`. Put filters in the same query block. Native vectors require only pg_search.",
+    "Keep existing pgvector vector(N) columns and use the matching pgvector operator class, such as vector_cosine_ops. ParadeDB vector search works best on mostly static datasets.",
+    "For hybrid search, rank text matches by descending BM25 score and vector matches by ascending distance. Limit each branch and combine ranks with reciprocal rank fusion (RRF).",
+    "Use SQL aggregates and GROUP BY for relational results. Use pdb.agg for Elasticsearch-compatible JSON aggregations such as facets and histograms.",
+    "Query normalized tables directly when joins qualify for pushdown. Check the documented join and aggregate limitations and use EXPLAIN to verify the ParadeDB custom scan before claiming acceleration.",
+    "For MCP setup, connect to https://www.paradedb.com/mcp over Streamable HTTP. No credentials are required."
   ],
   "url": "https://context7.com/paradedb/paradedb",
   "public_key": "pk_UqQ3Qm5HZ8c1Z8hV3MayI"

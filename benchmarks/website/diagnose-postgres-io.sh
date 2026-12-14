@@ -28,16 +28,16 @@ snapshot() {
 }
 
 run_case() {
-  local buffers=$1 workers=$2 workload=$3
-  local result="$output/postgres-$buffers-${workers}workers-$workload" pid cgroup
+  local memory=$1 buffers=$2 workload=$3
+  local result="$output/postgres-$memory-$buffers-$workload" pid cgroup
   export POSTGRES_SHARED_BUFFERS="$buffers"
-  export POSTGRES_IO_WORKERS="$workers"
+  export POSTGRES_IO_WORKERS=12
   mkdir -p "$result"
   "${compose[@]}" stop postgres
   sync
   sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
   "${compose[@]}" up --no-start postgres
-  docker update --cpuset-cpus 0-3 --memory 8g --memory-swap 8g postgres-hn
+  docker update --cpuset-cpus 0-3 --memory "$memory" --memory-swap "$memory" postgres-hn
   "${compose[@]}" up -d --no-recreate --wait --wait-timeout 300 postgres
 
   pid=$(docker inspect --format '{{.State.Pid}}' postgres-hn)
@@ -54,7 +54,7 @@ SELECT relname, pg_relation_size(oid), reltuples FROM pg_class
     WHERE relname IN ('hn_items', 'hn_items_title_tsv_idx', 'hn_items_text_tsv_idx');
 SQL
 
-  printf 'Running %s with %s shared buffers, %s I/O workers, and an 8 GiB cap\n' "$workload" "$buffers" "$workers"
+  printf 'Running %s with %s shared buffers, %s I/O workers, and a %s cap\n' "$workload" "$buffers" "$POSTGRES_IO_WORKERS" "$memory"
   snapshot > "$result/before.txt"
   (
     cd "$result"
@@ -70,16 +70,24 @@ SQL
 
 matches_title_target() {
   jq -e '.metrics.website_timed_queries_c1.count >= 248 and .metrics.query_duration["p(95)"] <= 684.8' \
-    "$output/postgres-512MB-${1}workers-topk_title_l10_ten/summary.json" > /dev/null
+    "$output/postgres-$1-$2-topk_title_l10_ten/summary.json" > /dev/null
 }
 
-workers=3
-run_case 512MB "$workers" topk_title_l10_ten
-if ! matches_title_target "$workers"; then
-  workers=12
-  run_case 512MB "$workers" topk_title_l10_ten
-fi
-if matches_title_target "$workers"; then
-  run_case 512MB "$workers" count_title_one
-  run_case 512MB "$workers" topk_text_l10_one
-fi
+for memory in 8g 9g 10g 12g; do
+  buffers=512MB
+  if [[ "$memory" == 8g ]]; then buffers=128MB; fi
+  run_case "$memory" "$buffers" topk_title_l10_ten
+  if matches_title_target "$memory" "$buffers"; then
+    run_case "$memory" "$buffers" count_title_one
+    run_case "$memory" "$buffers" topk_text_l10_one
+    break
+  fi
+done
+
+terms=$(jq -r '[.[] | splits(" +")] | unique | join(" or ")' "$suite/datasets/hn/k6/search_terms_10.json")
+"${psql[@]}" -v "terms=$terms" > "$output/title-working-set.txt" <<'SQL'
+SET enable_seqscan = off;
+SET max_parallel_workers_per_gather = 0;
+EXPLAIN (ANALYZE, BUFFERS, TIMING OFF)
+    SELECT count(*) FROM hn_items WHERE title_tsv @@ websearch_to_tsquery('english', :'terms');
+SQL

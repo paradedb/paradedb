@@ -19,7 +19,7 @@ jobs:
       - family=c8gd.metal-24xl
       - image=ubuntu26-full-arm64
       - extras=s3-cache+git-cache+apt-cache+real-fsync
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       PARADEDB_IMAGE: paradedb-website:ci
       POSTGRES_IMAGE: postgres:18.7-trixie

@@ -23,12 +23,6 @@ curl -fsSL https://paradedb.com/install.sh | sh
 
 The installer sets up persistent storage and prints your connection credentials. Save the generated password to connect from your application.
 
-To reconnect later, run:
-
-```bash
-docker exec -it paradedb psql -U postgres -d paradedb
-```
-
 If you prefer to run Docker directly, replace `mygoodpassword` with your own password and run:
 
 ```bash
@@ -43,10 +37,10 @@ docker run \
   paradedb/paradedb:latest
 ```
 
-To connect, run:
+To connect with `psql` after either setup, run:
 
 ```bash
-docker exec -it paradedb psql -U postgres -d paradedb -W
+docker exec -it paradedb psql -U postgres -d paradedb
 ```
 
 The `latest` tag uses PostgreSQL 19. For PostgreSQL 15 through 18, choose the corresponding [Docker tag](https://hub.docker.com/r/paradedb/paradedb/tags).

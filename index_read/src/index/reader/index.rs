@@ -2747,7 +2747,7 @@ impl SearchIndexReader {
                         .tantivy_schema()
                         .get_field(&key.field.root())
                         .expect("distinct key should exist in index schema");
-                    collector = collector.distinct_by_with_nulls(field, key.include_nulls);
+                    collector = collector.distinct_by(field, key.include_nulls);
                 }
                 if let Some(state) = parallel_state_holding_shared_threshold {
                     collector = collector.with_shared_threshold(std::sync::Arc::new(

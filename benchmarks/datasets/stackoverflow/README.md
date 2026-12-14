@@ -32,16 +32,18 @@ A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank f
 
 Each query has a `README.md` that says why it is in the set. It says which workload the query models, and which code path no other query measures. A new query needs the same.
 
-The queries pin the four vector search settings of the HN suite at their defaults, so a new default of those does not change what they measure. `paradedb.vector_cluster_max_probe` is not pinned, so the queries run at its default. The benchmark log has the `EXPLAIN ANALYZE` of each query.
+The queries pin the four vector search settings of the HN suite at their defaults, so a new default of those does not change what they measure. Untagged queries use the default `paradedb.vector_cluster_max_probe`. The benchmark log has the `EXPLAIN ANALYZE` of each query.
 
 See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings, the query vectors in `query_fixtures/vector.sql`, and how to measure how hard a query is.
 
 ## Recall Sweeps
 
 Vector benchmark jobs use pdbench to sweep `paradedb.vector_cluster_max_probe`
-for selected queries marked with `-- @recall <k>`. The job summary reports the
-probe value, achieved recall, and median latency at R90, R95, and R99. The recall
-artifact contains the query plans and full reports.
+for selected queries marked with `-- @recall <k>`. The job takes fresh latency
+samples at the selected probe for R90, R95, and R99 and publishes mean latency
+as `query@r90`, `query@r95`, and `query@r99`. Each row includes the achieved
+recall and probe. The job summary also lists any targets that could not be
+reached. The recall artifact contains the query plans and full reports.
 
 Each sweep uses a published fixture under `ground-truth/<size>/` in the dataset's
 S3 prefix. The fixture manifest must match the restored heap backup and the query

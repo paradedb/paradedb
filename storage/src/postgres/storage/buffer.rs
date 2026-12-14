@@ -1159,6 +1159,66 @@ impl BufferManager {
         }
     }
 
+    pub(crate) fn get_buffer_mut_unlogged(&mut self, blockno: pg_sys::BlockNumber) -> BufferMut {
+        let pg_buffer = self
+            .rbufacc
+            .get_buffer(blockno, Some(pg_sys::BUFFER_LOCK_EXCLUSIVE));
+
+        block_tracker::track!(Write, blockno);
+        BufferMut {
+            style: XlogStyle::Unlogged,
+            dirty: false,
+            inner: Buffer::new(pg_buffer),
+        }
+    }
+
+    /// Pins up to `XLOG_FPI_BATCH_SIZE` fresh buffers (from the FSM and/or bulk relation
+    /// extension) without holding any buffer content locks across FSM lookups, `ReadBuffer`,
+    /// or relation extension. Callers acquire locks only via [`UnloggedBufferBatch::next`] and
+    /// must WAL-log every mutated buffer with [`crate::postgres::storage::xlog::log_newpage_buffers`]
+    /// before releasing it.
+    pub(crate) fn new_buffers_unlogged(&mut self, npages: usize) -> UnloggedBufferBatch {
+        const MAX_BATCH: usize = crate::postgres::storage::xlog::XLOG_FPI_BATCH_SIZE;
+        assert!(
+            npages <= MAX_BATCH,
+            "new_buffers_unlogged: npages={npages} exceeds XLOG_FPI_BATCH_SIZE ({MAX_BATCH})"
+        );
+        let fsm_vec: Vec<pg_sys::BlockNumber> = if npages == 0 {
+            Vec::new()
+        } else {
+            self.fsm().drain(self, npages).collect()
+        };
+        let mut batch = UnloggedBufferBatch {
+            buffers: [pg_sys::InvalidBuffer as pg_sys::Buffer; MAX_BATCH],
+            pos: 0,
+            len: 0,
+            owner: crate::postgres::resowner::ResourceOwnerStamp::current(),
+        };
+        for blockno in fsm_vec {
+            let pg_buffer = self.rbufacc.get_buffer_extended(
+                blockno,
+                std::ptr::null_mut(),
+                pg_sys::ReadBufferMode::RBM_ZERO_AND_LOCK,
+                None,
+            );
+            // Release the content lock immediately while keeping the pin so no
+            // buffer locks are held across subsequent ReadBuffer / extension calls.
+            unsafe {
+                pg_sys::LockBuffer(pg_buffer, pg_sys::BUFFER_LOCK_UNLOCK as _);
+            }
+            batch.buffers[batch.len] = pg_buffer;
+            batch.len += 1;
+        }
+        let extend_count = npages - batch.len;
+        if extend_count > 0 {
+            let (extended, extended_len) = self.rbufacc.bulk_extend_pinned(extend_count);
+            batch.buffers[batch.len..batch.len + extended_len]
+                .copy_from_slice(&extended[..extended_len]);
+            batch.len += extended_len;
+        }
+        batch
+    }
+
     /// Like [`Self::get_buffer_mut`] but bounded by `timeout`. Pins the buffer
     /// and then polls `ConditionalLockBuffer` until either the EXCLUSIVE lock
     /// is granted or the deadline passes. On timeout the pin is released and
@@ -1297,6 +1357,44 @@ impl BufferManager {
 
     pub fn is_create_index(&self) -> bool {
         self.rbufacc.rel().is_create_index()
+    }
+}
+
+pub(crate) struct UnloggedBufferBatch {
+    buffers: [pg_sys::Buffer; crate::postgres::storage::xlog::XLOG_FPI_BATCH_SIZE],
+    pos: usize,
+    len: usize,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
+}
+
+crate::impl_safe_drop!(UnloggedBufferBatch, |self| {
+    let owner = self.owner;
+    owner.run_if_live(|| unsafe {
+        for &pg_buffer in &self.buffers[self.pos..self.len] {
+            pg_sys::ReleaseBuffer(pg_buffer);
+        }
+    });
+});
+
+impl Iterator for UnloggedBufferBatch {
+    type Item = BufferMut;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.pos < self.len {
+            let pg_buffer = self.buffers[self.pos];
+            self.pos += 1;
+            unsafe {
+                pg_sys::LockBuffer(pg_buffer, pg_sys::BUFFER_LOCK_EXCLUSIVE as _);
+            }
+            block_tracker::track!(Write, unsafe { pg_sys::BufferGetBlockNumber(pg_buffer) });
+            return Some(BufferMut {
+                style: XlogStyle::Unlogged,
+                dirty: false,
+                inner: Buffer::new(pg_buffer),
+            });
+        }
+
+        None
     }
 }
 

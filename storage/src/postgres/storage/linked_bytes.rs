@@ -19,7 +19,7 @@
 use std::cmp::min;
 use std::collections::VecDeque;
 use std::fmt::Debug;
-use std::io::{Cursor, Read, Write};
+use std::io::Write;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -28,6 +28,7 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::blocklist;
 use crate::postgres::storage::buffer::{BufferManager, PageHeaderMethods, init_new_buffer};
 use crate::postgres::storage::fsm::FreeSpaceManager;
+use crate::postgres::storage::xlog::{XLOG_FPI_BATCH_SIZE, log_newpage_buffers};
 
 use std::cell::UnsafeCell;
 
@@ -135,63 +136,102 @@ pub struct LinkedBytesList {
 }
 
 pub struct LinkedBytesListWriter {
-    list: LinkedBytesList,
+    list: Option<LinkedBytesList>,
     blocklist_builder: blocklist::builder::BlockList,
     last_blockno: pg_sys::BlockNumber,
 }
 
 impl LinkedBytesListWriter {
-    pub unsafe fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        let mut data_cursor = Cursor::new(bytes);
-        let mut bytes_written = 0;
+    #[inline]
+    fn list(&self) -> &LinkedBytesList {
+        self.list
+            .as_ref()
+            .expect("LinkedBytesListWriter already finalized")
+    }
 
-        let new_buffers_needed = {
-            let buffer = self.list.bman.get_buffer(self.last_blockno);
-            let page = buffer.page();
-            let free_space = page.header().free_space();
-            ((bytes.len().saturating_sub(free_space)) as f64 / bm25_max_free_space() as f64).ceil()
-                as usize
-        };
-        let mut new_buffers = self.list.bman.new_buffers(new_buffers_needed);
+    #[inline]
+    fn list_mut(&mut self) -> &mut LinkedBytesList {
+        self.list
+            .as_mut()
+            .expect("LinkedBytesListWriter already finalized")
+    }
 
-        while bytes_written < bytes.len() {
+    pub unsafe fn write(&mut self, mut bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let rel = self.list().bman.buffer_access().rel().clone();
+        let mut pending_wal = Vec::with_capacity(XLOG_FPI_BATCH_SIZE);
+        // Reserve one slot in each XLOG_FPI batch for `cur_buf` (the existing tail block)
+        // so the entire chunk — including the final tail page — is WAL-logged in a single
+        // atomic batch with no unlogged dirty tail pages and at most 32 pinned buffers.
+        let max_new_per_chunk = XLOG_FPI_BATCH_SIZE - 1;
+
+        while !bytes.is_empty() {
             check_for_interrupts();
-            self.blocklist_builder.push(self.last_blockno);
 
-            let mut buffer = self.list.bman.get_buffer_mut(self.last_blockno);
-            let mut page = buffer.page_mut();
-            let free_space = page.header().free_space();
-            assert!(free_space <= bm25_max_free_space());
+            let first_free = {
+                let buffer = self.list().bman.get_buffer(self.last_blockno);
+                let free = buffer.page().header().free_space();
+                assert!(free <= bm25_max_free_space());
+                free
+            };
 
-            let bytes_to_write = min(free_space, bytes.len() - bytes_written);
-            if bytes_to_write == 0 {
-                let mut new_buffer = new_buffers.next().unwrap_or_else(|| {
-                    panic!(
-                        "{} buffers was not enough for {} bytes",
-                        new_buffers_needed,
-                        bytes.len()
-                    )
-                });
+            let max_chunk_bytes = first_free + max_new_per_chunk * bm25_max_free_space();
+            let chunk_len = bytes.len().min(max_chunk_bytes);
+            let (mut chunk, rest) = bytes.split_at(chunk_len);
+            bytes = rest;
 
-                // Set next blockno
-                let new_blockno = new_buffer.number();
-                let special = page.special_mut::<BM25PageSpecialData>();
-                special.next_blockno = new_blockno;
+            let new_buffers_needed = chunk_len
+                .saturating_sub(first_free)
+                .div_ceil(bm25_max_free_space());
+            let mut new_buffers = self
+                .list_mut()
+                .bman
+                .new_buffers_unlogged(new_buffers_needed);
 
-                // Initialize new page
-                new_buffer.init_page();
+            let last_blockno = self.last_blockno;
+            let mut cur_buf = self.list_mut().bman.get_buffer_mut_unlogged(last_blockno);
+            self.blocklist_builder.push(last_blockno);
 
-                self.last_blockno = new_blockno;
-                continue;
+            while !chunk.is_empty() {
+                let free_space = cur_buf.page().header().free_space();
+                assert!(free_space <= bm25_max_free_space());
+
+                let bytes_to_write = min(free_space, chunk.len());
+                if bytes_to_write == 0 {
+                    let mut new_buf = new_buffers.next().unwrap_or_else(|| {
+                        panic!("{new_buffers_needed} buffers was not enough for {chunk_len} bytes")
+                    });
+
+                    let new_blockno = new_buf.number();
+                    cur_buf
+                        .page_mut()
+                        .special_mut::<BM25PageSpecialData>()
+                        .next_blockno = new_blockno;
+
+                    new_buf.init_page();
+
+                    pending_wal.push(cur_buf);
+
+                    cur_buf = new_buf;
+                    self.last_blockno = new_blockno;
+                    self.blocklist_builder.push(self.last_blockno);
+                    continue;
+                }
+
+                let mut page = cur_buf.page_mut();
+                let page_slice = page
+                    .free_space_slice_mut(bytes_to_write)
+                    .expect("page is full");
+                page_slice.copy_from_slice(&chunk[..bytes_to_write]);
+                page.header_mut().pd_lower += bytes_to_write as u16;
+                chunk = &chunk[bytes_to_write..];
             }
 
-            let page_slice = page
-                .free_space_slice_mut(bytes_to_write)
-                .expect("page is full");
-            data_cursor.read_exact(page_slice)?;
-            bytes_written += bytes_to_write;
-
-            page.header_mut().pd_lower += bytes_to_write as u16;
+            pending_wal.push(cur_buf);
+            debug_assert!(pending_wal.len() <= XLOG_FPI_BATCH_SIZE);
+            log_newpage_buffers(&rel, &mut pending_wal);
         }
 
         Ok(())
@@ -205,33 +245,38 @@ impl LinkedBytesListWriter {
 
     /// The header block of the list being written.
     pub fn header_blockno(&self) -> pg_sys::BlockNumber {
-        self.list.header_blockno
+        self.list().header_blockno
     }
 
     /// Write the pending `BlockList` data to disk.  This must be called once, as soon as the caller
     /// is positive this [`LinkedBytesListWriter`] is itself complete and fully written to disk.
     pub fn finalize_and_write(mut self) -> std::io::Result<LinkedBytesList> {
-        // now that we're being finalized we can set the `last_blockno` of our metadata page
-        // to the one we've internally tracked during .write()
-        let mut header_buffer = self
+        let mut list = self
             .list
-            .bman
-            .get_buffer_mut(self.list.get_header_blockno());
+            .take()
+            .expect("LinkedBytesListWriter already finalized");
+        let rel = list.bman.buffer_access().rel().clone();
 
+        let blocklist = self.blocklist_builder.finish(&mut list.bman);
+
+        let header_blockno = list.get_header_blockno();
+        let mut header_buffer = list.bman.get_buffer_mut_unlogged(header_blockno);
         let mut header_page = header_buffer.page_mut();
         let metadata = header_page.contents_mut::<LinkedListData>();
         metadata.last_blockno = self.last_blockno;
 
-        if let Some((blockno, directory, overflow)) =
-            self.blocklist_builder.finish(&mut self.list.bman)
-        {
+        if let Some((blockno, directory, overflow)) = blocklist {
             metadata.blocklist_start = blockno;
             assert!(header_page.append_bytes(directory.encode()));
             header_page
                 .special_mut::<BM25PageSpecialData>()
                 .next_blockno = overflow;
         }
-        Ok(self.list)
+        let mut header_batch = vec![header_buffer];
+        unsafe {
+            log_newpage_buffers(&rel, &mut header_batch);
+        }
+        Ok(list)
     }
 }
 
@@ -244,7 +289,6 @@ impl Write for LinkedBytesListWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        // we don't do any buffering so there's nothing to flush
         Ok(())
     }
 }
@@ -394,7 +438,7 @@ impl LinkedBytesList {
     pub fn writer(self) -> LinkedBytesListWriter {
         let last_blockno = self.get_last_blockno();
         LinkedBytesListWriter {
-            list: self,
+            list: Some(self),
             blocklist_builder: Default::default(),
             last_blockno,
         }
@@ -811,6 +855,93 @@ mod tests {
             assert!((*special).xmax == pg_sys::InvalidTransactionId);
             blockno = (*special).next_blockno;
             pg_sys::UnlockReleaseBuffer(buffer);
+        }
+    }
+
+    #[pg_test]
+    unsafe fn test_linked_bytes_batched_wal() {
+        Spi::run(
+            "CREATE TABLE wal_batch_test (id SERIAL, data TEXT);
+             INSERT INTO wal_batch_test (data)
+             SELECT 'document ' || i || ' quick brown fox jumps over lazy dog'
+             FROM generate_series(1, 2000) i;
+             CREATE INDEX wal_batch_test_idx ON wal_batch_test USING paradedb (id, data);",
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'wal_batch_test_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let indexrel = PgSearchRelation::open(oid);
+
+        if indexrel.need_wal() {
+            let nblocks = pg_sys::RelationGetNumberOfBlocksInFork(
+                indexrel.as_ptr(),
+                pg_sys::ForkNumber::MAIN_FORKNUM,
+            );
+            let bman = BufferManager::new(&indexrel);
+            for blkno in 0..nblocks {
+                let buf = bman.get_buffer(blkno);
+                assert_ne!(
+                    buf.page().lsn(),
+                    0,
+                    "block {blkno} of freshly built index has zero LSN"
+                );
+            }
+        }
+
+        let page = bm25_max_free_space();
+        let chunk_size = (XLOG_FPI_BATCH_SIZE - 1) * page;
+        let total = 4 * chunk_size + 2 * page + 137;
+        let bytes: Vec<u8> = (0..total)
+            .map(|i| ((i * 31 + i / page) % 251) as u8)
+            .collect();
+
+        // Verify a partial write WAL-logs the tail block immediately (no unlogged dirty tail).
+        let partial_writer_list = LinkedBytesList::create_with_fsm(&indexrel);
+        let partial_start = partial_writer_list.get_start_blockno().0;
+        let initial_lsn = BufferManager::new(&indexrel)
+            .get_buffer(partial_start)
+            .page()
+            .lsn();
+        let mut partial_writer = partial_writer_list.writer();
+        partial_writer.write_all(b"partial-tail-wal-check").unwrap();
+        if indexrel.need_wal() {
+            let after_lsn = BufferManager::new(&indexrel)
+                .get_buffer(partial_start)
+                .page()
+                .lsn();
+            assert!(
+                after_lsn > initial_lsn,
+                "partial write did not advance tail block LSN ({initial_lsn} -> {after_lsn})"
+            );
+        }
+        let partial_list = partial_writer.finalize_and_write().unwrap();
+        assert_eq!(partial_list.read_all(), b"partial-tail-wal-check");
+
+        let wal_before = pg_sys::pgWalUsage.wal_records;
+        let mut writer = LinkedBytesList::create_with_fsm(&indexrel).writer();
+        for chunk in bytes.chunks(chunk_size) {
+            writer.write_all(chunk).unwrap();
+        }
+        let list = writer.finalize_and_write().unwrap();
+        let wal_records = pg_sys::pgWalUsage.wal_records - wal_before;
+
+        assert_eq!(list.read_all(), bytes);
+
+        if indexrel.need_wal() {
+            assert!(
+                wal_records <= 20,
+                "expected batched WAL records for ~126 pages, got {wal_records}"
+            );
+            let bman = BufferManager::new(&indexrel);
+            for blkno in list.freeable_blocks() {
+                let buf = bman.get_buffer(blkno);
+                assert_ne!(
+                    buf.page().lsn(),
+                    0,
+                    "block {blkno} of batched LinkedBytesList has zero LSN"
+                );
+            }
         }
     }
 }

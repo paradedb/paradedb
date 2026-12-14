@@ -86,9 +86,10 @@ fn chunk_size(bytes: &[u8]) -> (ChunkBlockCount, ChunkByteLength) {
 pub mod builder {
     use super::tree::Entry;
     use super::{Directory, chunk_size};
-    use crate::postgres::storage::block::BM25PageSpecialData;
+    use crate::postgres::storage::block::{BM25PageSpecialData, bm25_max_free_space};
     use crate::postgres::storage::blocklist::ChunkStyleTag;
-    use crate::postgres::storage::buffer::BufferManager;
+    use crate::postgres::storage::buffer::{BufferManager, BufferMut};
+    use crate::postgres::storage::xlog::{XLOG_FPI_BATCH_SIZE, log_newpage_buffers};
     use bitpacking::{BitPacker, BitPacker1x, BitPacker4x, BitPacker8x};
     use pgrx::pg_sys;
     use std::fmt::{Debug, Formatter};
@@ -302,52 +303,111 @@ pub mod builder {
                 }
             }
 
-            let mut chunks = std::mem::take(&mut self.chunks).into_iter();
-            let mut chunk = chunks.next()?;
-            let mut block = bman.new_buffer();
-            block.init_page();
-
-            let starting_blockno = block.number();
-            let mut ordinal = 0u32;
-            let mut entries = vec![Entry {
-                start: ordinal,
-                address: starting_blockno,
-            }];
-            loop {
-                let mut page = block.page_mut();
-
-                if page.can_fit(chunk.byte_len()) {
-                    // this chunk fits on this page, so write it there
-                    // TODO:  can probably write directly to the slice rather than going through a Vec<u8>
-                    let bytes = chunk.to_bytes();
-                    page.append_bytes(&bytes);
-                    ordinal = ordinal
-                        .checked_add(chunk_size(&bytes).0 as u32)
-                        .expect("too many blocks in component");
-
-                    chunk = match chunks.next() {
-                        Some(chunk) => chunk,
-                        None => break,
-                    }
-                } else {
-                    pgrx::check_for_interrupts();
-                    // this chunk doesn't fit on this page, so allocate another page
-                    let mut next_block = bman.new_buffer();
-                    next_block.init_page();
-
-                    // and link it to this one
-                    page.special_mut::<BM25PageSpecialData>().next_blockno = next_block.number();
-                    entries.push(Entry {
-                        start: ordinal,
-                        address: next_block.number(),
-                    });
-
-                    // and loop back around to write this chunk to the new page
-                    block = next_block;
-                }
+            let chunks = std::mem::take(&mut self.chunks);
+            if chunks.is_empty() {
+                return None;
             }
 
-            drop(block);
+            // Pre-encode chunks and group them into page-sized slices before acquiring
+            // any buffer pins or locks so no fallible PG call runs while holding buffer
+            // locks and batches can be WAL-logged in reverse (#5090) order.
+            let page_capacity = bm25_max_free_space();
+            let mut encoded_chunks: Vec<Vec<u8>> = Vec::with_capacity(chunks.len());
+            let mut page_groups: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
+            let mut page_start_idx = 0usize;
+            let mut page_start_ordinal = 0u32;
+            let mut page_used = 0usize;
+            let mut ordinal = 0u32;
+
+            for chunk in &chunks {
+                let bytes = chunk.to_bytes();
+                let byte_len = bytes.len();
+                debug_assert_eq!(byte_len, chunk.byte_len());
+                assert!(
+                    byte_len <= page_capacity,
+                    "blocklist chunk ({byte_len} bytes) exceeds page capacity ({page_capacity})"
+                );
+
+                if page_used > 0 && page_used + byte_len > page_capacity {
+                    page_groups.push((page_start_ordinal, page_start_idx..encoded_chunks.len()));
+                    page_start_idx = encoded_chunks.len();
+                    page_start_ordinal = ordinal;
+                    page_used = 0;
+                }
+
+                ordinal = ordinal
+                    .checked_add(chunk_size(&bytes).0 as u32)
+                    .expect("too many blocks in component");
+                page_used += byte_len;
+                encoded_chunks.push(bytes);
+            }
+            page_groups.push((page_start_ordinal, page_start_idx..encoded_chunks.len()));
+
+            let rel = bman.buffer_access().rel().clone();
+            let mut entries = vec![
+                Entry {
+                    start: 0,
+                    address: pg_sys::InvalidBlockNumber,
+                };
+                page_groups.len()
+            ];
+            let mut pending_wal = Vec::with_capacity(XLOG_FPI_BATCH_SIZE);
+            let mut next_batch_blockno = pg_sys::InvalidBlockNumber;
+
+            // Allocate, populate, and WAL-log mapping pages in reverse batch order (tail
+            // batch first) so every `next_blockno` points to an already-logged page.
+            let mut batch_end = page_groups.len();
+            while batch_end > 0 {
+                pgrx::check_for_interrupts();
+                let batch_start = batch_end.saturating_sub(XLOG_FPI_BATCH_SIZE);
+                let batch_len = batch_end - batch_start;
+
+                let mut batch_buffers = bman.new_buffers_unlogged(batch_len);
+                let mut prev_block: Option<BufferMut> = None;
+
+                for page_idx in batch_start..batch_end {
+                    let (start_ordinal, ref chunk_range) = page_groups[page_idx];
+                    let mut block = batch_buffers
+                        .next()
+                        .expect("new_buffers_unlogged returned fewer buffers than requested");
+                    let blockno = block.number();
+                    {
+                        let mut page = block.init_page();
+                        for bytes in &encoded_chunks[chunk_range.clone()] {
+                            assert!(page.append_bytes(bytes), "pre-grouped chunk did not fit");
+                        }
+                    }
+
+                    entries[page_idx] = Entry {
+                        start: start_ordinal,
+                        address: blockno,
+                    };
+
+                    if let Some(mut prev) = prev_block {
+                        prev.page_mut()
+                            .special_mut::<BM25PageSpecialData>()
+                            .next_blockno = blockno;
+                        pending_wal.push(prev);
+                    }
+                    prev_block = Some(block);
+                }
+
+                let mut last_in_batch = prev_block.expect("batch_len > 0");
+                last_in_batch
+                    .page_mut()
+                    .special_mut::<BM25PageSpecialData>()
+                    .next_blockno = next_batch_blockno;
+                pending_wal.push(last_in_batch);
+
+                next_batch_blockno = entries[batch_start].address;
+                unsafe {
+                    log_newpage_buffers(&rel, &mut pending_wal);
+                }
+
+                batch_end = batch_start;
+            }
+
+            let starting_blockno = entries[0].address;
             let (directory, overflow) = Directory::build(bman, entries);
             Some((starting_blockno, directory, overflow))
         }

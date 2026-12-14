@@ -9,7 +9,7 @@
     "README.md"
   ],
   "rules": [
-    "If you self-host Postgres, install `pg_search` for your cluster's major version. Add it to `shared_preload_libraries`, restart Postgres, then run `CREATE EXTENSION pg_search;` in each database that needs it. You don't need to move your data.",
+    "If you self-host Postgres, you can install the `pg_search` extension directly in your existing cluster without moving your data. We publish prebuilt binaries for Postgres 15 and later on GitHub.",
     "For production, we recommend ParadeDB Cloud. It's fully managed Postgres with native support for `pg_search` and tools for managing indexes and upgrading extensions. We handle backups, replication, and high availability.",
     "If you use Amazon RDS, Aurora, Supabase, Neon, GCP Cloud SQL, or another managed Postgres service, you can add ParadeDB without migrating. Postgres keeps ParadeDB in sync through native logical replication, so you don't need a third-party ETL tool.",
     "Keep writing to your primary and run search and analytics queries on a ParadeDB logical replica. You can keep this setup indefinitely or later consolidate both workloads on a single ParadeDB Cloud cluster.",

@@ -38,7 +38,9 @@ use crate::postgres::node::{NodeExt, WalkControl};
 
 use crate::api::operator::expr_contains_search_predicate;
 use crate::api::version::VersionInfo;
-use crate::api::{NullTestKind, OrderByFeature, OrderByInfo, ScoreOrderExpr, SortDirection};
+use crate::api::{
+    FieldName, NullTestKind, OrderByFeature, OrderByInfo, ScoreOrderExpr, SortDirection,
+};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
 use crate::postgres::customscan::CustomScan;
@@ -52,6 +54,7 @@ use crate::postgres::customscan::qual_inspect::{
 };
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
+use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
@@ -2030,7 +2033,7 @@ unsafe fn pathkey_is_asc(pathkey: *const pg_sys::PathKey) -> bool {
 }
 
 fn validate_vector_tiebreaker(
-    v_rti: pg_sys::Index,
+    (v_rti, v_column): &(pg_sys::Index, FieldName),
     source: &SourceContext,
     field_name: &str,
     is_null_test: bool,
@@ -2041,7 +2044,7 @@ fn validate_vector_tiebreaker(
             "JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY",
         ));
     }
-    if source.heap_rti != v_rti {
+    if source.heap_rti != *v_rti {
         return Err(JoinDeclineReason::new(
             "JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column",
         ));
@@ -2057,9 +2060,12 @@ fn validate_vector_tiebreaker(
                 )
         });
     if !is_sortable {
-        return Err(JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY tie-breaker '{field_name}' is not sortable in vector Top-K",
-        )));
+        return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+            column: v_column.clone(),
+            reason: VectorSortReason::TiebreakerNotSortable {
+                tiebreaker: Some(field_name.to_string()),
+            },
+        }));
     }
     Ok(())
 }
@@ -2084,7 +2090,8 @@ pub(super) unsafe fn validate_order_by(
     let has_window_aggs = !join_clause.window_aggs.is_empty();
     let has_distinct = join_clause.has_distinct;
     let source_rtis = collect_source_rtis(&sources);
-    let mut vector_order_rti: Option<pg_sys::Index> = None;
+    // The relation and column of a vector distance first key, once one is accepted.
+    let mut vector_order: Option<(pg_sys::Index, FieldName)> = None;
     let mut relevant_pathkey_idx: usize = 0;
 
     'pathkey: for pathkey_ptr in pathkeys.iter_ptr() {
@@ -2103,13 +2110,15 @@ pub(super) unsafe fn validate_order_by(
             continue;
         }
 
-        if vector_order_rti.is_some()
+        if let Some((_, column)) = &vector_order
             && relevant_pathkey_idx >= crate::index::reader::index::MAX_TOPK_FEATURES
         {
-            return Err(JoinDeclineReason::new(format!(
-                "JoinScan not used: vector distance ORDER BY supports at most {} sort columns",
-                crate::index::reader::index::MAX_TOPK_FEATURES,
-            )));
+            return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                column: column.clone(),
+                reason: VectorSortReason::TooManyKeys {
+                    max: crate::index::reader::index::MAX_TOPK_FEATURES,
+                },
+            }));
         }
 
         let is_asc = pathkey_is_asc(pathkey_ptr);
@@ -2145,10 +2154,11 @@ pub(super) unsafe fn validate_order_by(
                     .iter()
                     .any(|s| is_score_func_recursive(expr.cast(), s));
             if is_score {
-                if vector_order_rti.is_some() {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: pdb.score() cannot be used as a tie-breaker with vector distance ORDER BY",
-                    ));
+                if let Some((_, column)) = &vector_order {
+                    return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                        column: column.clone(),
+                        reason: VectorSortReason::ScoreTiebreak,
+                    }));
                 }
                 relevant_pathkey_idx += 1;
                 continue 'pathkey;
@@ -2165,7 +2175,7 @@ pub(super) unsafe fn validate_order_by(
                     )
                     && source_rtis.contains(&unnest_info.source_rti.0)
                 {
-                    if vector_order_rti.is_some() {
+                    if vector_order.is_some() {
                         candidate_decline = Some(JoinDeclineReason::new(
                             "JoinScan not used: lateral unnest columns cannot be used as tie-breakers with vector distance ORDER BY",
                         ));
@@ -2189,9 +2199,9 @@ pub(super) unsafe fn validate_order_by(
                         if let Some(resolved) =
                             source.resolve_fast_field(ResTarget::Attno(varattno), Access::Scalar)
                         {
-                            if let Some(v_rti) = vector_order_rti
+                            if let Some(vector_order) = &vector_order
                                 && let Err(err) = validate_vector_tiebreaker(
-                                    v_rti,
+                                    vector_order,
                                     source,
                                     &resolved.field.name(),
                                     is_null_test,
@@ -2204,9 +2214,21 @@ pub(super) unsafe fn validate_order_by(
                             is_fast = true;
                             break;
                         }
-                        candidate_decline = Some(JoinDeclineReason::new(format!(
-                            "JoinScan not used: ORDER BY column '{col_name}' is not columnar indexed (fast = true)",
-                        )));
+                        candidate_decline = Some(match &vector_order {
+                            // After the distance, a column the index cannot sort by is a
+                            // tiebreaker it cannot use.
+                            Some((v_rti, column)) if *v_rti == varno && !is_null_test => {
+                                JoinDeclineReason::VectorSort(VectorSortDecline {
+                                    column: column.clone(),
+                                    reason: VectorSortReason::TiebreakerNotSortable {
+                                        tiebreaker: Some(col_name),
+                                    },
+                                })
+                            }
+                            _ => JoinDeclineReason::new(format!(
+                                "JoinScan not used: ORDER BY column '{col_name}' is not columnar indexed (fast = true)",
+                            )),
+                        });
                         break;
                     }
                 }
@@ -2228,20 +2250,30 @@ pub(super) unsafe fn validate_order_by(
                         if source.heap_rti != varno {
                             continue;
                         }
+                        // The vector warnings need a LIMIT at this query level, as in Base Scan.
+                        let limit_decline = || {
+                            JoinDeclineReason::new(
+                                "JoinScan not used: vector distance ORDER BY requires a LIMIT clause",
+                            )
+                        };
+                        let Some(column) = source.get_attname((*var).varattno) else {
+                            continue;
+                        };
                         match vec_sort {
                             crate::postgres::customscan::orderby::SortExpressionType::VectorMetricMismatch {
                                 field_metric,
                                 op_metric,
                             } => {
-                                return Err(JoinDeclineReason::new(format!(
-                                    "JoinScan not used: ORDER BY uses the {} ({:?}) operator but the index attribute was built with the {} opclass ({:?}). Either change the ORDER BY operator to {} (matching the index opclass), or rebuild the index with the {} opclass on the vector column.",
-                                    op_metric.operator(),
-                                    op_metric,
-                                    field_metric.opclass_name(),
-                                    field_metric,
-                                    field_metric.operator(),
-                                    op_metric.opclass_name(),
-                                )));
+                                if !has_limit {
+                                    return Err(limit_decline());
+                                }
+                                return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                                    column,
+                                    reason: VectorSortReason::MetricMismatch {
+                                        index: field_metric,
+                                        operator: op_metric,
+                                    },
+                                }));
                             }
                             crate::postgres::customscan::orderby::SortExpressionType::VectorDistance { .. } => {
                                 if is_null_test {
@@ -2249,20 +2281,23 @@ pub(super) unsafe fn validate_order_by(
                                         "JoinScan not used: IS NULL / IS NOT NULL on vector distance ORDER BY is not supported",
                                     ));
                                 }
-                                if relevant_pathkey_idx != 0 {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY can only be the primary sort key",
-                                    ));
-                                }
-                                if !is_asc {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY only supports ascending (ASC) order",
-                                    ));
-                                }
                                 if !has_limit {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY requires a LIMIT clause",
-                                    ));
+                                    return Err(limit_decline());
+                                }
+                                let direction = SortDirection::from(arrow_schema::SortOptions {
+                                    descending: !is_asc,
+                                    nulls_first: (*pathkey_ptr).pk_nulls_first,
+                                });
+                                if let Some(reason) = VectorSortReason::for_distance_key(
+                                    root,
+                                    varno,
+                                    relevant_pathkey_idx,
+                                    direction,
+                                ) {
+                                    return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                                        column,
+                                        reason,
+                                    }));
                                 }
                                 if has_distinct {
                                     return Err(JoinDeclineReason::new(
@@ -2279,14 +2314,7 @@ pub(super) unsafe fn validate_order_by(
                                         "JoinScan not used: vector distance ORDER BY is only supported on the preserved side of INNER and SEMI equi-joins",
                                     ));
                                 }
-                                if ((*root).processed_tlist as *mut pg_sys::Node)
-                                    .contains_score_for_relation(score_funcoids(), source.heap_rti)
-                                {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: pdb.score() on the same table as a vector distance ORDER BY is not supported",
-                                    ));
-                                }
-                                vector_order_rti = Some(varno);
+                                vector_order = Some((varno, column));
                                 relevant_pathkey_idx += 1;
                                 continue 'pathkey;
                             }
@@ -2295,10 +2323,13 @@ pub(super) unsafe fn validate_order_by(
                     }
                 }
 
-                if vector_order_rti.is_some() && expr.contains_score() {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: pdb.score() cannot be used as a tie-breaker with vector distance ORDER BY",
-                    ));
+                if let Some((_, column)) = &vector_order
+                    && expr.contains_score()
+                {
+                    return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                        column: column.clone(),
+                        reason: VectorSortReason::ScoreTiebreak,
+                    }));
                 }
 
                 let mut found = false;
@@ -2306,9 +2337,9 @@ pub(super) unsafe fn validate_order_by(
                     if let Some(resolved) =
                         source.resolve_fast_field(ResTarget::Expr(expr), Access::Scalar)
                     {
-                        if let Some(v_rti) = vector_order_rti
+                        if let Some(vector_order) = &vector_order
                             && let Err(err) = validate_vector_tiebreaker(
-                                v_rti,
+                                vector_order,
                                 source,
                                 &resolved.field.name(),
                                 is_null_test,
@@ -2324,7 +2355,7 @@ pub(super) unsafe fn validate_order_by(
                 }
 
                 if !found
-                    && vector_order_rti.is_none()
+                    && vector_order.is_none()
                     && has_distinct
                     && expression_vars_all_fast(expr.cast(), &sources)
                 {
@@ -2336,7 +2367,31 @@ pub(super) unsafe fn validate_order_by(
                     continue 'pathkey;
                 }
 
-                if expr.contains_score() {
+                // A distance the arms above did not take, such as a wrapped distance or a query
+                // vector that is a subquery. Past the first key, the position is the reason.
+                let vector_decline = if has_limit {
+                    sources.iter().find_map(|source| {
+                        VectorSortDecline::for_expression(
+                            expr,
+                            crate::postgres::var::VarContext::from_planner(root),
+                            source,
+                            false,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let Some(decline) = vector_decline {
+                    let decline = if relevant_pathkey_idx == 0 {
+                        decline
+                    } else {
+                        VectorSortDecline {
+                            reason: VectorSortReason::NotFirstKey,
+                            ..decline
+                        }
+                    };
+                    candidate_decline = Some(JoinDeclineReason::VectorSort(decline));
+                } else if expr.contains_score() {
                     candidate_decline = Some(JoinDeclineReason::new(
                         "JoinScan not used: unsupported ORDER BY expression shape containing pdb.score(); only standalone pdb.score() or sums of pdb.score() across tables ('pdb.score(a) + pdb.score(b)') are supported",
                     ));

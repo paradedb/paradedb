@@ -199,6 +199,7 @@ use crate::postgres::customscan::mpp::launch::{exec_mpp_budget, mpp_budget};
 use crate::postgres::customscan::mpp::worker::{
     MppMetricsCollection, build_mpp_exec_context, build_mpp_plan_context,
 };
+use crate::postgres::customscan::vector_sort::VectorSortDecline;
 use crate::scan::deferred_encode::DeferredCtid;
 use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array};
 use arrow_buffer::ScalarBuffer;
@@ -262,6 +263,8 @@ pub enum JoinDeclineReason {
         message: String,
         details: Option<Vec<String>>,
     },
+    /// The vector index does not serve the join's vector distance ORDER BY.
+    VectorSort(VectorSortDecline),
 }
 
 impl JoinDeclineReason {
@@ -274,8 +277,8 @@ impl JoinDeclineReason {
 
     pub fn with_details(self, new_details: Vec<String>) -> Self {
         match self {
-            Self::ContainsAggregate => {
-                debug_assert!(false, "Cannot add details to ContainsAggregate");
+            Self::ContainsAggregate | Self::VectorSort(_) => {
+                debug_assert!(false, "Cannot add details to {self:?}");
                 self
             }
             Self::Message {
@@ -317,6 +320,9 @@ impl JoinDeclineReason {
                 } else {
                     JoinScan::add_planner_warning(message.as_str(), aliases);
                 }
+            }
+            Self::VectorSort(decline) => {
+                JoinScan::add_planner_warning(decline.warning(), aliases);
             }
         }
     }

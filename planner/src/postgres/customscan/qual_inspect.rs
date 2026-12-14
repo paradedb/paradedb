@@ -318,7 +318,8 @@ impl Qual {
         }
     }
 
-    /// Remove top-level heap predicates already guaranteed by ANN.
+    /// The vector scan already skips rows with a NULL value in the searched column,
+    /// so an explicit `embedding IS NOT NULL` check is redundant.
     pub fn elide_ann_null_tests(&mut self, null_tests: &[*mut pg_sys::Node]) {
         let is_redundant = |qual: &Self| matches!(qual, Self::HeapExpr { expr_node, .. } if null_tests.contains(expr_node));
         if let Self::And(conjuncts) = self {

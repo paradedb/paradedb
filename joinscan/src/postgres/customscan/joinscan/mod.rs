@@ -309,9 +309,13 @@ impl JoinDeclineReason {
             }
             Self::Message { message, details } => {
                 if let Some(details) = details {
-                    JoinScan::add_detailed_planner_warning(message, aliases, details.clone());
+                    JoinScan::add_detailed_planner_warning(
+                        message.as_str(),
+                        aliases,
+                        details.clone(),
+                    );
                 } else {
-                    JoinScan::add_planner_warning(message, aliases);
+                    JoinScan::add_planner_warning(message.as_str(), aliases);
                 }
             }
         }

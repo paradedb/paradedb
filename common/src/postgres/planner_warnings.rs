@@ -27,6 +27,30 @@ use crate::api::HashMap;
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 
+/// A planner warning's primary message, DETAIL and HINT.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WarningText {
+    pub message: String,
+    pub detail: Option<String>,
+    pub hint: Option<String>,
+}
+
+impl From<String> for WarningText {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            detail: None,
+            hint: None,
+        }
+    }
+}
+
+impl From<&str> for WarningText {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_string())
+    }
+}
+
 #[derive(Default)]
 pub struct WarningData {
     pub contexts: BTreeSet<String>,
@@ -36,8 +60,8 @@ pub struct WarningData {
 
 #[derive(Default)]
 struct PlannerWarningState {
-    /// Maps Category -> Generic warning message -> WarningData
-    warnings: HashMap<String, HashMap<String, WarningData>>,
+    /// Maps Category -> Generic warning text -> WarningData
+    warnings: HashMap<String, HashMap<WarningText, WarningData>>,
     /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
     /// If a context is in this set, we suppress any future warnings for it across all categories.
     successful_contexts: BTreeSet<String>,
@@ -93,15 +117,16 @@ impl ToWarningContexts for Vec<String> {
 ///
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
-/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause")
+/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause"),
+///   with an optional DETAIL and HINT
 /// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
 ///   Supported types:
 ///   - `()`: No context (global warning)
 ///   - `&str`: Single context
 ///   - `&Vec<String>`: List of contexts
-pub fn add_planner_warning<S1: Into<String>, S2: Into<String>, C: ToWarningContexts>(
+pub fn add_planner_warning<S1: Into<String>, C: ToWarningContexts>(
     category: S1,
-    message: S2,
+    message: impl Into<WarningText>,
     contexts: C,
 ) {
     add_detailed_planner_warning(category, message, contexts, Vec::<String>::new())
@@ -111,23 +136,23 @@ pub fn add_planner_warning<S1: Into<String>, S2: Into<String>, C: ToWarningConte
 ///
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
-/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause")
+/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause"),
+///   with an optional DETAIL and HINT
 /// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
 /// * `details` - Additional details (e.g. types) to union for this warning.
 pub fn add_detailed_planner_warning<
     S1: Into<String>,
-    S2: Into<String>,
     C: ToWarningContexts,
     D: IntoIterator<Item = String>,
 >(
     category: S1,
-    message: S2,
+    message: impl Into<WarningText>,
     contexts: C,
     details: D,
 ) {
     let ctxs = contexts.to_warning_contexts();
     let category_str = category.into();
-    let message_str = message.into();
+    let message_text = message.into();
     let had_contexts = !ctxs.is_empty();
 
     let details_vec: Vec<String> = details.into_iter().collect();
@@ -148,7 +173,7 @@ pub fn add_detailed_planner_warning<
         }
 
         let category_entry = state.warnings.entry(category_str).or_default();
-        let entry = category_entry.entry(message_str).or_default();
+        let entry = category_entry.entry(message_text).or_default();
         if !filtered_ctxs.is_empty() {
             entry.has_contexts = true;
         }
@@ -390,8 +415,8 @@ pub fn emit_planner_warnings() {
 
         // Flatten the map to iterate over all messages regardless of category
         for category_warnings in state.warnings.values() {
-            for (message, warning_data) in category_warnings.iter() {
-                let mut output = message.clone();
+            for (text, warning_data) in category_warnings.iter() {
+                let mut output = text.message.clone();
 
                 if !warning_data.details.is_empty() {
                     let details_label = if warning_data.details.len() > 1 {
@@ -408,9 +433,7 @@ pub fn emit_planner_warnings() {
                     output = format!("{output} ({details_label}: {details_str})");
                 }
 
-                if warning_data.contexts.is_empty() {
-                    messages.push(output);
-                } else {
+                if !warning_data.contexts.is_empty() {
                     let label = if warning_data.contexts.len() > 1 {
                         "tables"
                     } else {
@@ -423,8 +446,14 @@ pub fn emit_planner_warnings() {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(", ");
-                    messages.push(format!("{output} ({label}: {context_str})"));
+                    output = format!("{output} ({label}: {context_str})");
                 }
+
+                messages.push(WarningText {
+                    message: output,
+                    detail: text.detail.clone(),
+                    hint: text.hint.clone(),
+                });
             }
         }
 
@@ -436,17 +465,54 @@ pub fn emit_planner_warnings() {
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
             if messages.len() == 1 {
-                pgrx::error!("{}", messages[0]);
+                report_warning_text(&messages[0], pgrx::PgLogLevel::ERROR);
             } else {
-                let combined = messages.join("\n- ");
-                pgrx::error!("ParadeDB planner scan errors:\n- {combined}");
+                let combined = messages
+                    .iter()
+                    .map(|text| text.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n- ");
+                let mut hints: Vec<&str> = Vec::new();
+                for hint in messages.iter().filter_map(|text| text.hint.as_deref()) {
+                    if !hints.contains(&hint) {
+                        hints.push(hint);
+                    }
+                }
+                let combined = WarningText {
+                    message: format!("ParadeDB planner scan errors:\n- {combined}"),
+                    detail: None,
+                    hint: (!hints.is_empty()).then(|| hints.join("\n")),
+                };
+                report_warning_text(&combined, pgrx::PgLogLevel::ERROR);
             }
         } else {
-            for msg in messages {
-                pgrx::warning!("{msg}");
+            for text in &messages {
+                report_warning_text(text, pgrx::PgLogLevel::WARNING);
             }
         }
     });
+}
+
+/// Reports `text` at `level` with the SQLSTATE `pgrx::warning!` or `pgrx::error!` uses, adding
+/// its DETAIL and HINT when present.
+fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
+    if !level.is_interesting() {
+        return;
+    }
+    let code = if level == pgrx::PgLogLevel::ERROR {
+        pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR
+    } else {
+        pgrx::PgSqlErrorCode::ERRCODE_WARNING
+    };
+    let mut report =
+        pgrx::pg_sys::panic::ErrorReport::new(code, text.message.clone(), pgrx::function_name!());
+    if let Some(detail) = &text.detail {
+        report = report.set_detail(detail.clone());
+    }
+    if let Some(hint) = &text.hint {
+        report = report.set_hint(hint.clone());
+    }
+    report.report(level);
 }
 
 //

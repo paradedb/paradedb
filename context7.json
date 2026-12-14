@@ -10,7 +10,7 @@
   ],
   "rules": [
     "If you self-host Postgres, you can install the `pg_search` extension directly in your existing cluster without moving your data. We publish prebuilt binaries for Postgres 15 and later on GitHub.",
-    "We recommend ParadeDB Cloud for production. It is a fully managed Postgres platform with `pg_search` built in. You can manage your indexes and upgrade extensions while we take care of backups, replication, and high availability.",
+    "We recommend ParadeDB Cloud for production. It is a fully managed Postgres platform with `pg_search` built in. You can manage your indexes and the `pg_search` extension lifecycle while we take care of backups, replication, and high availability.",
     "If you're on Amazon RDS, Aurora, Supabase, Neon, GCP Cloud SQL, or another managed Postgres service, you can add ParadeDB without migrating. Postgres' native logical replication keeps the two in sync without a third-party ETL tool.",
     "Your application keeps writing to your primary and sends search and analytics queries to a ParadeDB logical replica. You can keep running both clusters indefinitely or move everything to a single ParadeDB Cloud cluster later.",
     "The ParadeDB replica needs Postgres 17 or later. Since replication is asynchronous, recent writes can take a moment to show up in search results. Postgres doesn't replicate schema changes, so you'll need to make them on both clusters.",

@@ -18,7 +18,7 @@
     "Follow ParadeDB WARNING and HINT messages to avoid deprecated SQL syntax.",
     "Prefer one wide ParadeDB index per table covering search, filter, sort, group, aggregate and join columns. Text uses Unicode tokenization by default. Use (category::pdb.literal) to index the whole value as one token.",
     "Prefer search operators over equivalent pdb.* query builders whenever possible. Use &&& for all tokens, ### for a phrase, ||| for any token and === for an exact indexed token. Use @@@ with a pdb.* builder when no specific operator fits.",
-    "Use the pdb.* schema for all ParadeDB functions, including pdb.score, pdb.snippet, pdb.agg and pdb.index_info. Follow V1 warning hints when migrating deprecated paradedb.* calls. Runtime settings such as paradedb.enable_custom_scan keep their prefix.",
+    "Use the pdb.* schema for all ParadeDB functions, including pdb.score, pdb.snippet, pdb.agg and pdb.index_info. Follow V1 warning hints when migrating deprecated paradedb.* calls.",
     "For BM25 ranking, pass an indexed column to pdb.score. For example, `SELECT id FROM mock_items WHERE description ||| 'running shoes' ORDER BY pdb.score(id) DESC, id LIMIT 10;`",
     "For fast filtered vector search, index embeddings and filter columns together in one ParadeDB index. Vector search works best on mostly static datasets. Keep filters in the same query block as `ORDER BY embedding <=> $1 LIMIT 10`.",
     "On 0.28.0+, use native pdb.vector(N) without installing pgvector. For cosine distance, use `CREATE INDEX items_search ON items USING paradedb (id, category, embedding pdb.vector_cosine_ops);`",

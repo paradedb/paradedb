@@ -23,7 +23,6 @@
     "Indexing your embeddings and filter columns together lets ParadeDB filter and search vectors in one index scan. For the 10 nearest matches within a category, the `WHERE` clause belongs in the same query as `ORDER BY embedding <=> $1 LIMIT 10`.",
     "As of ParadeDB 0.28.0, you can use `pdb.vector(N)`, so you don't need pgvector. Here's how to index it for cosine distance.\n`CREATE INDEX items_search ON items USING paradedb (id, category, embedding pdb.vector_cosine_ops);`",
     "If you already have a pgvector `vector(N)` column, you can index it as is with pgvector's own cosine operator class.\n`CREATE INDEX items_search ON items USING paradedb (id, category, embedding vector_cosine_ops);`",
-    "Vector search works best on mostly static datasets while we develop incremental index maintenance.",
     "With hybrid search, you can set a separate `LIMIT` for the top BM25 matches and the nearest vectors. Reciprocal rank fusion (RRF) combines the results based on their position in each list.",
     "For most aggregations, you can use standard Postgres functions and `GROUP BY`. For facets and histograms, `pdb.agg` also supports Elasticsearch-compatible JSON aggregations.",
     "You can query normalized tables directly. There are some limitations on which joins and aggregates ParadeDB can accelerate, so it's worth checking `EXPLAIN` for a ParadeDB custom scan.",

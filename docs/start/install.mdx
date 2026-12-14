@@ -50,7 +50,7 @@ The `latest` tag uses PostgreSQL 19. For PostgreSQL 15 through 18, choose the co
 </Tab>
 <Tab title="Postgres.app">
 
-If you're developing locally on macOS with [Postgres.app](https://postgresapp.com/), you can install our Postgres extension, `pg_search`, directly into your cluster running PostgreSQL 18+.
+If you're developing locally on macOS with [Postgres.app](https://postgresapp.com/), you can install our Postgres extension directly into your cluster running PostgreSQL 18+.
 
 1. Download and run the `pg_search` installer for your PostgreSQL version from the [Postgres.app extensions page](https://postgresapp.com/extensions/).
 2. Connect to your database via `psql`, run `SHOW config_file;` to locate `postgresql.conf`, then add `pg_search` to `shared_preload_libraries`:
@@ -70,7 +70,7 @@ CREATE EXTENSION pg_search;
 </Tab>
 <Tab title="Self-Hosted PostgreSQL">
 
-If you already self-host PostgreSQL, you can install our Postgres extension, `pg_search`, directly in your existing cluster.
+If you already self-host PostgreSQL, you can install our Postgres extension directly in your existing cluster.
 
 We provide prebuilt binaries for PostgreSQL 15 through 19 on Debian, Ubuntu, Red Hat Enterprise Linux, and macOS. See the [Self-Hosted PostgreSQL guide](/operate/deploy/self-hosted/extension) for supported OS versions and installation instructions for each platform.
 

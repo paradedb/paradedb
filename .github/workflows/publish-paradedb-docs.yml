@@ -78,8 +78,8 @@ jobs:
           mention: "<!subteam^S0BLE20RYPM|@pg_search-maintainers>"
           title: "${{ github.workflow }} Failed"
 
-  refresh:
-    name: Refresh Website MCP
+  refresh-paradedb-mcp:
+    name: Refresh ParadeDB MCP
     needs: publish-paradedb-docs
     if: >-
       !cancelled() && github.repository == 'paradedb/paradedb' &&

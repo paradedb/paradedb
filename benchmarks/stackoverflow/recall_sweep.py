@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -149,23 +150,32 @@ def time_probe(command, output, stem, probe):
 def time_operating_points(command, output, stem, name):
     """Convert confirmed fixed-recall timings to the benchmark publisher's format."""
     report = read_report(output, stem)
-    selected_probes = report["data"]["variants"][stem]["targets"]
+    variant = report["data"]["variants"][stem]
+    variant["points"].sort(
+        key=lambda point: (point["metrics"]["latency"]["p50_ms"], int(point["value"])),
+    )
     measured, rows, timings = {}, [], []
     for target in report["config"]["search"]["sweep"]["targets"]:
         label = f"{name}@r{target * 100:.0f}"
-        if str(target) not in selected_probes:
+        if str(target) not in variant["targets"]:
             rows.append(f"| `{label}` | Not reached | — | — |")
             continue
-        probe = selected_probes[str(target)]["value"]
-        if probe not in measured:
-            measured[probe] = time_probe(
-                command, output / "timings" / probe, stem, probe
-            )
-        point = measured[probe]
-        recall, latency = point["recall"]["recall"], point["latency"]
-        if recall < target:
-            rows.append(f"| `{label}` | {probe} | {recall:.1%} (below target) | — |")
+        for candidate in variant["points"]:
+            recall = candidate["metrics"]["recall"]["recall"]
+            if recall < target and not math.isclose(recall, target):
+                continue
+            probe = candidate["value"]
+            if probe not in measured:
+                measured[probe] = time_probe(
+                    command, output / "timings" / probe, stem, probe
+                )
+            recall = measured[probe]["recall"]["recall"]
+            if recall >= target or math.isclose(recall, target):
+                break
+        else:
+            rows.append(f"| `{label}` | Below target on repeat | — | — |")
             continue
+        latency = measured[probe]["latency"]
         rows.append(
             f"| `{label}` | {probe} | {recall:.2%} | {latency['mean_ms']:.2f} ms |"
         )

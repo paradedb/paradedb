@@ -396,8 +396,9 @@ mod tests {
     use datafusion::physical_plan::displayable;
     use datafusion::physical_plan::repartition::RepartitionExec;
     use pgrx::prelude::*;
+    use tantivy::vector::Nulls;
 
-    use crate::api::{FieldName, OrderByInfo, QueryVector, SortDirection};
+    use crate::api::{FieldName, OrderByInfo, QueryVector, SortDirection, VectorDistinctKey};
     use crate::query::SearchQueryInput;
     use crate::scan::lazy_sort::{LazyParallelMode, LazySortConfig, TopKSelectivity};
     use crate::vector::metric::VectorMetric;
@@ -435,7 +436,10 @@ mod tests {
                     rti: 0,
                     query_vector: QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                     metric: VectorMetric::L2,
-                    distinct_by: distinct.then(|| FieldName::from("post_id")),
+                    distinct_by: distinct.then(|| VectorDistinctKey {
+                        field: FieldName::from("post_id"),
+                        nulls: Nulls::Group,
+                    }),
                 },
                 direction: SortDirection::AscNullsLast,
             }]),

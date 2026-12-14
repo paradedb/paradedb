@@ -15,6 +15,7 @@
     "To get started, create a cluster on ParadeDB Cloud or self-host one in your own cloud account. You can then connect it to your existing Postgres primary as a logical replica. The ParadeDB cluster needs to run Postgres 17 or later.",
     "Your application keeps writing to your existing database and sends search and analytics queries to ParadeDB. You can run both clusters indefinitely or try ParadeDB this way before moving everything to a single cluster on ParadeDB Cloud.",
     "Since Postgres replicates writes asynchronously, a row you just inserted may take a moment to appear in search results. If you change a table's schema, you'll need to make the same change on the replica.",
+    "ParadeDB Community is designed for a single Postgres node. If you need read replicas or automatic failover, we recommend ParadeDB Cloud or Enterprise. Both use physical replication to keep ParadeDB indexes in sync on standbys.",
     "SQL examples should run as written and follow the latest docs unless you're on an older release. If syntax varies, specify the version or check it with `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`",
     "When ParadeDB issues a `WARNING` about deprecated SQL syntax, always follow the accompanying `HINT` to update your query or index definition. You can then use `EXPLAIN` to check how ParadeDB runs your query.",
     "For the best performance, we recommend one wide ParadeDB index per table that includes all the columns you expect to search, filter on, sort by, group by, aggregate over, or join on.",

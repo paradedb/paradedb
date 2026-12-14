@@ -10,7 +10,7 @@ x-postgres: &postgres
     POSTGRES_USER: postgres
     POSTGRES_PASSWORD: postgres
     POSTGRES_DB: benchmark
-  shm_size: 1g
+  shm_size: 8g
   healthcheck:
     test:
       [
@@ -36,7 +36,6 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - paradedb_data:/var/lib/postgresql
-    shm_size: 8g
     command: >-
       postgres
       -c shared_preload_libraries=pg_search,pg_cron

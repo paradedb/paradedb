@@ -147,15 +147,15 @@ jobs:
           token: ${{ steps.pdbench_token.outputs.token }}
           persist-credentials: false
 
-      - name: Build pdbench
-        if: matrix.suite == 'vector'
-        uses: ./.github/actions/build-pdbench
-
-      - name: Install PostgreSQL Client
+      - name: Install pdbench Dependencies
         if: matrix.suite == 'vector'
         uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
         with:
-          packages: postgresql-client
+          packages: postgresql-client build-essential pkg-config libssl-dev clang lld
+
+      - name: Build pdbench
+        if: matrix.suite == 'vector'
+        uses: ./.github/actions/build-pdbench
 
       - name: Test Cohere Benchmark Helpers
         if: matrix.suite == 'vector'

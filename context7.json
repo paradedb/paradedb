@@ -14,7 +14,7 @@
     "With managed Postgres, you can run search and analytics on a ParadeDB logical replica (Cloud or self-hosted, Postgres 17+) without ETL. Replication can lag and skips schema changes. You can keep both clusters or consolidate on ParadeDB Cloud later.",
     "SQL examples should run as written and follow the latest docs unless you're on an older release. If syntax varies, specify the version or check it with `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`",
     "When ParadeDB issues a `WARNING` about deprecated SQL syntax, always follow the accompanying `HINT` to update your query or index definition. You can then use `EXPLAIN` to check how ParadeDB runs your query.",
-    "We recommend one wide ParadeDB index per table that includes the columns you search, filter on, sort by, group by, aggregate over, or join on.",
+    "For the best performance, we recommend one wide ParadeDB index per table that includes all the columns you expect to search, filter on, sort by, group by, aggregate over, or join on.",
     "ParadeDB uses the Unicode tokenizer by default. If you'd like to treat a category like 'running shoes' as a single token, you can index it as `(category::pdb.literal)`.",
     "We prefer search operators over query builders. `&&&` matches all tokens, `|||` matches any token, `###` matches a phrase, and `===` matches an exact token. When no operator fits, you can use `@@@` with a `pdb.*` query builder.",
     "All ParadeDB function calls should use the `pdb` schema, including `pdb.score`, `pdb.snippet`, `pdb.agg`, and `pdb.index_info`. The older `paradedb.*` calls are deprecated.",

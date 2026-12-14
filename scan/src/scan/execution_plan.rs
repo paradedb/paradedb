@@ -65,7 +65,7 @@ use datafusion_proto::physical_plan::{
 use futures::Stream;
 use pgrx::pg_sys;
 use tantivy::Score;
-use tantivy::vector::VectorFilterStrategy;
+use tantivy::vector::{Nulls, VectorFilterStrategy};
 
 use crate::api::{HashMap, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
@@ -1739,6 +1739,16 @@ impl DisplayAs for PgSearchScanPlan {
         }
         if let Some(ref lazy_sort) = self.lazy_sort {
             write!(f, ", lazy_sort={}", lazy_sort.initial_window as usize)?;
+        }
+        if let Some(OrderByFeature::VectorDistance {
+            distinct_by: Some(key),
+            ..
+        }) = self.vector_order_by().map(|order_by| &order_by.feature)
+        {
+            write!(f, ", distinct_by={}", key.field)?;
+            if key.nulls == Nulls::Exclude {
+                write!(f, " (excludes nulls)")?;
+            }
         }
         // Only a projected deferred column leaves the scan as ordinals; a string column the
         // plan did not defer is decoded here whatever the setting says.

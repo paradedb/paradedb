@@ -29,7 +29,7 @@
 //! ensuring that we only replace window functions with ParadeDB placeholders
 //! when we are certain that the query can be executed as a Top K query.
 
-use crate::api::{FieldName, QueryVector};
+use crate::api::{FieldName, QueryVector, SortDirection};
 use crate::index::reader::index::MAX_TOPK_FEATURES;
 use crate::nodecast;
 use crate::postgres::customscan::aggregatescan::join_targetlist::unwrap_to_var;
@@ -37,6 +37,7 @@ use crate::postgres::customscan::builders::custom_path::OrderByStyle;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::score_funcoids;
+use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::rel::PgSearchRelation;
@@ -201,6 +202,7 @@ pub unsafe fn analyze_sort_expression(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: Option<&SourceContext>,
+    allow_init_plan: bool,
 ) -> Option<(SortExpressionType, *mut pg_sys::Var, Option<FieldName>)> {
     // Strip order-preserving wrappers (e.g. `id + 0`, RelabelType, CoerceToDomain)
     // so that the expression reaches the pattern-matching below in canonical form.
@@ -226,7 +228,8 @@ pub unsafe fn analyze_sort_expression(
     }
 
     if let Some(source_context) = source
-        && let Some((var, vector_sort)) = extract_vector_distance(node, context, source_context)
+        && let Some((var, vector_sort)) =
+            extract_vector_distance(node, context, source_context, allow_init_plan)
     {
         let field_name = source_context.get_attname((*var).varattno);
         return Some((vector_sort, var, field_name));
@@ -282,6 +285,7 @@ pub unsafe fn extract_vector_distance(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
+    allow_init_plan: bool,
 ) -> Option<(*mut pg_sys::Var, SortExpressionType)> {
     let opexpr = nodecast!(OpExpr, node)?;
     let op_metric = VectorMetric::from_opoid((*opexpr).opno)?;
@@ -331,41 +335,33 @@ pub unsafe fn extract_vector_distance(
         ));
     }
 
-    if let Some(param) = nodecast!(Param, value_node) {
-        // Only PARAM_EXTERN values (prepared-statement bindings) live in
-        // EState.es_param_list_info. PARAM_EXEC (subplan params) require
-        // a different resolution path that we don't yet support — leave
-        // those queries to fall back to a regular sort.
-        if (*param).paramkind != pg_sys::ParamKind::PARAM_EXTERN {
-            return None;
-        }
-        return Some((
-            var_node,
-            SortExpressionType::VectorDistance {
-                query_vector: QueryVector::Param((*param).paramid),
-                metric: op_metric,
-            },
-        ));
-    }
-
-    if pg_sys::contain_volatile_functions(value_node) || pg_sys::contain_var_clause(value_node) {
+    if value_node.contains_type(pg_sys::NodeTag::T_SubPlan)
+        || value_node.contains_type(pg_sys::NodeTag::T_SubLink)
+        || pg_sys::contain_volatile_functions(value_node)
+        || pg_sys::contain_var_clause(value_node)
+    {
         return None;
     }
-    let serialized = {
-        let c_str = pg_sys::nodeToString(value_node.cast());
-        if c_str.is_null() {
+
+    let query_vector = if let Some(param) = nodecast!(Param, value_node)
+        && (*param).paramkind == pg_sys::ParamKind::PARAM_EXTERN
+    {
+        QueryVector::Param((*param).paramid)
+    } else if value_node.contains_exec_param() {
+        let VarContext::Planner(root) = context else {
+            return None;
+        };
+        if !allow_init_plan || value_node.contains_correlated_param(root) {
             return None;
         }
-        let owned = std::ffi::CStr::from_ptr(c_str)
-            .to_string_lossy()
-            .into_owned();
-        pg_sys::pfree(c_str.cast());
-        owned
+        QueryVector::InitPlan(node_to_string_owned(value_node))
+    } else {
+        QueryVector::Expr(node_to_string_owned(value_node))
     };
     Some((
         var_node,
         SortExpressionType::VectorDistance {
-            query_vector: QueryVector::Expr(serialized),
+            query_vector,
             metric: op_metric,
         },
     ))
@@ -483,6 +479,7 @@ where
                 expr_to_analyze.cast(),
                 VarContext::from_planner(root),
                 Some(context),
+                true,
             ) {
                 // Verify the var belongs to the correct relation (either the relation itself or its parent)
                 if !is_varno_valid_for_relation(
@@ -495,6 +492,12 @@ where
 
                 match sort_type {
                     SortExpressionType::Score => {
+                        if matches!(
+                            pathkey_styles.first(),
+                            Some(OrderByStyle::VectorDistance { .. })
+                        ) {
+                            continue;
+                        }
                         pathkey_styles.push(OrderByStyle::Score {
                             pathkey,
                             rti: context.heap_rti,
@@ -555,13 +558,19 @@ where
                         metric,
                     } => {
                         if let Some(field_name) = field_name_opt {
-                            pathkey_styles.push(OrderByStyle::VectorDistance {
+                            let style = OrderByStyle::VectorDistance {
                                 pathkey,
                                 name: field_name,
                                 rti: context.heap_rti,
                                 query_vector: query_vector.clone(),
                                 metric,
-                            });
+                            };
+                            if !pathkey_styles.is_empty()
+                                || style.direction() != SortDirection::AscNullsLast
+                            {
+                                continue;
+                            }
+                            pathkey_styles.push(style);
                             found_valid_member = true;
                             break;
                         }
@@ -652,6 +661,7 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 expr,
                 VarContext::from_query(parse),
                 target_relation_context.as_ref(),
+                false,
             )
         };
         let Some((sort_type, var, field_name_opt)) = sort_info else {
@@ -749,8 +759,12 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 }
             }
             SortExpressionType::VectorDistance { .. } => {
-                // Vector distance is always valid if the field exists in the index
-                continue;
+                let direction = unsafe {
+                    SortDirection::from_sort_op((*sort_clause).sortop, (*sort_clause).nulls_first)
+                };
+                if position != 0 || direction != Some(SortDirection::AscNullsLast) {
+                    return false;
+                }
             }
             SortExpressionType::VectorMetricMismatch { .. } => {
                 // Operator/opclass disagreement; not pushable.

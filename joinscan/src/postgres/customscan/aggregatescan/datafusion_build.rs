@@ -2207,10 +2207,18 @@ pub unsafe fn populate_required_fields(
             })?;
         }
 
-        // Aggregate arguments - match by plan_position.
+        // Aggregate arguments - match by plan_position. A vector distance reads the source's
+        // vector score, which the scan computes rather than a fast field it stores.
         for agg in &targetlist.aggregates {
             for r in &agg.field_refs {
-                if source.plan_position == r.plan_position {
+                if source.plan_position != r.plan_position {
+                    continue;
+                }
+                if let super::join_targetlist::AggKind::VectorDistance(_) = agg.agg_kind {
+                    source
+                        .scan_info
+                        .add_field(0, WhichFastField::vector_score());
+                } else {
                     let attno = r.attno;
                     let field_name = &r.field_name;
                     require_fast_field(source, &context, attno, || {

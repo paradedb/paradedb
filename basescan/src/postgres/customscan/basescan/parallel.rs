@@ -267,7 +267,7 @@ impl ParallelQueryCapable for BaseScan {
         let query = unsafe { (*pscan_state).query(query_area(state)) }
             .expect("should be able to read the query from the ParallelScanState");
         state.custom_state_mut().vector_routing_pending =
-            state.custom_state().needs_vector_routing();
+            unsafe { (*pscan_state).vector_search_budget.is_some() };
         state
             .custom_state_mut()
             .set_base_search_query_input(Arc::new(query));

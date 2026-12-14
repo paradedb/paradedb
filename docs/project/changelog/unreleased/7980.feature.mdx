@@ -1,0 +1,5 @@
+---
+header: features
+---
+
+- ParadeDB can now use its approximate nearest-neighbor index when a scalar subquery supplies the query vector for a single-table search with `ORDER BY` distance and `LIMIT`. Previously these queries used an exact PostgreSQL sort. The approximate scan can return a different set of neighbors.

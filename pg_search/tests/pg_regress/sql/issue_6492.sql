@@ -191,11 +191,13 @@ SELECT count(*) AS total, count(pdb.snippet(body)) AS snippets,
        count(*) FILTER (WHERE pdb.score(id) > 0) AS scored, sum(id) AS id_sum
 FROM issue_6492_parallel WHERE body @@@ $1 AND lib = $2;
 
+SET paradedb.planner_warnings = off;
 SET plan_cache_mode = force_generic_plan;
 -- the scan line only: the worker count follows the segment count
 SELECT * FROM issue_6492_explain_analyze($$EXECUTE parallel_snippets('contrato', 'lib1')$$);
 EXECUTE parallel_snippets('contrato', 'lib1');
 EXECUTE parallel_snippets('contrato', 'lib3');
+RESET paradedb.planner_warnings;
 
 -- the same results from custom plans
 SET plan_cache_mode = force_custom_plan;

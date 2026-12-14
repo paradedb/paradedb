@@ -68,7 +68,9 @@ CREATE EXTENSION pg_search;
 </Tab>
 <Tab title="Self-Hosted PostgreSQL">
 
-You can install the `pg_search` extension directly on a Postgres server you manage without Docker or a custom image. ParadeDB supports PostgreSQL 15 through 19. We provide [prebuilt packages](/operate/deploy/self-hosted/extension) for Debian, Ubuntu, RHEL, and macOS.
+If you already self-host PostgreSQL, you can install our Postgres extension, `pg_search`, directly in your existing cluster.
+
+We provide prebuilt binaries for PostgreSQL 15 through 19 on Debian, Ubuntu, Red Hat Enterprise Linux, and macOS. See the [Self-Hosted PostgreSQL guide](/operate/deploy/self-hosted/extension) for supported OS versions and installation instructions for each platform.
 
 On Debian or Ubuntu, download the `.deb` package for your OS release, Postgres major version, and CPU architecture. Save it as `pg_search.deb` and run this command from the download directory.
 

@@ -396,6 +396,7 @@ mod tests {
     use datafusion::physical_plan::displayable;
     use datafusion::physical_plan::repartition::RepartitionExec;
     use pgrx::prelude::*;
+    use tantivy::vector::Nulls;
 
     use crate::api::{FieldName, OrderByInfo, QueryVector, SortDirection, VectorDistinctKey};
     use crate::query::SearchQueryInput;
@@ -437,7 +438,7 @@ mod tests {
                     metric: VectorMetric::L2,
                     distinct_by: distinct.then(|| VectorDistinctKey {
                         field: FieldName::from("post_id"),
-                        include_nulls: true,
+                        nulls: Nulls::Group,
                     }),
                 },
                 direction: SortDirection::AscNullsLast,

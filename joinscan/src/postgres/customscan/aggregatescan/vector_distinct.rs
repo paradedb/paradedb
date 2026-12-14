@@ -35,6 +35,7 @@ use crate::query::pdb_query::pdb;
 use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
 use std::sync::Arc;
+use tantivy::vector::Nulls;
 
 /// Extracts the query for the pushdown, returning its target list and the distinct key, when the
 /// query has the shape the pushdown takes. `None` leaves the query to ordinary aggregation.
@@ -167,18 +168,15 @@ pub(super) fn attach_distinct_key(
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
     if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
-        let include_nulls = if let ScanMode::Standard { query } = &mut source.scan_info.mode
+        let nulls = if let ScanMode::Standard { query } = &mut source.scan_info.mode
             && let Some(query_without_exists) = query.without_required_exists(&key)
         {
             *query = Arc::new(query_without_exists);
-            false
+            Nulls::Exclude
         } else {
-            true
+            Nulls::Group
         };
-        *distinct_by = Some(VectorDistinctKey {
-            field: key,
-            include_nulls,
-        });
+        *distinct_by = Some(VectorDistinctKey { field: key, nulls });
     }
     source.scan_info.vector_order_by = Some(order_by);
 }

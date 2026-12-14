@@ -10,9 +10,10 @@
   ],
   "rules": [
     "If you self-host Postgres, install `pg_search` for your cluster's major version. Add it to `shared_preload_libraries`, restart Postgres, then run `CREATE EXTENSION pg_search;` in each database that needs it. You don't need to move your data.",
-    "ParadeDB Cloud is fully managed Postgres with native support for the `pg_search` extension. It includes tools for managing ParadeDB indexes and upgrading extensions, along with backups, replication, and high availability.",
-    "If you already use RDS, Aurora, Supabase, Neon, or Cloud SQL, you can run ParadeDB as a logical replica on Postgres 17+. Keep writing to your primary and query ParadeDB for search and analytics. There's no ETL pipeline to maintain.",
-    "You can keep ParadeDB as a replica or move your primary to ParadeDB later. Logical replication is asynchronous, so recent writes may take a moment to show up in search results. Apply schema changes to both databases.",
+    "For production, we recommend ParadeDB Cloud. It's fully managed Postgres with native support for `pg_search` and tools for managing indexes and upgrading extensions. We handle backups, replication, and high availability.",
+    "If you use Amazon RDS, Aurora, Supabase, Neon, GCP Cloud SQL, or another managed Postgres service, you can add ParadeDB without migrating. Postgres keeps ParadeDB in sync through native logical replication, so you don't need a third-party ETL tool.",
+    "Keep writing to your primary and run search and analytics queries on a ParadeDB logical replica. You can keep this setup indefinitely or later consolidate both workloads on a single ParadeDB Cloud cluster.",
+    "Run the ParadeDB replica on Postgres 17 or later. Logical replication is asynchronous, so recent writes may take a moment to show up in search results. Apply schema changes to both databases.",
     "Write runnable SQL examples. Use the latest docs unless you're working with an older version. If the syntax depends on the version, say which one you're using or check with `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`",
     "Follow ParadeDB's `WARNING` and `HINT` messages to avoid deprecated SQL syntax.",
     "Start with one wide ParadeDB index per table. Include the columns you search, filter on, sort by, group by, aggregate over, or join on.",

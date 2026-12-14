@@ -1,11 +1,11 @@
--- A vector distance ORDER BY ... LIMIT that the vector index does not serve falls back to a
--- PostgreSQL sort and raises one planner warning with a DETAIL and a HINT. One case per reason,
--- in Base Scan with and without a search predicate and in Join Scan; each control is served by
--- the index and raises none. Two shapes that returned wrong rows are checked against
--- PostgreSQL's own results.
+-- A vector distance ORDER BY ... LIMIT that the ParadeDB index does not serve falls back to a
+-- PostgreSQL sort and raises one planner warning with a HINT. One case per reason, in Base Scan
+-- with and without a search predicate and in Join Scan; each control is served by the index and
+-- raises none. Two shapes that returned wrong rows are checked against PostgreSQL's own results.
+-- vector_sort_hints runs the query each HINT recommends.
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
--- The DETAIL and HINT are part of the output.
+-- The HINT is part of the output.
 \set VERBOSITY default
 SET max_parallel_workers_per_gather = 0;
 -- Distinct cosine distances to [1,0,0], bodies of different lengths, and one NULL vector.

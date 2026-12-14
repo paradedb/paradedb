@@ -778,12 +778,9 @@ name = "benchmarks"
 version = "0.28.0"
 dependencies = [
  "anyhow",
- "approx",
  "clap",
- "distrs",
  "duckdb",
  "regex",
- "rstest",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -2605,12 +2602,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "distrs"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2906d3628a885aa49a23b88e71f63e51ae8df41cd76652287f0a6179a11833a9"
 
 [[package]]
 name = "dlib"

@@ -1,9 +1,9 @@
 # workflows/benchmark-pg_search-queries.yml
 #
-# Benchmark pg_search (Queries)
-# Run the Stack Overflow queries benchmark suite against pg_search, one job per index layout.
+# Benchmark pg_search (Stack Overflow)
+# Run the Stack Overflow queries benchmark suite against pg_search, one job per size and index layout.
 
-name: Benchmark pg_search (Queries)
+name: Benchmark pg_search (Stack Overflow)
 
 # Run Stack Overflow nightly on main, on labeled PRs, or manually.
 on:
@@ -20,7 +20,7 @@ on:
         options: [spot, on-demand]
         default: spot
       commit:
-        description: "A specific commit hash or tag to benchmark. Uses `main` if not specified."
+        description: "A specific commit hash or tag to benchmark. Defaults to the triggering commit."
         required: false
         default: ""
       size:
@@ -50,12 +50,12 @@ on:
         type: boolean
         default: true
       use_benchmarks_from_ref:
-        description: "Whether to use benchmark code from the specified commit instead of main. Actions always come from this workflow."
+        description: "Use the Stack Overflow SQL and dataset config from the specified commit."
         required: false
         type: boolean
         default: false
       publish_baseline:
-        description: "Whether to update the gh-pages baseline. Only applies to unfiltered runs of all sizes dispatched from main."
+        description: "Whether to update the gh-pages baseline. Only applies to unfiltered runs of all sizes against main."
         required: false
         type: boolean
         default: true
@@ -92,8 +92,8 @@ jobs:
       contents: read
       pull-requests: read
       id-token: write
-    name: Run Benchmark Jobs (${{ matrix.index }})
-    timeout-minutes: 360
+    name: Run Stack Overflow ${{ matrix.size }} (${{ matrix.index }})
+    timeout-minutes: 720
     runs-on:
       # To configure the runners: https://runs-on.com/configuration/job-labels/#how-it-works (runs in us-east-1)
       - runs-on=${{ github.run_id }}
@@ -113,7 +113,9 @@ jobs:
       )
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
+        size: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.size == 'all') && '["100k", "1m", "20m"]' || format('["{0}"]', inputs.size)) }}
         index: >-
           ${{ fromJSON(
             github.event_name == 'pull_request' && format('["{0}"]', fromJSON('{"benchmark-stackoverflow": "bm25", "benchmark-stackoverflow-vector-by-join-key": "vector_by_join_key", "benchmark-stackoverflow-vector-by-embedding": "vector_by_embedding", "benchmark-stackoverflow-vector-unpartitioned": "vector_unpartitioned"}')[github.event.label.name]) ||
@@ -121,193 +123,232 @@ jobs:
             format('["{0}"]', inputs.index)
           ) }}
     env:
-      pg_version: 19
-      # Only main writes the baseline. Every other run still fetches it and diffs against it,
-      # so a PR gets its comparison without being able to move the reference point.
-      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
-      REBUILD_INDEX: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+      BENCHMARK_REF: ${{ inputs.commit || github.sha }}
+      BENCHMARKER_REF: ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3
+      PDBENCH_REF: a08e3ebf8ffdad612e1405df14276ebbf40f2216
+      RESULTS_DATASET: stackoverflow-${{ matrix.size }}-${{ matrix.index }}-8cpu-32gb
+      DATASET_SIZE: ${{ matrix.size }}
+      INDEX_LAYOUT: ${{ matrix.index }}
+      QUERY_FILTER: ${{ inputs.query_filter }}
+      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && inputs.commit == '' && (github.event_name == 'schedule' || (inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
 
     steps:
-      - name: Determine Ref to Benchmark
-        id: determine-ref
-        env:
-          INPUTS_COMMIT: ${{ inputs.commit }}
-        run: |
-          # If a specific commit was provided via workflow_dispatch, use that.
-          # For pull_request events, benchmark the PR merge commit (github.sha),
-          # which exists in the base repo even for forks.
-          # Otherwise, default to main.
-          if [ -n "${INPUTS_COMMIT}" ]; then
-            echo "ref=${INPUTS_COMMIT}" >> "$GITHUB_OUTPUT"
-            echo "Determined ref from workflow_dispatch input: ${INPUTS_COMMIT}"
-          elif [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
-            echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-            echo "Determined ref from pull_request event: ${GITHUB_SHA}"
-          else
-            echo "ref=main" >> "$GITHUB_OUTPUT"
-            echo "Determined ref as default: main"
-          fi
-
-      # Keep workflow actions separate from the source commit being benchmarked
-      # so we can benchmark older commits with newer actions.
-      - name: Checkout Workflow Actions
+      - name: Checkout Workflow and Benchmark Code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
-      - name: Checkout Source to Benchmark
+      - name: Checkout Stack Overflow SQL from Benchmark Ref
+        if: inputs.use_benchmarks_from_ref && inputs.commit != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.determine-ref.outputs.ref }}
-          path: source
+          ref: ${{ env.BENCHMARK_REF }}
+          path: benchmark-sql-source
+          sparse-checkout: benchmarks/datasets/stackoverflow
           persist-credentials: false
-          fetch-depth: 1
 
-      - name: Resolve Benchmark Commit
-        id: commit_info
-        working-directory: source
-        run: echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Use Stack Overflow SQL from Benchmark Ref
+        if: inputs.use_benchmarks_from_ref && inputs.commit != ''
+        run: rsync -a --delete benchmark-sql-source/benchmarks/datasets/stackoverflow/ benchmarks/datasets/stackoverflow/
 
-      # With extras=s3-cache, configure RunsOn before cache or artifact operations.
       - name: Configure RunsOn Caching
         uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+      - name: Create pdbench Checkout Token
+        id: pdbench_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-read
-          role-session-name: benchmark-${{ github.run_id }}-${{ github.run_attempt }}
-          role-duration-seconds: 21600
-          allowed-account-ids: "858265286872" # ParadeDB CI AWS Account
-          unset-current-credentials: true
-          aws-region: us-east-1
+          client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
+          owner: paradedb
+          repositories: pdbench
+          permission-contents: read
 
-      - name: Fetch Latest Benchmark Code, Suites
-        if: >-
-          !inputs.use_benchmarks_from_ref &&
-          github.event_name != 'pull_request'
-        uses: ./.github/actions/benchmarks-from-main
+      - name: Checkout Shared Benchmark Compose Configuration
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          source_directory: source
+          repository: paradedb/pdbench
+          ref: ${{ env.PDBENCH_REF }}
+          path: pdbench
+          token: ${{ steps.pdbench_token.outputs.token }}
+          persist-credentials: false
 
-      - name: Resolve Git Ref to PR
-        id: pr_label
+      - name: Resolve Index Cache Inputs
+        id: index-inputs
+        run: |
+          {
+            echo "files<<EOF"
+            printf '%s\n' pdbench/datasets/hn/docker-compose.yml
+            printf '%s\n' benchmarks/datasets/stackoverflow/config.toml
+            printf '%s\n' "benchmarks/datasets/stackoverflow/indexes/$INDEX_LAYOUT.sql"
+            hook=benchmarks/datasets/stackoverflow/after_create_index.sql
+            if [ -f "$hook" ]; then printf '%s\n' "$hook"; fi
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set Up Docker Benchmark Cluster
+        id: cluster
+        uses: ./.github/actions/setup-docker-benchmark-cluster
+        with:
+          ref: ${{ env.BENCHMARK_REF }}
+          dataset: stackoverflow
+          size: ${{ matrix.size }}
+          compose_file: pdbench/datasets/hn/docker-compose.yml
+          cpu_limit: "8"
+          max_parallel_workers: "8"
+          max_parallel_maintenance_workers: "7"
+          max_parallel_workers_per_gather: "4"
+          index_name: ${{ matrix.index }}
+          force_rebuild_index: ${{ inputs.rebuild_index || false }}
+          backfill: ${{ inputs.commit != '' }}
+          fingerprint_build_source: "true"
+          index_inputs: ${{ steps.index-inputs.outputs.files }}
+
+      - name: Resolve Benchmark Commit to PR
+        id: pr
+        if: inputs.commit != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         env:
-          # ← Set this to whatever ref you’re resolving:
-          # • a SHA:            ${{ github.sha }}
-          # • a branch name:    ${{ github.ref_name }}
-          # • a tag:            ${{ github.ref_name }}
-          # • a PR number:      e.g. “123”
-          TARGET_REF: ${{ steps.commit_info.outputs.commit_sha }}
+          COMMIT_SHA: ${{ steps.cluster.outputs.commit_sha }}
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
           result-encoding: string
           script: |
-            const { owner, repo } = context.repo;
-            const ref = process.env.TARGET_REF;
+            const { data: prs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+              ...context.repo, commit_sha: process.env.COMMIT_SHA,
+            });
+            return (prs.find(pr => pr.state === 'open') || prs[0])?.number ?? '';
 
-            let pr = null;
+      - name: Build Index from Restored Heap
+        if: steps.cluster.outputs.cache_hit != 'true'
+        working-directory: benchmarks
+        run: |
+          set -euo pipefail
+          cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL"
+          cargo run --release -- build-index --url "$PARADEDB_URL" \
+            --index "$INDEX_LAYOUT" --size "$DATASET_SIZE" \
+            --metrics-out ../benchmark-artifacts/index-metrics.json
 
-            // If the ref is purely numeric, treat it as a PR number
-            if (/^\d+$/.test(ref)) {
-              try {
-                const { data } = await github.rest.pulls.get({
-                  owner,
-                  repo,
-                  pull_number: parseInt(ref, 10)
-                });
-                pr = data;
-              } catch (e) {
-                // not a valid PR number → fall through
-              }
-            }
+      - name: Publish Index Snapshot to S3 Cache
+        if: steps.cluster.outputs.needs_snapshot == 'true'
+        uses: ./.github/actions/publish-index-snapshot
+        with:
+          state_file: ${{ steps.cluster.outputs.cache_state_file }}
+          pgdata: ${{ env.PARADEDB_DATA_DIR }}
+          builder_commit: ${{ steps.cluster.outputs.commit_sha }}
+          build_metrics: benchmark-artifacts/index-metrics.json
+          docker_container: paradedb
+          docker_image: ${{ env.PARADEDB_IMAGE }}
+          postgres_url: ${{ env.PARADEDB_URL }}
 
-            // Otherwise, try to find any PR associated with this commit SHA
-            if (!pr) {
-              const res = await github.request(
-                'GET /repos/{owner}/{repo}/commits/{commit_sha}/pulls',
-                {
-                  owner,
-                  repo,
-                  commit_sha: ref,
-                  headers: {
-                    accept: 'application/vnd.github.groot-preview+json'
-                  }
-                }
-              );
-              if (res.data.length) {
-                pr = res.data[0];
-              }
-            }
+      - name: Set Up Benchmarker
+        uses: ./.github/actions/setup-benchmarker
+        with:
+          ref: ${{ env.BENCHMARKER_REF }}
 
-            // Return “PR #123: Title” or the raw ref
-            return pr
-              ? `PR #${pr.number}: ${pr.title}`
-              : ref;
-
-      - name: Running for ${{ steps.pr_label.outputs.result }}
+      - name: Prepare Clean SQL Workloads
+        id: clean
+        working-directory: benchmarks
         env:
-          STEP_PR_LABEL_RESULT: ${{ steps.pr_label.outputs.result }}
-        run: echo "${STEP_PR_LABEL_RESULT}"
+          COMMIT_SHA: ${{ steps.cluster.outputs.commit_sha }}
+          CACHE_SUMMARY: ${{ steps.cluster.outputs.cache_summary }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$QUERY_FILTER" ]; then args+=(--query-filter "$QUERY_FILTER"); fi
+          output=../benchmark-artifacts/operating_points.json
+          cargo run --release -- prepare-queries --url "$PARADEDB_URL" \
+            --index "$INDEX_LAYOUT" --size "$DATASET_SIZE" --output "$output" "${args[@]}"
+          echo "selected=$(jq 'length > 0' "$output")" >> "$GITHUB_OUTPUT"
+          {
+            printf "Stack Overflow %s, %s layout, PG19. Commit \`%s\`.\n\n" "$DATASET_SIZE" "$INDEX_LAYOUT" "$COMMIT_SHA"
+            printf "Benchmarker \`%s\`. Shared Docker Compose configuration from pdbench \`%s\`.\n\n" "$BENCHMARKER_REF" "$PDBENCH_REF"
+            printf '%s\n' "$CACHE_SUMMARY"
+          } > ../benchmark-artifacts/result-context.md
 
-      - name: Set Up Benchmark Cluster
-        uses: ./.github/actions/setup-benchmark-cluster
+      - name: Benchmark and Profile Clean Heap
+        if: steps.clean.outputs.selected == 'true'
+        uses: ./.github/actions/benchmark-k6
+        env:
+          BENCHMARKER_META: >-
+            {"commit":"${{ steps.cluster.outputs.commit_sha }}","benchmarker":"${{ env.BENCHMARKER_REF }}","dataset":"${{ env.RESULTS_DATASET }}"}
         with:
-          source_directory: source
-          pg_version: ${{ env.pg_version }}
+          dataset: ${{ env.RESULTS_DATASET }}
+          script: benchmarks/stackoverflow/k6/search.js
+          fail-on-query-error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
 
-      # Benchmark "stackoverflow" at multiple scales (100K, 1M, 20M). Each size restores a
-      # cached indexed snapshot on hit, or restores the heap, builds, and publishes on miss.
-      - name: Benchmark "stackoverflow" Dataset (100K)
-        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '100k'
-        uses: ./.github/actions/benchmark-queries
-        with:
-          source_directory: source
-          dataset: stackoverflow
-          index: ${{ matrix.index }}
-          size: 100k
-          ref: ${{ steps.commit_info.outputs.commit_sha }}
-          pg_version: ${{ env.pg_version }}
-          fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
-          publish_baseline: ${{ env.PUBLISH_BASELINE }}
-          query_filter: ${{ inputs.query_filter }}
-          rebuild_index: ${{ env.REBUILD_INDEX }}
-          backfill: ${{ inputs.commit != '' }}
+      - name: Prepare Dirty SQL Workloads
+        if: steps.clean.outputs.selected == 'true'
+        id: dirty
+        working-directory: benchmarks
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$QUERY_FILTER" ]; then args+=(--query-filter "$QUERY_FILTER"); fi
+          output=../benchmark-artifacts/dirty-operating-points.json
+          cargo run --release -- prepare-queries --url "$PARADEDB_URL" \
+            --index "$INDEX_LAYOUT" --size "$DATASET_SIZE" --dirty --output "$output" "${args[@]}"
+          echo "selected=$(jq 'length > 0' "$output")" >> "$GITHUB_OUTPUT"
 
-      - name: Benchmark "stackoverflow" Dataset (1M)
-        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '1m'
-        uses: ./.github/actions/benchmark-queries
+      - name: Benchmark and Profile Dirty Heap
+        if: steps.dirty.outputs.selected == 'true'
+        uses: ./.github/actions/benchmark-k6
+        env:
+          BENCHMARKER_META: >-
+            {"commit":"${{ steps.cluster.outputs.commit_sha }}","benchmarker":"${{ env.BENCHMARKER_REF }}","dataset":"${{ env.RESULTS_DATASET }}"}
         with:
-          source_directory: source
-          dataset: stackoverflow
-          index: ${{ matrix.index }}
-          size: 1m
-          ref: ${{ steps.commit_info.outputs.commit_sha }}
-          pg_version: ${{ env.pg_version }}
-          fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
-          publish_baseline: ${{ env.PUBLISH_BASELINE }}
-          query_filter: ${{ inputs.query_filter }}
-          rebuild_index: ${{ env.REBUILD_INDEX }}
-          backfill: ${{ inputs.commit != '' }}
+          dataset: ${{ env.RESULTS_DATASET }}-dirty
+          script: benchmarks/stackoverflow/k6/search.js
+          operating-points: benchmark-artifacts/dirty-operating-points.json
+          fail-on-query-error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
 
-      - name: Benchmark "stackoverflow" Dataset (20M)
-        if: github.event_name != 'workflow_dispatch' || inputs.size == 'all' || inputs.size == '20m'
-        uses: ./.github/actions/benchmark-queries
+      - name: Check for Publishable Results
+        if: steps.clean.outputs.selected == 'true'
+        id: reports
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          reports=(benchmarker/results/*.json)
+          if [ "${#reports[@]}" -gt 0 ] && jq -e -s 'any(.[] | .runs[]?.queries[]?.latencies[]?; true)' "${reports[@]}" >/dev/null; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          fi
+          cat benchmark-artifacts/result-context.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage Benchmarker Results
+        if: steps.reports.outputs.present == 'true'
+        uses: ./.github/actions/stage-benchmark-results
         with:
-          source_directory: source
-          dataset: stackoverflow
-          index: ${{ matrix.index }}
-          size: 20m
-          ref: ${{ steps.commit_info.outputs.commit_sha }}
-          pg_version: ${{ env.pg_version }}
-          fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
-          publish_baseline: ${{ env.PUBLISH_BASELINE }}
-          query_filter: ${{ inputs.query_filter }}
-          rebuild_index: ${{ env.REBUILD_INDEX }}
-          backfill: ${{ inputs.commit != '' }}
+          benchmark_type: benchmarker
+          metadata: >-
+            {"dataset":"${{ env.RESULTS_DATASET }}",
+             "ref":"${{ steps.cluster.outputs.commit_sha }}",
+             "pr_number":"${{ github.event.pull_request.number || steps.pr.outputs.result }}",
+             "publish_baseline":"${{ env.PUBLISH_BASELINE }}",
+             "context_file":"benchmark-artifacts/result-context.md",
+             "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}
+
+      - name: Save Database Log
+        if: always()
+        run: |
+          mkdir -p benchmark-artifacts
+          docker logs paradedb > benchmark-artifacts/postgres.log 2>&1 || true
+
+      - name: Upload Benchmark Diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.RESULTS_DATASET }}-diagnostics
+          path: |
+            benchmark-artifacts/
+            benchmarker/results/
+          retention-days: 30
+
+      - name: Stop Database
+        if: always() && steps.cluster.outcome != 'skipped'
+        run: |
+          if docker container inspect paradedb >/dev/null 2>&1; then
+            docker stop --time 600 paradedb
+          fi
 
   publish-results:
     name: Publish Benchmark Results

@@ -74,8 +74,7 @@ pub struct IndexConfig {
     /// Query sets this index variant runs. A query file joins a set with `-- @query_set <name>`.
     #[serde(default = "default_query_sets")]
     pub query_sets: Vec<String>,
-    /// The `statement_timeout` of each query of this index variant. A query that reaches it is
-    /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
+    /// PostgreSQL statement timeout for queries using this index variant.
     #[serde(default)]
     pub statement_timeout_ms: Option<u64>,
 }

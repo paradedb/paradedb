@@ -198,6 +198,21 @@ impl VectorDistinctQueryExt for SearchQueryInput {
                 oid: *oid,
                 query: Box::new(query.without_required_exists(field)?),
             }),
+            Self::HeapFilter {
+                indexed_query,
+                always_filters,
+                recheck_filters,
+                uses_tid_bitmap,
+                bitmap_consumer_id,
+                bitmap_cell,
+            } => Some(Self::HeapFilter {
+                indexed_query: Box::new(indexed_query.without_required_exists(field)?),
+                always_filters: always_filters.clone(),
+                recheck_filters: recheck_filters.clone(),
+                uses_tid_bitmap: *uses_tid_bitmap,
+                bitmap_consumer_id: *bitmap_consumer_id,
+                bitmap_cell: bitmap_cell.clone(),
+            }),
             Self::Boolean {
                 must,
                 should,

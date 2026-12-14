@@ -106,6 +106,11 @@ EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
 
+-- Move the null check into the collector while retaining the heap filter.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL AND id % 2 = 1 GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
 -- A non-nullable key needs no predicate.
 EXPLAIN (COSTS OFF)
 SELECT id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY id ORDER BY d, id LIMIT 5;
@@ -229,6 +234,11 @@ SET max_parallel_workers = 8;
 SET min_parallel_table_scan_size = 0;
 SET parallel_setup_cost = 0;
 SET parallel_tuple_cost = 0;
+
+-- Merge the NULL group from both workers into one group.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
 
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;

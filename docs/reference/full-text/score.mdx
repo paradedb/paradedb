@@ -17,9 +17,10 @@ To adjust term frequency saturation and length normalization per field, see [BM2
 
 ## Basic Usage
 
-A ParadeDB scan computes the BM25 score for each row that matches your search.
-Pass an indexed column from the table you're searching to `pdb.score`. In the example below,
-`description ||| 'shoes'` searches `mock_items`, so we pass `mock_items.id` to `pdb.score`.
+To sort search results by relevance, use `ORDER BY pdb.score(id) DESC`.
+You can pass any indexed column from the table you're searching to `pdb.score`.
+For example, the following query searches the `description` column and returns the five
+most relevant results for "shoes".
 
 <CodeGroup>
 ```sql SQL
@@ -91,18 +92,15 @@ await dbContext
 
 </CodeGroup>
 
-If you replace `WHERE description ||| 'shoes'` with `WHERE rating > 3` in the example above,
-there's no search to score. To restrict the search to highly rated items, use
-`WHERE description ||| 'shoes' AND rating > 3`.
+<Note>
+  `pdb.score` requires a ParadeDB search operator on the same table. If you get
+  an error that `pdb.score` must be evaluated by a ParadeDB scan, run `EXPLAIN`
+  to check the query plan. In the example above, you should see
+  `Custom Scan (ParadeDB Base Scan)` on `mock_items` with `Scores: true`.
+</Note>
 
-If you see the error `pdb.score must be evaluated by a ParadeDB scan`, check that the search
-operator applies to the same table as the column you passed to `pdb.score`. Run `EXPLAIN`
-on your query. For the example above, look for `Custom Scan (ParadeDB Base Scan)` on
-`mock_items` with `Scores: true`.
-
-### Scoring filters
-
-For a field to contribute to the BM25 score, it must be present in the ParadeDB index. For example:
+In order for a field to be factored into the BM25 score, it must be present in the ParadeDB index. For instance,
+consider this query:
 
 <CodeGroup>
 ```sql SQL

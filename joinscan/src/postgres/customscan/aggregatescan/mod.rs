@@ -2074,7 +2074,9 @@ impl AggregateScan {
         };
 
         if let Some(key) = distinct_key {
-            vector_distinct::attach_distinct_key(&mut plan, &extracted_target, key);
+            unsafe {
+                vector_distinct::attach_distinct_key(root, &mut plan, &extracted_target, key)
+            };
         }
 
         // MPP launches its own background workers from `exec_custom_scan` through the builder, so the

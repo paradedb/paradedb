@@ -106,8 +106,8 @@ EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
 
--- Move the null check into the collector while retaining the heap filter.
-\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL AND id % 2 = 1 GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
+-- Elide both null checks while retaining the unrelated heap filter.
+\set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL AND vec IS NOT NULL AND id % 2 = 1 GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 
@@ -199,7 +199,7 @@ ANALYZE vdj;
 ANALYZE vdj_docs;
 
 SET paradedb.enable_join_custom_scan = on;
-\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' AND c.vec IS NOT NULL GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
 
 -- The hash join hands the scan the keys that pass, so its first window holds the four nearest
 -- of them.

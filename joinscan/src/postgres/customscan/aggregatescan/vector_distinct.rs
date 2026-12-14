@@ -30,11 +30,13 @@ use crate::api::{FieldName, OrderByFeature, SortDirection, VectorDistinctKey};
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::customscan::qual_inspect::is_vector_not_null;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb;
 use crate::scan::info::ScanMode;
-use pgrx::pg_sys;
-use std::sync::Arc;
+use pgrx::pg_sys::{Node, PlannerInfo, RestrictInfo, find_base_rel};
+use pgrx::{PgList, pg_sys};
+use std::{mem, sync::Arc};
 use tantivy::vector::Nulls;
 
 /// Extracts the query for the pushdown, returning its target list and the distinct key, when the
@@ -150,13 +152,18 @@ fn distinct_key(
 
 /// Sets `key` as the distinct key of the vector ordering that the extracted `MIN(vec <op> query)`
 /// asks of its source.
-pub(super) fn attach_distinct_key(
+///
+/// # Safety
+/// `root` must be the live planner state used to build `plan` and `extracted`.
+pub(super) unsafe fn attach_distinct_key(
+    root: *mut PlannerInfo,
     plan: &mut RelNode,
     extracted: &ExtractedDataFusionTarget,
     key: FieldName,
 ) {
     let SourceVectorOrdering {
         plan_position,
+        attno,
         order_by,
     } = extracted
         .vector_order_by()
@@ -167,11 +174,27 @@ pub(super) fn attach_distinct_key(
         .find(|source| source.plan_position == *plan_position)
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
-    if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
-        let nulls = if let ScanMode::Standard { query } = &mut source.scan_info.mode
-            && let Some(query_without_exists) = query.without_required_exists(&key)
-        {
-            *query = Arc::new(query_without_exists);
+    if let OrderByFeature::VectorDistance {
+        rti, distinct_by, ..
+    } = &mut order_by.feature
+    {
+        let mut exclude_null_keys = false;
+        if let ScanMode::Standard { query } = &mut source.scan_info.mode {
+            let ann_null_tests = unsafe {
+                let rel = find_base_rel(root, *rti as i32);
+                PgList::<RestrictInfo>::from_pg((*rel).baserestrictinfo)
+                    .iter_ptr()
+                    .filter(|&ri| is_vector_not_null(ri, root, *rti, *attno))
+                    .map(|ri| (*ri).clause.cast())
+                    .collect::<Vec<_>>()
+            };
+            Arc::make_mut(query).elide_vector_filters(
+                &key,
+                &ann_null_tests,
+                &mut exclude_null_keys,
+            );
+        }
+        let nulls = if exclude_null_keys {
             Nulls::Exclude
         } else {
             Nulls::Group
@@ -182,73 +205,81 @@ pub(super) fn attach_distinct_key(
 }
 
 trait VectorDistinctQueryExt {
-    /// Returns the filter with required `Exists(field)` clauses removed, or `None` if no such
-    /// clause exists. The caller must enforce field existence separately.
-    fn without_required_exists(&self, field: &FieldName) -> Option<SearchQueryInput>;
+    /// Removes required predicates enforced by ANN and distinct key admission.
+    /// Returns whether the query changed and records if distinct keys must exclude NULLs.
+    fn elide_vector_filters(
+        &mut self,
+        key: &FieldName,
+        ann_null_tests: &[*mut Node],
+        exclude_null_keys: &mut bool,
+    ) -> bool;
 }
 
 impl VectorDistinctQueryExt for SearchQueryInput {
-    fn without_required_exists(&self, field: &FieldName) -> Option<Self> {
+    fn elide_vector_filters(
+        &mut self,
+        key: &FieldName,
+        ann_null_tests: &[*mut Node],
+        exclude_null_keys: &mut bool,
+    ) -> bool {
         match self {
             Self::FieldedQuery {
                 field: query_field,
                 query: pdb::Query::Exists,
-            } if query_field == field => Some(Self::All),
-            Self::WithIndex { oid, query } => Some(Self::WithIndex {
-                oid: *oid,
-                query: Box::new(query.without_required_exists(field)?),
-            }),
+            } if query_field == key => {
+                *self = Self::All;
+                *exclude_null_keys = true;
+                true
+            }
+            Self::WithIndex { query, .. } => {
+                query.elide_vector_filters(key, ann_null_tests, exclude_null_keys)
+            }
             Self::HeapFilter {
                 indexed_query,
                 always_filters,
                 recheck_filters,
                 uses_tid_bitmap,
-                bitmap_consumer_id,
-                bitmap_cell,
-            } => Some(Self::HeapFilter {
-                indexed_query: Box::new(indexed_query.without_required_exists(field)?),
-                always_filters: always_filters.clone(),
-                recheck_filters: recheck_filters.clone(),
-                uses_tid_bitmap: *uses_tid_bitmap,
-                bitmap_consumer_id: *bitmap_consumer_id,
-                bitmap_cell: bitmap_cell.clone(),
-            }),
+                ..
+            } => {
+                let indexed_changed =
+                    indexed_query.elide_vector_filters(key, ann_null_tests, exclude_null_keys);
+                let count = always_filters.len();
+                always_filters.retain(|filter| {
+                    !ann_null_tests.contains(&unsafe { filter.get_expression_node() })
+                });
+                let heap_changed = always_filters.len() != count;
+                if heap_changed
+                    && always_filters.is_empty()
+                    && recheck_filters.is_empty()
+                    && !*uses_tid_bitmap
+                {
+                    *self = mem::replace(indexed_query.as_mut(), Self::All);
+                }
+                indexed_changed || heap_changed
+            }
             Self::Boolean {
                 must,
                 should,
                 must_not,
                 minimum_should_match,
             } => {
-                let mut clauses = must.iter().enumerate();
-                let (first_changed, replacement) = clauses.find_map(|(index, clause)| {
-                    clause
-                        .without_required_exists(field)
-                        .map(|query| (index, query))
-                })?;
-                let mut rewritten = must[..first_changed].to_vec();
-                rewritten.push(replacement);
-                rewritten.extend(clauses.map(|(_, clause)| {
-                    clause
-                        .without_required_exists(field)
-                        .unwrap_or_else(|| clause.clone())
-                }));
-
-                if should.is_empty() && must_not.is_empty() && minimum_should_match.is_none() {
-                    rewritten.retain(|clause| !matches!(clause, Self::All));
-                    match rewritten.len() {
-                        0 => return Some(Self::All),
-                        1 => return rewritten.pop(),
-                        _ => {}
+                let mut changed = false;
+                for clause in must.iter_mut() {
+                    changed |= clause.elide_vector_filters(key, ann_null_tests, exclude_null_keys);
+                }
+                if changed
+                    && should.is_empty()
+                    && must_not.is_empty()
+                    && minimum_should_match.is_none()
+                {
+                    must.retain(|clause| !matches!(clause, Self::All));
+                    if must.len() <= 1 {
+                        *self = must.pop().unwrap_or(Self::All);
                     }
                 }
-                Some(Self::Boolean {
-                    must: rewritten,
-                    should: should.clone(),
-                    must_not: must_not.clone(),
-                    minimum_should_match: *minimum_should_match,
-                })
+                changed
             }
-            _ => None,
+            _ => false,
         }
     }
 }

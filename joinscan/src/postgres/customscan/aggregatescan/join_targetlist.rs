@@ -46,6 +46,7 @@ use crate::schema::SearchFieldType;
 use crate::vector::metric::VectorMetric;
 use pgrx::PgList;
 use pgrx::pg_sys;
+use pgrx::pg_sys::AttrNumber;
 use pgrx::pg_sys::{
     F_AVG_FLOAT4, F_AVG_FLOAT8, F_AVG_INT2, F_AVG_INT4, F_AVG_INT8, F_AVG_NUMERIC, F_COUNT_,
     F_COUNT_ANY, F_MAX_DATE, F_MAX_FLOAT4, F_MAX_FLOAT8, F_MAX_INT2, F_MAX_INT4, F_MAX_INT8,
@@ -814,6 +815,7 @@ pub unsafe fn extract_aggregate_targetlist(
 #[derive(Debug, Clone)]
 pub struct SourceVectorOrdering {
     pub plan_position: usize,
+    pub attno: AttrNumber,
     pub order_by: OrderByInfo,
 }
 
@@ -888,6 +890,7 @@ unsafe fn extract_vector_distance_aggregate(
             entry,
             SourceVectorOrdering {
                 plan_position,
+                attno: (*var).varattno,
                 order_by,
             },
         )));

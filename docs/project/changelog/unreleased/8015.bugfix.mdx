@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- A vector `ORDER BY ... LIMIT` that falls back to a PostgreSQL sort raises one warning that names the reason, with a DETAIL on what PostgreSQL does instead and a HINT on how to rewrite the query, in both single-table queries and joins. Two shapes that returned wrong results now fall back to a PostgreSQL sort: `pdb.score()` selected beside a vector `ORDER BY`, which returned the vector similarity as the BM25 score, and `NULLS FIRST` on the distance in a join, which dropped the rows with a `NULL` vector.

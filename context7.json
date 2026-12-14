@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "ParadeDB",
-  "description": "With ParadeDB, you can use one Postgres database for your application data, full-text search, vector retrieval, and aggregations.",
+  "description": "ParadeDB is a PostgreSQL extension that lets you use one Postgres database for your application data, full-text search, vector retrieval, and aggregations.",
   "folders": [
     "docs"
   ],

@@ -81,6 +81,7 @@
                 "pages": [
                   "reference/vector/quickstart",
                   "reference/vector/querying",
+                  "reference/vector/chunked-search",
                   "reference/vector/tuning",
                   "reference/vector/troubleshooting"
                 ]

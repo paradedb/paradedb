@@ -63,6 +63,10 @@ module RailsSnippetHarness
     self.table_name = "synonyms"
   end
 
+  class DocumentChunk < ApplicationRecord
+    self.table_name = "document_chunks"
+  end
+
   module_function
 
   def establish_connection!
@@ -80,3 +84,4 @@ Synonym = RailsSnippetHarness::Synonym
 
 MockItemGeo = RailsSnippetHarness::MockItemGeo
 MockItemPath = RailsSnippetHarness::MockItemPath
+DocumentChunk = RailsSnippetHarness::DocumentChunk

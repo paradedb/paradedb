@@ -39,9 +39,36 @@ use crate::query::heap_field_filter::HeapFieldFilter;
 use crate::query::pdb_query::pdb;
 use crate::schema::SearchIndexSchemaQueryExt;
 use pg_sys::BoolExprType;
+use pg_sys::NullTestType::IS_NOT_NULL;
+use pg_sys::{AttrNumber, Index, PlannerInfo, RestrictInfo};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{FromDatum, IntoDatum, PgList, PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use std::ops::Bound;
+
+/// Matches an ordinary `IS NOT NULL` restriction on the searched vector column.
+///
+/// # Safety
+/// `ri` and `root` must point to live planner state for the same query.
+pub unsafe fn is_vector_not_null(
+    ri: *mut RestrictInfo,
+    root: *mut PlannerInfo,
+    rti: Index,
+    vector_attno: AttrNumber,
+) -> bool {
+    let Some(test) = nodecast!(NullTest, (*ri).clause) else {
+        return false;
+    };
+    let Some(var) = nodecast!(Var, (*test).arg) else {
+        return false;
+    };
+    // Policy quals can guard other heap filters.
+    (*ri).security_level >= (*root).qual_security_level
+        && (*test).nulltesttype == IS_NOT_NULL
+        && !(*test).argisrow
+        && (*var).varno as Index == rti
+        && (*var).varlevelsup == 0
+        && (*var).varattno == vector_attno
+}
 
 #[derive(Debug, Clone)]
 pub enum Qual {

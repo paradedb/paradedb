@@ -9,8 +9,7 @@
     "README.md"
   ],
   "rules": [
-    "If you self-host Postgres, you can install the `pg_search` extension directly on your existing cluster. You don't need to move your data.",
-    "Install `pg_search` for your major version of Postgres. Add it to `shared_preload_libraries` and restart Postgres. Then run `CREATE EXTENSION pg_search;` in each database where you want to use ParadeDB.",
+    "If you self-host Postgres, install `pg_search` for your cluster's major version. Add it to `shared_preload_libraries`, restart Postgres, then run `CREATE EXTENSION pg_search;` in each database that needs it. You don't need to move your data.",
     "ParadeDB Cloud is fully managed Postgres. You can use it as your primary database and run search and analytics queries alongside your application queries.",
     "If you already use RDS, Aurora, Supabase, Neon, or Cloud SQL, you can run ParadeDB as a logical replica on Postgres 17+. Keep writing to your primary and query ParadeDB for search and analytics. There's no ETL pipeline to maintain.",
     "You can keep ParadeDB as a replica or move your primary to ParadeDB later. Logical replication is asynchronous, so recent writes may take a moment to show up in search results. Apply schema changes to both databases.",

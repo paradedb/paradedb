@@ -288,6 +288,7 @@ fn variant_name(agg: &AggregationVariants) -> &'static str {
         AggregationVariants::Percentiles(_) => "percentiles",
         AggregationVariants::TopHits(_) => "top_hits",
         AggregationVariants::Cardinality(_) => "cardinality",
+        AggregationVariants::RowCount(_) => "count",
     }
 }
 

@@ -18,6 +18,8 @@
 
 use pgrx::{FromDatum, JsonB};
 use serde::{Deserialize, Serialize};
+use tantivy::aggregation::agg_req::{Aggregation, AggregationVariants};
+use tantivy::aggregation::metric::RowCountAggregation;
 
 use crate::nodecast;
 use crate::postgres::customscan::parameterized_value::ParameterizedValue;
@@ -142,7 +144,57 @@ pub unsafe fn pdb_agg_spec(
 ) -> Option<(serde_json::Value, AggVisibility)> {
     let const_node = nodecast!(Const, spec_arg)?;
     let spec = JsonB::from_datum((*const_node).constvalue, (*const_node).constisnull)?.0;
-    Some((spec, visibility_from_agg_arg(aggfnoid, visibility_arg)))
+    let visibility = visibility_from_agg_arg(aggfnoid, visibility_arg);
+    // A parameter has no value yet: the scan checks the one an execution brings.
+    if let Some(known) = visibility.static_value() {
+        CountLimit::check_visibility(&spec, *known);
+    }
+    Some((spec, visibility))
+}
+
+/// A `{"count": {"up_to": 1000}}` at the top of a `pdb.agg()` spec: Tantivy's
+/// count of rows that is exact up to its limit.
+#[derive(Clone, Copy)]
+pub struct CountLimit(RowCountAggregation);
+
+impl CountLimit {
+    /// What a planner answers a capped count under a `GROUP BY`.
+    pub const WITH_GROUP_BY: &'static str = "`count` is not supported with GROUP BY: for a count per group, nest it under `terms` \
+         in the pdb.agg() spec";
+
+    /// The count `spec` asks for, if that is what it is. A spec Tantivy does
+    /// not accept has none: whoever runs it reports why.
+    pub fn of(spec: &serde_json::Value) -> Option<Self> {
+        let AggregationVariants::RowCount(count) = Aggregation::deserialize(spec).ok()?.agg else {
+            return None;
+        };
+        Some(Self(count))
+    }
+
+    /// True when `spec` holds a count anywhere, the top or under a bucket.
+    fn is_in(spec: &serde_json::Value) -> bool {
+        fn holds_a_count(request: &Aggregation) -> bool {
+            matches!(request.agg, AggregationVariants::RowCount(_))
+                || request.sub_aggregation.values().any(holds_a_count)
+        }
+        Aggregation::deserialize(spec).is_ok_and(|request| holds_a_count(&request))
+    }
+
+    /// Refuses a count in `spec` under a visibility other than the default:
+    /// `"eq"` and `"gte"` are claims about the rows the transaction can see.
+    pub fn check_visibility(spec: &serde_json::Value, visibility: MvccVisibility) {
+        if visibility != MvccVisibility::Transaction && Self::is_in(spec) {
+            pgrx::error!(
+                "pdb.agg() `count` only supports visibility '{}'",
+                MvccVisibility::Transaction.as_sql_value()
+            );
+        }
+    }
+
+    /// The result of a count over no rows.
+    pub fn result_of_no_rows(self) -> serde_json::Value {
+        serde_json::to_value(self.0.result(0)).expect("a count result is plain JSON")
+    }
 }
 
 /// Controls transaction visibility filtering for aggregate computations.

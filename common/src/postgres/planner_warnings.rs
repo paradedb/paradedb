@@ -27,11 +27,10 @@ use crate::api::HashMap;
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 
-/// A planner warning's primary message, DETAIL and HINT.
+/// A planner warning's primary message and HINT.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WarningText {
     pub message: String,
-    pub detail: Option<String>,
     pub hint: Option<String>,
 }
 
@@ -39,7 +38,6 @@ impl From<String> for WarningText {
     fn from(message: String) -> Self {
         Self {
             message,
-            detail: None,
             hint: None,
         }
     }
@@ -458,7 +456,6 @@ pub fn emit_planner_warnings() {
 
                 messages.push(WarningText {
                     message: output,
-                    detail: text.detail.clone(),
                     hint: text.hint.clone(),
                 });
             }
@@ -487,7 +484,6 @@ pub fn emit_planner_warnings() {
                 }
                 let combined = WarningText {
                     message: format!("ParadeDB planner scan errors:\n- {combined}"),
-                    detail: None,
                     hint: (!hints.is_empty()).then(|| hints.join("\n")),
                 };
                 report_warning_text(&combined, pgrx::PgLogLevel::ERROR);
@@ -501,7 +497,7 @@ pub fn emit_planner_warnings() {
 }
 
 /// Reports `text` at `level` with the SQLSTATE `pgrx::warning!` or `pgrx::error!` uses, adding
-/// its DETAIL and HINT when present.
+/// its HINT when present.
 fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
     if !level.is_interesting() {
         return;
@@ -513,9 +509,6 @@ fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
     };
     let mut report =
         pgrx::pg_sys::panic::ErrorReport::new(code, text.message.clone(), pgrx::function_name!());
-    if let Some(detail) = &text.detail {
-        report = report.set_detail(detail.clone());
-    }
     if let Some(hint) = &text.hint {
         report = report.set_hint(hint.clone());
     }

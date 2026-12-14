@@ -16,8 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-//! Why the vector index does not serve a vector distance `ORDER BY`, and the planner warning that
-//! says so. The scans decide when to warn and add the table; every vector text is written here.
+//! Why the ParadeDB index does not serve a vector distance `ORDER BY`, and the planner warning
+//! that says so. The scans decide when to warn and add the table; every vector text is written here.
 
 use std::ffi::CStr;
 
@@ -30,17 +30,19 @@ use crate::postgres::customscan::orderby::{
 use crate::postgres::customscan::pullup::{ResTarget, SourceContext};
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::node::{NodeExt, WalkControl};
-use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::planner_warnings::{WarningText, feature_request};
 use crate::postgres::var::{VarContext, strip_identity_wrappers};
 use crate::schema::SearchFieldType;
 use crate::vector::metric::VectorMetric;
 use pgrx::{PgList, pg_sys};
 
-/// A vector distance ORDER BY on an indexed vector column that the vector index does not serve.
+/// A vector distance ORDER BY on an indexed vector column that the ParadeDB index does not serve.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VectorSortDecline {
     /// The indexed vector column.
     pub column: FieldName,
+    /// The distance operator the ORDER BY uses.
+    pub operator: VectorMetric,
     pub reason: VectorSortReason,
 }
 
@@ -64,9 +66,7 @@ pub enum VectorSortReason {
     ScoreSelected,
     // The distance expression
     /// The distance sits inside another expression, as in `1 - (vec <=> q) DESC`.
-    WrappedDistance {
-        metric: VectorMetric,
-    },
+    WrappedDistance,
     /// The distance is computed on a cast or a function of the column.
     ColumnExpression,
     // The query vector
@@ -74,9 +74,9 @@ pub enum VectorSortReason {
     QueryVectorVolatile,
     QueryVectorSubquery,
     // The index
+    /// The operator's metric differs from the metric `index` stores the column with.
     MetricMismatch {
         index: VectorMetric,
-        operator: VectorMetric,
     },
 }
 
@@ -130,18 +130,19 @@ impl VectorSortDecline {
             }
             return Some(Self {
                 column: source.get_attname((*var).varattno)?,
+                operator: op_metric,
                 reason: VectorSortReason::MetricMismatch {
                     index: field_metric,
-                    operator: op_metric,
                 },
             });
         }
 
-        let (opexpr, metric, column) = find_distance_operator(node, context, source)?;
+        let (opexpr, operator, column) = find_distance_operator(node, context, source)?;
         if opexpr.cast::<pg_sys::Node>() != node {
             return Some(Self {
                 column,
-                reason: VectorSortReason::WrappedDistance { metric },
+                operator,
+                reason: VectorSortReason::WrappedDistance,
             });
         }
 
@@ -156,6 +157,7 @@ impl VectorSortDecline {
         } else {
             return Some(Self {
                 column,
+                operator,
                 reason: VectorSortReason::ColumnExpression,
             });
         };
@@ -174,147 +176,169 @@ impl VectorSortDecline {
         } else {
             return None;
         };
-        Some(Self { column, reason })
+        Some(Self {
+            column,
+            operator,
+            reason,
+        })
     }
 
-    /// The planner warning for this decline.
+    /// The planner warning for this decline. The message names the cause and the action and
+    /// points at the HINT, so a client that shows only the message still says what to do. The
+    /// HINT gives the rewrite and, for a shape not supported yet, a feature request.
     pub fn warning(&self) -> WarningText {
         let column = &self.column;
-        let (short, why, hint): (String, String, String) = match &self.reason {
+        let operator = self.operator;
+        let distance = format!("{column} {} <query vector>", operator.operator());
+        let rrf = "reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf)";
+        let request = feature_request("this feature");
+        let (cause, action, hint): (String, &str, String) = match &self.reason {
             VectorSortReason::NotFirstKey => (
-                "the distance is not the first ORDER BY key".into(),
-                "The index orders rows by distance, so it cannot order them by another key first."
-                    .into(),
-                "Put the distance first. Sortable index columns can follow it as tiebreakers."
-                    .into(),
+                format!("{distance} is not its first key"),
+                "Put the distance first as shown in the HINT.",
+                format!(
+                    "Use ORDER BY {distance}, followed by sortable index columns as tiebreakers."
+                ),
             ),
             VectorSortReason::Descending => (
-                "the distance is sorted descending".into(),
-                "The index returns the nearest rows first.".into(),
-                "Farthest-first ordering is not supported yet. Without DESC, the index returns \
-                 the nearest rows."
-                    .into(),
+                "the distance is sorted DESC".into(),
+                "Farthest-first search is not supported yet; use the nearest-first form shown in \
+                 the HINT.",
+                format!(
+                    "Remove DESC: ORDER BY {distance} returns the nearest rows first. {request}"
+                ),
             ),
             VectorSortReason::NullsFirst => (
                 "the distance is sorted NULLS FIRST".into(),
-                format!("The index never returns rows whose \"{column}\" is NULL."),
+                "Use NULLS LAST as shown in the HINT.",
                 format!(
-                    "Use NULLS LAST, the default for ascending order, and select the rows with a \
-                     NULL vector separately, with WHERE {column} IS NULL."
+                    "Use ORDER BY {distance}; NULLS LAST is the default. The index never returns \
+                     rows with a NULL {column}, so select them separately with WHERE {column} IS \
+                     NULL."
                 ),
             ),
             VectorSortReason::TooManyKeys { max } => (
-                format!("ORDER BY has more than {max} keys"),
+                format!("it has more than {max} keys"),
+                "Remove tiebreakers as shown in the HINT.",
                 format!(
-                    "The index takes the distance and at most {} tiebreakers.",
+                    "Keep ORDER BY {distance} and at most {} tiebreakers.",
                     max.saturating_sub(1)
                 ),
-                format!("Drop tiebreakers until ORDER BY has at most {max} keys."),
             ),
             VectorSortReason::ScoreTiebreak => (
-                "pdb.score() breaks distance ties".into(),
-                "A vector search computes no BM25 score.".into(),
-                "Break ties with a sortable index column. To rank by text relevance and distance \
-                 together, combine the two searches with reciprocal rank fusion: \
-                 https://www.paradedb.com/docs/reference/hybrid/rrf"
+                "pdb.score() breaks distance ties, and a vector search computes no BM25 score"
                     .into(),
+                "Break ties with an index column as shown in the HINT.",
+                format!(
+                    "Break ties with a sortable index column, as in ORDER BY {distance}, \
+                     <column>. To rank by BM25 and distance together, use {rrf}."
+                ),
             ),
-            VectorSortReason::TiebreakerNotSortable { tiebreaker } => (
-                match tiebreaker {
-                    Some(tiebreaker) => {
-                        format!("the tiebreaker \"{tiebreaker}\" is not a sortable index column")
-                    }
-                    None => "a tiebreaker is not a sortable index column".into(),
-                },
-                "The index breaks distance ties only with columns it stores for sorting.".into(),
-                "Add the column to the ParadeDB index; text tiebreakers need the literal \
-                 tokenizer. Or break ties with a column that is already sortable."
-                    .into(),
-            ),
-            VectorSortReason::ScoreSelected => (
-                "pdb.score() is selected from the table ordered by distance".into(),
-                "A vector search computes no BM25 score.".into(),
-                "pdb.score() beside a vector ORDER BY is not supported yet. To show both \
-                 rankings, combine a BM25 search and a vector search with reciprocal rank \
-                 fusion: https://www.paradedb.com/docs/reference/hybrid/rrf"
-                    .into(),
-            ),
-            VectorSortReason::WrappedDistance { metric } => {
-                let op = metric.operator();
-                let similarity = match metric {
-                    VectorMetric::Cosine => format!("1 - ({column} <=> <query vector>)"),
-                    VectorMetric::InnerProduct => format!("({column} <#> <query vector>) * -1"),
-                    VectorMetric::L2 => format!("-({column} <-> <query vector>)"),
+            VectorSortReason::TiebreakerNotSortable { tiebreaker } => {
+                let (cause, subject, example) = match tiebreaker {
+                    Some(name) => (
+                        format!("the tiebreaker \"{name}\" is not a sortable index column"),
+                        name.as_str(),
+                        name.as_str(),
+                    ),
+                    None => (
+                        "a tiebreaker is not a sortable index column".into(),
+                        "the tiebreaker",
+                        "<column>",
+                    ),
                 };
                 (
-                    "the distance is inside an expression".into(),
-                    "The index serves only the distance operator itself, sorted ascending.".into(),
+                    cause,
+                    "Make the tiebreaker sortable as shown in the HINT.",
                     format!(
-                        "Sorting by a similarity expression is not supported yet. ORDER BY \
-                         {column} {op} <query vector> ranks rows the same way as ORDER BY \
-                         {similarity} DESC; compute the similarity in the SELECT list."
+                        "Index {subject} as a sortable column; a text column needs the literal or \
+                         literal normalized tokenizer, such as {example}::pdb.literal. Or break \
+                         ties with a column that is already sortable."
+                    ),
+                )
+            }
+            VectorSortReason::ScoreSelected => (
+                "the query also selects pdb.score() from this table, and a vector search computes \
+                 no BM25 score"
+                    .into(),
+                "Remove pdb.score() or combine the searches as shown in the HINT.",
+                format!(
+                    "Remove pdb.score() from the SELECT list. To rank by BM25 and distance \
+                     together, use {rrf}. Scoring the rows of a vector search is not supported \
+                     yet. {request}"
+                ),
+            ),
+            VectorSortReason::WrappedDistance => {
+                let similarity = match operator {
+                    VectorMetric::Cosine => format!("1 - ({distance})"),
+                    VectorMetric::InnerProduct => format!("({distance}) * -1"),
+                    VectorMetric::L2 => format!("-({distance})"),
+                };
+                (
+                    format!("the distance {distance} is inside an expression"),
+                    "Order by the distance itself as shown in the HINT.",
+                    format!(
+                        "If the expression is a similarity such as {similarity}, ORDER BY \
+                         {distance} returns the rows in the same order as ORDER BY {similarity} \
+                         DESC; compute the similarity in the SELECT list."
                     ),
                 )
             }
             VectorSortReason::ColumnExpression => (
-                format!("the distance is computed on an expression of \"{column}\""),
                 format!(
-                    "The index stores {column} itself, so it cannot rank by a cast or a function \
-                     of it."
+                    "the distance is computed on an expression of \"{column}\", such as a cast"
                 ),
+                "Compute the distance on the column itself as shown in the HINT.",
                 format!(
-                    "Compute the distance on {column} itself. The index already scores quantized \
-                     vectors, so a halfvec cast or a truncated prefix is not needed for speed."
+                    "Use ORDER BY {distance}. The index already scores quantized vectors, so a \
+                     halfvec cast or a truncated prefix is not needed for speed."
                 ),
             ),
             VectorSortReason::QueryVectorFromRow => (
                 "the query vector depends on the current row".into(),
-                "The index searches for one query vector per scan.".into(),
-                "A search per outer row, as in a LATERAL join, is not supported yet. Pass the \
-                 query vector as a literal, a bind parameter or a scalar subquery that does not \
-                 reference the outer query."
-                    .into(),
+                "Pass one query vector for the whole query as shown in the HINT.",
+                format!(
+                    "Pass the query vector as a literal or a bind parameter. In a single-table \
+                     query, a scalar subquery that does not reference the outer query also works. \
+                     A search per outer row, as in a LATERAL join, is not supported yet. {request}"
+                ),
             ),
             VectorSortReason::QueryVectorVolatile => (
                 "the query vector calls a volatile function".into(),
-                "A volatile query vector can change between rows, so the index cannot search for \
-                 it once."
-                    .into(),
-                "Compute the query vector first and pass it as a bind parameter.".into(),
+                "Compute the query vector first as shown in the HINT.",
+                "Compute the query vector before the query and pass it as a bind parameter.".into(),
             ),
             VectorSortReason::QueryVectorSubquery => (
-                "the query vector is a subquery".into(),
-                "A join ordered by vector distance takes its query vector only as a literal or a \
-                 bind parameter."
-                    .into(),
-                "A subquery query vector in a join is not supported yet. Read the vector first \
-                 and pass it as a bind parameter."
-                    .into(),
-            ),
-            VectorSortReason::MetricMismatch { index, operator } => (
+                "the query vector of a join is a subquery".into(),
+                "Pass the query vector as a parameter as shown in the HINT.",
                 format!(
-                    "ORDER BY uses {} ({}) but the index stores \"{column}\" with {} ({})",
+                    "In a join, pass the query vector as a literal or a bind parameter. A subquery \
+                     query vector in a join is not supported yet. {request}"
+                ),
+            ),
+            VectorSortReason::MetricMismatch { index } => (
+                format!(
+                    "it uses {} ({}) and the index stores \"{column}\" with {} ({})",
                     operator.operator(),
                     operator.description(),
                     index.opclass_name(),
                     index.description(),
                 ),
-                "The index ranks rows by its own distance, which orders them differently.".into(),
+                "Match the operator to the index as shown in the HINT.",
                 format!(
-                    "Use {} to match the index, or rebuild the index with {} on {column}.",
+                    "Use ORDER BY {column} {} <query vector>, or rebuild the index with {column} \
+                     {} in its column list.",
                     index.operator(),
                     operator.opclass_name(),
                 ),
             ),
         };
         WarningText {
-            message: format!("vector index not used for ORDER BY on \"{column}\": {short}"),
-            detail: Some(format!(
-                "{why} PostgreSQL computes the distance of every matching row and sorts them."
-            )),
-            hint: Some(format!(
-                "{hint} To disable this warning: SET paradedb.planner_warnings = 'off'"
-            )),
+            message: format!(
+                "ORDER BY on \"{column}\" does not use the ParadeDB index because {cause}, so \
+                 PostgreSQL sorts every matching row. {action}"
+            ),
+            hint: Some(hint),
         }
     }
 }
@@ -430,9 +454,8 @@ unsafe fn vector_column_in(
 mod tests {
     use super::{VectorSortDecline, VectorSortReason};
     use crate::api::FieldName;
+    use crate::postgres::planner_warnings::feature_request;
     use crate::vector::metric::VectorMetric;
-
-    const DISABLE: &str = "To disable this warning: SET paradedb.planner_warnings = 'off'";
 
     /// One of each reason; the match fails to compile when a reason is added without a case here.
     fn every_reason() -> Vec<VectorSortReason> {
@@ -447,22 +470,13 @@ mod tests {
             },
             VectorSortReason::TiebreakerNotSortable { tiebreaker: None },
             VectorSortReason::ScoreSelected,
-            VectorSortReason::WrappedDistance {
-                metric: VectorMetric::L2,
-            },
-            VectorSortReason::WrappedDistance {
-                metric: VectorMetric::Cosine,
-            },
-            VectorSortReason::WrappedDistance {
-                metric: VectorMetric::InnerProduct,
-            },
+            VectorSortReason::WrappedDistance,
             VectorSortReason::ColumnExpression,
             VectorSortReason::QueryVectorFromRow,
             VectorSortReason::QueryVectorVolatile,
             VectorSortReason::QueryVectorSubquery,
             VectorSortReason::MetricMismatch {
-                index: VectorMetric::Cosine,
-                operator: VectorMetric::L2,
+                index: VectorMetric::L2,
             },
         ];
         for reason in &reasons {
@@ -474,7 +488,7 @@ mod tests {
                 | VectorSortReason::ScoreTiebreak
                 | VectorSortReason::TiebreakerNotSortable { .. }
                 | VectorSortReason::ScoreSelected
-                | VectorSortReason::WrappedDistance { .. }
+                | VectorSortReason::WrappedDistance
                 | VectorSortReason::ColumnExpression
                 | VectorSortReason::QueryVectorFromRow
                 | VectorSortReason::QueryVectorVolatile
@@ -485,51 +499,77 @@ mod tests {
         reasons
     }
 
+    /// The shapes that are missing features rather than rewrites: their HINT asks for them.
+    fn not_supported_yet(reason: &VectorSortReason) -> bool {
+        matches!(
+            reason,
+            VectorSortReason::Descending
+                | VectorSortReason::ScoreSelected
+                | VectorSortReason::QueryVectorFromRow
+                | VectorSortReason::QueryVectorSubquery
+        )
+    }
+
     #[test]
     fn every_vector_sort_warning_follows_the_style_rules() {
-        for reason in every_reason() {
-            let text = VectorSortDecline {
-                column: FieldName::from("embedding"),
-                reason: reason.clone(),
-            }
-            .warning();
+        let request = feature_request("this feature");
+        for operator in [
+            VectorMetric::L2,
+            VectorMetric::Cosine,
+            VectorMetric::InnerProduct,
+        ] {
+            for reason in every_reason() {
+                let text = VectorSortDecline {
+                    column: FieldName::from("embedding"),
+                    operator,
+                    reason: reason.clone(),
+                }
+                .warning();
 
-            let message = &text.message;
-            assert!(
-                message.starts_with("vector index not used for ORDER BY on \"embedding\": "),
-                "{reason:?}: {message}"
-            );
-            assert!(
-                message.starts_with(|c: char| c.is_lowercase()),
-                "{reason:?}: {message}"
-            );
-            assert!(!message.ends_with('.'), "{reason:?}: {message}");
+                // Message: the column, the cause, the cost, then an action that points at the HINT.
+                let message = &text.message;
+                let (cause, action) = message
+                    .strip_prefix(
+                        "ORDER BY on \"embedding\" does not use the ParadeDB index because ",
+                    )
+                    .and_then(|rest| rest.split_once(", so PostgreSQL sorts every matching row. "))
+                    .unwrap_or_else(|| panic!("{reason:?}: {message}"));
+                assert!(
+                    cause.starts_with(|c: char| c.is_lowercase()),
+                    "{reason:?}: {message}"
+                );
+                assert!(
+                    action.starts_with(|c: char| c.is_uppercase()),
+                    "{reason:?}: {message}"
+                );
+                assert!(
+                    action.ends_with("shown in the HINT."),
+                    "{reason:?}: {message}"
+                );
+                assert!(!message.contains("vector index"), "{reason:?}: {message}");
 
-            let detail = text.detail.expect("every vector warning has a DETAIL");
-            assert!(
-                detail.starts_with(|c: char| c.is_uppercase()),
-                "{reason:?}: {detail}"
-            );
-            assert!(detail.ends_with('.'), "{reason:?}: {detail}");
+                // HINT: full sentences, ending with the feature request exactly where the shape
+                // is not supported yet.
+                let hint = text.hint.expect("every vector warning has a HINT");
+                assert!(
+                    hint.starts_with(|c: char| c.is_uppercase()),
+                    "{reason:?}: {hint}"
+                );
+                assert_eq!(
+                    hint.ends_with(&request),
+                    not_supported_yet(&reason),
+                    "{reason:?}: {hint}"
+                );
+                assert!(
+                    hint.ends_with('.') || hint.ends_with(&request),
+                    "{reason:?}: {hint}"
+                );
+                assert!(!hint.contains("planner_warnings"), "{reason:?}: {hint}");
 
-            let hint = text.hint.expect("every vector warning has a HINT");
-            let advice = hint
-                .strip_suffix(DISABLE)
-                .unwrap_or_else(|| panic!("{reason:?}: {hint}"))
-                .trim_end();
-            assert!(
-                advice.starts_with(|c: char| c.is_uppercase()) || advice.starts_with("pdb."),
-                "{reason:?}: {hint}"
-            );
-            let ends_in_url = advice
-                .rsplit(' ')
-                .next()
-                .is_some_and(|word| word.starts_with("https://"));
-            assert!(advice.ends_with('.') || ends_in_url, "{reason:?}: {hint}");
-
-            for part in [message.as_str(), detail.as_str(), hint.as_str()] {
-                assert!(!part.contains("  "), "{reason:?}: {part}");
-                assert!(part.is_ascii(), "{reason:?}: {part}");
+                for part in [message.as_str(), hint.as_str()] {
+                    assert!(!part.contains("  "), "{reason:?}: {part}");
+                    assert!(part.is_ascii(), "{reason:?}: {part}");
+                }
             }
         }
     }
@@ -538,22 +578,24 @@ mod tests {
     fn vector_sort_warning_names_the_metrics() {
         let text = VectorSortDecline {
             column: FieldName::from("vec"),
+            operator: VectorMetric::L2,
             reason: VectorSortReason::MetricMismatch {
                 index: VectorMetric::Cosine,
-                operator: VectorMetric::L2,
             },
         }
         .warning();
         assert_eq!(
             text.message,
-            "vector index not used for ORDER BY on \"vec\": ORDER BY uses <-> (L2 distance) but \
-             the index stores \"vec\" with vector_cosine_ops (cosine distance)"
+            "ORDER BY on \"vec\" does not use the ParadeDB index because it uses <-> (L2 \
+             distance) and the index stores \"vec\" with vector_cosine_ops (cosine distance), so \
+             PostgreSQL sorts every matching row. Match the operator to the index as shown in \
+             the HINT."
         );
         assert_eq!(
             text.hint.as_deref(),
             Some(
-                "Use <=> to match the index, or rebuild the index with vector_l2_ops on vec. To \
-                 disable this warning: SET paradedb.planner_warnings = 'off'"
+                "Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops \
+                 in its column list."
             )
         );
     }

@@ -61,6 +61,7 @@ use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
 use crate::postgres::var::strip_identity_wrappers;
 use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
+use crate::vector::metric::VectorMetric;
 use std::sync::Arc;
 
 use pgrx::{PgList, pg_sys};
@@ -2032,8 +2033,26 @@ unsafe fn pathkey_is_asc(pathkey: *const pg_sys::PathKey) -> bool {
     }
 }
 
+/// The vector distance accepted as the first ORDER BY key: its relation, column and operator.
+struct VectorOrder {
+    rti: pg_sys::Index,
+    column: FieldName,
+    operator: VectorMetric,
+}
+
+impl VectorOrder {
+    /// Declines the ORDER BY of this distance for `reason`.
+    fn decline(&self, reason: VectorSortReason) -> JoinDeclineReason {
+        JoinDeclineReason::VectorSort(VectorSortDecline {
+            column: self.column.clone(),
+            operator: self.operator,
+            reason,
+        })
+    }
+}
+
 fn validate_vector_tiebreaker(
-    (v_rti, v_column): &(pg_sys::Index, FieldName),
+    vector_order: &VectorOrder,
     source: &SourceContext,
     field_name: &str,
     is_null_test: bool,
@@ -2044,7 +2063,7 @@ fn validate_vector_tiebreaker(
             "JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY",
         ));
     }
-    if source.heap_rti != *v_rti {
+    if source.heap_rti != vector_order.rti {
         return Err(JoinDeclineReason::new(
             "JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column",
         ));
@@ -2060,12 +2079,11 @@ fn validate_vector_tiebreaker(
                 )
         });
     if !is_sortable {
-        return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
-            column: v_column.clone(),
-            reason: VectorSortReason::TiebreakerNotSortable {
+        return Err(
+            vector_order.decline(VectorSortReason::TiebreakerNotSortable {
                 tiebreaker: Some(field_name.to_string()),
-            },
-        }));
+            }),
+        );
     }
     Ok(())
 }
@@ -2090,8 +2108,8 @@ pub(super) unsafe fn validate_order_by(
     let has_window_aggs = !join_clause.window_aggs.is_empty();
     let has_distinct = join_clause.has_distinct;
     let source_rtis = collect_source_rtis(&sources);
-    // The relation and column of a vector distance first key, once one is accepted.
-    let mut vector_order: Option<(pg_sys::Index, FieldName)> = None;
+    // The vector distance first key, once one is accepted.
+    let mut vector_order: Option<VectorOrder> = None;
     let mut relevant_pathkey_idx: usize = 0;
 
     'pathkey: for pathkey_ptr in pathkeys.iter_ptr() {
@@ -2110,14 +2128,11 @@ pub(super) unsafe fn validate_order_by(
             continue;
         }
 
-        if let Some((_, column)) = &vector_order
+        if let Some(vector_order) = &vector_order
             && relevant_pathkey_idx >= crate::index::reader::index::MAX_TOPK_FEATURES
         {
-            return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
-                column: column.clone(),
-                reason: VectorSortReason::TooManyKeys {
-                    max: crate::index::reader::index::MAX_TOPK_FEATURES,
-                },
+            return Err(vector_order.decline(VectorSortReason::TooManyKeys {
+                max: crate::index::reader::index::MAX_TOPK_FEATURES,
             }));
         }
 
@@ -2154,11 +2169,8 @@ pub(super) unsafe fn validate_order_by(
                     .iter()
                     .any(|s| is_score_func_recursive(expr.cast(), s));
             if is_score {
-                if let Some((_, column)) = &vector_order {
-                    return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
-                        column: column.clone(),
-                        reason: VectorSortReason::ScoreTiebreak,
-                    }));
+                if let Some(vector_order) = &vector_order {
+                    return Err(vector_order.decline(VectorSortReason::ScoreTiebreak));
                 }
                 relevant_pathkey_idx += 1;
                 continue 'pathkey;
@@ -2217,12 +2229,9 @@ pub(super) unsafe fn validate_order_by(
                         candidate_decline = Some(match &vector_order {
                             // After the distance, a column the index cannot sort by is a
                             // tiebreaker it cannot use.
-                            Some((v_rti, column)) if *v_rti == varno && !is_null_test => {
-                                JoinDeclineReason::VectorSort(VectorSortDecline {
-                                    column: column.clone(),
-                                    reason: VectorSortReason::TiebreakerNotSortable {
-                                        tiebreaker: Some(col_name),
-                                    },
+                            Some(vector_order) if vector_order.rti == varno && !is_null_test => {
+                                vector_order.decline(VectorSortReason::TiebreakerNotSortable {
+                                    tiebreaker: Some(col_name),
                                 })
                             }
                             _ => JoinDeclineReason::new(format!(
@@ -2269,13 +2278,13 @@ pub(super) unsafe fn validate_order_by(
                                 }
                                 return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
                                     column,
+                                    operator: op_metric,
                                     reason: VectorSortReason::MetricMismatch {
                                         index: field_metric,
-                                        operator: op_metric,
                                     },
                                 }));
                             }
-                            crate::postgres::customscan::orderby::SortExpressionType::VectorDistance { .. } => {
+                            crate::postgres::customscan::orderby::SortExpressionType::VectorDistance { metric, .. } => {
                                 if is_null_test {
                                     return Err(JoinDeclineReason::new(
                                         "JoinScan not used: IS NULL / IS NOT NULL on vector distance ORDER BY is not supported",
@@ -2296,6 +2305,7 @@ pub(super) unsafe fn validate_order_by(
                                 ) {
                                     return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
                                         column,
+                                        operator: metric,
                                         reason,
                                     }));
                                 }
@@ -2314,7 +2324,11 @@ pub(super) unsafe fn validate_order_by(
                                         "JoinScan not used: vector distance ORDER BY is only supported on the preserved side of INNER and SEMI equi-joins",
                                     ));
                                 }
-                                vector_order = Some((varno, column));
+                                vector_order = Some(VectorOrder {
+                                    rti: varno,
+                                    column,
+                                    operator: metric,
+                                });
                                 relevant_pathkey_idx += 1;
                                 continue 'pathkey;
                             }
@@ -2323,13 +2337,10 @@ pub(super) unsafe fn validate_order_by(
                     }
                 }
 
-                if let Some((_, column)) = &vector_order
+                if let Some(vector_order) = &vector_order
                     && expr.contains_score()
                 {
-                    return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
-                        column: column.clone(),
-                        reason: VectorSortReason::ScoreTiebreak,
-                    }));
+                    return Err(vector_order.decline(VectorSortReason::ScoreTiebreak));
                 }
 
                 let mut found = false;

@@ -3221,11 +3221,12 @@ unsafe fn pullup_topk_pathkeys(
         _ => None,
     };
     if let Some(reason) = vector_reason
-        && let Some(OrderByStyle::VectorDistance { name, .. }) =
+        && let Some(OrderByStyle::VectorDistance { name, metric, .. }) =
             pathkey_info.pathkeys().and_then(|styles| styles.first())
     {
         return PathKeyInfo::Unusable(UnusableReason::Vector(VectorSortDecline {
             column: name.clone(),
+            operator: *metric,
             reason,
         }));
     }

@@ -9,29 +9,30 @@ If a vector query is slow or returns unexpected rows, start with `EXPLAIN`.
 
 ## A Query Does Not Use the Vector Index
 
-Look for `Exec Method: TopKScanExecState` and check whether the plan has a `Sort` node. When the index cannot serve a vector `ORDER BY ... LIMIT`, Postgres sorts the rows and ParadeDB raises a warning that names the vector column and the reason. Its `DETAIL` says why the index does not apply, and its `HINT` says what to write instead:
+Look for `Exec Method: TopKScanExecState` and check whether the plan has a `Sort` node. When the index cannot serve a vector `ORDER BY ... LIMIT`, Postgres sorts the rows and ParadeDB raises a warning that names the vector column, the cause, and what to do. Its `HINT` gives the query to write instead:
 
 ```csv
-WARNING:  vector index not used for ORDER BY on "embedding": the distance is sorted descending (table: mock_items)
-DETAIL:  The index returns the nearest rows first. PostgreSQL computes the distance of every matching row and sorts them.
-HINT:  Farthest-first ordering is not supported yet. Without DESC, the index returns the nearest rows. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  ORDER BY on "embedding" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: mock_items)
+HINT:  Remove DESC: ORDER BY embedding <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ```
 
-| Reason in the warning                                          | What to do                                                                                                                      |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `the distance is not the first ORDER BY key`                   | Put the distance first. Sortable index columns can follow it as tiebreakers.                                                    |
-| `the distance is sorted descending`                            | Farthest-first ordering is not supported yet. Without `DESC`, the index returns the nearest rows.                               |
-| `the distance is sorted NULLS FIRST`                           | Use `NULLS LAST`, the default for ascending order. Select the rows with a `NULL` vector in a separate query.                    |
-| `ORDER BY has more than 5 keys`                                | Use the distance and at most four tiebreakers.                                                                                  |
-| `pdb.score() breaks distance ties`                             | Break ties with a sortable index column. To rank by text relevance and distance together, use [RRF](/reference/hybrid/rrf).     |
-| `the tiebreaker "..." is not a sortable index column`          | Add the column to the index. Text tiebreakers need the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal). |
-| `pdb.score() is selected from the table ordered by distance`   | Not supported yet. To show both rankings, combine a BM25 search and a vector search with [RRF](/reference/hybrid/rrf).          |
-| `the distance is inside an expression`                         | Order by the bare distance, ascending, and compute the similarity in the `SELECT` list.                                         |
-| `the distance is computed on an expression of "..."`           | Compute the distance on the indexed column itself, without a cast or a function.                                                |
-| `the query vector depends on the current row`                  | Pass a literal, a bind parameter, or a scalar subquery that does not reference the outer query.                                 |
-| `the query vector calls a volatile function`                   | Compute the query vector first and pass it as a bind parameter.                                                                 |
-| `the query vector is a subquery`                               | In a join, read the vector first and pass it as a bind parameter.                                                               |
-| `ORDER BY uses <=> (cosine distance) but the index stores ...` | Use the operator for the index's metric, or rebuild the index with the operator class you want.                                 |
+If your client shows only the `WARNING` line, run `\set VERBOSITY default` in `psql` to see the `HINT`. For a shape that is not supported yet, the `HINT` ends with a link to request it.
+
+| Cause in the warning                                                 | What to do                                                                                                                                                                                                                       |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `embedding <=> <query vector> is not its first key`                  | Put the distance first. Sortable index columns can follow it as tiebreakers.                                                                                                                                                     |
+| `the distance is sorted DESC`                                        | Not supported yet. Without `DESC`, the index returns the nearest rows first.                                                                                                                                                     |
+| `the distance is sorted NULLS FIRST`                                 | Use `NULLS LAST`, the default for ascending order. Select the rows with a `NULL` vector with `WHERE embedding IS NULL`.                                                                                                          |
+| `it has more than 5 keys`                                            | Keep the distance and at most four tiebreakers.                                                                                                                                                                                  |
+| `pdb.score() breaks distance ties, ...`                              | Break ties with a sortable index column. To rank by text relevance and distance together, use [RRF](/reference/hybrid/rrf).                                                                                                      |
+| `the tiebreaker "..." is not a sortable index column`                | Make the column sortable in the index. Text tiebreakers need the [literal](/reference/tokenizers/available-tokenizers/literal) or [literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized) tokenizer. |
+| `the query also selects pdb.score() from this table, ...`            | Not supported yet. Remove `pdb.score()`, or combine a BM25 search and a vector search with [RRF](/reference/hybrid/rrf).                                                                                                         |
+| `the distance ... is inside an expression`                           | Order by the bare distance, ascending, and compute the similarity in the `SELECT` list.                                                                                                                                          |
+| `the distance is computed on an expression of "...", such as a cast` | Compute the distance on the indexed column itself, without a cast or a function.                                                                                                                                                 |
+| `the query vector depends on the current row`                        | Pass a literal or a bind parameter. On a single table, a scalar subquery that does not reference the outer query also works. A search per outer row is not supported yet.                                                        |
+| `the query vector calls a volatile function`                         | Compute the query vector first and pass it as a bind parameter.                                                                                                                                                                  |
+| `the query vector of a join is a subquery`                           | Not supported yet. In a join, pass the query vector as a literal or a bind parameter.                                                                                                                                            |
+| `it uses <-> (L2 distance) and the index stores ...`                 | Use the operator for the index's metric, or rebuild the index with the operator class you want.                                                                                                                                  |
 
 A join raises the same warning, naming every table in the join. A join that cannot be pushed down for another reason raises a warning beginning with `JoinScan not used:` that states the reason.
 

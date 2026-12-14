@@ -51,6 +51,13 @@ impl From<&str> for WarningText {
     }
 }
 
+/// The sentence that asks for a feature ParadeDB does not support, ending a HINT.
+pub fn feature_request(features: &str) -> String {
+    format!(
+        "To request support for {features}, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml"
+    )
+}
+
 #[derive(Default)]
 pub struct WarningData {
     pub contexts: BTreeSet<String>,

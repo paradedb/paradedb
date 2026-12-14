@@ -95,8 +95,8 @@ await dbContext
 <Note>
   `pdb.score` requires a ParadeDB search operator on the same table. If you get
   an error that `pdb.score` must be evaluated by a ParadeDB scan, run `EXPLAIN`
-  to check the query plan. In the example above, you should see
-  `Custom Scan (ParadeDB Base Scan)` on `mock_items` with `Scores: true`.
+  to check the query plan. In the example above, you should see `Custom Scan
+  (ParadeDB Base Scan)` on `mock_items` with `Scores: true`.
 </Note>
 
 In order for a field to be factored into the BM25 score, it must be present in the ParadeDB index. For instance,

@@ -87,9 +87,9 @@
 //! `dynamic_filter_pushdown_<strategy>` (`TermSetQuery`) and
 //! `dynamic_filter_pushdown_hash_<strategy>` (`TermPredicateQuery`), and batch-level
 //! pre-filtering via `rows_pruned` and `rows_scanned` (`rows_pruned > 0` confirms
-//! pre-filtering ran). The scan's `dynamic_filters=[...]` annotation lists the dynamic filters
-//! attached to it, each with its current value (`DynamicFilter [ empty ]` before its producer
-//! publishes one, as in a plain `EXPLAIN`).
+//! pre-filtering ran), and its `dynamic_filters=[...]` annotation lists the dynamic filters
+//! attached to it with the values they ended with (`DynamicFilter [ empty ]` if a producer never
+//! published one). A plain `EXPLAIN` shows how many are attached, `dynamic_filters=N`.
 
 use std::borrow::Cow;
 use std::ops::Bound;

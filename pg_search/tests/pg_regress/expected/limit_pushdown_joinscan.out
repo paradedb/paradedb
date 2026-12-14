@@ -189,8 +189,8 @@ JOIN lj_people p ON c.id = p.company_id
 WHERE c.id @@@ pdb.all()
 ORDER BY c.id ASC
 LIMIT 26;
-                                                                     QUERY PLAN                                                                      
------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                          QUERY PLAN                                                           
+-------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: c INNER p
    Join Cond: c.id = p.company_id
@@ -202,9 +202,9 @@ LIMIT 26;
      :     VisibilityFilterExec: tables=[c, p]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, company_id@1)], projection=[ctid_0@0, id@1, ctid_1@2]
      :         CooperativeExec
-     :           PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :           PgSearchScan: table=c, segments=1, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
 (14 rows)
 
 -- ============================================================

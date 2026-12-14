@@ -105,8 +105,8 @@ WHERE p.company_id IN (
 AND p.description ||| 'widget'
 ORDER BY p.company_id DESC, p.id
 LIMIT 10;
-                                                                                                                                                    QUERY PLAN                                                                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                           QUERY PLAN                                                                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: p SEMI (c INNER d)
    Join Cond: p.company_id = c.id, d.company_id = c.id
@@ -118,13 +118,13 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[p]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(company_id@1, id@0)]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         VisibilityFilterExec: tables=[c, d], pruned=[c, d]
      :           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, company_id@0)], projection=[id@0, ctid_1@1, ctid_2@3]
      :             CooperativeExec
-     :               PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :               PgSearchScan: table=c, segments=1, dynamic_filters=1, query="all"
      :             CooperativeExec
-     :               PgSearchScan: table=d, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=d, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"name","value":"Engineering","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (18 rows)
 
 SELECT p.id

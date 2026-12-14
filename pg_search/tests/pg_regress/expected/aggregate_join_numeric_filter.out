@@ -165,8 +165,8 @@ WHERE p.id @@@ pdb.all()
 GROUP BY p.name
 HAVING avg(o.id) > 1.5
 ORDER BY p.name;
-                                                           QUERY PLAN                                                            
----------------------------------------------------------------------------------------------------------------------------------
+                                                           QUERY PLAN                                                           
+--------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: p.name
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -181,7 +181,7 @@ ORDER BY p.name;
            :       CooperativeExec
            :         PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :         PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT p.name, avg(o.id) AS avg_id

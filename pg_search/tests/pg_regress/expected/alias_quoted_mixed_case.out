@@ -61,8 +61,8 @@ FROM repro_5525_parent AS "Parent"
 JOIN repro_5525_child  AS "Child"
   ON "Parent"."child_id" = "Child"."id" AND "Child"."state" = 'active'
 WHERE "Parent"."owner" = 'user-1';
-                                                                             QUERY PLAN                                                                             
---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                 QUERY PLAN                                                                 
+--------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: repro_5525_parent_idx (Parent), repro_5525_child_idx (Child)
@@ -73,7 +73,7 @@ WHERE "Parent"."owner" = 'user-1';
      :     CooperativeExec
      :       PgSearchScan: table=Child, segments=1, visibility=eager, query={"term":{"field":"state","value":"active"}}
      :     CooperativeExec
-     :       PgSearchScan: table=Parent, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"term":{"field":"owner","value":"user-1"}}
+     :       PgSearchScan: table=Parent, segments=1, dynamic_filters=1, visibility=eager, query={"term":{"field":"owner","value":"user-1"}}
 (11 rows)
 
 SELECT count("Parent"."id")
@@ -125,8 +125,8 @@ WHERE "Parent"."owner" = 'user-1'
   AND "Child"."state" === 'active'::text
 ORDER BY "Parent"."updated_at" DESC
 LIMIT 12;
-                                                                                  QUERY PLAN                                                                                   
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                             QUERY PLAN                                                              
+-------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: Parent INNER Child
    Join Cond: Parent.child_id = Child.id
@@ -140,7 +140,7 @@ LIMIT 12;
      :         CooperativeExec
      :           PgSearchScan: table=Child, segments=1, query={"with_index":{"query":{"term":{"field":"state","value":"active"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=Parent, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"term":{"field":"owner","value":"user-1"}}
+     :           PgSearchScan: table=Parent, segments=1, dynamic_filters=2, query={"term":{"field":"owner","value":"user-1"}}
 (14 rows)
 
 SELECT "Parent"."id"
@@ -253,8 +253,8 @@ JOIN repro_5525_child  AS "456"
 GROUP BY "123"."owner"
 ORDER BY "123"."owner"
 LIMIT 5;
-                                                                            QUERY PLAN                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                             QUERY PLAN                                                             
+------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -271,7 +271,7 @@ LIMIT 5;
            :             CooperativeExec
            :               PgSearchScan: table=456, segments=1, visibility=eager, query={"term":{"field":"state","value":"active"}}
            :             CooperativeExec
-           :               PgSearchScan: table=123, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query="all"
+           :               PgSearchScan: table=123, segments=1, dynamic_filters=2, visibility=eager, query="all"
 (17 rows)
 
 SELECT "123"."owner", count("123"."id")

@@ -952,7 +952,7 @@ EXPLAIN (COSTS OFF) EXECUTE vsp_join_prep('[1,0,0]'::vector);
      :         PgSearchScan: table=p, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}
      :     VisibilityFilterExec: tables=[c]
      :       CooperativeExec
-     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :         PgSearchScan: table=c, segments=1, lazy_sort=4, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 EXECUTE vsp_join_prep('[1,0,0]'::vector);

@@ -74,7 +74,7 @@ LIMIT 5;
      :       PgSearchScan: table=u, segments=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"bio","value":"rare","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     VisibilityFilterExec: tables=[p]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=1, query="all"
 (14 rows)
 
 SELECT p.id, p.title
@@ -131,7 +131,7 @@ LIMIT 5;
      :       PgSearchScan: table=u, segments=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"bio","value":"rare","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     VisibilityFilterExec: tables=[p]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=1, query="all"
 (14 rows)
 
 SELECT p.id, p.title
@@ -188,7 +188,7 @@ LIMIT 5;
      :       PgSearchScan: table=u, segments=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"bio","value":"rare","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     VisibilityFilterExec: tables=[p]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[amount], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[amount], dynamic_filters=1, query="all"
 (14 rows)
 
 SELECT p.id, p.amount
@@ -245,7 +245,7 @@ LIMIT 5;
      :       PgSearchScan: table=u, segments=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"bio","value":"rare","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     VisibilityFilterExec: tables=[p]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[tag], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[tag], dynamic_filters=1, query="all"
 (14 rows)
 
 SELECT p.id, p.user_id, p.tag
@@ -304,7 +304,7 @@ LIMIT 5;
      :         PgSearchScan: table=u, segments=2, query={"with_index":{"query":{"match":{"field":"bio","value":"rare","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     VisibilityFilterExec: tables=[p]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, eager=[title], dynamic_filters=1, query="all"
 (15 rows)
 
 SELECT p.id, p.title

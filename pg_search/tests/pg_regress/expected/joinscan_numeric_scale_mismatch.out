@@ -177,8 +177,8 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-                                                                                                              QUERY PLAN                                                                                                               
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Custom Scan (ParadeDB Join Scan)
          Relation Tree: i INNER p
@@ -191,9 +191,9 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
            :     VisibilityFilterExec: tables=[i, p], pruned=[p]
            :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(amt@1, amt@0)], projection=[ctid_0@0, id@2, ctid_1@4]
            :         CooperativeExec
-           :           PgSearchScan: table=i, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+           :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+           :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
 (15 rows)
 
 SELECT COUNT(*) AS samescale_result FROM (
@@ -387,8 +387,8 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-                                                                                                              QUERY PLAN                                                                                                               
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
    ->  Custom Scan (ParadeDB Join Scan)
          Relation Tree: i INNER p
@@ -401,9 +401,9 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
            :     VisibilityFilterExec: tables=[i, p], pruned=[p]
            :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(amt@1, amt@0)], projection=[ctid_0@0, id@2, ctid_1@4]
            :         CooperativeExec
-           :           PgSearchScan: table=i, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+           :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+           :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
 (15 rows)
 
 SELECT COUNT(*) AS numeric_bytes_pushdown_result FROM (

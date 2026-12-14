@@ -101,7 +101,7 @@ LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=f, segments=3, fetch=[title], query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=p, segments=3, dynamic_filters=1, query="all"
 (16 rows)
 
 SELECT f.title, p.size_bytes
@@ -160,9 +160,9 @@ LIMIT 10;
      :   │             t1: PgSearchScan: table=f, segments={partial=1, included=0, pruned=2}, partition=id[68..134), fetch=[title], query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :   │             t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), fetch=[title], query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :   │           DistributedLeafExec:
-     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=1, query="all"
+     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=1, query="all"
+     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
 (27 rows)
 
@@ -285,9 +285,9 @@ WARNING:  Query on table "mpp_join_files" has predicate not covered by the index
      :   │             t1: PgSearchScan: table=f, segments={partial=1, included=0, pruned=2}, partition=id[68..134), fetch=[title], query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(length(title) > 6)"}]}}]}}
      :   │             t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), fetch=[title], query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(length(title) > 6)"}]}}]}}
      :   │           DistributedLeafExec:
-     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=1, query="all"
+     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=1, query="all"
+     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
 (27 rows)
 
@@ -343,7 +343,7 @@ WARNING:  Query on table "mpp_join_files" has predicate not covered by the index
      :           CooperativeExec
      :             PgSearchScan: table=f, segments=3, fetch=[title], query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(length(title) > 6)"}]}}]}}
      :           CooperativeExec
-     :             PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=p, segments=3, dynamic_filters=1, query="all"
 (16 rows)
 
 SELECT f.title, p.size_bytes
@@ -405,9 +405,9 @@ LIMIT 10;
      :   │             t1: PgSearchScan: table=f, segments={partial=1, included=0, pruned=2}, partition=id[68..134), fetch=[title], query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :   │             t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), fetch=[title], query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :   │           DistributedLeafExec:
-     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=1, visibility=eager, query="all"
+     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=1, visibility=eager, query="all"
+     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=1, visibility=eager, query="all"
      :   └──────────────────────────────────────────────────
 (27 rows)
 
@@ -473,9 +473,9 @@ LIMIT 10;
      :     ┌───── Stage 2 ── tasks=3, partitions=15
      :     │ RepartitionExec: partitioning=Hash([id@1], 15), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-     :     │     t1: PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-     :     │     t2: PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :     │     t0: PgSearchScan: table=p, segments=3, dynamic_filters=1, visibility=eager, query="all"
+     :     │     t1: PgSearchScan: table=p, segments=3, dynamic_filters=1, visibility=eager, query="all"
+     :     │     t2: PgSearchScan: table=p, segments=3, dynamic_filters=1, visibility=eager, query="all"
      :     └──────────────────────────────────────────────────
 (35 rows)
 
@@ -532,8 +532,8 @@ WHERE f.content ||| 'Section'
 GROUP BY f.title
 ORDER BY f.title
 LIMIT 5;
-                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                            QUERY PLAN                                                                                                                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: f.title, (count(*)), (sum(p.size_bytes))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -557,13 +557,13 @@ LIMIT 5;
            :     │   AggregateExec: mode=Partial, gby=[title@0 as title], aggr=[count(1) as agg_0, sum(p_1.size_bytes) as agg_1]
            :     │     HashJoinExec: mode=Partitioned, join_type=Inner, on=[(id@1, file_id@1)], projection=[title@0, size_bytes@2]
            :     │       DistributedLeafExec:
-           :     │         t0: PgSearchScan: table=f, segments={partial=1, included=1, pruned=1}, partition=id[-∞..68), eager=[title], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-           :     │         t1: PgSearchScan: table=f, segments={partial=1, included=0, pruned=2}, partition=id[68..134), eager=[title], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-           :     │         t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), eager=[title], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :     │         t0: PgSearchScan: table=f, segments={partial=1, included=1, pruned=1}, partition=id[-∞..68), eager=[title], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :     │         t1: PgSearchScan: table=f, segments={partial=1, included=0, pruned=2}, partition=id[68..134), eager=[title], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :     │         t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), eager=[title], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :     │       DistributedLeafExec:
-           :     │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-           :     │         t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-           :     │         t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :     │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=1, visibility=eager, query="all"
+           :     │         t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=1, visibility=eager, query="all"
+           :     │         t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=1, visibility=eager, query="all"
            :     └──────────────────────────────────────────────────
 (31 rows)
 
@@ -627,9 +627,9 @@ WARNING:  Query on table "mpp_join_files" has predicate not covered by the index
      :   │             t1: PgSearchScan: table=f, segments={partial=1, included=0, pruned=2}, partition=id[68..134), fetch=[title], query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(length(title) > $1)"}]}}]}}
      :   │             t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), fetch=[title], query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"(length(title) > $1)"}]}}]}}
      :   │           DistributedLeafExec:
-     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │             t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), dynamic_filters=1, query="all"
+     :   │             t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), dynamic_filters=1, query="all"
+     :   │             t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
 (27 rows)
 
@@ -993,7 +993,7 @@ LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=f, segments=3, fetch=[title], query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=p, segments=3, dynamic_filters=1, query="all"
 (16 rows)
 
 SELECT f.title, p.size_bytes
@@ -1089,9 +1089,9 @@ LIMIT 10;
      :   │     [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=3, input_tasks=1
      :   │   VisibilityFilterExec: tables=[p]
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t1: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t2: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │       t0: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t1: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t2: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=1, partitions=3
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=3, output_partitions=3
@@ -1148,9 +1148,9 @@ LIMIT 10;
      :   │     [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=3, input_tasks=1
      :   │   VisibilityFilterExec: tables=[p]
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t1: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t2: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │       t0: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t1: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t2: PgSearchScan: table=p, segments=3, lazy_sort=20, dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=1, partitions=3
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=3, output_partitions=3
@@ -1255,9 +1255,9 @@ LIMIT 10;
      :   │       t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":10}}}]}}
      :   │   VisibilityFilterExec: tables=[p]
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), lazy_sort=20, dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
 (25 rows)
 
@@ -1311,9 +1311,9 @@ LIMIT 10;
      :   │       t2: PgSearchScan: table=f, segments={partial=0, included=1, pruned=2}, partition=id[134..∞), query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":10}}}]}}
      :   │   VisibilityFilterExec: tables=[p]
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), lazy_sort=20, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[-∞..68), lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[68..134), lazy_sort=20, dynamic_filters=1, query="all"
+     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=file_id[134..∞), lazy_sort=20, dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
 (25 rows)
 

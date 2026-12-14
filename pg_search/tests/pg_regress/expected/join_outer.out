@@ -66,8 +66,8 @@ FROM outer_pages p LEFT JOIN outer_files f ON f.id = p.file_id
 WHERE p.page_text ||| 'Page'
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.file_id, f.title
    Relation Tree: p LEFT f
@@ -80,9 +80,9 @@ LIMIT 10;
      :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(file_id@1, id@1)], projection=[ctid_0@0, file_id@1, id@2, ctid_1@3]
      :       SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=f, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=f, segments=2, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT p.id, p.file_id, f.title
@@ -147,7 +147,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=f, segments=2, query={"with_index":{"query":{"match":{"field":"content","value":"Section","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT f.id, f.title, p.id AS page_id
@@ -176,8 +176,8 @@ FROM outer_files f RIGHT JOIN outer_pages p ON f.id = p.file_id
 WHERE p.page_text ||| 'Page'
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.file_id, f.title
    Relation Tree: p LEFT f
@@ -190,9 +190,9 @@ LIMIT 10;
      :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(file_id@1, id@1)], projection=[ctid_0@0, file_id@1, id@2, ctid_1@3]
      :       SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=f, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=f, segments=2, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT p.id, p.file_id, f.title
@@ -248,8 +248,8 @@ FROM outer_files f FULL JOIN outer_pages p ON f.id = p.file_id
 WHERE p.page_text ||| 'Page'
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: f.id, p.id, p.file_id
    Relation Tree: p LEFT f
@@ -262,9 +262,9 @@ LIMIT 10;
      :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(file_id@1, id@1)]
      :       SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=f, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=f, segments=2, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT f.id, p.id AS page_id, p.file_id
@@ -293,8 +293,8 @@ FROM outer_pages p LEFT JOIN outer_files f ON f.id = p.file_id
 WHERE p.page_text ||| 'Page' AND f.id IS NULL
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                                    QUERY PLAN                                                                                                                                     
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                        QUERY PLAN                                                                                                                         
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.file_id
    Relation Tree: p ANTI f
@@ -309,7 +309,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=f, segments=2, visibility=eager, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT p.id, p.file_id
@@ -340,8 +340,8 @@ FROM outer_pages p LEFT JOIN outer_files f
 WHERE p.page_text ||| 'Page'
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.file_id, f.title
    Relation Tree: p LEFT f
@@ -355,9 +355,9 @@ LIMIT 10;
      :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(file_id@1, id@1)], filter=size_bytes@0 > 2048, projection=[ctid_0@0, file_id@1, id@3, ctid_1@4]
      :       SortExec: TopK(fetch=10), expr=[id@3 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=f, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=f, segments=2, dynamic_filters=1, visibility=eager, query="all"
 (16 rows)
 
 SELECT p.id, p.file_id, f.title
@@ -391,8 +391,8 @@ FROM outer_pages p LEFT JOIN outer_files f ON f.id = p.file_id
 WHERE p.page_text ||| 'Page'
 ORDER BY p.id
 LIMIT 10;
-                                                                                                                                                QUERY PLAN                                                                                                                                                 
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                    QUERY PLAN                                                                                                                                     
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.file_id, f.title
    Relation Tree: p LEFT f
@@ -419,14 +419,14 @@ LIMIT 10;
      :       ┌───── Stage 1 ── tasks=2, partitions=2
      :       │ SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[true]
      :       │   DistributedLeafExec:
-     :       │     t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       └──────────────────────────────────────────────────
      :     ┌───── Stage 3 ── tasks=2, partitions=10
      :     │ RepartitionExec: partitioning=Hash([id@1], 10), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=f, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-     :     │     t1: PgSearchScan: table=f, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :     │     t0: PgSearchScan: table=f, segments=2, dynamic_filters=1, visibility=eager, query="all"
+     :     │     t1: PgSearchScan: table=f, segments=2, dynamic_filters=1, visibility=eager, query="all"
      :     └──────────────────────────────────────────────────
 (35 rows)
 

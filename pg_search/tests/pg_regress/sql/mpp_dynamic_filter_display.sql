@@ -1,10 +1,10 @@
 -- =====================================================================
 -- MPP EXPLAIN ANALYZE shows the dynamic filters each worker scan received (#5773).
 --
--- `PgSearchScan` lists its dynamic filters with their values. Under MPP the
--- leader displays its own copies of the worker scans, so it rewrites them with
--- the filters each worker task reported before displaying them. Without that,
--- every worker scan shows `DynamicFilter [ empty ]`.
+-- Under EXPLAIN ANALYZE, `PgSearchScan` lists its dynamic filters with their
+-- values. Under MPP the leader displays its own copies of the worker scans, so
+-- it rewrites them with the filters each worker task reported before displaying
+-- them. Without that, every worker scan shows `DynamicFilter [ empty ]`.
 --
 -- A score-ordered Top K over a co-partitioned hash join gives every worker's
 -- t2 scan two filters: the join's key bounds for its range partition, and the
@@ -47,7 +47,7 @@ CREATE INDEX mpp_dfd_t2_idx ON mpp_dfd_t2 USING paradedb (id, t1_id, val)
 ANALYZE mpp_dfd_t1;
 ANALYZE mpp_dfd_t2;
 
--- Before execution every worker scan's filters are empty.
+-- Plain EXPLAIN shows how many dynamic filters each worker scan has.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT t1.id, t2.id, pdb.score(t2.id)
 FROM mpp_dfd_t1 t1

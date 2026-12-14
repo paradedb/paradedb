@@ -55,8 +55,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY d DESC
 LIMIT 2;
-                                                                                                                                 QUERY PLAN                                                                                                                                 
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                     QUERY PLAN                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Unique
          ->  Sort
@@ -72,7 +72,7 @@ LIMIT 2;
                        :     CooperativeExec
                        :       PgSearchScan: table=r, segments=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                        :     CooperativeExec
-                       :       PgSearchScan: table=w, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+                       :       PgSearchScan: table=w, segments=1, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (16 rows)
 
 SELECT DISTINCT MAX(w.item_date) AS d
@@ -97,8 +97,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY MAX(w.item_date) DESC, w.researcher_id
 LIMIT 2;
-                                                                                                                                 QUERY PLAN                                                                                                                                 
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                     QUERY PLAN                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Unique
          ->  Sort
@@ -114,7 +114,7 @@ LIMIT 2;
                        :     CooperativeExec
                        :       PgSearchScan: table=r, segments=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                        :     CooperativeExec
-                       :       PgSearchScan: table=w, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+                       :       PgSearchScan: table=w, segments=1, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (16 rows)
 
 SELECT DISTINCT ON (MAX(w.item_date)) w.researcher_id

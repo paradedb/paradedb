@@ -29,7 +29,7 @@ WHERE t.body @@@ 'x';
      :     CooperativeExec
      :       PgSearchScan: table=t, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"x","lenient":null,"conjunction_mode":null}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :       PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (11 rows)
 
 -- The sum is exact instead of wrapping

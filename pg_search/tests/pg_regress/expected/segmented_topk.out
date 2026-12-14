@@ -71,7 +71,7 @@ LIMIT 3;
      :           CooperativeExec
      :             PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=2, query="all"
 (16 rows)
 
 SELECT f.id, f.title
@@ -116,7 +116,7 @@ LIMIT 3;
      :           CooperativeExec
      :             PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=2, query="all"
 (16 rows)
 
 SELECT f.id, f.title
@@ -270,7 +270,7 @@ LIMIT 3;
      :         CooperativeExec
      :           PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=f, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :           PgSearchScan: table=f, segments=1, dynamic_filters=2, query="all"
 (15 rows)
 
 -- =============================================================================
@@ -336,7 +336,7 @@ LIMIT 3;
      :         CooperativeExec
      :           PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=f, segments=1, eager=[title], dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :           PgSearchScan: table=f, segments=1, eager=[title], dynamic_filters=2, query="all"
 (15 rows)
 
 -- Verify results are the same with optimization disabled
@@ -418,7 +418,7 @@ LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=2, query="all"
 (16 rows)
 
 SELECT f.id, f.title
@@ -483,7 +483,7 @@ LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=f, segments=1, fetch=[title, content], dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=f, segments=1, fetch=[title, content], dynamic_filters=2, query="all"
 (16 rows)
 
 SELECT f.id, f.title, f.content
@@ -548,7 +548,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=d, segments=1, eager=[category], query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=f, segments=1, eager=[title], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :           PgSearchScan: table=f, segments=1, eager=[title], dynamic_filters=1, query="all"
 (15 rows)
 
 SELECT f.id, f.title, d.category
@@ -592,7 +592,7 @@ WARNING:  SegmentedTopK: ORDER BY includes string columns from multiple tables, 
      :           CooperativeExec
      :             PgSearchScan: table=d, segments=1, fetch=[category], query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :             PgSearchScan: table=f, segments=1, fetch=[title], dynamic_filters=1, query="all"
 (16 rows)
 
 SELECT f.id, f.title, d.category

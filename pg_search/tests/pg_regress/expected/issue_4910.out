@@ -76,8 +76,8 @@ WHERE
     AND contact_id @@@ pdb.range(range => '(0,)'::int8range)
 ORDER BY revenue_rank DESC NULLS LAST, contact_id ASC
 LIMIT 25;
-                                                                                                                 QUERY PLAN                                                                                                                  
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                           QUERY PLAN                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (cccf SEMI ce) ANTI cne
    Join Cond: cne.company_id = cccf.company_id, ce.company_id = cccf.company_id
@@ -94,7 +94,7 @@ LIMIT 25;
      :           CooperativeExec
      :             PgSearchScan: table=ce, segments=1, visibility=eager, query="all"
      :           CooperativeExec
-     :             PgSearchScan: table=cccf, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"range":{"field":"contact_id","lower_bound":{"included":1},"upper_bound":null}}}}
+     :             PgSearchScan: table=cccf, segments=1, dynamic_filters=2, query={"with_index":{"query":{"range":{"field":"contact_id","lower_bound":{"included":1},"upper_bound":null}}}}
 (17 rows)
 
 -- Result rows in parallel mode (verifies correctness, not just plan shape).
@@ -156,8 +156,8 @@ WHERE
     AND contact_id @@@ pdb.range(range => '(0,)'::int8range)
 ORDER BY revenue_rank DESC NULLS LAST, contact_id ASC
 LIMIT 25;
-                                                                                                                 QUERY PLAN                                                                                                                  
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                           QUERY PLAN                                                                                            
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (cccf SEMI ce) ANTI cne
    Join Cond: cne.company_id = cccf.company_id, ce.company_id = cccf.company_id
@@ -174,7 +174,7 @@ LIMIT 25;
      :           CooperativeExec
      :             PgSearchScan: table=ce, segments=1, visibility=eager, query="all"
      :           CooperativeExec
-     :             PgSearchScan: table=cccf, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"range":{"field":"contact_id","lower_bound":{"included":1},"upper_bound":null}}}}
+     :             PgSearchScan: table=cccf, segments=1, dynamic_filters=2, query={"with_index":{"query":{"range":{"field":"contact_id","lower_bound":{"included":1},"upper_bound":null}}}}
 (17 rows)
 
 -- Native PG (JoinScan disabled) rows on the same data, parallel mode.

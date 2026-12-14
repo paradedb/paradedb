@@ -131,8 +131,8 @@ JOIN mpp_rp_posts p ON u.user_id = p.user_id
 WHERE p.title @@@ 'post'
 ORDER BY u.user_id, p.post_id
 LIMIT 5;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: u.user_name, p.title, u.user_id, p.post_id
    Relation Tree: u INNER p
@@ -153,8 +153,8 @@ LIMIT 5;
      :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), query="all"
      :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), query="all"
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   └──────────────────────────────────────────────────
 (23 rows)
 
@@ -205,8 +205,8 @@ JOIN mpp_rp_topics t ON p.topic_id = t.topic_id
 WHERE p.title @@@ 'post'
 ORDER BY u.user_id, p.post_id
 LIMIT 5;
-                                                                                                                                                         QUERY PLAN                                                                                                                                                         
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: u.user_name, p.title, t.topic_name, u.user_id, p.post_id
    Relation Tree: (u INNER p) INNER t
@@ -236,8 +236,8 @@ LIMIT 5;
      :     │       t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), query="all"
      :     │       t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), query="all"
      :     │     DistributedLeafExec:
-     :     │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :     │       t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │       t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :     └──────────────────────────────────────────────────
 (32 rows)
 
@@ -276,8 +276,8 @@ JOIN mpp_rp_topics t ON p.topic_id = t.topic_id
 WHERE p.title @@@ 'post'
 GROUP BY t.topic_name
 ORDER BY t.topic_name;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                              QUERY PLAN                                                                                                                                               
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Output: t.topic_name, (count(*))
    Sort Key: t.topic_name
@@ -307,8 +307,8 @@ ORDER BY t.topic_name;
            :     │           t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query="all"
            :     │           t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query="all"
            :     │         DistributedLeafExec:
-           :     │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-           :     │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+           :     │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+           :     │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
            :     └──────────────────────────────────────────────────
            :       ┌───── Stage 1 ── tasks=3, partitions=6
            :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -373,8 +373,8 @@ JOIN mpp_rp_categories c ON p.topic_id = c.category_id
 WHERE p.title @@@ 'post'
 ORDER BY p.post_id, c.category_id
 LIMIT 5;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.title, c.category_name, p.post_id, c.category_id
    Relation Tree: p INNER c
@@ -393,8 +393,8 @@ LIMIT 5;
      :   │     HashJoinExec: mode=Partitioned, join_type=Inner, on=[(category_id@1, topic_id@1)], projection=[ctid_0@2, topic_id@3, post_id@4, ctid_1@0, category_id@1]
      :   │       [Stage 1] => NetworkShuffleExec: output_partitions=1, input_tasks=1
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[-∞..6), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │         t1: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[6..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t0: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[-∞..6), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t1: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[6..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=1, partitions=2
      :     │ RepartitionExec: partitioning=Range([category_id@1 ASC], [(6)], 2), input_partitions=1
@@ -451,8 +451,8 @@ JOIN mpp_rp_topics t ON p.post_id = t.topic_id
 WHERE p.title @@@ 'post'
 ORDER BY p.post_id, t.topic_id
 LIMIT 5;
-                                                                                                                          QUERY PLAN                                                                                                                           
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.title, t.topic_name, p.post_id, t.topic_id
    Relation Tree: p INNER t
@@ -475,16 +475,16 @@ LIMIT 5;
      :     ┌───── Stage 1 ── tasks=3, partitions=12
      :     │ RepartitionExec: partitioning=Hash([topic_id@1], 12), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=t, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :     │     t1: PgSearchScan: table=t, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :     │     t2: PgSearchScan: table=t, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :     │     t0: PgSearchScan: table=t, segments=3, dynamic_filters=1, query="all"
+     :     │     t1: PgSearchScan: table=t, segments=3, dynamic_filters=1, query="all"
+     :     │     t2: PgSearchScan: table=t, segments=3, dynamic_filters=1, query="all"
      :     └──────────────────────────────────────────────────
      :     ┌───── Stage 2 ── tasks=3, partitions=12
      :     │ RepartitionExec: partitioning=Hash([post_id@1], 12), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :     │     t1: PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :     │     t2: PgSearchScan: table=p, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │     t0: PgSearchScan: table=p, segments=3, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │     t1: PgSearchScan: table=p, segments=3, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │     t2: PgSearchScan: table=p, segments=3, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :     └──────────────────────────────────────────────────
 (33 rows)
 
@@ -564,8 +564,8 @@ JOIN mpp_rp_customers c ON o.customer_id = c.customer_id
 WHERE o.order_title @@@ 'order'
 ORDER BY o.order_id, c.customer_id
 LIMIT 5;
-                                                                                                                                                  QUERY PLAN                                                                                                                                                  
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                      QUERY PLAN                                                                                                                                      
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: o.order_title, c.customer_name, o.order_id, c.customer_id
    Relation Tree: o INNER c
@@ -584,10 +584,10 @@ LIMIT 5;
      :   │     HashJoinExec: mode=Partitioned, join_type=Inner, on=[(customer_id@1, customer_id@1)], projection=[ctid_0@2, customer_id@3, order_id@4, ctid_1@0, customer_id@1]
      :   │       [Stage 1] => NetworkShuffleExec: output_partitions=1, input_tasks=1
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[-∞..13), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
-     :   │         t1: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[13..26), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
-     :   │         t2: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[26..38), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
-     :   │         t3: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[38..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
+     :   │         t0: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[-∞..13), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
+     :   │         t1: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[13..26), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
+     :   │         t2: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[26..38), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
+     :   │         t3: PgSearchScan: table=o, segments={partial=0, included=2, pruned=6}, partition=customer_id[38..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"order_title","query_string":"order","lenient":null,"conjunction_mode":null}}}}
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=1, partitions=4
      :     │ RepartitionExec: partitioning=Range([customer_id@1 ASC], [(13), (26), (38)], 4, max 8), input_partitions=1
@@ -631,8 +631,8 @@ WHERE p.user_id IN (
 AND p.title @@@ 'post'
 ORDER BY p.post_id
 LIMIT 5;
-                                                                                                                                                         QUERY PLAN                                                                                                                                                         
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                  QUERY PLAN                                                                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.title, p.post_id
    Relation Tree: p SEMI u
@@ -653,8 +653,8 @@ LIMIT 5;
      :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"user_name","query_string":"user","lenient":null,"conjunction_mode":null}}}}
      :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"user_name","query_string":"user","lenient":null,"conjunction_mode":null}}}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   └──────────────────────────────────────────────────
 (23 rows)
 
@@ -687,8 +687,8 @@ WHERE p.user_id IN (SELECT u.user_id FROM mpp_rp_users u WHERE u.id @@@ pdb.all(
 AND p.title @@@ 'post'
 ORDER BY p.post_id
 LIMIT 5;
-                                                                                                                                                         QUERY PLAN                                                                                                                                                         
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                            QUERY PLAN                                                                                                                                             
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.post_id
    Relation Tree: p SEMI u
@@ -709,8 +709,8 @@ LIMIT 5;
      :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
      :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   └──────────────────────────────────────────────────
 (23 rows)
 
@@ -762,8 +762,8 @@ LIMIT 5;
      :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
      :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   └──────────────────────────────────────────────────
 (23 rows)
 
@@ -793,8 +793,8 @@ LEFT JOIN mpp_rp_users u ON u.user_id = p.user_id AND u.user_id < 20
 WHERE p.title @@@ 'post'
 ORDER BY p.post_id
 LIMIT 5;
-                                                                                                                                                     QUERY PLAN                                                                                                                                                      
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                         QUERY PLAN                                                                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.post_id, u.user_id
    Relation Tree: p LEFT u
@@ -821,14 +821,14 @@ LIMIT 5;
      :       ┌───── Stage 1 ── tasks=2, partitions=2
      :       │ SortExec: TopK(fetch=5), expr=[post_id@2 ASC NULLS LAST], preserve_partitioning=[true]
      :       │   DistributedLeafExec:
-     :       │     t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :       │     t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :       │     t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :       │     t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :       └──────────────────────────────────────────────────
      :     ┌───── Stage 3 ── tasks=2, partitions=8
      :     │ RepartitionExec: partitioning=Hash([user_id@1], 8), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
-     :     │     t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
+     :     │     t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
+     :     │     t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
      :     └──────────────────────────────────────────────────
 (35 rows)
 
@@ -911,8 +911,8 @@ WHERE p.title ||| 'post'
 AND (p.user_id IS NULL OR p.user_id IN (SELECT u.user_id FROM mpp_rp_users u))
 ORDER BY p.post_id DESC
 LIMIT 5;
-                                                                                                                                                                               QUERY PLAN                                                                                                                                                                               
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                   QUERY PLAN                                                                                                                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: p.post_id
    ->  Custom Scan (ParadeDB Join Scan)
@@ -936,8 +936,8 @@ LIMIT 5;
            :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query="all"
            :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query="all"
            :   │       DistributedLeafExec:
-           :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-           :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :   └──────────────────────────────────────────────────
 (26 rows)
 
@@ -977,8 +977,8 @@ SELECT count(*) FROM (
     ORDER BY p.post_id
     LIMIT 1000
 ) sub;
-                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                           QUERY PLAN                                                                                                                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
    Output: count(*)
    ->  Custom Scan (ParadeDB Join Scan)
@@ -1000,15 +1000,15 @@ SELECT count(*) FROM (
            : │             CoalescePartitionsExec
            : │               [Stage 2] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=1, input_tasks=2
            : │             DistributedLeafExec:
-           : │               t0: PgSearchScan: table=p, segments={partial=0, included=3, pruned=0}, partition=user_id[-∞..∞), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           : │               t0: PgSearchScan: table=p, segments={partial=0, included=3, pruned=0}, partition=user_id[-∞..∞), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            : └──────────────────────────────────────────────────
            :   ┌───── Stage 1 ── tasks=4, partitions=4
            :   │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1
            :   │   DistributedLeafExec:
-           :   │     t0: PgSearchScan: table=u, segments=4, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-           :   │     t1: PgSearchScan: table=u, segments=4, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-           :   │     t2: PgSearchScan: table=u, segments=4, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
-           :   │     t3: PgSearchScan: table=u, segments=4, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :   │     t0: PgSearchScan: table=u, segments=4, dynamic_filters=1, visibility=eager, query="all"
+           :   │     t1: PgSearchScan: table=u, segments=4, dynamic_filters=1, visibility=eager, query="all"
+           :   │     t2: PgSearchScan: table=u, segments=4, dynamic_filters=1, visibility=eager, query="all"
+           :   │     t3: PgSearchScan: table=u, segments=4, dynamic_filters=1, visibility=eager, query="all"
            :   └──────────────────────────────────────────────────
            :   ┌───── Stage 2 ── tasks=2, partitions=2
            :   │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1
@@ -1061,8 +1061,8 @@ JOIN mpp_rp_users u ON p.user_id = u.user_id
 WHERE p.title @@@ 'post'
 ORDER BY t.topic_id, p.post_id
 LIMIT 5;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: t.topic_name, p.title, u.user_name, t.topic_id, p.post_id
    Relation Tree: (t INNER p) INNER u
@@ -1081,9 +1081,9 @@ LIMIT 5;
      :   │     HashJoinExec: mode=Partitioned, join_type=Inner, on=[(user_id@3, user_id@1)], projection=[ctid_0@0, topic_id@1, ctid_1@2, post_id@4, ctid_2@5]
      :   │       [Stage 1] => NetworkShuffleExec: output_partitions=1, input_tasks=2
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[34..67), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │         t2: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[67..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query="all"
+     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[34..67), dynamic_filters=1, query="all"
+     :   │         t2: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[67..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=2, partitions=3
      :     │ RepartitionExec: partitioning=Range([user_id@3 ASC], [(34), (67)], 3), input_partitions=1
@@ -1092,8 +1092,8 @@ LIMIT 5;
      :     │       t0: PgSearchScan: table=t, segments={partial=1, included=1, pruned=1}, partition=topic_id[-∞..6), query="all"
      :     │       t1: PgSearchScan: table=t, segments={partial=1, included=1, pruned=1}, partition=topic_id[6..∞), query="all"
      :     │     DistributedLeafExec:
-     :     │       t0: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[-∞..6), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :     │       t1: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[6..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │       t0: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[-∞..6), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :     │       t1: PgSearchScan: table=p, segments={partial=1, included=1, pruned=1}, partition=topic_id[6..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :     └──────────────────────────────────────────────────
 (32 rows)
 
@@ -1141,8 +1141,8 @@ JOIN mpp_rp_users u ON p.user_id = u.user_id
 WHERE p.title @@@ 'post'
 ORDER BY t.topic_id, p.post_id
 LIMIT 5;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: t.topic_name, p.title, u.user_name, t.topic_id, p.post_id
    Relation Tree: (t INNER p) INNER u
@@ -1163,11 +1163,11 @@ LIMIT 5;
      :   │         CoalescePartitionsExec
      :   │           [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=3
      :   │         DistributedLeafExec:
-     :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query="all"
+     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=3, partitions=6
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -1227,8 +1227,8 @@ JOIN mpp_rp_users u ON p.user_id = u.user_id
 WHERE p.title @@@ 'post'
 ORDER BY c.category_id, p.post_id
 LIMIT 5;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: c.category_name, p.title, u.user_name, c.category_id, p.post_id
    Relation Tree: (c INNER p) INNER u
@@ -1249,11 +1249,11 @@ LIMIT 5;
      :   │         CoalescePartitionsExec
      :   │           [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=1
      :   │         DistributedLeafExec:
-     :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query="all"
+     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=1, partitions=2
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -1290,8 +1290,8 @@ JOIN mpp_rp_users u ON p.user_id = u.user_id
 WHERE p.title @@@ 'post'
 ORDER BY c.category_id, p.post_id
 LIMIT 5;
-                                                                                                                                             QUERY PLAN                                                                                                                                              
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                 QUERY PLAN                                                                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: c.category_name, p.title, u.user_name, c.category_id, p.post_id
    Relation Tree: (c INNER p) INNER u
@@ -1312,11 +1312,11 @@ LIMIT 5;
      :   │         CoalescePartitionsExec
      :   │           [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=1
      :   │         DistributedLeafExec:
-     :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
-     :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
+     :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=[DynamicFilter [ empty ]], query="all"
-     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=[DynamicFilter [ empty ]], query="all"
+     :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query="all"
+     :   │         t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=1, partitions=2
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2

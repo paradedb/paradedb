@@ -40,8 +40,8 @@ WHERE s.title ||| 'dragon'
   AND NOT EXISTS (
     SELECT 1 FROM issue_6576_e e WHERE e.s_id = s.id AND e.u === 'u1')
 ORDER BY pdb.score(s.id) DESC, s.rating DESC, s.id LIMIT 5;
-                                                                                                                                   QUERY PLAN                                                                                                                                    
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: s ANTI e
    Join Cond: e.s_id = s.id
@@ -55,7 +55,7 @@ ORDER BY pdb.score(s.id) DESC, s.rating DESC, s.id LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, s.path FROM issue_6576_s s
@@ -80,8 +80,8 @@ WHERE s.title ||| 'dragon'
   AND NOT EXISTS (
     SELECT 1 FROM issue_6576_e e WHERE e.s_id = s.id AND e.u === 'u1')
 ORDER BY pdb.score(s.id) DESC, s.rating DESC, s.id LIMIT 5;
-                                                                                                                                   QUERY PLAN                                                                                                                                    
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: s ANTI e
    Join Cond: e.s_id = s.id
@@ -95,7 +95,7 @@ ORDER BY pdb.score(s.id) DESC, s.rating DESC, s.id LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, visibility=eager, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, 'x/' || s.path AS url FROM issue_6576_s s
@@ -135,8 +135,8 @@ SELECT s.id, 'x/' || s.path AS url, s.path || ':' || e.note AS tag
 FROM issue_6576_s s JOIN issue_6576_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon' AND e.u === 'u1'
 ORDER BY s.rating DESC, s.id LIMIT 5;
-                                                                                                                                   QUERY PLAN                                                                                                                                    
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
@@ -150,7 +150,7 @@ ORDER BY s.rating DESC, s.id LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT s.id, 'x/' || s.path AS url, s.path || ':' || e.note AS tag
@@ -191,8 +191,8 @@ SELECT s.id, e.note
 FROM issue_6576_s s LEFT JOIN issue_6576_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon'
 ORDER BY s.id LIMIT 10;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: s LEFT e
    Join Cond: e.s_id = s.id
@@ -204,9 +204,9 @@ ORDER BY s.id LIMIT 10;
      :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, s_id@1)], projection=[ctid_0@0, id@1, ctid_1@2]
      :       SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (14 rows)
 
 EXPLAIN (COSTS OFF)
@@ -214,8 +214,8 @@ SELECT s.id, coalesce('n/' || e.note, 'none') AS note_url
 FROM issue_6576_s s LEFT JOIN issue_6576_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon'
 ORDER BY s.id LIMIT 10;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: s LEFT e
    Join Cond: e.s_id = s.id
@@ -227,9 +227,9 @@ ORDER BY s.id LIMIT 10;
      :     HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, s_id@1)], projection=[ctid_0@0, id@1, ctid_1@2]
      :       SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (14 rows)
 
 SELECT s.id, coalesce('n/' || e.note, 'none') AS note_url
@@ -341,8 +341,8 @@ FROM issue_6576_s s JOIN issue_6576_e e ON e.s_id = s.id
 CROSS JOIN LATERAL unnest(s.tags) AS t
 WHERE s.title ||| 'dragon'
 ORDER BY s.id, t LIMIT 5;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (s INNER e) CROSS JOIN LATERAL UNNEST (tags)
    Join Cond: e.s_id = s.id
@@ -358,7 +358,7 @@ ORDER BY s.id, t LIMIT 5;
      :             CooperativeExec
      :               PgSearchScan: table=e, segments=1, query="all"
      :             CooperativeExec
-     :               PgSearchScan: table=s, segments=1, eager=[tags], dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=s, segments=1, eager=[tags], dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (16 rows)
 
 SELECT s.id, s.path || ':' || t AS x
@@ -399,8 +399,8 @@ FROM issue_6576_s s JOIN issue_6576_e e ON e.s_id = s.id
 CROSS JOIN LATERAL unnest(s.tags) AS t
 WHERE s.title ||| 'dragon'
 ORDER BY s.id, t LIMIT 5;
-                                                                                                                                            QUERY PLAN                                                                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (s INNER e) CROSS JOIN LATERAL UNNEST (tags)
    Join Cond: e.s_id = s.id
@@ -416,7 +416,7 @@ ORDER BY s.id, t LIMIT 5;
      :             CooperativeExec
      :               PgSearchScan: table=e, segments=1, query="all"
      :             CooperativeExec
-     :               PgSearchScan: table=s, segments=1, eager=[tags], dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=s, segments=1, eager=[tags], dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (16 rows)
 
 SELECT s.id, point(length(t), 1) AS p

@@ -209,9 +209,9 @@ LIMIT 5;
      :     VisibilityFilterExec: tables=[a, s], pruned=[s]
      :       RankJoinExec: mode=CollectLeft, on=[(id@2, animal_id@1)], order=[pdb.score(a)@0 + pdb.score(s)@3 DESC, animal_id@4 ASC NULLS LAST]
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, lazy_sort=10, dynamic_filters=[DynamicFilter [ empty ]], disjunct={"with_index":{"query":{"match":{"field":"description","value":"dog","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=a, segments=1, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"match":{"field":"description","value":"dog","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, lazy_sort=10, dynamic_filters=[DynamicFilter [ empty ]], disjunct={"with_index":{"query":{"match":{"field":"name","value":"cat","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"match":{"field":"name","value":"cat","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
    InitPlan expr_1
      ->  Result
            One-Time Filter: (current_setting('server_version_num'::text) <> ''::text)
@@ -258,9 +258,9 @@ EXECUTE join_score_param(1.0);
      :     VisibilityFilterExec: tables=[a, s], pruned=[s]
      :       RankJoinExec: mode=CollectLeft, on=[(id@2, animal_id@1)], order=[pdb.score(a)@0 + pdb.score(s)@3 DESC, animal_id@4 ASC NULLS LAST]
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, lazy_sort=10, dynamic_filters=[DynamicFilter [ empty ]], disjunct={"with_index":{"query":{"match":{"field":"description","value":"dog","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=a, segments=1, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"match":{"field":"description","value":"dog","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, lazy_sort=10, dynamic_filters=[DynamicFilter [ empty ]], disjunct={"with_index":{"query":{"match":{"field":"name","value":"cat","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"match":{"field":"name","value":"cat","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 EXECUTE join_score_param(1.0);

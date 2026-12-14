@@ -55,7 +55,7 @@ ORDER BY p.category;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, fetch=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"jacket","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            :         CooperativeExec
-           :           PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :           PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (16 rows)
 
 SELECT p.category, COUNT(*)
@@ -137,7 +137,7 @@ WHERE p.title ||| 'post';
      :                 CooperativeExec
      :                   PgSearchScan: table=p, segments=1, fetch=[author], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                 CooperativeExec
-     :                   PgSearchScan: table=v, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :                   PgSearchScan: table=v, segments=1, dynamic_filters=1, visibility=eager, query="all"
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, __pdb_k1@1 as __pdb_k1, 0 as __grouping_id, __pdb_m0@2 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[author@1 as __pdb_k0, p_0_labels@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
@@ -147,7 +147,7 @@ WHERE p.title ||| 'post';
      :                   CooperativeExec
      :                     PgSearchScan: table=p, segments=1, fetch=[author], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                   CooperativeExec
-     :                     PgSearchScan: table=v, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :                     PgSearchScan: table=v, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (27 rows)
 
 SELECT pdb.agg('{"terms": {"field": "p.author", "order": {"_key": "asc"}, "size": 10}, "aggs": {"by_label": {"terms": {"field": "p.labels", "order": {"_key": "asc"}, "size": 10}}}}')

@@ -54,8 +54,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY MIN(w.item_date) ASC
 LIMIT 3;
-                                                                                                                            QUERY PLAN                                                                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                QUERY PLAN                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (min(w.item_date))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -71,7 +71,7 @@ LIMIT 3;
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :         PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (16 rows)
 
 SELECT w.researcher_id
@@ -97,8 +97,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY MAX(w.item_date) DESC NULLS LAST, w.researcher_id ASC
 LIMIT 3;
-                                                                                                                            QUERY PLAN                                                                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                QUERY PLAN                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (max(w.item_date))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -114,7 +114,7 @@ LIMIT 3;
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :         PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (16 rows)
 
 SELECT w.researcher_id
@@ -140,8 +140,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY MAX(w.item_date) DESC NULLS LAST, w.researcher_id DESC
 LIMIT 1;
-                                                                                                                            QUERY PLAN                                                                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                QUERY PLAN                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (max(w.item_date))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -157,7 +157,7 @@ LIMIT 1;
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :         PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (16 rows)
 
 SELECT w.researcher_id
@@ -204,7 +204,7 @@ $$, 'COSTS OFF, VERBOSE, TIMING OFF');
            :           CooperativeExec
            :             PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :           CooperativeExec
-           :             PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :             PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (18 rows)
 
 SELECT w.researcher_id
@@ -233,8 +233,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY COUNT(*) DESC, w.researcher_id DESC
 LIMIT 2 OFFSET 1;
-                                                                                                                            QUERY PLAN                                                                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                QUERY PLAN                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -250,7 +250,7 @@ LIMIT 2 OFFSET 1;
            :       CooperativeExec
            :         PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :         PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (16 rows)
 
 SELECT w.researcher_id, COUNT(*)
@@ -276,8 +276,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY MAX(w.item_date) DESC NULLS LAST, (w.researcher_id % 2) ASC
 LIMIT 1;
-                                                                                                                              QUERY PLAN                                                                                                                              
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                  QUERY PLAN                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (max(w.item_date)), ((w.researcher_id % 2))
    ->  Sort
@@ -295,7 +295,7 @@ LIMIT 1;
                  :     CooperativeExec
                  :       PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                  :     CooperativeExec
-                 :       PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+                 :       PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (18 rows)
 
 SELECT w.researcher_id
@@ -323,8 +323,8 @@ ORDER BY
   MAX(w.item_date) DESC NULLS LAST,
   STRING_AGG(w.category COLLATE "multicolumn_topk_icu", ',' ORDER BY w.category) ASC
 LIMIT 1;
-                                                                                                                                 QUERY PLAN                                                                                                                                 
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                     QUERY PLAN                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (max(w.item_date)), (string_agg((w.category)::text, ','::text ORDER BY w.category))
    ->  Sort
@@ -345,7 +345,7 @@ LIMIT 1;
                  :           CooperativeExec
                  :             PgSearchScan: table=r, segments=2, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
                  :           CooperativeExec
-                 :             PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+                 :             PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
 (21 rows)
 
 SELECT w.researcher_id
@@ -378,8 +378,8 @@ WHERE w.abstract_text @@@ 'cancer' OR r.bio @@@ 'cancer'
 GROUP BY w.researcher_id
 ORDER BY MAX(w.item_date) DESC NULLS LAST, w.researcher_id DESC
 LIMIT 1;
-                                                                                                                                 QUERY PLAN                                                                                                                                 
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                     QUERY PLAN                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: w.researcher_id, (max(w.item_date))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -405,8 +405,8 @@ LIMIT 1;
            :     │       CoalescePartitionsExec
            :     │         [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
            :     │       DistributedLeafExec:
-           :     │         t0: PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
-           :     │         t1: PgSearchScan: table=w, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :     │         t0: PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
+           :     │         t1: PgSearchScan: table=w, segments=2, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"abstract_text","query_string":"cancer","lenient":null,"conjunction_mode":null}}}}
            :     └──────────────────────────────────────────────────
            :       ┌───── Stage 1 ── tasks=2, partitions=4
            :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2

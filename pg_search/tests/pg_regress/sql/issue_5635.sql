@@ -1,11 +1,11 @@
 -- Regression test for issue #5635:
 -- Plans where `SegmentedTopKExec` is inserted between a `SortExec` and a
 -- `HashJoinExec` used to leave an orphaned `lit(true)` dynamic filter behind on
--- `PgSearchScan`, adding a filter to its `dynamic_filters=[...]` list.
+-- `PgSearchScan`, inflating the reported `dynamic_filters=` count by 1.
 -- `SegmentedTopKRule` now transfers ownership of the SortExec's already
 -- pushed down `DynamicFilterPhysicalExpr` into the injected
--- `SegmentedTopKExec` instead of minting a fresh one, so the filters listed on
--- the `PgSearchScan` beneath the join are only the ones that are still
+-- `SegmentedTopKExec` instead of minting a fresh one, so the count on the
+-- `PgSearchScan` beneath the join reflects only the filters that are still
 -- actively produced (the HashJoin's join key bounds and the SegmentedTopK's
 -- TopK threshold).
 --
@@ -62,8 +62,8 @@ SET paradedb.enable_join_custom_scan = on;
 -- ORDER BY on the deferred `title` column with LIMIT triggers `SegmentedTopKRule`
 -- to inject `SegmentedTopKExec` and unwrap the SortExec. The join is a
 -- HashJoinExec across the two `@@@` scans. Prior to the fix the inner
--- PgSearchScan listed 3 dynamic filters (SortExec's orphaned filter + STK
--- threshold + HashJoin bounds); with the fix, it lists 2.
+-- PgSearchScan reported `dynamic_filters=3` (SortExec's orphaned filter + STK
+-- threshold + HashJoin bounds); with the fix, it reports `dynamic_filters=2`.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT f.id, f.title
 FROM issue5635_files f

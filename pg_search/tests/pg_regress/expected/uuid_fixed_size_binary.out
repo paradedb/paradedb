@@ -96,8 +96,8 @@ SELECT c.n, p.name
 FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
 WHERE c.body @@@ 'body' AND p.id IN (md5('p3')::uuid, md5('p4')::uuid)
 ORDER BY c.n LIMIT 6;
-                                                                                                                        QUERY PLAN                                                                                                                        
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                               QUERY PLAN                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: c INNER p
    Join Cond: c.parent_id = p.id
@@ -111,7 +111,7 @@ ORDER BY c.n LIMIT 6;
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, query={"term_set":{"termset":{"id":["7bc3ca68-7694-37ce-9864-55407dab2a1f","13207e3d-5722-030f-6c97-d69b4904d39d"]}}}
      :         CooperativeExec
-     :           PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=c, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 SELECT c.n, p.name
@@ -134,8 +134,8 @@ SELECT c.n, ARRAY_AGG(p.id)
 FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
 WHERE c.body @@@ 'body' AND p.name @@@ 'name'
 GROUP BY c.n ORDER BY c.n LIMIT 3;
-                                                                                                                                   QUERY PLAN                                                                                                                                   
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          QUERY PLAN                                                                                                           
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -149,7 +149,7 @@ GROUP BY c.n ORDER BY c.n LIMIT 3;
            :       CooperativeExec
            :         PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"name","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+           :         PgSearchScan: table=c, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 SELECT c.n, ARRAY_AGG(p.id)
@@ -220,8 +220,8 @@ SELECT l.id, p.name
 FROM fsb_literal l JOIN fsb_parent p ON p.id = l.parent_id
 WHERE l.note @@@ 'note' AND p.name @@@ 'name' AND (l.parent_id < p.id OR l.id < 3)
 ORDER BY l.id LIMIT 5;
-                                                                                                                        QUERY PLAN                                                                                                                        
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                               QUERY PLAN                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: l INNER p
    Join Cond: p.id = l.parent_id
@@ -236,7 +236,7 @@ ORDER BY l.id LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"name","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=l, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"note","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=l, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"note","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT l.id, p.name

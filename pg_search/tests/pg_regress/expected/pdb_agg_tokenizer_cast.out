@@ -78,7 +78,7 @@ ORDER BY p.name;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, fetch=[name], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (18 rows)
 
 SELECT p.name, COUNT(*)
@@ -113,7 +113,7 @@ WHERE p.description ||| 'item';
      :           CooperativeExec
      :             PgSearchScan: table=p, segments=1, fetch=[name], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :             PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT pdb.agg('{"terms": {"field": "name"}}')
@@ -152,7 +152,7 @@ ORDER BY p.color, o.status;
            :           CooperativeExec
            :             PgSearchScan: table=p, segments=1, fetch=[color], eager=[category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :           CooperativeExec
-           :             PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :             PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (19 rows)
 
 SELECT p.color, o.status, COUNT(*), SUM(p.price), COUNT(DISTINCT p.category)
@@ -188,7 +188,7 @@ WHERE p.description ||| 'item';
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, fetch=[color], eager=[category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :               PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (16 rows)
 
 SELECT pdb.agg('{"terms": {"field": "color", "order": {"_key": "asc"}}, "aggs": {"by_status": {"terms": {"field": "order_status", "order": {"_key": "asc"}}, "aggs": {"total": {"sum": {"field": "price"}}, "categories": {"cardinality": {"field": "category"}}}}}}')
@@ -225,7 +225,7 @@ ORDER BY tag;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, eager=[tags], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (18 rows)
 
 SELECT tag, COUNT(*)
@@ -261,7 +261,7 @@ WHERE p.description ||| 'item';
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[tags], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :               PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, 0 as __grouping_id, __pdb_m0@1 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[p_0_tags@0 as __pdb_k0], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
@@ -270,7 +270,7 @@ WHERE p.description ||| 'item';
      :                 CooperativeExec
      :                   PgSearchScan: table=p, segments=1, eager=[tags], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                 CooperativeExec
-     :                   PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :                   PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (25 rows)
 
 SELECT pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}')
@@ -309,7 +309,7 @@ ORDER BY o.status;
            :             CooperativeExec
            :               PgSearchScan: table=p, segments=1, fetch=[name], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :             CooperativeExec
-           :               PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :               PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (20 rows)
 
 SELECT o.status, pdb.agg('{"terms": {"field": "name", "order": {"_key": "asc"}}}')

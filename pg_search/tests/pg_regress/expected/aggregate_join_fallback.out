@@ -61,9 +61,9 @@ WHERE p.description ||| 'laptop';
      :       CooperativeExec
      :         PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
      :     CooperativeExec
-     :       PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :       PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT COUNT(*)
@@ -131,9 +131,9 @@ GROUP BY p.category;
      :       CooperativeExec
      :         PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"jacket","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :       CooperativeExec
-     :         PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
      :     CooperativeExec
-     :       PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :       PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (16 rows)
 
 SELECT p.category, COUNT(*), SUM(r.rating), AVG(r.rating), MIN(r.rating), MAX(r.rating)
@@ -200,9 +200,9 @@ GROUP BY p.category;
      :       CooperativeExec
      :         PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"jacket","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :       CooperativeExec
-     :         PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
      :     CooperativeExec
-     :       PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :       PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (15 rows)
 
 SELECT p.category, COUNT(*), COUNT(r.rating)
@@ -276,7 +276,7 @@ HAVING COUNT(*) > 0;
      :       CooperativeExec
      :         PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"jacket","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :       CooperativeExec
-     :         PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :         PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (14 rows)
 
 SELECT p.category, COUNT(*)
@@ -380,7 +380,7 @@ ORDER BY 1;
            :     CooperativeExec
            :       PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :     CooperativeExec
-           :       PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :       PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (16 rows)
 
 SELECT p.category, SUM(p.price)::text || p.category
@@ -425,7 +425,7 @@ ORDER BY 1;
            :       CooperativeExec
            :         PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :     CooperativeExec
-           :       PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :       PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (18 rows)
 
 SELECT p.category, SUM(p.price)::text || p.category
@@ -475,9 +475,9 @@ ORDER BY 1;
            :           CooperativeExec
            :             PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=t, segments=1, eager=[tag_name], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :           PgSearchScan: table=t, segments=1, eager=[tag_name], dynamic_filters=1, visibility=eager, query="all"
            :       CooperativeExec
-           :         PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :         PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (22 rows)
 
 SELECT p.category, COUNT(*)
@@ -538,9 +538,9 @@ LIMIT 3;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, eager=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"laptop OR shoes OR jacket","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :           PgSearchScan: table=t, segments=1, dynamic_filters=1, visibility=eager, query="all"
            :       CooperativeExec
-           :         PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :         PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (19 rows)
 
 SELECT COUNT(*)

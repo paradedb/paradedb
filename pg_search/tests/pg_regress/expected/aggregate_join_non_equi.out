@@ -141,7 +141,7 @@ WHERE (p.description ||| 'keyboard' OR p.description ||| 'laptop');
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :     CooperativeExec
-     :       PgSearchScan: table=pr, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :       PgSearchScan: table=pr, segments=1, dynamic_filters=1, visibility=eager, query="all"
 (12 rows)
 
 SELECT COUNT(*), SUM(p.price), MIN(p.rating), MAX(p.rating)
@@ -342,7 +342,7 @@ ORDER BY t.tier_name;
            :       CooperativeExec
            :         PgSearchScan: table=p, segments=1, visibility=eager, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            :       CooperativeExec
-           :         PgSearchScan: table=pr, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+           :         PgSearchScan: table=pr, segments=1, dynamic_filters=1, visibility=eager, query="all"
            :     CooperativeExec
            :       PgSearchScan: table=t, segments=1, eager=[tier_name], visibility=eager, query="all"
 (18 rows)

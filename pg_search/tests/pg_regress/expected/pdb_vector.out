@@ -236,6 +236,8 @@ BEGIN
     ASSERT plan @? '$.** ? (@."Node Type" == "Sort")';
 END;
 $$;
+WARNING:  vector index not used for ORDER BY on "vec": the distance is sorted NULLS FIRST (table: native_vectors)
+WARNING:  vector index not used for ORDER BY on "vec": the distance is sorted descending (table: native_vectors)
 DEALLOCATE native_nulls_first;
 RESET plan_cache_mode;
 -- Rescan with a cast InitPlan result that alternates between a vector and NULL.

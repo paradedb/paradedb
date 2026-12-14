@@ -117,7 +117,7 @@ ROLLBACK;
 -- mismatch: <=> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_l2_ops opclass (L2). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <-> (matching the index opclass), or rebuild the index with the vector_cosine_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <=> (cosine distance) but the index stores "vec" with vector_l2_ops (L2 distance) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -127,7 +127,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_l2_ops opclass (L2). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <-> (matching the index opclass), or rebuild the index with the vector_cosine_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <=> (cosine distance) but the index stores "vec" with vector_l2_ops (L2 distance) (table: vsp)
  id 
 ----
   1
@@ -137,7 +137,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 -- mismatch: <#> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <#> (InnerProduct) operator but the index attribute was built with the vector_l2_ops opclass (L2). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <-> (matching the index opclass), or rebuild the index with the vector_ip_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <#> (negative inner product) but the index stores "vec" with vector_l2_ops (L2 distance) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -147,7 +147,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <#> (InnerProduct) operator but the index attribute was built with the vector_l2_ops opclass (L2). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <-> (matching the index opclass), or rebuild the index with the vector_ip_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <#> (negative inner product) but the index stores "vec" with vector_l2_ops (L2 distance) (table: vsp)
  id 
 ----
   1
@@ -168,7 +168,7 @@ SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 SET paradedb.planner_warnings = 'error';
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_l2_ops opclass (L2). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <-> (matching the index opclass), or rebuild the index with the vector_cosine_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <=> (cosine distance) but the index stores "vec" with vector_l2_ops (L2 distance) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -178,7 +178,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-ERROR:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_l2_ops opclass (L2). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <-> (matching the index opclass), or rebuild the index with the vector_cosine_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+ERROR:  vector index not used for ORDER BY on "vec": ORDER BY uses <=> (cosine distance) but the index stores "vec" with vector_l2_ops (L2 distance) (table: vsp)
 RESET paradedb.planner_warnings;
 DROP INDEX vsp_idx;
 -- ============================================================
@@ -189,7 +189,7 @@ CREATE INDEX vsp_idx ON vsp
 -- mismatch: <-> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <=> (matching the index opclass), or rebuild the index with the vector_l2_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <-> (L2 distance) but the index stores "vec" with vector_cosine_ops (cosine distance) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -199,7 +199,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <=> (matching the index opclass), or rebuild the index with the vector_l2_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <-> (L2 distance) but the index stores "vec" with vector_cosine_ops (cosine distance) (table: vsp)
  id 
 ----
   1
@@ -233,7 +233,7 @@ SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
 -- mismatch: <#> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <#> (InnerProduct) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <=> (matching the index opclass), or rebuild the index with the vector_ip_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <#> (negative inner product) but the index stores "vec" with vector_cosine_ops (cosine distance) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -243,7 +243,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <#> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <#> (InnerProduct) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <=> (matching the index opclass), or rebuild the index with the vector_ip_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <#> (negative inner product) but the index stores "vec" with vector_cosine_ops (cosine distance) (table: vsp)
  id 
 ----
   1
@@ -259,7 +259,7 @@ CREATE INDEX vsp_idx ON vsp
 -- mismatch: <-> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_ip_ops opclass (InnerProduct). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <#> (matching the index opclass), or rebuild the index with the vector_l2_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <-> (L2 distance) but the index stores "vec" with vector_ip_ops (negative inner product) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -269,7 +269,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_ip_ops opclass (InnerProduct). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <#> (matching the index opclass), or rebuild the index with the vector_l2_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <-> (L2 distance) but the index stores "vec" with vector_ip_ops (negative inner product) (table: vsp)
  id 
 ----
   1
@@ -279,7 +279,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 -- mismatch: <=> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_ip_ops opclass (InnerProduct). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <#> (matching the index opclass), or rebuild the index with the vector_cosine_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <=> (cosine distance) but the index stores "vec" with vector_ip_ops (negative inner product) (table: vsp)
                    QUERY PLAN                    
 -------------------------------------------------
  Limit
@@ -289,7 +289,7 @@ WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instea
 (4 rows)
 
 SELECT id FROM vsp ORDER BY vec <=> '[1,0,0]' LIMIT 2;
-WARNING:  Query has LIMIT 2 but is not using Top K scan (using PostgreSQL instead). Reason: ORDER BY uses the <=> (Cosine) operator but the index attribute was built with the vector_ip_ops opclass (InnerProduct). This may cause poor performance on large datasets. Remedies: Either change the ORDER BY operator to <#> (matching the index opclass), or rebuild the index with the vector_cosine_ops opclass on the vector column.. To disable this warning: SET paradedb.planner_warnings = 'off' (table: vsp)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <=> (cosine distance) but the index stores "vec" with vector_ip_ops (negative inner product) (table: vsp)
  id 
 ----
   1
@@ -1614,7 +1614,7 @@ JOIN vsp_parents p ON p.id = c.parent_id
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <-> '[1,0,0]'::vector, c.id
 LIMIT 2;
-WARNING:  JoinScan not used: ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine). Either change the ORDER BY operator to <=> (matching the index opclass), or rebuild the index with the vector_l2_ops opclass on the vector column. (tables: c, p)
+WARNING:  vector index not used for ORDER BY on "vec": ORDER BY uses <-> (L2 distance) but the index stores "vec" with vector_cosine_ops (cosine distance) (tables: c, p)
  id 
 ----
  10
@@ -1628,7 +1628,7 @@ JOIN vsp_parents p ON p.id = c.parent_id
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector DESC, c.id
 LIMIT 2;
-WARNING:  JoinScan not used: vector distance ORDER BY only supports ascending (ASC) order (tables: c, p)
+WARNING:  vector index not used for ORDER BY on "vec": the distance is sorted descending (tables: c, p)
  id 
 ----
  11
@@ -1642,7 +1642,7 @@ JOIN vsp_parents p ON p.id = c.parent_id
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.id, c.vec <=> '[1,0,0]'::vector
 LIMIT 2;
-WARNING:  JoinScan not used: vector distance ORDER BY can only be the primary sort key (tables: c, p)
+WARNING:  vector index not used for ORDER BY on "vec": the distance is not the first ORDER BY key (tables: c, p)
  id 
 ----
  10
@@ -1701,7 +1701,7 @@ JOIN vsp_parents p ON p.id = c.parent_id
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, pdb.score(c.id) DESC
 LIMIT 2;
-WARNING:  JoinScan not used: pdb.score() on the same table as a vector distance ORDER BY is not supported (tables: c, p)
+WARNING:  vector index not used for ORDER BY on "vec": pdb.score() breaks distance ties (tables: c, p)
  id 
 ----
  10
@@ -1715,7 +1715,7 @@ JOIN vsp_parents p ON p.id = c.parent_id
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
-WARNING:  JoinScan not used: pdb.score() on the same table as a vector distance ORDER BY is not supported (tables: c, p)
+WARNING:  vector index not used for ORDER BY on "vec": pdb.score() is selected from the table ordered by distance (tables: c, p)
  id | score 
 ----+-------
  10 |     1

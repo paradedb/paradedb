@@ -82,6 +82,7 @@ SELECT q,
         AS same_top10
 FROM (VALUES (0), (7), (1000)) AS queries (q)
 ORDER BY q;
+WARNING:  vector index not used for ORDER BY on "emb": the query vector depends on the current row (tables: replication_off, replication_on)
   q   | same_top10 
 ------+------------
     0 | t

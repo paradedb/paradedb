@@ -337,6 +337,9 @@ pub unsafe fn row_to_search_document<'a>(
                 SearchFieldType::NumericBytes(..) => {
                     TantivyValue::try_from_numeric_array_bytes(actual_datum, created_by_version)
                 }
+                SearchFieldType::UuidBytes(_) => {
+                    TantivyValue::try_from_uuid_array_bytes(actual_datum)
+                }
                 // Legacy pre-v0.22.0 indexes stored NUMERIC arrays as F64 in the tantivy schema.
                 SearchFieldType::F64(oid) if oid == pg_sys::NUMERICOID => {
                     TantivyValue::try_from_numeric_array_f64(actual_datum)

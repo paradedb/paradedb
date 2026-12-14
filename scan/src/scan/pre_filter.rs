@@ -99,6 +99,7 @@ use datafusion::arrow::array::{
     Array, ArrayRef, BinaryViewArray, BooleanArray, FixedSizeBinaryArray, Float64Array, Int64Array,
     NullArray, StringViewArray, TimestampMicrosecondArray, UInt64Array,
 };
+use datafusion::arrow::buffer::Buffer;
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
@@ -1009,9 +1010,12 @@ fn try_rewrite_binary(
     Ok(None)
 }
 
-/// The dictionary term a literal compares as. A `uuid` literal is its 16 bytes, while the
-/// dictionary holds its text.
-fn extract_bytes_from_scalar(scalar: &ScalarValue) -> Option<Option<Cow<'_, [u8]>>> {
+/// The dictionary term a literal compares as. A `uuid` literal is its 16 bytes, which a text
+/// dictionary (`uuid_as_text`) stores as text.
+fn extract_bytes_from_scalar(
+    scalar: &ScalarValue,
+    uuid_as_text: bool,
+) -> Option<Option<Cow<'_, [u8]>>> {
     match scalar {
         ScalarValue::Utf8(Some(s))
         | ScalarValue::LargeUtf8(Some(s))
@@ -1019,8 +1023,11 @@ fn extract_bytes_from_scalar(scalar: &ScalarValue) -> Option<Option<Cow<'_, [u8]
         ScalarValue::Binary(Some(b))
         | ScalarValue::LargeBinary(Some(b))
         | ScalarValue::BinaryView(Some(b)) => Some(Some(Cow::Borrowed(b.as_slice()))),
-        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) => {
+        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) if uuid_as_text => {
             Some(Some(Cow::Owned(uuid_bytes_to_term(b)?.into_bytes())))
+        }
+        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) => {
+            Some(Some(Cow::Borrowed(b.as_slice())))
         }
 
         ScalarValue::Utf8(None)
@@ -1068,7 +1075,8 @@ fn try_rewrite_in_list(
             Some(lit) => lit,
             None => return Ok(None),
         };
-        let term = match extract_bytes_from_scalar(lit.value()) {
+        let uuid_as_text = matches!(ff_type, FFType::Text(_));
+        let term = match extract_bytes_from_scalar(lit.value(), uuid_as_text) {
             Some(Some(b)) => b,
             Some(None) => {
                 // Push None to preserve 3VL semantics when a NULL is in the IN list
@@ -1128,7 +1136,8 @@ fn rewrite_col_op_lit(
     let ff_index = check_column_index(col, schema)?;
     let ff_type = ffhelper.column(segment_ord, ff_index);
 
-    let term = match extract_bytes_from_scalar(lit.value()) {
+    let uuid_as_text = matches!(ff_type, FFType::Text(_));
+    let term = match extract_bytes_from_scalar(lit.value(), uuid_as_text) {
         Some(Some(b)) => b,
         Some(None) => return Ok(Some(Arc::new(Literal::new(ScalarValue::Boolean(None))))),
         None => return Ok(None), // Not a string/bytes literal. Leave for native DataFusion eval over numerics.
@@ -1349,11 +1358,23 @@ impl TermPredicate for ExprTermPredicate {
         let array: ArrayRef = if matches!(self.probe_data_type, DataType::BinaryView) {
             Arc::new(BinaryViewArray::from_iter_values((0..num_rows).map(term)))
         } else if matches!(self.probe_data_type, DataType::FixedSizeBinary(_)) {
+            let width = UUID_BYTE_WIDTH as usize;
+            let terms = &data[offsets[0] as usize..offsets[num_rows] as usize];
+            // A `UuidBytes` dictionary stores the 16 bytes themselves. A text term is longer.
+            let values = if terms.len() == num_rows * width {
+                terms.to_vec()
+            } else {
+                let mut values = Vec::with_capacity(num_rows * width);
+                for i in 0..num_rows {
+                    values.extend_from_slice(
+                        &uuid_term_to_bytes(term(i)).expect("a uuid column holds only uuid terms"),
+                    );
+                }
+                values
+            };
             Arc::new(
-                FixedSizeBinaryArray::try_from_iter((0..num_rows).map(|i| {
-                    uuid_term_to_bytes(term(i)).expect("a uuid column holds only uuid terms")
-                }))
-                .expect("every uuid value is UUID_BYTE_WIDTH bytes"),
+                FixedSizeBinaryArray::try_new(UUID_BYTE_WIDTH, Buffer::from(values), None)
+                    .expect("every uuid value is UUID_BYTE_WIDTH bytes"),
             )
         } else {
             let mut views = Vec::with_capacity(num_rows);
@@ -1700,8 +1721,10 @@ fn resolve_predicate_substrates(
             )
         }
         FieldType::Bytes(opts)
-            if search_field.is_numeric_bytes()
-                && matches!(probe_data_type, DataType::BinaryView) =>
+            if (search_field.is_numeric_bytes()
+                && matches!(probe_data_type, DataType::BinaryView))
+                || (matches!(search_field.field_type(), SearchFieldType::UuidBytes(_))
+                    && *probe_data_type == search_field.field_type().arrow_data_type()) =>
         {
             (
                 opts.is_fast(),

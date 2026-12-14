@@ -22,6 +22,7 @@ pub mod range;
 use crate::api::tokenizers::{Typmod, type_is_alias, type_is_tokenizer};
 use crate::api::version::{Version, VersionInfo};
 use crate::postgres::catalog::{is_citext_oid, is_ltree_oid, is_vector_oid};
+use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::is_datetime_type;
 pub use crate::postgres::utils::{FieldSource, convert_pg_date_string};
 use crate::postgres::utils::{extract_numeric_precision_scale, resolve_base_type};
@@ -41,7 +42,11 @@ use tokenizers::SearchNormalizer;
 pub enum SearchFieldType {
     Text(pg_sys::Oid),
     Tokenized(pg_sys::Oid, Typmod, pg_sys::Oid),
+    /// A `uuid` stored as its 36-character text. An index built before [`Self::UuidBytes`]
+    /// has this layout, and so does a `uuid` column with a custom text configuration.
     Uuid(pg_sys::Oid),
+    /// A `uuid` stored as its 16 bytes.
+    UuidBytes(pg_sys::Oid),
     Inet(pg_sys::Oid),
     Ltree(pg_sys::Oid),
     I64(pg_sys::Oid),
@@ -63,18 +68,18 @@ pub enum SearchFieldType {
     Vector(pg_sys::Oid, usize, VectorMetric),
 }
 
-/// The index stores a `uuid` as its 36-character text term. DataFusion reads it as
-/// `FixedSizeBinary` of this width, so a key hashes and compares as 16 bytes.
+/// DataFusion reads a `uuid` as `FixedSizeBinary` of this width, so a key hashes and compares
+/// as 16 bytes in both index layouts.
 pub const UUID_BYTE_WIDTH: i32 = 16;
 
-/// The 16 bytes of a `uuid` term, or `None` if the term is not a `uuid`.
+/// The 16 bytes of a text `uuid` term, or `None` if the term is not a `uuid`.
 pub fn uuid_term_to_bytes(term: &[u8]) -> Option<uuid::Bytes> {
     uuid::Uuid::try_parse_ascii(term)
         .ok()
         .map(uuid::Uuid::into_bytes)
 }
 
-/// The term the index stores for a `uuid`, or `None` if `bytes` is not 16 bytes long.
+/// The term a text `uuid` field stores, or `None` if `bytes` is not 16 bytes long.
 pub fn uuid_bytes_to_term(bytes: &[u8]) -> Option<String> {
     uuid::Uuid::from_slice(bytes)
         .ok()
@@ -82,6 +87,19 @@ pub fn uuid_bytes_to_term(bytes: &[u8]) -> Option<String> {
 }
 
 pub const UUID_TERM_LENGTH: usize = uuid::fmt::Hyphenated::LENGTH;
+
+/// The value a `UuidBytes` field stores for `value`, or `None` if `value` is not a `uuid`.
+pub fn uuid_value_to_bytes(value: &PdbOwnedValue) -> Option<PdbOwnedValue> {
+    match value {
+        PdbOwnedValue::Str(text) => {
+            uuid_term_to_bytes(text.as_bytes()).map(|bytes| PdbOwnedValue::Bytes(bytes.to_vec()))
+        }
+        PdbOwnedValue::Bytes(bytes) if bytes.len() == UUID_BYTE_WIDTH as usize => {
+            Some(value.clone())
+        }
+        _ => None,
+    }
+}
 
 /// [`uuid_bytes_to_term`] into `buf`, for a per-row loop that should not allocate.
 pub fn uuid_bytes_to_term_in<'a>(
@@ -109,7 +127,9 @@ impl SearchFieldType {
                 // NB:  check `search_field_config_from_type` to make sure the tokenizer is properly represented
                 panic!("CustomText fields do not have a default config")
             }
-            SearchFieldType::Uuid(_) => SearchFieldConfig::default_uuid(),
+            SearchFieldType::Uuid(_) | SearchFieldType::UuidBytes(_) => {
+                SearchFieldConfig::default_uuid()
+            }
             SearchFieldType::Inet(_) => SearchFieldConfig::default_inet(),
             SearchFieldType::Ltree(_) => SearchFieldConfig::default_ltree(),
             SearchFieldType::I64(_) => SearchFieldConfig::default_numeric(),
@@ -132,6 +152,7 @@ impl SearchFieldType {
             SearchFieldType::Text(oid) => *oid,
             SearchFieldType::Tokenized(oid, ..) => *oid,
             SearchFieldType::Uuid(oid) => *oid,
+            SearchFieldType::UuidBytes(oid) => *oid,
             SearchFieldType::Inet(oid) => *oid,
             SearchFieldType::Ltree(oid) => *oid,
             SearchFieldType::I64(oid) => *oid,
@@ -183,19 +204,27 @@ impl SearchFieldType {
         )
     }
 
-    /// A tokenizer cast of a `uuid` column, such as `(id::pdb.literal)`, stores the same text
-    /// terms as the `uuid` column itself, so both read as 16 bytes and compare with each other.
+    /// A `uuid` column in either layout, or a tokenizer cast of one, such as
+    /// `(id::pdb.literal)`. Each reads as 16 bytes, so they compare with each other.
     pub fn is_uuid(&self) -> bool {
         match self {
-            SearchFieldType::Uuid(_) => true,
+            SearchFieldType::Uuid(_) | SearchFieldType::UuidBytes(_) => true,
             SearchFieldType::Tokenized(_, _, inner_typoid) => *inner_typoid == pg_sys::UUIDOID,
             _ => false,
         }
     }
 
+    /// A `uuid` stored as its 16 bytes. Such a field has no text for a tokenizer to match, and
+    /// Tantivy aggregations cannot read its bytes column.
+    pub fn is_uuid_bytes(&self) -> bool {
+        matches!(self, SearchFieldType::UuidBytes(_))
+    }
+
     pub fn arrow_data_type(&self) -> arrow_schema::DataType {
         match self {
-            SearchFieldType::Uuid(_) => arrow_schema::DataType::FixedSizeBinary(UUID_BYTE_WIDTH),
+            SearchFieldType::Uuid(_) | SearchFieldType::UuidBytes(_) => {
+                arrow_schema::DataType::FixedSizeBinary(UUID_BYTE_WIDTH)
+            }
             SearchFieldType::Tokenized(..) if self.is_uuid() => {
                 arrow_schema::DataType::FixedSizeBinary(UUID_BYTE_WIDTH)
             }
@@ -232,7 +261,9 @@ impl SearchFieldType {
     pub fn is_bytes_storage(&self) -> bool {
         matches!(
             self,
-            SearchFieldType::NumericBytes(..) | SearchFieldType::Vector(..)
+            SearchFieldType::NumericBytes(..)
+                | SearchFieldType::Vector(..)
+                | SearchFieldType::UuidBytes(_)
         )
     }
 
@@ -282,7 +313,7 @@ impl SearchFieldType {
                 PgBuiltInOids::TEXTOID | PgBuiltInOids::VARCHAROID => {
                     Ok(SearchFieldType::Text((*builtin).into()))
                 }
-                PgBuiltInOids::UUIDOID => Ok(SearchFieldType::Uuid((*builtin).into())),
+                PgBuiltInOids::UUIDOID => Ok(SearchFieldType::UuidBytes((*builtin).into())),
                 PgBuiltInOids::INETOID => Ok(SearchFieldType::Inet((*builtin).into())),
                 PgBuiltInOids::INT2OID | PgBuiltInOids::INT4OID | PgBuiltInOids::INT8OID => {
                     Ok(SearchFieldType::I64((*builtin).into()))

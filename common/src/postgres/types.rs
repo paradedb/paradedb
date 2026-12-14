@@ -201,6 +201,24 @@ impl TantivyValue {
         }
     }
 
+    /// The 16 bytes a `UuidBytes` field stores for a `uuid` datum.
+    pub unsafe fn try_from_uuid_bytes(datum: Datum) -> Result<Self, TantivyValueError> {
+        let uuid =
+            pgrx::datum::Uuid::from_datum(datum, false).ok_or(TantivyValueError::DatumDeref)?;
+        Ok(TantivyValue(PdbOwnedValue::Bytes(uuid.as_bytes().to_vec())))
+    }
+
+    /// [`Self::try_from_uuid_bytes`] for each non-NULL element of a `uuid[]` datum.
+    pub unsafe fn try_from_uuid_array_bytes(datum: Datum) -> Result<Vec<Self>, TantivyValueError> {
+        let array: pgrx::Array<Datum> =
+            pgrx::Array::from_datum(datum, false).ok_or(TantivyValueError::DatumDeref)?;
+        array
+            .iter()
+            .flatten()
+            .map(|element_datum| Self::try_from_uuid_bytes(element_datum))
+            .collect()
+    }
+
     pub unsafe fn try_from_datum_array(
         datum: Datum,
         oid: PgOid,
@@ -1165,14 +1183,18 @@ impl TryFrom<TantivyValue> for pgrx::Uuid {
     type Error = TantivyValueError;
 
     fn try_from(value: TantivyValue) -> Result<Self, Self::Error> {
-        if let PdbOwnedValue::Str(val) = value.0 {
-            let uuid = uuid::Uuid::parse_str(&val)?;
-            Ok(pgrx::Uuid::from_slice(uuid.as_bytes())
-                .map_err(TantivyValueError::UuidConversionError)?)
-        } else {
-            Err(TantivyValueError::UnsupportedIntoConversion(
+        match value.0 {
+            PdbOwnedValue::Str(val) => {
+                let uuid = uuid::Uuid::parse_str(&val)?;
+                Ok(pgrx::Uuid::from_slice(uuid.as_bytes())
+                    .map_err(TantivyValueError::UuidConversionError)?)
+            }
+            PdbOwnedValue::Bytes(val) => {
+                Ok(pgrx::Uuid::from_slice(&val).map_err(TantivyValueError::UuidConversionError)?)
+            }
+            _ => Err(TantivyValueError::UnsupportedIntoConversion(
                 "uuid".to_string(),
-            ))
+            )),
         }
     }
 }

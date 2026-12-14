@@ -125,6 +125,9 @@ impl CustomScanClause for GroupByClause {
                     )
                     .into());
                 }
+                if field_type.is_uuid_bytes() {
+                    return Err(uuid_grouping_unsupported(&resolved.field.name()).into());
+                }
                 if !resolved.field.is_array() && is_unnest {
                     unreachable!(
                         "Postgres should not allow UNNEST() on a non-array column: {}",
@@ -180,6 +183,10 @@ impl CustomScanClause for GroupByClause {
     }
 }
 
+fn uuid_grouping_unsupported(name: &str) -> String {
+    format!("grouping field {name} is a uuid, which is not supported with this aggregate")
+}
+
 /// Why `name` did not resolve as a grouping column. `Err` declines outright,
 /// `Ok` is a reason to keep trying the other equivalence members.
 fn unresolved_reason(
@@ -192,6 +199,9 @@ fn unresolved_reason(
     };
     if hf.field.field_type().is_numeric() {
         return Err(format!("grouping field {name} is numeric, which is not supported").into());
+    }
+    if hf.field.is_uuid_bytes() {
+        return Err(uuid_grouping_unsupported(name).into());
     }
     if !hf.field.is_fast() {
         return Ok(format!(

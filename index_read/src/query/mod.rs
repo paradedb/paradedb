@@ -1937,7 +1937,9 @@ impl SearchQueryInput {
                     for value in values {
                         // A number that no integer of the field equals matches nothing, so it is
                         // left out.
-                        if numeric::is_outside_int_domain(value, &search_field.field_type()) {
+                        if numeric::is_outside_int_domain(value, &search_field.field_type())
+                            || numeric::is_outside_uuid_domain(value, &search_field.field_type())
+                        {
                             continue;
                         }
 
@@ -2255,6 +2257,10 @@ pub enum QueryError {
     PositionsRequired { field: FieldName },
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
+    #[error(
+        "field '{0}' is a uuid, which this query cannot match as text. Add `({0}::pdb.literal('alias={0}_text'))` to the index and use that field instead, as `{0}::pdb.alias('{0}_text')` in a query."
+    )]
+    UuidHasNoText(FieldName),
     #[error("wrong type given for field")]
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]

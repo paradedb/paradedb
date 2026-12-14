@@ -37,6 +37,7 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr::null_mut;
 use tantivy::Index;
+use tantivy::schema::BytesOptions;
 use tantivy::schema::Schema;
 use tantivy::schema::VectorOptions;
 
@@ -212,7 +213,10 @@ unsafe fn validate_index_config(index_relation: &PgSearchRelation) {
     let text_configs = options.text_config();
     for (field_name, config) in text_configs.iter().flatten() {
         validate_field_config(field_name, config, options, |t| {
-            matches!(t, SearchFieldType::Text(_) | SearchFieldType::Uuid(_))
+            matches!(
+                t,
+                SearchFieldType::Text(_) | SearchFieldType::Uuid(_) | SearchFieldType::UuidBytes(_)
+            )
         });
     }
 
@@ -443,6 +447,14 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
             }
             SearchFieldType::Tokenized(..) => builder.add_text_field(name.as_ref(), config.clone()),
             SearchFieldType::Uuid(_) => builder.add_text_field(name.as_ref(), config.clone()),
+            // A custom text configuration needs a tokenizer, which a bytes field does not have.
+            SearchFieldType::UuidBytes(_) if config != SearchFieldConfig::default_uuid() => {
+                builder.add_text_field(name.as_ref(), config.clone())
+            }
+            SearchFieldType::UuidBytes(_) => builder.add_bytes_field(
+                name.as_ref(),
+                BytesOptions::default().set_indexed().set_fast(),
+            ),
             SearchFieldType::Ltree(_) => builder.add_facet_field(name.as_ref(), config.clone()),
             SearchFieldType::Inet(_) => builder.add_ip_addr_field(name.as_ref(), config.clone()),
             SearchFieldType::I64(_) => builder.add_i64_field(name.as_ref(), config.clone()),

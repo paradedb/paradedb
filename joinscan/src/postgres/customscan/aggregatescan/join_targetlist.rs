@@ -1412,6 +1412,15 @@ impl PdbAggRoute {
             .any(|field| field.field_type.is_numeric())
     }
 
+    /// A spec reads a `uuid` field stored as bytes, which Tantivy aggregations
+    /// cannot read.
+    pub fn references_uuid_bytes(&self) -> bool {
+        self.requests
+            .iter()
+            .flat_map(|(_, request)| request.fields())
+            .any(|field| field.field_type.is_uuid_bytes())
+    }
+
     /// A spec reads an array field, which on a single table is handled natively
     /// by Tantivy.
     pub fn references_array(&self) -> bool {

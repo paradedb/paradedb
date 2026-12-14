@@ -703,7 +703,8 @@ impl TermKind {
     pub fn reads(self, column: &FFType) -> bool {
         matches!(
             (self, column),
-            (TermKind::Str | TermKind::Uuid, FFType::Text(_)) | (TermKind::Bytes, FFType::Bytes(_))
+            (TermKind::Str | TermKind::Uuid, FFType::Text(_))
+                | (TermKind::Bytes | TermKind::Uuid, FFType::Bytes(_))
         )
     }
 
@@ -712,7 +713,12 @@ impl TermKind {
         match (self, column) {
             (TermKind::Str, FFType::Text(col)) => ords_to_string_array(col.clone(), term_ords),
             (TermKind::Bytes, FFType::Bytes(col)) => ords_to_bytes_array(col.clone(), term_ords),
-            (TermKind::Uuid, FFType::Text(col)) => ords_to_uuid_array(col.clone(), term_ords),
+            (TermKind::Uuid, FFType::Text(col)) => {
+                ords_to_uuid_array(col.dictionary(), term_ords, uuid_term_to_bytes)
+            }
+            (TermKind::Uuid, FFType::Bytes(col)) => {
+                ords_to_uuid_array(col.dictionary(), term_ords, |term| term.try_into().ok())
+            }
             _ => Err(ArrowError::InvalidArgumentError(format!(
                 "the column holds no {self:?} terms"
             ))),
@@ -1214,10 +1220,12 @@ pub fn ords_to_bytes_array(
     unsafe { decode_ords_to_byte_view_array::<BinaryViewType>(bytes_ff.dictionary(), term_ords) }
 }
 
+/// `term_to_uuid` returns the 16 bytes of a term, or `None` if the term is not a `uuid`.
 /// `NULL_TERM_ORDINAL` represents NULL.
 pub fn ords_to_uuid_array(
-    str_ff: StrColumn,
+    dictionary: &Dictionary,
     term_ords: &UInt64Array,
+    term_to_uuid: impl Fn(&[u8]) -> Option<[u8; UUID_BYTE_WIDTH as usize]>,
 ) -> Result<ArrayRef, ArrowError> {
     let width = UUID_BYTE_WIDTH as usize;
     let mut values = vec![0u8; term_ords.len() * width];
@@ -1225,11 +1233,11 @@ pub fn ords_to_uuid_array(
     validity.append_n(term_ords.len(), false);
     let mut previous: Option<(TermOrdinal, [u8; UUID_BYTE_WIDTH as usize])> = None;
 
-    visit_terms_in_ord_order(str_ff.dictionary(), term_ords, |row_idx, ord, term| {
+    visit_terms_in_ord_order(dictionary, term_ords, |row_idx, ord, term| {
         let bytes = match previous {
             Some((previous_ord, bytes)) if previous_ord == ord => bytes,
             _ => {
-                let bytes = uuid_term_to_bytes(term).ok_or_else(|| {
+                let bytes = term_to_uuid(term).ok_or_else(|| {
                     ArrowError::InvalidArgumentError(format!(
                         "uuid column holds the term {:?}, which is not a uuid",
                         String::from_utf8_lossy(term)

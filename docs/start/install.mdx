@@ -48,7 +48,7 @@ The `latest` tag uses PostgreSQL 19. For PostgreSQL 15 through 18, choose the co
 </Tab>
 <Tab title="Postgres.app">
 
-If you're developing locally on macOS with [Postgres.app](https://postgresapp.com/), you can install our Postgres extension, `pg_search`, directly into your PostgreSQL 18 or 19 cluster.
+If you're developing locally on macOS with [Postgres.app](https://postgresapp.com/), you can install our Postgres extension, `pg_search`, directly into your cluster running PostgreSQL 18+.
 
 1. Download and run the `pg_search` installer for your PostgreSQL version from the [Postgres.app extensions page](https://postgresapp.com/extensions/).
 2. Connect to your database via `psql`, run `SHOW config_file;` to locate `postgresql.conf`, then add `pg_search` to `shared_preload_libraries`:

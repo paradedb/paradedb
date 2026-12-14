@@ -153,9 +153,6 @@ struct LoadHeapArgs {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        // The dataset's heap is assumed to already be present, restored from a snapshot before this
-        // run (e.g. by the CI workflow, before Postgres started). The index is (re)built by
-        // run_sql_benchmarks, gated on `--skip-index`.
         Commands::BuildIndex(args) => run_build_index(&args.target, &args.metrics_out).await,
         Commands::PrepareQueries(args) => run_prepare_queries(&args).await,
         Commands::Convert(args) => convert::run_convert(args),

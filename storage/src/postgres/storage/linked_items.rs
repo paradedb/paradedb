@@ -415,8 +415,10 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
             let next_blockno = page.next_blockno();
 
             let mut stale = (pg_sys::FirstOffsetNumber..=max_offset).collect::<Vec<_>>();
-            page.delete_items(&mut stale);
-            removed += stale.len();
+            if !stale.is_empty() {
+                page.delete_items(&mut stale);
+                removed += stale.len();
+            }
 
             blockno = next_blockno;
         }

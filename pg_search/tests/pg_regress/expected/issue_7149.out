@@ -38,7 +38,7 @@ SELECT count(*) FROM pa a JOIN pb b ON a.id = b.id AND a.amt <> b.amt WHERE a.tx
      :     CooperativeExec
      :       PgSearchScan: table=a, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (12 rows)
 
 SELECT count(*) FROM pa a JOIN pb b ON a.id = b.id AND a.amt <> b.amt WHERE a.txt @@@ 'match';
@@ -83,7 +83,7 @@ SELECT count(*) FROM pa a JOIN pc c ON a.id = c.id AND a.amt <> c.amt WHERE a.tx
      :     CooperativeExec
      :       PgSearchScan: table=a, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=c, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (12 rows)
 
 SELECT count(*) FROM pa a JOIN pc c ON a.id = c.id AND a.amt <> c.amt WHERE a.txt @@@ 'match';
@@ -123,7 +123,7 @@ WHERE a.txt @@@ 'match' AND (c.amt IS NULL OR floor(a.amt) <> c.amt);
      :       CooperativeExec
      :         PgSearchScan: table=a, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :       CooperativeExec
-     :         PgSearchScan: table=c, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :         PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (13 rows)
 
 SELECT count(*) FROM pa a LEFT JOIN pc c ON a.id = c.id
@@ -138,8 +138,8 @@ SET paradedb.enable_join_custom_scan = on;
 EXPLAIN (COSTS OFF)
 SELECT a.id FROM pa a JOIN pb b ON a.id = b.id AND a.amt <> b.amt
 WHERE a.txt @@@ 'match' ORDER BY a.id LIMIT 10;
-                                                                                               QUERY PLAN                                                                                                
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                           QUERY PLAN                                                                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER b
    Join Cond: a.id = b.id
@@ -152,9 +152,9 @@ WHERE a.txt @@@ 'match' ORDER BY a.id LIMIT 10;
      :     VisibilityFilterExec: tables=[a, b], pruned=[b]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, id@0)], filter=pdb_eval_expr_opexpr_72de4afc(amt@0, amt@1), projection=[ctid_0@0, id@1, ctid_1@5]
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 SELECT a.id FROM pa a JOIN pb b ON a.id = b.id AND a.amt <> b.amt

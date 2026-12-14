@@ -113,7 +113,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"bob","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 SELECT u.id, u.name, u.rating, o.note
@@ -155,7 +155,7 @@ LIMIT 4;
      :           CooperativeExec
      :             PgSearchScan: table=u, segments=1, fetch=[name], query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"bob OR alice","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (16 rows)
 
 SELECT u.id, u.name, u.rating, o.note
@@ -180,8 +180,8 @@ LEFT JOIN hot_users u ON o.user_id = u.id
 WHERE o.note @@@ 'order'
 ORDER BY o.id
 LIMIT 10;
-                                                                                                        QUERY PLAN                                                                                                        
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                    QUERY PLAN                                                                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: o.id, o.note, u.id, u.name, u.rating
    Relation Tree: o LEFT u
@@ -195,7 +195,7 @@ LIMIT 10;
      :       PgSearchScan: table=u, segments=1, visibility=eager, query="all"
      :     SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST], preserve_partitioning=[false]
      :       CooperativeExec
-     :         PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"order","lenient":null,"conjunction_mode":null}}}}
+     :         PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"order","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 SELECT o.id, o.note, u.id, u.name, u.rating

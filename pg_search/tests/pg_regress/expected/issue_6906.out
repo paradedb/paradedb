@@ -31,8 +31,8 @@ EXPLAIN (COSTS OFF)
 SELECT t.id, f.name FROM issue_6906_t t JOIN issue_6906_f f ON f.cik = t.cik
 WHERE t.body @@@ 'intent' AND f.name @@@ 'n1'
 ORDER BY t.id LIMIT 5;
-                                                                                                QUERY PLAN                                                                                                 
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                         QUERY PLAN                                                                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: t INNER f
    Join Cond: f.cik = t.cik
@@ -46,7 +46,7 @@ ORDER BY t.id LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=f, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"n1","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=t, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"intent","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=t, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"intent","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 LOAD 'auto_explain';

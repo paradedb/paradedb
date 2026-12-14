@@ -74,8 +74,8 @@ FROM mpp_arr_posts p
 JOIN mpp_arr_authors a ON p.author_id = a.id
 WHERE p.title ||| 'rust'
   AND a.id @@@ pdb.all();
-                                                                                                                                    QUERY PLAN                                                                                                                                     
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                QUERY PLAN                                                                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: mpp_arr_posts_idx (p), mpp_arr_authors_idx (a)
@@ -93,7 +93,7 @@ WHERE p.title ||| 'rust'
      :                   CooperativeExec
      :                     PgSearchScan: table=a, segments=2, eager=[tags], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :                   CooperativeExec
-     :                     PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                     PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       ProjectionExec: expr=[NULL as __pdb_k0, __pdb_k1@0 as __pdb_k1, 2 as __grouping_id, __pdb_m0@1 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[a_1_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
@@ -102,7 +102,7 @@ WHERE p.title ||| 'rust'
      :                 CooperativeExec
      :                   PgSearchScan: table=a, segments=2, eager=[tags], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :                 CooperativeExec
-     :                   PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                   PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (27 rows)
 
 SELECT
@@ -228,8 +228,8 @@ FROM mpp_arr_posts p
 JOIN mpp_arr_authors a ON p.author_id = a.id
 WHERE p.title ||| 'rust'
   AND a.id @@@ pdb.all();
-                                                                                                                                     QUERY PLAN                                                                                                                                      
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                 QUERY PLAN                                                                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: mpp_arr_posts_idx (p), mpp_arr_authors_idx (a)
@@ -253,8 +253,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 1 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -286,8 +286,8 @@ FROM mpp_arr_posts p
 JOIN mpp_arr_authors a ON p.author_id = a.id
 WHERE p.title ||| 'rust'
   AND a.id @@@ pdb.all();
-                                                                                                                                     QUERY PLAN                                                                                                                                      
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                 QUERY PLAN                                                                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: mpp_arr_posts_idx (p), mpp_arr_authors_idx (a)
@@ -316,8 +316,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 1 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -334,8 +334,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 3] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 3 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -393,8 +393,8 @@ FROM mpp_arr_posts p
 JOIN mpp_arr_authors a ON p.author_id = a.id
 WHERE p.title ||| 'rust'
   AND a.id @@@ pdb.all();
-                                                                                                                                      QUERY PLAN                                                                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                  QUERY PLAN                                                                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: mpp_arr_posts_idx (p), mpp_arr_authors_idx (a)
@@ -426,8 +426,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 1 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -444,8 +444,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 3] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 3 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -463,8 +463,8 @@ WHERE p.title ||| 'rust'
      :     │             CoalescePartitionsExec
      :     │               [Stage 5] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │             DistributedLeafExec:
-     :     │               t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │               t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │               t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │               t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 5 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -499,8 +499,8 @@ FROM mpp_arr_posts p
 JOIN mpp_arr_authors a ON p.author_id = a.id
 WHERE p.title ||| 'rust'
   AND a.id @@@ pdb.all();
-                                                                                                                                      QUERY PLAN                                                                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                  QUERY PLAN                                                                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Backend: DataFusion
    Indexes: mpp_arr_posts_idx (p), mpp_arr_authors_idx (a)
@@ -532,8 +532,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 1 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -550,8 +550,8 @@ WHERE p.title ||| 'rust'
      :     │           CoalescePartitionsExec
      :     │             [Stage 3] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
-     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │             t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 3 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
@@ -569,8 +569,8 @@ WHERE p.title ||| 'rust'
      :     │             CoalescePartitionsExec
      :     │               [Stage 5] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │             DistributedLeafExec:
-     :     │               t0: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :     │               t1: PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │               t0: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │               t1: PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"rust","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 5 ── tasks=2, partitions=4
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2

@@ -91,9 +91,9 @@ LIMIT 26;
            :             CooperativeExec
            :               PgSearchScan: table=x, segments=1, visibility=eager, query={"term_set":{"termset":{"company_id":[10,20,50]}}}
            :             CooperativeExec
-           :               PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+           :               PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
            :         CooperativeExec
-           :           PgSearchScan: table=c, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (22 rows)
 
 SELECT p.id

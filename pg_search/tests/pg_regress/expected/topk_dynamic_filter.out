@@ -58,8 +58,8 @@ JOIN suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'premium'
 ORDER BY p.id
 LIMIT 3;
-                                                                                                                           QUERY PLAN                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                   QUERY PLAN                                                                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.name, s.name
    Relation Tree: p INNER s
@@ -74,7 +74,7 @@ LIMIT 3;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT p.id, p.name, s.name AS supplier_name
@@ -119,7 +119,7 @@ LIMIT 3;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query={"with_index":{"query":{"match":{"field":"region","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 SELECT p.id, p.name, s.name AS supplier_name
@@ -161,7 +161,7 @@ LIMIT 3;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query={"with_index":{"query":{"match":{"field":"region","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1, output_bytes=16.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=6, output_bytes=160.0 B, output_batches=1, rows_pruned=24, rows_scanned=30]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ supplier_id@1 >= 5 AND supplier_id@1 <= 5 AND supplier_id@1 IN (SET) ([5]) ], DynamicFilter [ id@2 < 14 ]], query="all", metrics=[output_rows=6, output_bytes=160.0 B, output_batches=1, rows_pruned=24, rows_scanned=30]
 (14 rows)
 
 -- =============================================================================
@@ -174,8 +174,8 @@ JOIN suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'premium'
 ORDER BY p.id DESC
 LIMIT 2;
-                                                                                                                           QUERY PLAN                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                   QUERY PLAN                                                                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.name, s.name
    Relation Tree: p INNER s
@@ -190,7 +190,7 @@ LIMIT 2;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT p.id, p.name, s.name AS supplier_name
@@ -215,8 +215,8 @@ JOIN suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'premium'
 ORDER BY p.price ASC
 LIMIT 2;
-                                                                                                                           QUERY PLAN                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                   QUERY PLAN                                                                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.name, p.price, s.name
    Relation Tree: p INNER s
@@ -231,7 +231,7 @@ LIMIT 2;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT p.id, p.name, p.price, s.name AS supplier_name
@@ -257,8 +257,8 @@ JOIN suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'premium' AND s.region ||| 'global'
 ORDER BY p.id
 LIMIT 5;
-                                                                                                                           QUERY PLAN                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                   QUERY PLAN                                                                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.name, s.name
    Relation Tree: p INNER s
@@ -273,7 +273,7 @@ LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, query={"with_index":{"query":{"match":{"field":"region","value":"global","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"description","value":"premium","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (15 rows)
 
 SELECT p.id, p.name, s.name AS supplier_name
@@ -325,7 +325,7 @@ LIMIT 3;
      :         CooperativeExec
      :           PgSearchScan: table=s, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"region","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 SELECT p.id, p.name, p.price
@@ -455,8 +455,8 @@ WHERE f.document_id IN (
 )
 ORDER BY f.title ASC
 LIMIT 3;
-                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                  
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=3.00 loops=1)
    Relation Tree: f SEMI d
    Join Cond: f.document_id = d.id
@@ -472,7 +472,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=d, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=7, output_bytes=176.0 B, output_batches=1]
      :             CooperativeExec
-     :               PgSearchScan: table=f, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=70, output_bytes=2.2 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=70]
+     :               PgSearchScan: table=f, segments=1, dynamic_filters=[DynamicFilter [ document_id@1 >= doc-01 AND document_id@1 <= doc-19 AND document_id@1 IN (SET) ([doc-01, doc-04, doc-07, doc-10, doc-13, doc-16, doc-19]) ], DynamicFilter [ title@2 < File Title 007 ]], query="all", metrics=[output_rows=70, output_bytes=2.2 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=70]
 (16 rows)
 
 SELECT f.id, f.title
@@ -519,7 +519,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=d, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"intro","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1, output_bytes=24.0 B, output_batches=1]
      :             CooperativeExec
-     :               PgSearchScan: table=f, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=10, output_bytes=328.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=10]
+     :               PgSearchScan: table=f, segments=1, dynamic_filters=[DynamicFilter [ document_id@1 >= doc-01 AND document_id@1 <= doc-01 AND document_id@1 IN (SET) ([doc-01]) ], DynamicFilter [ title@2 < File Title 041 ]], query="all", metrics=[output_rows=10, output_bytes=328.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=10]
 (16 rows)
 
 SELECT f.id, f.title

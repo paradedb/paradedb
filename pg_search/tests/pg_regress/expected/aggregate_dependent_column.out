@@ -132,8 +132,8 @@ WHERE id @@@ pdb.all()
 GROUP BY id, kind
 ORDER BY id, kind
 LIMIT 6;
-                                                                                    QUERY PLAN                                                                                     
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, kind, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -147,7 +147,7 @@ LIMIT 6;
            :   SortExec: TopK(fetch=6), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :     AggregateExec: mode=Single, gby=[id@0 as id], aggr=[count(1) as agg_0, pdb_carry_value(dependent_col_items_0.kind) as row_1]
            :       CooperativeExec
-           :         PgSearchScan: table=dependent_col_items, segments=1, fetch=[kind], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :         PgSearchScan: table=dependent_col_items, segments=1, fetch=[kind], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 SELECT id, kind, COUNT(*)
@@ -190,7 +190,7 @@ LIMIT 8;
            :   SortExec: TopK(fetch=8), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :     AggregateExec: mode=Single, gby=[id@0 as id, account_id@2 as account_id, price@3 as price, created@4 as created], aggr=[count(1) as agg_0, sum(dependent_col_items_0.price) as agg_1, pdb_carry_value(dependent_col_items_0.kind) as row_1]
            :       CooperativeExec
-           :         PgSearchScan: table=dependent_col_items, segments=1, fetch=[kind], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :         PgSearchScan: table=dependent_col_items, segments=1, fetch=[kind], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 SELECT id, kind, account_id, price, created, COUNT(*), SUM(price)
@@ -220,8 +220,8 @@ WHERE id @@@ pdb.all()
 GROUP BY id
 ORDER BY id
 LIMIT 4;
-                                                                            QUERY PLAN                                                                             
--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                        QUERY PLAN                                                                                         
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, created, ((created)::text), (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -234,7 +234,7 @@ LIMIT 4;
            : SortExec: TopK(fetch=4), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[id@0 as id, created@1 as created], aggr=[count(1) as agg_0]
            :     CooperativeExec
-           :       PgSearchScan: table=dependent_col_items, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :       PgSearchScan: table=dependent_col_items, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (13 rows)
 
 SELECT id, created, created::text AS created_text, COUNT(*)
@@ -384,8 +384,8 @@ WHERE account_id = 2 AND id @@@ pdb.all()
 GROUP BY id
 ORDER BY id
 LIMIT 4;
-                                                                                                             QUERY PLAN                                                                                                             
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                         QUERY PLAN                                                                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, account_id, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -398,7 +398,7 @@ LIMIT 4;
            : SortExec: TopK(fetch=4), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[id@0 as id, account_id@1 as account_id], aggr=[count(1) as agg_0]
            :     CooperativeExec
-           :       PgSearchScan: table=dependent_col_items, segments=1, dynamic_filters=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":2}}]}}
+           :       PgSearchScan: table=dependent_col_items, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":2}}]}}
 (13 rows)
 
 SELECT id, account_id, COUNT(*)
@@ -424,8 +424,8 @@ WHERE price = 2 AND id @@@ pdb.all()
 GROUP BY id
 ORDER BY id
 LIMIT 4;
-                                                                                                           QUERY PLAN                                                                                                            
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, price, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -438,7 +438,7 @@ LIMIT 4;
            : SortExec: TopK(fetch=4), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[id@0 as id, price@1 as price], aggr=[count(1) as agg_0]
            :     CooperativeExec
-           :       PgSearchScan: table=dependent_col_items, segments=1, dynamic_filters=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"price","value":2.0}}]}}
+           :       PgSearchScan: table=dependent_col_items, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"price","value":2.0}}]}}
 (13 rows)
 
 SELECT id, price, COUNT(*)
@@ -464,8 +464,8 @@ WHERE id @@@ pdb.all()
 GROUP BY id
 ORDER BY id
 LIMIT 6;
-                                                                                    QUERY PLAN                                                                                     
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, kind, (pdb.agg('{"value_count": {"field": "price"}}'::jsonb))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -479,7 +479,7 @@ LIMIT 6;
            :   SortExec: TopK(fetch=6), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :     AggregateExec: mode=Single, gby=[id@0 as id], aggr=[pdb_carry_value(dependent_col_items_0.kind) as row_1, count(dependent_col_items_0.price) as __pdb_m0]
            :       CooperativeExec
-           :         PgSearchScan: table=dependent_col_items, segments=1, fetch=[kind], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :         PgSearchScan: table=dependent_col_items, segments=1, fetch=[kind], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 SELECT id, kind, pdb.agg('{"value_count": {"field": "price"}}'::jsonb)

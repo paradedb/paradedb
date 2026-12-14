@@ -554,8 +554,8 @@ WHERE account_id = 1 AND id @@@ pdb.all()
 GROUP BY id
 ORDER BY id
 LIMIT 3;
-                                                                                                           QUERY PLAN                                                                                                            
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: id, account_id, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -568,7 +568,7 @@ LIMIT 3;
            : SortExec: TopK(fetch=3), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[id@0 as id, account_id@1 as account_id], aggr=[count(1) as agg_0]
            :     CooperativeExec
-           :       PgSearchScan: table=pinned_key_items, segments=1, dynamic_filters=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
+           :       PgSearchScan: table=pinned_key_items, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"account_id","value":1}}]}}
 (13 rows)
 
 SELECT id, account_id, COUNT(*)
@@ -2363,8 +2363,8 @@ WHERE id @@@ pdb.all()
 GROUP BY id
 ORDER BY id
 LIMIT 3;
-                                                                            QUERY PLAN                                                                             
--------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                        QUERY PLAN                                                                                         
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -2375,7 +2375,7 @@ LIMIT 3;
            : SortExec: TopK(fetch=3), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[id@0 as id, agg_0@1 as agg_0], aggr=[count(1) as _agg_0]
            :     CooperativeExec
-           :       PgSearchScan: table=pinned_key_internal, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :       PgSearchScan: table=pinned_key_internal, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (11 rows)
 
 SELECT id, agg_0, COUNT(*)

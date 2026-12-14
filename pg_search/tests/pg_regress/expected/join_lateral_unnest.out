@@ -102,7 +102,7 @@ LIMIT 5;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[categories], tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=b, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (17 rows)
 
 SELECT
@@ -166,7 +166,7 @@ LIMIT 10;
      :                 CooperativeExec
      :                   PgSearchScan: table=p, segments=1, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                 CooperativeExec
-     :                   PgSearchScan: table=b, segments=1, eager=[tags], dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                   PgSearchScan: table=b, segments=1, eager=[tags], dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (21 rows)
 
 SELECT
@@ -226,7 +226,7 @@ LIMIT 10;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_1={"with_index":{"query":{"match":{"field":"title","value":"Mystery","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_2={"with_index":{"query":{"match":{"field":"title","value":"Empty","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=b, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                 PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (18 rows)
 
 SELECT
@@ -289,7 +289,7 @@ LIMIT 10;
      :                     CooperativeExec
      :                       PgSearchScan: table=p, segments=1, eager=[categories], tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                     CooperativeExec
-     :                       PgSearchScan: table=b, segments=1, dynamic_filters=2, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                       PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (23 rows)
 
 SELECT
@@ -351,7 +351,7 @@ LIMIT 10;
      :                 CooperativeExec
      :                   PgSearchScan: table=p, segments=1, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                 CooperativeExec
-     :                   PgSearchScan: table=b, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                   PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (19 rows)
 
 SELECT
@@ -406,7 +406,7 @@ LIMIT 10;
      :                 CooperativeExec
      :                   PgSearchScan: table=p, segments=1, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                 CooperativeExec
-     :                   PgSearchScan: table=b, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                   PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (19 rows)
 
 SELECT
@@ -444,8 +444,8 @@ WHERE (
 GROUP BY t
 ORDER BY product_count DESC, t
 LIMIT 10;
-                                                                                                                                                  QUERY PLAN                                                                                                                                                   
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                              QUERY PLAN                                                                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -465,7 +465,7 @@ LIMIT 10;
            :               CooperativeExec
            :                 PgSearchScan: table=p, segments=1, visibility=eager, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :               CooperativeExec
-           :                 PgSearchScan: table=b, segments=1, eager=[tags], dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :                 PgSearchScan: table=b, segments=1, eager=[tags], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (20 rows)
 
 SELECT
@@ -506,8 +506,8 @@ WHERE (
 GROUP BY t
 ORDER BY t
 LIMIT 10;
-                                                                                                                                                  QUERY PLAN                                                                                                                                                   
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                              QUERY PLAN                                                                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -527,7 +527,7 @@ LIMIT 10;
            :               CooperativeExec
            :                 PgSearchScan: table=p, segments=1, visibility=eager, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :               CooperativeExec
-           :                 PgSearchScan: table=b, segments=1, eager=[tags], dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :                 PgSearchScan: table=b, segments=1, eager=[tags], dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (20 rows)
 
 SELECT
@@ -581,7 +581,7 @@ LIMIT 2;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[categories], query={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (16 rows)
 
 SELECT
@@ -629,7 +629,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[categories], query={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (16 rows)
 
 SELECT
@@ -681,7 +681,7 @@ LIMIT 10;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, tag_0={"with_index":{"query":{"match":{"field":"title","value":"Category","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=b, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Brand","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :                 PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Brand","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (18 rows)
 
 SELECT
@@ -714,8 +714,8 @@ LEFT JOIN LATERAL unnest(b.tags) AS t ON true
 WHERE p.title ||| 'Smart' AND b.product_id IS NULL
 ORDER BY p.id, t
 LIMIT 5;
-                                                                                                                        QUERY PLAN                                                                                                                        
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                    QUERY PLAN                                                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (p ANTI b) LEFT JOIN LATERAL UNNEST (tags)
    Join Cond: p.id = b.product_id
@@ -728,9 +728,9 @@ LIMIT 5;
      :       ProjectionExec: expr=[ctid_0@0 as ctid_0, id@1 as id, NULL as b_1_tags]
      :         HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(id@1, product_id@0)]
      :           CooperativeExec
-     :             PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :             PgSearchScan: table=p, segments=2, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT
@@ -833,7 +833,7 @@ LIMIT 10;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=2, eager=[categories], tag_0={"with_index":{"query":{"match":{"field":"title","value":"Smart","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=b, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"brand_name","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (18 rows)
 
 SELECT DISTINCT

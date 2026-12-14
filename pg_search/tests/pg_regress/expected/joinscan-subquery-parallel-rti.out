@@ -115,8 +115,8 @@ WHERE i.overview ||| 'software'
   )
 ORDER BY i.id DESC
 LIMIT 10;
-                                                                                                                             QUERY PLAN                                                                                                                              
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                         QUERY PLAN                                                                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: i.id
    Relation Tree: (i ANTI e) SEMI p
@@ -142,7 +142,7 @@ LIMIT 10;
      :     │     CoalescePartitionsExec
      :     │       [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=1, input_tasks=2
      :     │     DistributedLeafExec:
-     :     │       t0: PgSearchScan: table=i, segments=10, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :     │       t0: PgSearchScan: table=i, segments=10, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"overview","value":"software","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     └──────────────────────────────────────────────────
      :       ┌───── Stage 1 ── tasks=2, partitions=2
      :       │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1
@@ -153,10 +153,10 @@ LIMIT 10;
      :     ┌───── Stage 3 ── tasks=4, partitions=16
      :     │ RepartitionExec: partitioning=Hash([company_id@0], 16), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
-     :     │     t1: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
-     :     │     t2: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
-     :     │     t3: PgSearchScan: table=p, segments=30, dynamic_filters=2, visibility=eager, query="all"
+     :     │     t0: PgSearchScan: table=p, segments=30, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query="all"
+     :     │     t1: PgSearchScan: table=p, segments=30, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query="all"
+     :     │     t2: PgSearchScan: table=p, segments=30, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query="all"
+     :     │     t3: PgSearchScan: table=p, segments=30, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], visibility=eager, query="all"
      :     └──────────────────────────────────────────────────
 (41 rows)
 

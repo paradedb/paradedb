@@ -140,8 +140,8 @@ ANALYZE oid_zero_other;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT z.k, count(*) FROM oid_zero z JOIN oid_zero_other o ON z.id = o.id
 WHERE z.id @@@ pdb.all() AND o.label === 'a' GROUP BY z.k ORDER BY z.k;
-                                                                   QUERY PLAN                                                                    
--------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                               QUERY PLAN                                                                                
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: z.k
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -155,7 +155,7 @@ WHERE z.id @@@ pdb.all() AND o.label === 'a' GROUP BY z.k ORDER BY z.k;
            :     CooperativeExec
            :       PgSearchScan: table=o, segments=1, visibility=eager, query={"with_index":{"query":{"term":{"field":"label","value":"a"}}}}
            :     CooperativeExec
-           :       PgSearchScan: table=z, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :       PgSearchScan: table=z, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 SELECT z.k, count(*) FROM oid_zero z JOIN oid_zero_other o ON z.id = o.id

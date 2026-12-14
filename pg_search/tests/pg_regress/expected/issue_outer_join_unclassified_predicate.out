@@ -91,7 +91,7 @@ WHERE o.super_organisation_name IS NULL;
      :             CooperativeExec
      :               PgSearchScan: table=o, segments=1, visibility=eager, query={"boolean":{"must":["all"],"must_not":[{"exists":{"field":"super_organisation_name"}}]}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT pdb.agg('{"terms": {"field": "country"}}')

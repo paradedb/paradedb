@@ -25,7 +25,7 @@ WHERE i.body @@@ 'beta' AND (i.f / e.b) > 0 LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"beta","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=e, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (14 rows)
 
 -- Division by zero raises an error instead of yielding Infinity
@@ -92,7 +92,7 @@ WHERE a.body @@@ 'ok' AND (a.x / b.e) > 0 LIMIT 20;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 -- Signed zero, infinities, NaN, NULL and exact float4 widening (id 13).
@@ -143,7 +143,7 @@ WHERE a.body @@@ 'ok' AND a.id = 13 LIMIT 20;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}},{"term":{"field":"id","value":13}}]}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"term":{"field":"id","value":13}}
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"term":{"field":"id","value":13}}
 (14 rows)
 
 SELECT a.id, a.y::float8 AS w, a.y::float8 / b.d AS q FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
@@ -158,8 +158,8 @@ EXPLAIN (COSTS OFF)
 SELECT a.id FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
 WHERE a.body @@@ 'ok' AND a.id <> 12 AND ((a.x / b.d) > 1 OR (a.x / b.d) IS NULL)
 ORDER BY a.id LIMIT 20;
-                                                                                                                                                          QUERY PLAN                                                                                                                                                           
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                      QUERY PLAN                                                                                                                                                                       
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER b
    Join Cond: b.id = a.id
@@ -172,9 +172,9 @@ ORDER BY a.id LIMIT 20;
      :     VisibilityFilterExec: tables=[a, b]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, id@1)], filter=pdb_float_div(x@0, d@1) > 1 OR pdb_float_div(x@0, d@1) IS NULL, projection=[ctid_0@0, id@1, ctid_1@3, id@4]
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"exists":{"field":"id"}}],"must_not":[{"term":{"field":"id","value":12}}]}}]}}
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"exists":{"field":"id"}}],"must_not":[{"term":{"field":"id","value":12}}]}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 SELECT a.id FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
@@ -195,8 +195,8 @@ ORDER BY a.id LIMIT 20;
 EXPLAIN (COSTS OFF)
 SELECT a.id, a.x / b.d AS q FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
 WHERE a.body @@@ 'ok' AND (a.x / b.d) = 0 ORDER BY a.id LIMIT 20;
-                                                                                              QUERY PLAN                                                                                               
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          QUERY PLAN                                                                                                           
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER b
    Join Cond: b.id = a.id
@@ -209,9 +209,9 @@ WHERE a.body @@@ 'ok' AND (a.x / b.d) = 0 ORDER BY a.id LIMIT 20;
      :     VisibilityFilterExec: tables=[a, b]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, id@1)], filter=pdb_float_div(x@0, d@1) = 0
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (15 rows)
 
 SELECT a.id, a.x / b.d AS q FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
@@ -246,7 +246,7 @@ WHERE a.body @@@ 'ok' AND (a.x / n.l) >= 0 LIMIT 20;
      :         CooperativeExec
      :           PgSearchScan: table=n, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 SELECT a.id, a.x / n.s AS f8s, a.x / n.i AS f8i, a.x / n.l AS f8l, a.y / n.i AS f4i,
@@ -282,7 +282,7 @@ WHERE a.body @@@ 'ok' AND (n.i + n.s) / a.x > 0 LIMIT 20;
      :           CooperativeExec
      :             PgSearchScan: table=n, segments=1, query="all"
      :           CooperativeExec
-     :             PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
+     :             PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT a.id, (n.i + n.s) / a.x AS q, a.x / (n.i * n.i - n.s) AS p
@@ -316,12 +316,12 @@ EXPLAIN (COSTS OFF) SELECT (n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i 
      :           CooperativeExec
      :             PgSearchScan: table=n, segments=1, query="all"
      :           CooperativeExec
-     :             PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
+     :             PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 EXPLAIN (COSTS OFF) SELECT (n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i) / a.x FROM issue_6930_a a JOIN issue_6930_n n ON n.id = a.id WHERE a.body @@@ 'ok' LIMIT 20
-                                                                                              QUERY PLAN                                                                                               
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                          QUERY PLAN                                                                                                           
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER n
    Join Cond: n.id = a.id
@@ -334,15 +334,15 @@ EXPLAIN (COSTS OFF) SELECT (n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i + n.i 
      :         CooperativeExec
      :           PgSearchScan: table=n, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
 (13 rows)
 
 -- LEFT JOIN: id 4 has no match and is NULL
 EXPLAIN (COSTS OFF)
 SELECT a.id, a.x / n.i AS q FROM issue_6930_a a LEFT JOIN issue_6930_n n ON n.id = a.id
 WHERE a.body @@@ 'ok' AND a.id IN (1, 2, 4) ORDER BY a.id LIMIT 20;
-                                                                                                                                      QUERY PLAN                                                                                                                                      
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                  QUERY PLAN                                                                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a LEFT n
    Join Cond: n.id = a.id
@@ -355,7 +355,7 @@ WHERE a.body @@@ 'ok' AND a.id IN (1, 2, 4) ORDER BY a.id LIMIT 20;
      :       PgSearchScan: table=n, segments=1, visibility=eager, query="all"
      :     SortExec: TopK(fetch=20), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :       CooperativeExec
-     :         PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"id":[1,2,4]}}}]}}
+     :         PgSearchScan: table=a, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"id":[1,2,4]}}}]}}
 (13 rows)
 
 SELECT a.id, a.x / n.i AS q FROM issue_6930_a a LEFT JOIN issue_6930_n n ON n.id = a.id
@@ -390,7 +390,7 @@ WHERE dm.body @@@ 'ok' LIMIT 20;
      :         CooperativeExec
      :           PgSearchScan: table=dm, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (13 rows)
 
 SELECT dm.id, dm.v / b.d AS q
@@ -421,7 +421,7 @@ WHERE a.body @@@ 'ok' AND a.id = 1 LIMIT 20;
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ok","lenient":null,"conjunction_mode":null}}}},{"term":{"field":"id","value":1}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"term":{"field":"id","value":1}}
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"term":{"field":"id","value":1}}
 (13 rows)
 
 SELECT a.x OPERATOR(public.-) b.d, a.x OPERATOR(public./) b.d FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
@@ -451,7 +451,7 @@ WHERE a.body @@@ 'big' LIMIT 20;
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"big","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (13 rows)
 
 SELECT a.x / b.d FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
@@ -503,7 +503,7 @@ WHERE a.body @@@ 'round' LIMIT 20;
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"round","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (13 rows)
 
 SELECT a.x / round(b.d) FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id
@@ -542,7 +542,7 @@ EXPLAIN (COSTS OFF) SELECT a.id FROM issue_6930_a a JOIN issue_6930_b b ON b.id 
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"chain","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (14 rows)
 
 EXPLAIN (COSTS OFF) SELECT a.id FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id WHERE a.body @@@ 'chain' AND a.x / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d / b.d > 0 LIMIT 20
@@ -561,7 +561,7 @@ EXPLAIN (COSTS OFF) SELECT a.id FROM issue_6930_a a JOIN issue_6930_b b ON b.id 
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"chain","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (14 rows)
 
 -- The limit is on depth, so two shorter chains stay native
@@ -584,7 +584,7 @@ EXPLAIN (COSTS OFF) SELECT a.id FROM issue_6930_a a JOIN issue_6930_b b ON b.id 
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"chain","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (14 rows)
 
 SELECT format('SELECT a.id, a.x%s AS q FROM issue_6930_a a JOIN issue_6930_b b ON b.id = a.id '
@@ -630,8 +630,8 @@ SET parallel_tuple_cost TO 0;
 EXPLAIN (COSTS OFF)
 SELECT a.id, a.x / b.d AS q FROM issue_6930_ma a JOIN issue_6930_mb b ON b.id = a.id
 WHERE a.body @@@ 'mpp' AND a.x / b.d > 30 ORDER BY a.id LIMIT 5;
-                                                                                                 QUERY PLAN                                                                                                 
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                             QUERY PLAN                                                                                                             
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER b
    Join Cond: b.id = a.id
@@ -651,16 +651,16 @@ WHERE a.body @@@ 'mpp' AND a.x / b.d > 30 ORDER BY a.id LIMIT 5;
      :   │       CoalescePartitionsExec
      :   │         [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=3, input_tasks=3
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=b, segments=3, dynamic_filters=2, query="all"
-     :   │         t1: PgSearchScan: table=b, segments=3, dynamic_filters=2, query="all"
-     :   │         t2: PgSearchScan: table=b, segments=3, dynamic_filters=2, query="all"
+     :   │         t0: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :   │         t1: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :   │         t2: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=3, partitions=9
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=3, output_partitions=3
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
-     :     │     t1: PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
-     :     │     t2: PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
+     :     │     t0: PgSearchScan: table=a, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
+     :     │     t1: PgSearchScan: table=a, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
+     :     │     t2: PgSearchScan: table=a, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
      :     └──────────────────────────────────────────────────
 (30 rows)
 
@@ -702,9 +702,9 @@ WHERE a.body @@@ 'mpp' AND a.x / b.d > 30;
      :   │     CoalescePartitionsExec
      :   │       [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=3, input_tasks=3
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=b, segments=3, dynamic_filters=1, visibility=eager, query="all"
-     :   │       t1: PgSearchScan: table=b, segments=3, dynamic_filters=1, visibility=eager, query="all"
-     :   │       t2: PgSearchScan: table=b, segments=3, dynamic_filters=1, visibility=eager, query="all"
+     :   │       t0: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t1: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t2: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=3, partitions=9
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=3, output_partitions=3
@@ -740,7 +740,7 @@ WHERE a.body @@@ 'mpp' AND a.x / b.d > 30;
      :     CooperativeExec
      :       PgSearchScan: table=a, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mpp","lenient":null,"conjunction_mode":null}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=b, segments=3, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (12 rows)
 
 SELECT count(*), sum(a.x) FROM issue_6930_ma a JOIN issue_6930_mb b ON b.id = a.id
@@ -757,8 +757,8 @@ RESET paradedb.enable_aggregate_custom_scan;
 EXPLAIN (COSTS OFF)
 SELECT a.id FROM issue_6930_ma a JOIN issue_6930_mb b ON b.id = a.id
 WHERE a.body @@@ 'mppzero' AND a.x / b.d > 0 ORDER BY a.id LIMIT 5;
-                                                                                                   QUERY PLAN                                                                                                   
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                               QUERY PLAN                                                                                                               
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER b
    Join Cond: b.id = a.id
@@ -778,16 +778,16 @@ WHERE a.body @@@ 'mppzero' AND a.x / b.d > 0 ORDER BY a.id LIMIT 5;
      :   │       CoalescePartitionsExec
      :   │         [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=3, input_tasks=3
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=b, segments=3, dynamic_filters=2, query="all"
-     :   │         t1: PgSearchScan: table=b, segments=3, dynamic_filters=2, query="all"
-     :   │         t2: PgSearchScan: table=b, segments=3, dynamic_filters=2, query="all"
+     :   │         t0: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :   │         t1: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
+     :   │         t2: PgSearchScan: table=b, segments=3, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
      :   └──────────────────────────────────────────────────
      :     ┌───── Stage 1 ── tasks=3, partitions=9
      :     │ BroadcastExec: input_partitions=1, consumer_tasks=3, output_partitions=3
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mppzero","lenient":null,"conjunction_mode":null}}}}
-     :     │     t1: PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mppzero","lenient":null,"conjunction_mode":null}}}}
-     :     │     t2: PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mppzero","lenient":null,"conjunction_mode":null}}}}
+     :     │     t0: PgSearchScan: table=a, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mppzero","lenient":null,"conjunction_mode":null}}}}
+     :     │     t1: PgSearchScan: table=a, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mppzero","lenient":null,"conjunction_mode":null}}}}
+     :     │     t2: PgSearchScan: table=a, segments=3, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"mppzero","lenient":null,"conjunction_mode":null}}}}
      :     └──────────────────────────────────────────────────
 (30 rows)
 

@@ -252,7 +252,7 @@ ORDER BY p.category;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=3, fetch=[category], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"widget","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (18 rows)
 
 SELECT p.category, COUNT(*), SUM(r.stars)
@@ -537,7 +537,7 @@ ORDER BY p.category;
            : │             CoalescePartitionsExec
            : │               [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=1, input_tasks=3
            : │             DistributedLeafExec:
-           : │               t0: PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           : │               t0: PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
            : └──────────────────────────────────────────────────
            :   ┌───── Stage 1 ── tasks=3, partitions=3
            :   │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1

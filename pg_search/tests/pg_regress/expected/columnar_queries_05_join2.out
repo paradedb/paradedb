@@ -170,7 +170,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT users.color FROM users JOIN 
      :         CooperativeExec
      :           PgSearchScan: table=users, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"color","value":"blue","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"name","value":"bob","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=orders, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=orders, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (13 rows)
 
 SELECT users.color FROM users JOIN orders ON users.id = orders.id  WHERE (users.color ||| 'blue') AND (users.name ||| 'bob') LIMIT 10;
@@ -195,7 +195,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT users.color FROM users JOIN 
      :         CooperativeExec
      :           PgSearchScan: table=users, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"color","value":"blue","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"name","value":"bob","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=orders, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=orders, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (13 rows)
 
 SELECT users.color FROM users JOIN orders ON users.id = orders.id  WHERE (users.color ||| 'blue') AND (users.name ||| 'bob') LIMIT 10;

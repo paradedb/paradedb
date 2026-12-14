@@ -89,10 +89,10 @@ WHERE b.tag @@@ 'even';
      :   │       t2: PgSearchScan: table=b, segments={partial=2, included=0, pruned=2}, partition=amount[4823..7361), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"tag","query_string":"even","lenient":null,"conjunction_mode":null}}}}
      :   │       t3: PgSearchScan: table=b, segments={partial=1, included=0, pruned=3}, partition=amount[7361..∞), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"tag","query_string":"even","lenient":null,"conjunction_mode":null}}}}
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[-∞..2417), dynamic_filters=1, visibility=eager, query="all"
-     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[2417..4823), dynamic_filters=1, visibility=eager, query="all"
-     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[4823..7361), dynamic_filters=1, visibility=eager, query="all"
-     :   │       t3: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[7361..∞), dynamic_filters=1, visibility=eager, query="all"
+     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[-∞..2417), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[2417..4823), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[4823..7361), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t3: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[7361..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
      :   └──────────────────────────────────────────────────
 (25 rows)
 
@@ -180,10 +180,10 @@ WHERE b.tag @@@ 'even';
      :   │       t2: PgSearchScan: table=b, segments={partial=2, included=0, pruned=2}, partition=amount[Bytes([255, 64, 2, 54, 33])..Bytes([255, 64, 2, 102, 147])), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"tag","query_string":"even","lenient":null,"conjunction_mode":null}}}}
      :   │       t3: PgSearchScan: table=b, segments={partial=1, included=0, pruned=3}, partition=amount[Bytes([255, 64, 2, 102, 147])..∞), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"tag","query_string":"even","lenient":null,"conjunction_mode":null}}}}
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[-∞..Bytes([255, 64, 1, 97, 48])), dynamic_filters=1, visibility=eager, query="all"
-     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[Bytes([255, 64, 1, 97, 48])..Bytes([255, 64, 2, 54, 33])), dynamic_filters=1, visibility=eager, query="all"
-     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[Bytes([255, 64, 2, 54, 33])..Bytes([255, 64, 2, 102, 147])), dynamic_filters=1, visibility=eager, query="all"
-     :   │       t3: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[Bytes([255, 64, 2, 102, 147])..∞), dynamic_filters=1, visibility=eager, query="all"
+     :   │       t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[-∞..Bytes([255, 64, 1, 97, 48])), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t1: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[Bytes([255, 64, 1, 97, 48])..Bytes([255, 64, 2, 54, 33])), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[Bytes([255, 64, 2, 54, 33])..Bytes([255, 64, 2, 102, 147])), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
+     :   │       t3: PgSearchScan: table=p, segments={partial=0, included=1, pruned=3}, partition=amount[Bytes([255, 64, 2, 102, 147])..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
      :   └──────────────────────────────────────────────────
 (25 rows)
 

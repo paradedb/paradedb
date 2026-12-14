@@ -383,8 +383,8 @@ WHERE p.category = 'electronics' OR (p.category = 'electronics' AND p.body === '
 ORDER BY p.id
 LIMIT 10;
 WARNING:  Query on table "projection_search_predicate" has predicate not covered by the index: (category = 'electronics'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                        QUERY PLAN                                                                                         
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                    QUERY PLAN                                                                                                     
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: p INNER o
    Join Cond: o.product_id = p.id
@@ -396,9 +396,9 @@ WARNING:  Query on table "projection_search_predicate" has predicate not covered
      :     VisibilityFilterExec: tables=[p, o]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, product_id@1)]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(category = 'electronics'::text)"}]}}
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(category = 'electronics'::text)"}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (14 rows)
 
 SELECT p.id, o.name, pdb.score(p.id)
@@ -458,7 +458,7 @@ WARNING:  Query on table "projection_search_predicate" has predicate not covered
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, visibility=eager, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(category = 'electronics'::text)"}]}}
      :     CooperativeExec
-     :       PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (12 rows)
 
 SELECT o.product_id, count(*)

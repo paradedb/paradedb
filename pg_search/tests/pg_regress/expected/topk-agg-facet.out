@@ -1683,8 +1683,8 @@ JOIN product_categories pc ON p.category = pc.name
 WHERE p.description ||| 'laptop'
 ORDER BY p.rating DESC
 LIMIT 3;
-                                                                                                                            QUERY PLAN                                                                                                                             
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                        QUERY PLAN                                                                                                                                         
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.name, p.rating, pc.description, (pdb.window_agg('count(*) OVER ()'::text))
    Relation Tree: p INNER pc
@@ -1701,7 +1701,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=pc, segments=1, query="all"
      :             CooperativeExec
-     :               PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (17 rows)
 
 SELECT
@@ -1777,7 +1777,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -1835,7 +1835,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -1895,7 +1895,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[brand], query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -1952,7 +1952,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -2009,7 +2009,7 @@ EXECUTE window_join_param_limit(3);
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 EXECUTE window_join_param_limit(3);
@@ -2055,7 +2055,7 @@ EXECUTE pdb_agg_join_param_fetch(2, 1);
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (18 rows)
 
 EXECUTE pdb_agg_join_param_fetch(2, 1);
@@ -2122,7 +2122,7 @@ EXECUTE pdb_agg_join_param_offset(1);
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (18 rows)
 
 EXECUTE pdb_agg_join_param_offset(1);
@@ -2213,7 +2213,7 @@ LIMIT 2;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (19 rows)
 
 SELECT DISTINCT
@@ -2258,7 +2258,7 @@ LIMIT 3;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (18 rows)
 
 SELECT DISTINCT COUNT(*) OVER () AS total_count
@@ -2306,7 +2306,7 @@ LIMIT 2;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (19 rows)
 
 SELECT DISTINCT
@@ -2352,7 +2352,7 @@ LIMIT 2;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (18 rows)
 
 SELECT DISTINCT SUM(r.score) OVER () AS total_score
@@ -2394,7 +2394,7 @@ LIMIT 2;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (19 rows)
 
 SELECT DISTINCT p.id, AVG(r.score) OVER () AS avg_score
@@ -2495,7 +2495,7 @@ LIMIT 3;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (18 rows)
 
 SELECT
@@ -2552,7 +2552,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -2604,7 +2604,7 @@ LIMIT 2;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (19 rows)
 
 SELECT DISTINCT
@@ -2654,7 +2654,7 @@ LIMIT 5;
                  :         CooperativeExec
                  :           PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
                  :         CooperativeExec
-                 :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+                 :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (18 rows)
 
 SELECT * FROM (
@@ -2709,7 +2709,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[brand], query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -2764,7 +2764,7 @@ LIMIT 3;
      :               CooperativeExec
      :                 PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_0={"with_index":{"query":{"match":{"field":"description","value":"gaming","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT
@@ -2801,8 +2801,8 @@ JOIN product_reviews r ON p.id = r.product_id
 WHERE p.description ||| 'laptop'
 ORDER BY r.score DESC
 LIMIT 3;
-                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                       
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: p INNER r
    Join Cond: p.id = r.product_id
@@ -2818,7 +2818,7 @@ LIMIT 3;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_0={"with_index":{"query":{"match":{"field":"description","value":"gaming","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=r, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"match":{"field":"content","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_1={"with_index":{"query":{"match":{"field":"content","value":"battery","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :               PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], tag_0={"with_index":{"query":{"match":{"field":"content","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_1={"with_index":{"query":{"match":{"field":"content","value":"battery","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (16 rows)
 
 SELECT
@@ -3092,8 +3092,8 @@ GROUP BY p.category, pc.description
 HAVING AVG(p.price) > 1000
 ORDER BY avg_price DESC
 LIMIT 2;
-                                                                                                                                           QUERY PLAN                                                                                                                                            
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                       QUERY PLAN                                                                                                                                                        
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: p.category, pc.description, (avg(p.price)), (count(*) OVER w1)
    ->  Sort
@@ -3115,7 +3115,7 @@ LIMIT 2;
                        :       CooperativeExec
                        :         PgSearchScan: table=pc, segments=1, eager=[description], visibility=eager, query="all"
                        :       CooperativeExec
-                       :         PgSearchScan: table=p, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+                       :         PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (22 rows)
 
 SELECT 
@@ -3708,7 +3708,7 @@ LIMIT 2;
      :           CooperativeExec
      :             PgSearchScan: table=p, segments=1, eager=[brand], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :             PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (16 rows)
 
 SELECT

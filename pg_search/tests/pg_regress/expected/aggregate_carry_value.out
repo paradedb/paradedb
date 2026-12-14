@@ -66,7 +66,7 @@ LIMIT 5;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=3, fetch=[title], visibility=eager, query={"with_index":{"query":{"match":{"field":"body","value":"code","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=c, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT p.id, p.title, MAX(c.score) AS best
@@ -155,7 +155,7 @@ ORDER BY p.rank;
            :     CooperativeExec
            :       PgSearchScan: table=p, segments=3, eager=[title], visibility=eager, query={"with_index":{"query":{"match":{"field":"body","value":"code","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :     CooperativeExec
-           :       PgSearchScan: table=c, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :       PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (14 rows)
 
 SELECT p.rank, MAX(p.title) AS last_title, COUNT(*)
@@ -210,7 +210,7 @@ LIMIT 3;
            :       CooperativeExec
            :         PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"match":{"field":"body","value":"code","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=c, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :         PgSearchScan: table=c, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (14 rows)
 
 \echo 'Test 7: ORDER BY the carried title'

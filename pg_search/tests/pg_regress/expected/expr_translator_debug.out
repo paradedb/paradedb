@@ -67,7 +67,7 @@ DEBUG:  PredicateTranslator: unsupported operator [OpExpr] op="pg_catalog.||", t
      :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         ProjectionExec: expr=[pattern@0 as pattern, CAST(pdb_eval_expr_opexpr_ab8e5591(pattern@0) AS Utf8View) as CAST(pdb_eval_expr_opexpr_ab8e5591(e_1.pattern) AS Utf8View)]
      :           CooperativeExec
-     :             PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :             PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 -- =====================================================================
@@ -101,7 +101,7 @@ DEBUG:  PredicateTranslator: no native mapping [FuncExpr] func=pg_catalog.md5, a
      :           PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         ProjectionExec: expr=[pattern@0 as pattern, CAST(pdb_eval_expr_funcexpr_685b54ea(pattern@0) AS Utf8View) as CAST(pdb_eval_expr_funcexpr_685b54ea(e_1.pattern) AS Utf8View)]
      :           CooperativeExec
-     :             PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :             PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 -- =====================================================================
@@ -140,7 +140,7 @@ DEBUG:  PredicateTranslator: rejected cross-type coercion [CoerceViaIO] source=i
      :           CooperativeExec
      :             PgSearchScan: table=i, segments=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :           PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 -- Cleanup

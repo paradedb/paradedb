@@ -39,8 +39,8 @@ JOIN jo_reviews r ON r.book_id = b.id
 JOIN jo_authors a ON a.id = b.author_id
 WHERE a.bio @@@ 'orchid' AND r.body @@@ 'lovely'
 ORDER BY b.id, r.id LIMIT 5;
-                                                                                                QUERY PLAN                                                                                                 
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                            QUERY PLAN                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (b INNER a) INNER r
    Join Cond: r.book_id = b.id, a.id = b.author_id
@@ -55,9 +55,9 @@ ORDER BY b.id, r.id LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
 (17 rows)
 
 SELECT b.id, r.id
@@ -84,8 +84,8 @@ JOIN jo_books b ON r.book_id = b.id
 JOIN jo_authors a ON a.id = b.author_id
 WHERE a.bio @@@ 'orchid' AND r.body @@@ 'lovely'
 ORDER BY b.id, r.id LIMIT 5;
-                                                                                                QUERY PLAN                                                                                                 
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                            QUERY PLAN                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (b INNER a) INNER r
    Join Cond: r.book_id = b.id, a.id = b.author_id
@@ -100,9 +100,9 @@ ORDER BY b.id, r.id LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
 (17 rows)
 
 SELECT b.id, r.id
@@ -129,8 +129,8 @@ JOIN jo_reviews r ON r.book_id = b.id AND r.rating > b.author_id % 3
 JOIN jo_authors a ON a.id = b.author_id
 WHERE a.bio @@@ 'orchid' AND r.body @@@ 'lovely'
 ORDER BY b.id, r.id LIMIT 5;
-                                                                                                QUERY PLAN                                                                                                 
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                            QUERY PLAN                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (b INNER a) INNER r
    Join Cond: r.book_id = b.id, a.id = b.author_id
@@ -146,9 +146,9 @@ ORDER BY b.id, r.id LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
 (18 rows)
 
 SELECT b.id, r.id
@@ -175,8 +175,8 @@ JOIN jo_reviews r ON r.book_id = b.id AND r.rating > b.author_id % 3
 JOIN jo_authors a ON a.id = b.author_id AND r.rating <> b.author_id % 5
 WHERE a.bio @@@ 'orchid' AND r.body @@@ 'lovely'
 ORDER BY b.id, r.id LIMIT 5;
-                                                                                                        QUERY PLAN                                                                                                        
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                            QUERY PLAN                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (b INNER a) INNER r
    Join Cond: r.book_id = b.id, a.id = b.author_id
@@ -192,9 +192,9 @@ ORDER BY b.id, r.id LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
 (18 rows)
 
 SELECT b.id, r.id
@@ -244,7 +244,7 @@ ORDER BY b.id, r.id LIMIT 5;
      :               CooperativeExec
      :                 PgSearchScan: table=b, segments=1, query="all"
      :               CooperativeExec
-     :                 PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+     :                 PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (20 rows)
 
 SELECT b.id, r.id
@@ -269,8 +269,8 @@ FROM jo_books b, jo_reviews r, jo_authors a
 WHERE r.book_id = b.id AND a.id = b.author_id
   AND a.bio @@@ 'orchid' AND r.body @@@ 'lovely'
 ORDER BY b.id, r.id LIMIT 5;
-                                                                                                QUERY PLAN                                                                                                 
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                            QUERY PLAN                                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (b INNER a) INNER r
    Join Cond: r.book_id = b.id, a.id = b.author_id
@@ -286,9 +286,9 @@ ORDER BY b.id, r.id LIMIT 5;
      :           CooperativeExec
      :             PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
 (18 rows)
 
 SELECT b.id, r.id
@@ -329,9 +329,9 @@ ORDER BY b.id, r.id LIMIT 5;
      :           PgSearchScan: table=a, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
      :         HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@2, book_id@1)], projection=[ctid_0@0, author_id@1, id@2, ctid_1@3, id@5]
      :           CooperativeExec
-     :             PgSearchScan: table=b, segments=1, dynamic_filters=1, query="all"
+     :             PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
      :           CooperativeExec
-     :             PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :             PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (17 rows)
 
 SELECT b.id, r.id
@@ -357,8 +357,8 @@ FROM jo_authors a
 JOIN jo_books b ON a.id = b.author_id
 WHERE b.title @@@ 'gardens'
 ORDER BY a.id, b.id LIMIT 5;
-                                                                                                 QUERY PLAN                                                                                                  
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                             QUERY PLAN                                                                                                              
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: a INNER b
    Join Cond: a.id = b.author_id
@@ -372,7 +372,7 @@ ORDER BY a.id, b.id LIMIT 5;
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"gardens","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"gardens","lenient":null,"conjunction_mode":null}}}}
 (14 rows)
 
 SELECT a.id, b.id
@@ -398,8 +398,8 @@ JOIN jo_authors a ON a.id = b.author_id
 WHERE a.bio @@@ 'orchid' AND r.body @@@ 'lovely'
 GROUP BY a.name
 ORDER BY a.name;
-                                                                                                          QUERY PLAN                                                                                                           
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                      QUERY PLAN                                                                                                                       
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Output: a.name, (count(*))
    Sort Key: a.name
@@ -416,9 +416,9 @@ ORDER BY a.name;
            :       CooperativeExec
            :         PgSearchScan: table=a, segments=1, eager=[name], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"orchid","lenient":null,"conjunction_mode":null}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :         PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
            :     CooperativeExec
-           :       PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
+           :       PgSearchScan: table=r, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"lovely","lenient":null,"conjunction_mode":null}}}}
 (19 rows)
 
 SELECT a.name, COUNT(*)

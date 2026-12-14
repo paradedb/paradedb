@@ -1771,7 +1771,14 @@ impl DisplayAs for PgSearchScanPlan {
             write!(f, ", eager=[{}]", self.eager_fields.join(", "))?;
         }
         if !self.dynamic_filters.is_empty() {
-            write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?;
+            // Each filter displays its current value: `DynamicFilter [ empty ]` until its
+            // producer (e.g. a `HashJoinExec` build side or a `SortExec` Top K) publishes one,
+            // with long `IN` lists shortened.
+            write!(
+                f,
+                ", dynamic_filters={}",
+                crate::scan::dynamic_filter_display::display_dynamic_filters(&self.dynamic_filters)
+            )?;
         }
         // A deferred check is already named by the `VisibilityFilterExec` that
         // runs it. A scan that checks itself has no such witness, so only that

@@ -81,7 +81,7 @@ ORDER BY p.category;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, fetch=[category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (18 rows)
 
 SELECT p.category, COUNT(*)
@@ -115,7 +115,7 @@ WHERE p.description ||| 'item';
      :           CooperativeExec
      :             PgSearchScan: table=p, segments=1, fetch=[category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :             PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT pdb.agg('{"terms": {"field": "category", "order": {"_key": "asc"}}}')
@@ -153,7 +153,7 @@ ORDER BY p.maker;
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, fetch=[brand, category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :         CooperativeExec
-           :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (18 rows)
 
 SELECT p.maker, COUNT(*), SUM(p.price), COUNT(p.category)
@@ -189,7 +189,7 @@ WHERE p.description ||| 'item';
      :           CooperativeExec
      :             PgSearchScan: table=p, segments=1, fetch=[brand, category], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :             PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT pdb.agg('{"terms": {"field": "brand", "order": {"_key": "asc"}}, "aggs": {"total": {"sum": {"field": "price"}}, "categories": {"value_count": {"field": "category"}}}}')
@@ -289,7 +289,7 @@ WHERE p.description ||| 'item';
      :           CooperativeExec
      :             PgSearchScan: table=p, segments=1, fetch=[maker_cast, brand], visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
-     :             PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :             PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT pdb.agg('{"terms": {"field": "brand", "order": {"_key": "asc"}}, "aggs": {"casts": {"terms": {"field": "maker_cast"}}}}')
@@ -325,7 +325,7 @@ LIMIT 2;
      :             CooperativeExec
      :               PgSearchScan: table=p, segments=1, eager=[brand], query={"with_index":{"query":{"match":{"field":"description","value":"item","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :             CooperativeExec
-     :               PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :               PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (17 rows)
 
 SELECT p.id, pdb.agg('{"terms": {"field": "brand", "order": {"_key": "asc"}}}') OVER ()

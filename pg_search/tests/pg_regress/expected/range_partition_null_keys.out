@@ -68,10 +68,10 @@ WHERE p.title @@@ 'error';
      :   │       t2: PgSearchScan: table=p, segments={partial=0, included=1, pruned=4}, partition=owner_user_id[10001..15001), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"error","lenient":null,"conjunction_mode":null}}}}
      :   │       t3: PgSearchScan: table=p, segments={partial=0, included=1, pruned=4}, partition=owner_user_id[15001..∞), visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"error","lenient":null,"conjunction_mode":null}}}}
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[-∞..5001), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :   │       t1: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[5001..10001), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :   │       t2: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[10001..15001), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :   │       t3: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[15001..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :   │       t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[-∞..5001), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :   │       t1: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[5001..10001), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :   │       t2: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[10001..15001), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :   │       t3: PgSearchScan: table=u, segments={partial=0, included=1, pruned=3}, partition=id[15001..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :   └──────────────────────────────────────────────────
 (25 rows)
 

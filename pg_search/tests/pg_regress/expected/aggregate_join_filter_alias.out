@@ -62,7 +62,7 @@ WHERE p.id @@@ pdb.all();
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, fetch=[category], eager=[brand], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (11 rows)
 
 SELECT pdb.agg('{"value_count":{"field":"category"}}')
@@ -119,7 +119,7 @@ WHERE p.id @@@ pdb.all();
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, eager=[brand, category], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (11 rows)
 
 SELECT count(*) FILTER (WHERE p.category = 'hats') AS hat_orders,
@@ -170,7 +170,7 @@ ORDER BY p.maker;
            :     CooperativeExec
            :       PgSearchScan: table=p, segments=1, eager=[category, brand], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
            :     CooperativeExec
-           :       PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :       PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (14 rows)
 
 SELECT p.maker, count(*) FILTER (WHERE p.category = 'hats') AS hat_orders

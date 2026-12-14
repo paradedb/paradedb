@@ -65,7 +65,7 @@ ORDER BY company_name;
            :       CooperativeExec
            :         PgSearchScan: table=cccf, segments=1, fetch=[company_name_words], visibility=eager, query="all"
            :       CooperativeExec
-           :         PgSearchScan: table=ti, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :         PgSearchScan: table=ti, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (15 rows)
 
 SELECT company_name, count(*)
@@ -115,7 +115,7 @@ JOIN repro_ti ti ON cccf.company_id = ti.company_id;
      :       CooperativeExec
      :         PgSearchScan: table=cccf, segments=1, fetch=[company_name_words], visibility=eager, query="all"
      :       CooperativeExec
-     :         PgSearchScan: table=ti, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :         PgSearchScan: table=ti, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (12 rows)
 
 SELECT count(DISTINCT company_name)
@@ -159,7 +159,7 @@ JOIN repro_ti ti ON cccf.company_id = ti.company_id;
      :         CooperativeExec
      :           PgSearchScan: table=cccf, segments=1, fetch=[company_name_words], visibility=eager, query="all"
      :         CooperativeExec
-     :           PgSearchScan: table=ti, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=ti, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (13 rows)
 
 SELECT string_agg(company_name, ',' ORDER BY company_name)

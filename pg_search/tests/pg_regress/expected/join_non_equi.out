@@ -242,7 +242,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=i, segments=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"cable","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"riser","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mat","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (16 rows)
 
 SELECT i.id, i.name, o.promo_name, i.price, o.max_price
@@ -284,7 +284,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=i, segments=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"headset","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query="all"
 (16 rows)
 
 SELECT i.id, i.name, o.promo_name, i.price, i.rating
@@ -372,7 +372,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=i, segments=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"cable","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mat","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mouse","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (16 rows)
 
 SELECT i.id, i.name, o.promo_name, i.price, o.min_price
@@ -413,7 +413,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=o, segments=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"exclusive","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"budget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (16 rows)
 
 SELECT i.id, i.name, o.promo_name, o.max_price
@@ -445,8 +445,8 @@ WHERE (i.description ||| 'keyboard' OR i.description ||| 'mouse' OR i.descriptio
   )
 ORDER BY i.id
 LIMIT 10;
-                                                                                                                                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                                                                                                                                          
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                                                                                                      
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: i.id, i.name, i.price
    Relation Tree: i SEMI o
@@ -460,9 +460,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[i]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(category@1, target_category@0)], filter=pdb_eval_expr_opexpr_53ec7235(min_price@1, price@0), projection=[ctid_0@0, price@2, id@3]
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mouse","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"headset","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mouse","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"headset","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (16 rows)
 
 SELECT i.id, i.name, i.price
@@ -490,8 +490,8 @@ WHERE (i.description ||| 'keyboard' OR i.description ||| 'mouse' OR i.descriptio
   )
 ORDER BY i.id
 LIMIT 10;
-                                                                                                                                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                                                                                                                                          
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                                                                                                      
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: i.id, i.name, i.price
    Relation Tree: i ANTI o
@@ -505,9 +505,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[i]
      :       HashJoinExec: mode=CollectLeft, join_type=LeftAnti, on=[(category@1, target_category@0)], filter=pdb_eval_expr_opexpr_53ec7235(min_price@1, price@0), projection=[ctid_0@0, price@2, id@3]
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mouse","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"headset","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"mouse","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"headset","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (16 rows)
 
 SELECT i.id, i.name, i.price

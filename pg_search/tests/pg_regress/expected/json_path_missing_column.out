@@ -50,7 +50,7 @@ ORDER BY 1;
            :         CooperativeExec
            :           PgSearchScan: table=ju, segments=3, fetch=[metadata.brand], visibility=eager, query={"exists":{"field":"name"}}
            :         CooperativeExec
-           :           PgSearchScan: table=jp, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=jp, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (18 rows)
 
 SELECT ju.metadata->>'brand', count(*)
@@ -74,8 +74,8 @@ FROM ju JOIN jp ON ju.id = jp.id
 WHERE ju.name IS NOT NULL
 GROUP BY 1
 ORDER BY 1;
-                                                   QUERY PLAN                                                    
------------------------------------------------------------------------------------------------------------------
+                                                           QUERY PLAN                                                           
+--------------------------------------------------------------------------------------------------------------------------------
  Sort
    Output: ((ju.metadata ->> 'brand'::text)), (count(*))
    Sort Key: ((ju.metadata ->> 'brand'::text))
@@ -91,7 +91,7 @@ ORDER BY 1;
            :     CooperativeExec
            :       PgSearchScan: table=ju, segments=3, visibility=eager, query={"exists":{"field":"name"}}
            :     CooperativeExec
-           :       PgSearchScan: table=jp, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :       PgSearchScan: table=jp, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (16 rows)
 
 SELECT ju.metadata->>'brand', count(*)
@@ -115,8 +115,8 @@ FROM ju JOIN jp ON ju.id = jp.id
 WHERE ju.name IS NOT NULL
 GROUP BY 1
 ORDER BY 1;
-                                                      QUERY PLAN                                                       
------------------------------------------------------------------------------------------------------------------------
+                                                              QUERY PLAN                                                              
+--------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Output: ((ju.metadata ->> 'brand'::text)), (count(*))
    Sort Key: ((ju.metadata ->> 'brand'::text))
@@ -135,7 +135,7 @@ ORDER BY 1;
            :           CooperativeExec
            :             PgSearchScan: table=ju, segments=3, visibility=eager, query={"exists":{"field":"name"}}
            :           CooperativeExec
-           :             PgSearchScan: table=jp, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :             PgSearchScan: table=jp, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (19 rows)
 
 SELECT ju.metadata->>'brand', count(*)
@@ -176,7 +176,7 @@ ORDER BY 1;
            :         CooperativeExec
            :           PgSearchScan: table=ju, segments=3, fetch=[metadata.brand], visibility=eager, query={"exists":{"field":"name"}}
            :         CooperativeExec
-           :           PgSearchScan: table=jp, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :           PgSearchScan: table=jp, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (18 rows)
 
 SELECT ju.metadata->'brand', count(*)

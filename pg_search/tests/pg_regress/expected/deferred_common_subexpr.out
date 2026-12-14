@@ -62,9 +62,9 @@ WARNING:  Query on table "dcs_products" has predicate not covered by the index: 
            :               CooperativeExec
            :                 PgSearchScan: table=u, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"bob","lenient":null,"conjunction_mode":null}}}},{"exists":{"field":"name"}}]}}
            :               CooperativeExec
-           :                 PgSearchScan: table=p, segments=1, dynamic_filters=1, visibility=eager, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(name = 'bob'::text)"}]}}
+           :                 PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(name = 'bob'::text)"}]}}
            :             CooperativeExec
-           :               PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query="all"
+           :               PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (24 rows)
 
 SELECT p.quantity, SUM(p.age), COUNT(*), pdb.agg('{"sum":{"field":"p.price"}}')

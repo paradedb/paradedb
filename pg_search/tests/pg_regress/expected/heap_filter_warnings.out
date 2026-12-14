@@ -212,7 +212,7 @@ WARNING:  Query on table "hfw_orders" has predicate not covered by the index: (u
            :         CooperativeExec
            :           PgSearchScan: table=i, segments=1, fetch=[category], visibility=eager, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
            :         CooperativeExec
-           :           PgSearchScan: table=o, segments=1, dynamic_filters=1, visibility=eager, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(unindexed_priority > 2)"}]}}
+           :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"heap_filter":{"indexed_query":"all","always_filters":[{"heap_filter":"(unindexed_priority > 2)"}]}}
 (16 rows)
 
 SELECT i.category, count(*)
@@ -239,8 +239,8 @@ JOIN hfw_orders o ON i.id = o.item_id
 WHERE i.body ||| 'database' AND i.unindexed_flag AND o.note ||| 'order'
 ORDER BY i.id LIMIT 3;
 WARNING:  Query on table "hfw_items" has predicate not covered by the index: unindexed_flag. Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                          
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: i INNER o
    Join Cond: i.id = o.item_id
@@ -252,9 +252,9 @@ WARNING:  Query on table "hfw_items" has predicate not covered by the index: uni
      :     VisibilityFilterExec: tables=[i, o]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, item_id@1)], projection=[ctid_0@0, id@1, ctid_1@2]
      :         CooperativeExec
-     :           PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
+     :           PgSearchScan: table=i, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"unindexed_flag"}]}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=o, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"note","value":"order","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=o, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"note","value":"order","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (14 rows)
 
 SELECT i.id, o.id

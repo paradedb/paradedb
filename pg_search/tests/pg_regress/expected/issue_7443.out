@@ -20,8 +20,8 @@ SELECT s.id, e.id AS e_id
 FROM issue_7443_s s JOIN issue_7443_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon'
 ORDER BY s.id LIMIT 6;
-                                                                                                                       QUERY PLAN                                                                                                                        
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                   QUERY PLAN                                                                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
@@ -33,9 +33,9 @@ ORDER BY s.id LIMIT 6;
      :     VisibilityFilterExec: tables=[s, e]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, s_id@1)]
      :         CooperativeExec
-     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=[DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=e, segments=1, dynamic_filters=2, query="all"
+     :           PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query="all"
 (14 rows)
 
 -- Join Scan: three fetches of 4 rows return rows 1-4, then 5-6, then none.
@@ -109,7 +109,7 @@ GROUP BY s.id;
      :     CooperativeExec
      :       PgSearchScan: table=s, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :     CooperativeExec
-     :       PgSearchScan: table=e, segments=1, dynamic_filters=1, visibility=eager, query="all"
+     :       PgSearchScan: table=e, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query="all"
 (12 rows)
 
 -- Aggregate Scan: a FOR loop in a function fetches 10 rows, then 50 at a time. The

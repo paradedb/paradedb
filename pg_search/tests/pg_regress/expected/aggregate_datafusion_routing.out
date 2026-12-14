@@ -118,8 +118,8 @@ FROM (
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT cat, COUNT(*) FROM routing_test WHERE id @@@ pdb.all()
 GROUP BY cat ORDER BY cat LIMIT 8 OFFSET 5;
-                                                                            QUERY PLAN                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                        QUERY PLAN                                                                                        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -133,15 +133,15 @@ GROUP BY cat ORDER BY cat LIMIT 8 OFFSET 5;
            :       AggregateExec: mode=Partial, gby=[cat@0 as cat], aggr=[count(1) as agg_0]
            :         TantivyFetchExec: fetch=[cat]
            :           CooperativeExec
-           :             PgSearchScan: table=routing_test, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :             PgSearchScan: table=routing_test, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 -- Multiple grouping columns cannot use the bounded pushdown safely: DataFusion.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT cat, sub, COUNT(*) FROM routing_test WHERE id @@@ pdb.all()
 GROUP BY cat, sub ORDER BY cat, sub LIMIT 5;
-                                                                            QUERY PLAN                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                        QUERY PLAN                                                                                        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -155,7 +155,7 @@ GROUP BY cat, sub ORDER BY cat, sub LIMIT 5;
            :       AggregateExec: mode=Partial, gby=[cat@0 as cat, sub@1 as sub], aggr=[count(1) as agg_0]
            :         TantivyFetchExec: fetch=[cat, sub]
            :           CooperativeExec
-           :             PgSearchScan: table=routing_test, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+           :             PgSearchScan: table=routing_test, segments=1, dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
 (14 rows)
 
 -- Selective filter: only a few rows match, so few groups are possible even

@@ -144,8 +144,8 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT count(*) AS owner_join_rows
 FROM rpx_users u JOIN rpx_posts p ON u.id = p.owner_user_id
 WHERE u.id @@@ pdb.all() AND p.title ||| 'error';
-                                                                                                                                                                    QUERY PLAN                                                                                                                                                                     
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
    Output: (count(*))
    Backend: DataFusion
@@ -166,10 +166,10 @@ WHERE u.id @@@ pdb.all() AND p.title ||| 'error';
      :   │       t2: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=id[1754..1846), visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :   │       t3: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=id[1846..∞), visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :   │     DistributedLeafExec:
-     :   │       t0: PgSearchScan: table=p, segments={partial=2, included=3, pruned=4}, partition=owner_user_id[-∞..1228), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :   │       t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=6}, partition=owner_user_id[1228..1754), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :   │       t2: PgSearchScan: table=p, segments={partial=4, included=0, pruned=5}, partition=owner_user_id[1754..1846), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :   │       t3: PgSearchScan: table=p, segments={partial=3, included=1, pruned=5}, partition=owner_user_id[1846..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │       t0: PgSearchScan: table=p, segments={partial=2, included=3, pruned=4}, partition=owner_user_id[-∞..1228), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │       t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=6}, partition=owner_user_id[1228..1754), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │       t2: PgSearchScan: table=p, segments={partial=4, included=0, pruned=5}, partition=owner_user_id[1754..1846), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │       t3: PgSearchScan: table=p, segments={partial=3, included=1, pruned=5}, partition=owner_user_id[1846..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :   └──────────────────────────────────────────────────
 (25 rows)
 
@@ -188,8 +188,8 @@ FROM rpx_users u JOIN rpx_posts p ON u.id = p.owner_user_id
 WHERE u.id @@@ pdb.all() AND p.title ||| 'error without owner'
 ORDER BY p.id DESC
 LIMIT 6;
-                                                                                                                                                                   QUERY PLAN                                                                                                                                                                    
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, (pdb.score(p.id))
    Relation Tree: u INNER p
@@ -212,10 +212,10 @@ LIMIT 6;
      :   │         t2: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=id[1754..1846), query={"with_index":{"query":{"all":{"field":"id"}}}}
      :   │         t3: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=id[1846..∞), query={"with_index":{"query":{"all":{"field":"id"}}}}
      :   │       DistributedLeafExec:
-     :   │         t0: PgSearchScan: table=p, segments={partial=2, included=3, pruned=4}, partition=owner_user_id[-∞..1228), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :   │         t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=6}, partition=owner_user_id[1228..1754), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :   │         t2: PgSearchScan: table=p, segments={partial=4, included=0, pruned=5}, partition=owner_user_id[1754..1846), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :   │         t3: PgSearchScan: table=p, segments={partial=3, included=1, pruned=5}, partition=owner_user_id[1846..∞), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │         t0: PgSearchScan: table=p, segments={partial=2, included=3, pruned=4}, partition=owner_user_id[-∞..1228), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │         t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=6}, partition=owner_user_id[1228..1754), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │         t2: PgSearchScan: table=p, segments={partial=4, included=0, pruned=5}, partition=owner_user_id[1754..1846), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :   │         t3: PgSearchScan: table=p, segments={partial=3, included=1, pruned=5}, partition=owner_user_id[1846..∞), dynamic_filters=[DynamicFilter [ empty ], DynamicFilter [ empty ]], query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :   └──────────────────────────────────────────────────
 (27 rows)
 
@@ -241,8 +241,8 @@ FROM rpx_posts p LEFT JOIN rpx_users u ON u.id = p.owner_user_id AND u.id @@@ pd
 WHERE p.title ||| 'error without owner'
 ORDER BY pdb.score(p.id) DESC, p.id
 LIMIT 8;
-                                                                                                                                                                            QUERY PLAN                                                                                                                                                                             
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                         
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, (pdb.score(p.id)), ((u.id IS NULL))
    Relation Tree: p LEFT u
@@ -269,18 +269,18 @@ LIMIT 8;
      :       ┌───── Stage 1 ── tasks=4, partitions=4
      :       │ SortExec: TopK(fetch=8), expr=[pdb.score(p)@0 DESC, id@3 ASC NULLS LAST], preserve_partitioning=[true]
      :       │   DistributedLeafExec:
-     :       │     t0: PgSearchScan: table=p, segments={partial=2, included=3, pruned=4}, partition=owner_user_id[-∞..1228), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=6}, partition=owner_user_id[1228..1754), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t2: PgSearchScan: table=p, segments={partial=4, included=0, pruned=5}, partition=owner_user_id[1754..1846), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t3: PgSearchScan: table=p, segments={partial=3, included=1, pruned=5}, partition=owner_user_id[1846..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t0: PgSearchScan: table=p, segments={partial=2, included=3, pruned=4}, partition=owner_user_id[-∞..1228), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=6}, partition=owner_user_id[1228..1754), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t2: PgSearchScan: table=p, segments={partial=4, included=0, pruned=5}, partition=owner_user_id[1754..1846), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t3: PgSearchScan: table=p, segments={partial=3, included=1, pruned=5}, partition=owner_user_id[1846..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       └──────────────────────────────────────────────────
      :     ┌───── Stage 3 ── tasks=4, partitions=16
      :     │ RepartitionExec: partitioning=Hash([id@0], 16), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=id[-∞..1228), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :     │     t1: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=id[1228..1754), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :     │     t2: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=id[1754..1846), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :     │     t3: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=id[1846..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=id[-∞..1228), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t1: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=id[1228..1754), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t2: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=id[1754..1846), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t3: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=id[1846..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :     └──────────────────────────────────────────────────
 (39 rows)
 
@@ -386,8 +386,8 @@ FROM rpx_posts p LEFT JOIN rpx_users u ON u.display_name = p.owner_name AND u.id
 WHERE p.title ||| 'error without owner'
 ORDER BY pdb.score(p.id) DESC, p.id
 LIMIT 8;
-                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                  
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Output: p.id, (pdb.score(p.id)), ((u.id IS NULL))
    Relation Tree: p LEFT u
@@ -414,18 +414,18 @@ LIMIT 8;
      :       ┌───── Stage 1 ── tasks=4, partitions=4
      :       │ SortExec: TopK(fetch=8), expr=[pdb.score(p)@0 DESC, id@3 ASC NULLS LAST], preserve_partitioning=[true]
      :       │   DistributedLeafExec:
-     :       │     t0: PgSearchScan: table=p, segments={partial=2, included=1, pruned=5}, partition=owner_name[-∞.."user_0874"), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=5}, partition=owner_name["user_0874".."user_1232"), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t2: PgSearchScan: table=p, segments={partial=3, included=0, pruned=5}, partition=owner_name["user_1232".."user_1750"), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-     :       │     t3: PgSearchScan: table=p, segments={partial=2, included=2, pruned=4}, partition=owner_name["user_1750"..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t0: PgSearchScan: table=p, segments={partial=2, included=1, pruned=5}, partition=owner_name[-∞.."user_0874"), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t1: PgSearchScan: table=p, segments={partial=3, included=0, pruned=5}, partition=owner_name["user_0874".."user_1232"), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t2: PgSearchScan: table=p, segments={partial=3, included=0, pruned=5}, partition=owner_name["user_1232".."user_1750"), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       │     t3: PgSearchScan: table=p, segments={partial=2, included=2, pruned=4}, partition=owner_name["user_1750"..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"error without owner","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :       └──────────────────────────────────────────────────
      :     ┌───── Stage 3 ── tasks=4, partitions=16
      :     │ RepartitionExec: partitioning=Hash([display_name@0], 16), input_partitions=1
      :     │   DistributedLeafExec:
-     :     │     t0: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=display_name[-∞.."user_0874"), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :     │     t1: PgSearchScan: table=u, segments={partial=2, included=0, pruned=2}, partition=display_name["user_0874".."user_1232"), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :     │     t2: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=display_name["user_1232".."user_1750"), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
-     :     │     t3: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=display_name["user_1750"..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t0: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=display_name[-∞.."user_0874"), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t1: PgSearchScan: table=u, segments={partial=2, included=0, pruned=2}, partition=display_name["user_0874".."user_1232"), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t2: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=display_name["user_1232".."user_1750"), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     │     t3: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=display_name["user_1750"..∞), dynamic_filters=[DynamicFilter [ empty ]], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :     └──────────────────────────────────────────────────
 (39 rows)
 

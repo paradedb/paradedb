@@ -3259,6 +3259,7 @@ impl JoinSortExprKind {
                             rti: source.heap_rti,
                             query_vector,
                             metric,
+                            distinct_by: None,
                         },
                         direction,
                     });

@@ -522,10 +522,10 @@ PREPARE parallel_snippets(text, text) AS
 SELECT count(*) AS total, count(pdb.snippet(body)) AS snippets,
        count(*) FILTER (WHERE pdb.score(id) > 0) AS scored, sum(id) AS id_sum
 FROM issue_6492_parallel WHERE body @@@ $1 AND lib = $2;
+SET paradedb.planner_warnings = off;
 SET plan_cache_mode = force_generic_plan;
 -- the scan line only: the worker count follows the segment count
 SELECT * FROM issue_6492_explain_analyze($$EXECUTE parallel_snippets('contrato', 'lib1')$$);
-WARNING:  Query on table "issue_6492_parallel" has predicate not covered by the index: (lib = $2). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
                           issue_6492_explain_analyze                          
 ------------------------------------------------------------------------------
          ->  Parallel Custom Scan (ParadeDB Base Scan) on issue_6492_parallel
@@ -543,6 +543,7 @@ EXECUTE parallel_snippets('contrato', 'lib3');
    150 |      150 |    150 | 224700
 (1 row)
 
+RESET paradedb.planner_warnings;
 -- the same results from custom plans
 SET plan_cache_mode = force_custom_plan;
 EXECUTE parallel_snippets('contrato', 'lib1');

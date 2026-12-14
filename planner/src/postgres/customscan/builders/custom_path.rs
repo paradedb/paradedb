@@ -112,6 +112,7 @@ impl From<&OrderByStyle> for OrderByInfo {
                 rti: *rti,
                 query_vector: query_vector.clone(),
                 metric: *metric,
+                distinct_by: None,
             },
         };
         OrderByInfo {

@@ -31,3 +31,26 @@ SELECT
  {i,am,running} | {i,am,run}
 (1 row)
 ```
+
+## Searching in Spanish
+
+Suppose you want a search for "las casas" to match book titles that contain either
+"casa" or "casas". You can combine the Spanish stemmer with the Spanish
+[stopword filter](/reference/token-filters/stopwords) on the same field.
+
+```sql
+CREATE TABLE libros (id serial PRIMARY KEY, titulo text);
+INSERT INTO libros (titulo) VALUES ('La casa roja'), ('Casas de madera'), ('El jardín');
+
+CREATE INDEX libros_idx ON libros
+USING paradedb (id, (titulo::pdb.simple('stemmer=spanish', 'stopwords_language=spanish')));
+
+SELECT titulo, pdb.score(id)
+FROM libros
+WHERE titulo &&& 'las casas'
+ORDER BY pdb.score(id) DESC, id;
+```
+
+The `&&&` operator uses the tokenizer you configured on `titulo`. It removes "las"
+and reduces "casas" to the same stem as "casa", so the query returns both
+"La casa roja" and "Casas de madera".

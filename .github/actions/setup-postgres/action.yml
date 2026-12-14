@@ -36,14 +36,7 @@ runs:
   steps:
     - name: Configure PGDG APT Repository
       if: inputs.pg_impl == 'system'
-      shell: bash
-      run: |
-        set -euo pipefail
-        sudo install -d -m 0755 /usr/share/keyrings
-        curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 https://www.postgresql.org/media/keys/ACCC4CF8.asc \
-          | sudo tee /usr/share/keyrings/postgresql.asc >/dev/null
-        echo "deb [signed-by=/usr/share/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "$VERSION_CODENAME")-pgdg main" \
-          | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+      uses: ./.github/actions/setup-pgdg
 
     - name: Install PostgreSQL Packages
       if: inputs.pg_impl == 'system'

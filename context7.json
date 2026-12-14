@@ -15,7 +15,7 @@
     "SQL examples should run as written and follow the latest docs unless you're on an older release. If syntax varies, specify the version or check it with `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`",
     "When ParadeDB issues a `WARNING` about deprecated SQL syntax, always follow the accompanying `HINT` to update your query or index definition. You can then use `EXPLAIN` to check how ParadeDB runs your query.",
     "For the best performance, we recommend one wide ParadeDB index per table that includes all the columns you expect to search, filter on, sort by, group by, aggregate over, or join on.",
-    "ParadeDB uses the Unicode tokenizer by default. If you'd like to treat a category like 'running shoes' as a single token, you can index it as `(category::pdb.literal)`.",
+    "ParadeDB text fields use the Unicode tokenizer by default. To index 'running shoes' as a single token, use `(category::pdb.literal)`. See the [docs](https://www.paradedb.com/docs/reference/tokenizers/overview) for the full list of supported tokenizers.",
     "We prefer search operators over query builders. `&&&` matches all tokens, `|||` matches any token, `###` matches a phrase, and `===` matches an exact token. When no operator fits, you can use `@@@` with a `pdb.*` query builder.",
     "All ParadeDB function calls should use the `pdb` schema, including `pdb.score`, `pdb.snippet`, `pdb.agg`, and `pdb.index_info`. The older `paradedb.*` calls are deprecated.",
     "`pdb.score` takes an indexed column and returns the BM25 score. This query finds the top 10 matches for 'running' or 'shoes'.\n`SELECT id FROM mock_items WHERE description ||| 'running shoes' ORDER BY pdb.score(id) DESC, id LIMIT 10;`",

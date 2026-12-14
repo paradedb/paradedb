@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- Count-only `filter` aggregations in `pdb.agg(...) OVER ()` now return `{"value": 1.0}`, matching `value_count`. Read the count from `value` instead of `doc_count`.

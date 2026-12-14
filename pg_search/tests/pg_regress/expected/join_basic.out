@@ -291,7 +291,7 @@ JOIN suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name
 LIMIT 10;
-WARNING:  JoinScan not used: ORDER BY column 'name' is not columnar indexed (fast = true) (tables: p, s)
+WARNING:  JoinScan not used: ORDER BY column s.name is not columnar in index "suppliers_bm25_idx". Recreate index "suppliers_bm25_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options (tables: p, s)
  id  |      name      | supplier_name 
 -----+----------------+---------------
  201 | Wireless Mouse | TechCorp

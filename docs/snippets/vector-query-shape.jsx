@@ -42,7 +42,7 @@ export const VectorQueryShape = () => {
       verdict: "Postgres sort",
       line: "The index was built for cosine distance. This operator asks for L2.",
       warning:
-        "ORDER BY uses the <-> (L2) operator but the index attribute was built with the vector_cosine_ops opclass (Cosine)",
+        'vector index not used for ORDER BY on "embedding": ORDER BY uses <-> (L2 distance) but the index stores "embedding" with vector_cosine_ops (cosine distance)',
       plan: ["Limit", "  ->  *Sort", "        ->  Seq Scan on mock_items"],
     },
     vector: {

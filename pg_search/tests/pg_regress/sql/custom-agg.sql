@@ -260,6 +260,29 @@ FROM logs
 WHERE description ||| 'error'
 GROUP BY category;
 
+-- A filter count uses the same JSON shape as value_count, including zero.
+\pset format unaligned
+SELECT pdb.agg('{"filter": "*"}') AS row_count,
+       pdb.agg('{"value_count": {"field": "id"}}') AS value_count
+FROM logs
+WHERE description ||| 'error';
+
+SELECT pdb.agg('{"filter": "*"}') AS row_count
+FROM logs
+WHERE description ||| 'nonexistent';
+
+SELECT pdb.agg('{"filter": "*"}') OVER () AS row_count
+FROM logs
+WHERE description ||| 'error'
+ORDER BY timestamp DESC LIMIT 1;
+
+-- A window filter with sub-aggregations still returns a bucket.
+SELECT pdb.agg('{"filter": "*", "aggs": {"total": {"value_count": {"field": "id"}}}}') OVER ()
+FROM logs
+WHERE description ||| 'error'
+ORDER BY timestamp DESC LIMIT 1;
+\pset format aligned
+
 -- =====================================================================
 -- SECTION 3: Multiple pdb.agg() Calls in Same Query
 -- =====================================================================

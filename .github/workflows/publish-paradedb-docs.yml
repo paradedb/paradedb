@@ -9,8 +9,6 @@ on:
   push:
     tags:
       - "v*"
-  check_run:
-    types: [completed]
   workflow_dispatch:
     inputs:
       refresh_only:
@@ -25,14 +23,10 @@ jobs:
   publish-paradedb-docs:
     name: Publish Docs to Mintlify
     runs-on: ubuntu-latest
-    if: >-
-      github.event_name != 'check_run' &&
-      !inputs.refresh_only && !contains(github.ref, '-rc.')
+    timeout-minutes: 15
+    if: github.repository == 'paradedb/paradedb' && !inputs.refresh_only && !contains(github.ref, '-rc.')
 
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
       - name: Publish Docs to Mintlify
         env:
           SECRETS_MINTLIFY_PROJECT_ID: ${{ secrets.MINTLIFY_PROJECT_ID }}
@@ -55,6 +49,27 @@ jobs:
             exit 1
           fi
 
+      - name: Wait for Mintlify to Publish
+        env:
+          MINTLIFY_API_KEY: ${{ secrets.MINTLIFY_API_KEY }}
+        run: |
+          status_id=$(jq -er '.statusId | strings | select(length > 0)' response.txt)
+          while true; do
+            curl --fail-with-body --silent --show-error --max-time 30 --retry 3 \
+              "https://api.mintlify.com/v1/project/update-status/$status_id" \
+              -H "Authorization: Bearer $MINTLIFY_API_KEY" -o status.json
+            status=$(jq -er '.status' status.json)
+            case "$status" in
+              success) break ;;
+              queued|in_progress) sleep 10 ;;
+              *)
+                echo "::error::Mintlify update $status_id ended with status $status"
+                jq -r '.summary' status.json
+                exit 1
+                ;;
+            esac
+          done
+
       - name: Notify Slack on Failure
         if: failure()
         uses: paradedb/actions/slack-alert@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
@@ -65,16 +80,10 @@ jobs:
 
   refresh:
     name: Refresh Website MCP
+    needs: publish-paradedb-docs
     if: >-
-      github.repository == 'paradedb/paradedb' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.refresh_only) ||
-       (github.event_name == 'check_run' &&
-        github.event.check_run.app.id == 222410 &&
-        github.event.check_run.name == 'Mintlify Deployment' &&
-        github.event.check_run.conclusion == 'success' &&
-        contains(github.event.check_run.output.summary, 'https://www.paradedb.com/docs')))
-    permissions:
-      checks: read
+      !cancelled() && github.repository == 'paradedb/paradedb' &&
+      (inputs.refresh_only || needs.publish-paradedb-docs.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     concurrency:
@@ -83,18 +92,8 @@ jobs:
     steps:
       - name: Refresh Website Docs
         env:
-          GH_TOKEN: ${{ github.token }}
-          CHECK_SUITE_ID: ${{ github.event.check_run.check_suite.id }}
           WEBSITE_DEPLOY_HOOK_URL: ${{ secrets.WEBSITE_DEPLOY_HOOK_URL }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == "check_run" ]]; then
-            branch=$(gh api "repos/$GITHUB_REPOSITORY/check-suites/$CHECK_SUITE_ID" --jq '.head_branch')
-            if [[ "$branch" != "main" ]]; then
-              echo "Not a production docs deployment; skipping."
-              exit 0
-            fi
-          fi
-
           : "${WEBSITE_DEPLOY_HOOK_URL:?Set WEBSITE_DEPLOY_HOOK_URL}"
           curl --fail --silent --show-error --max-time 30 --request POST \
             "$WEBSITE_DEPLOY_HOOK_URL" --output response.json

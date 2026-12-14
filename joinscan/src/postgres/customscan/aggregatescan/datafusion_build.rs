@@ -62,12 +62,14 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::bms_iter;
 use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::node::NodeExt;
+use crate::postgres::partial_index::partial_index_decline;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::missing_partial_index_predicate;
 use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
 use bigdecimal::BigDecimal;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
+use pgrx::spi::quote_identifier;
 use pgrx::{PgList, pg_sys};
 use tantivy::columnar::ColumnType;
 
@@ -566,9 +568,8 @@ unsafe fn build_scan_node(
 
     let paradedb_index = source.indexrel().ok_or_else(|| {
         format!(
-            "table at RTI {} ({}) has no ParadeDB index",
-            rti,
-            source.alias.as_deref().unwrap_or("unknown")
+            "table {} has no ParadeDB index",
+            quote_identifier(source.alias.as_deref().unwrap_or(source.heaprel.name()))
         )
     })?;
 
@@ -595,7 +596,7 @@ unsafe fn build_scan_node(
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
             if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
-                return Err("query does not imply the partial index predicate".into());
+                return Err(partial_index_decline(paradedb_index));
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
 

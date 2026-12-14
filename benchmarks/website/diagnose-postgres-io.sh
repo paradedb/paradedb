@@ -28,9 +28,10 @@ snapshot() {
 }
 
 run_case() {
-  local buffers=$1 workload=$2
-  local result="$output/postgres-$buffers-$workload" pid cgroup
+  local buffers=$1 workers=$2 workload=$3
+  local result="$output/postgres-$buffers-${workers}workers-$workload" pid cgroup
   export POSTGRES_SHARED_BUFFERS="$buffers"
+  export POSTGRES_IO_WORKERS="$workers"
   mkdir -p "$result"
   "${compose[@]}" stop postgres
   sync
@@ -53,7 +54,7 @@ SELECT relname, pg_relation_size(oid), reltuples FROM pg_class
     WHERE relname IN ('hn_items', 'hn_items_title_tsv_idx', 'hn_items_text_tsv_idx');
 SQL
 
-  printf 'Running %s with %s shared buffers and an 8 GiB cap\n' "$workload" "$buffers"
+  printf 'Running %s with %s shared buffers, %s I/O workers, and an 8 GiB cap\n' "$workload" "$buffers" "$workers"
   snapshot > "$result/before.txt"
   (
     cd "$result"
@@ -67,12 +68,18 @@ SQL
   snapshot > "$result/after.txt"
 }
 
-buffers=1536MB
-run_case "$buffers" count_title_one
-if ! jq -e '.metrics.website_timed_queries_c1.count >= 1574 and .metrics.query_duration["p(95)"] <= 253.4' \
-  "$output/postgres-$buffers-count_title_one/summary.json" > /dev/null; then
-  buffers=1GB
-  run_case "$buffers" count_title_one
+matches_title_target() {
+  jq -e '.metrics.website_timed_queries_c1.count >= 248 and .metrics.query_duration["p(95)"] <= 684.8' \
+    "$output/postgres-512MB-${1}workers-topk_title_l10_ten/summary.json" > /dev/null
+}
+
+workers=3
+run_case 512MB "$workers" topk_title_l10_ten
+if ! matches_title_target "$workers"; then
+  workers=12
+  run_case 512MB "$workers" topk_title_l10_ten
 fi
-run_case "$buffers" topk_title_l10_ten
-run_case "$buffers" topk_text_l10_one
+if matches_title_target "$workers"; then
+  run_case 512MB "$workers" count_title_one
+  run_case 512MB "$workers" topk_text_l10_one
+fi

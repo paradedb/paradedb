@@ -70,6 +70,7 @@ services:
       -c wal_buffers=256MB
       -c random_page_cost=1.1
       -c effective_io_concurrency=200
+      -c io_workers=${POSTGRES_IO_WORKERS:-3}
       -c max_parallel_workers_per_gather=2
       -c max_parallel_workers=2
       -c max_worker_processes=16

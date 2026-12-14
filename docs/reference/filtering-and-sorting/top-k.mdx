@@ -80,7 +80,7 @@ await dbContext
 
 In order for a Top K query to be executed by ParadeDB vs. vanilla Postgres, all of the following conditions must be met:
 
-1. All `ORDER BY` fields must be indexed. If they are text fields, they [must use the literal tokenizer](#sorting-by-text).
+1. All `ORDER BY` fields must be indexed with columnar storage. Text fields need [`'columnar=true'` in their tokenizer options](#sorting-by-text).
 2. For single-table Top K scans, at least one ParadeDB text search operator must be present at the same level as the `ORDER BY...LIMIT` (`IN` and `EXISTS` subqueries across ParadeDB-indexed tables use [join pushdown](/reference/joins/overview#semi-join) instead; see [searching in subqueries](#searching-in-subqueries)).
 3. The query must have a `LIMIT`.
 4. With the exception of `lower`, ordering by expressions is not supported -- only the raw fields themselves. See [sorting by computed values](#sorting-by-computed-values) for workarounds.
@@ -198,8 +198,10 @@ await dbContext
 
 ## Sorting by Text
 
-If a text field is present in the `ORDER BY` clause, it must be indexed with the [literal](/reference/tokenizers/available-tokenizers/literal) or
-[literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized) tokenizer.
+If a text field is present in the `ORDER BY` clause, it must be indexed with columnar storage. The [literal](/reference/tokenizers/available-tokenizers/literal) and
+[literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized) tokenizers are columnar by default. For any other tokenizer, add
+`'columnar=true'` to its options, for example `(description::pdb.unicode_words('columnar=true'))`. This keeps the tokenizer, so search results do not change.
+See [columnar text](/reference/indexing/field-types/scalar#text-and-json-values).
 
 Sorting by lowercase text using `lower(<text_field>)` is also supported. To enable this, the expression `lower(<text_field>)` must be indexed
 with either the literal or literal normalized tokenizer. See [indexing expressions](/reference/indexing/field-types/expressions) for more information.

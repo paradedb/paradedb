@@ -32,10 +32,12 @@ pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
 pub use targetlist::TargetListEntry;
 
+use crate::postgres::columnar_remedy::columnar_remedy;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::index::root_index_name;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
 ///
@@ -75,9 +77,47 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
     }
 }
 
+/// Builds the text of a reason. Only a reason that gets reported calls it.
+pub type LazyReason = Box<dyn FnOnce() -> String>;
+
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
+    /// An `Incompatible` reason that also says how to make the query eligible. Building that
+    /// text reads the catalog.
+    IncompatibleWithRemedy(LazyReason),
+}
+
+impl CustomScanBuildError {
+    /// The reason of an `Incompatible` query, `None` for `NotInteresting`.
+    pub fn into_reason(self) -> Option<LazyReason> {
+        match self {
+            Self::NotInteresting => None,
+            Self::Incompatible(message) => Some(Box::new(move || message)),
+            Self::IncompatibleWithRemedy(reason) => Some(reason),
+        }
+    }
+
+    /// `what` names `field` of the index of `source`, which needs columnar storage.
+    pub fn not_columnar(what: String, source: &SourceContext, field: &str) -> Self {
+        match source.indexrel() {
+            Some(index) => {
+                let index = index.clone();
+                let field = field.to_string();
+                Self::IncompatibleWithRemedy(Box::new(move || {
+                    let reason = format!(
+                        "{what} is not columnar in index \"{}\"",
+                        root_index_name(&index)
+                    );
+                    match columnar_remedy(&index, &field) {
+                        Some(remedy) => format!("{reason}. {}", remedy.trim_end_matches('.')),
+                        None => reason,
+                    }
+                }))
+            }
+            None => Self::Incompatible(format!("{what} is not columnar")),
+        }
+    }
 }
 
 impl From<String> for CustomScanBuildError {

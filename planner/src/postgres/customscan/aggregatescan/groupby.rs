@@ -89,7 +89,7 @@ impl CustomScanClause for GroupByClause {
             let mut found_valid_column = false;
             // Track the most recent error reason across equivalence members.
             // If no valid column is found, we report this to the caller.
-            let mut last_error: Option<String> = None;
+            let mut last_error: Option<CustomScanBuildError> = None;
 
             for member in members.iter_ptr() {
                 let member = unsafe { &*member };
@@ -109,7 +109,7 @@ impl CustomScanClause for GroupByClause {
                 let Some(resolved) = resolved else {
                     last_error = Some(match field_name {
                         Some(name) => unresolved_reason(context, &name, is_unnest)?,
-                        None => "could not resolve grouping column from expression".to_string(),
+                        None => "could not resolve grouping column from expression".into(),
                     });
                     continue;
                 };
@@ -159,7 +159,7 @@ impl CustomScanClause for GroupByClause {
 
             if !found_valid_column {
                 if let Some(err) = last_error {
-                    return Err(err.into());
+                    return Err(err);
                 } else {
                     return Err("grouping column could not be found".into());
                 }
@@ -186,16 +186,18 @@ fn unresolved_reason(
     source: &SourceContext,
     name: &str,
     is_unnest: bool,
-) -> Result<String, CustomScanBuildError> {
+) -> Result<CustomScanBuildError, CustomScanBuildError> {
     let Some(hf) = source.resolve_heap_field(ResTarget::Field(name)) else {
-        return Ok(format!("grouping column {name} is missing from index"));
+        return Ok(format!("grouping column {name} is missing from index").into());
     };
     if hf.field.field_type().is_numeric() {
         return Err(format!("grouping field {name} is numeric, which is not supported").into());
     }
     if !hf.field.is_fast() {
-        return Ok(format!(
-            "grouping column {name} exists, but is not columnar"
+        return Ok(CustomScanBuildError::not_columnar(
+            format!("grouping column \"{name}\""),
+            source,
+            name,
         ));
     }
     if hf.data.is_array && !is_unnest {
@@ -210,9 +212,10 @@ fn unresolved_reason(
     ) {
         return Ok(format!(
             "grouping column {name} is indexed as a computed expression, which cannot be read back as the column"
-        ));
+        )
+        .into());
     }
-    Ok(format!("could not resolve grouping column {name}"))
+    Ok(format!("could not resolve grouping column {name}").into())
 }
 
 /// Returns true if the grouped output has a column that PostgreSQL does not

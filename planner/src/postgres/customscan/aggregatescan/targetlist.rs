@@ -183,7 +183,11 @@ impl CustomScanClause for TargetList {
                 if let Some(field_name) = aggregate.field_name() {
                     if let Some(hf) = context.resolve_heap_field(ResTarget::Field(&field_name)) {
                         if !hf.field.is_fast() {
-                            return Err(format!("Field '{}' is not fast", field_name).into());
+                            return Err(CustomScanBuildError::not_columnar(
+                                format!("aggregate input field \"{field_name}\""),
+                                context,
+                                &field_name,
+                            ));
                         }
                     } else {
                         return Err(format!("Field '{}' not found in schema", field_name).into());

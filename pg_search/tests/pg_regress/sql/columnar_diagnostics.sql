@@ -1,0 +1,171 @@
+-- A field without columnar storage gets a diagnostic that names the index and says how to add
+-- columnar storage and keep the tokenizer and its options.
+-- pg_search looks up the citext type once per backend. Create citext before the first index.
+CREATE EXTENSION IF NOT EXISTS citext;
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+
+CREATE TABLE columnar_diag (
+    id int PRIMARY KEY,
+    title text,
+    category text,
+    body text COLLATE "C",
+    metadata jsonb
+);
+INSERT INTO columnar_diag VALUES
+    (1, 'Product A', 'electronics', 'running databases', '{"color": "Blue"}'),
+    (2, 'Product B', 'electronics', 'a database', '{"size": "M"}'),
+    (3, 'Product A', 'books', 'database design', '{"color": "Red"}');
+CREATE INDEX columnar_diag_idx ON columnar_diag
+USING paradedb (id, title, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english')), metadata);
+
+-- GROUP BY a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+
+-- An aggregate over a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+
+-- Top K ordered by a column without columnar storage, first or after a columnar one.
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY id, body LIMIT 1;
+
+-- A columnar column sorted by lower(): the warning does not ask for columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY lower(category) LIMIT 1;
+
+-- pdb.exists() on a path of a JSON column without columnar storage.
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
+
+SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
+SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
+
+-- The index from the remedies: every query above uses the index, and search results stay the same.
+DROP INDEX columnar_diag_idx;
+CREATE INDEX columnar_diag_idx ON columnar_diag
+USING paradedb (id, (title::pdb.unicode_words('columnar=true')),
+                (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english', 'columnar=true')),
+                (metadata::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+EXPLAIN (COSTS OFF)
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY id;
+SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
+SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
+DROP TABLE columnar_diag;
+
+-- With pdb in search_path, the remedy still writes the pdb tokenizer, and it names the column
+-- under an alias or an expression. It writes the expression as pg_get_indexdef does, before
+-- the planner folds constants and inlines SQL functions.
+CREATE FUNCTION columnar_diag_up(t text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT upper(t) $$;
+CREATE TABLE columnar_diag_expr (id int PRIMARY KEY, lt text, ng text, ci citext, meta jsonb);
+INSERT INTO columnar_diag_expr VALUES (1, 'Foo Bar', 'abcdef', 'AbC', '{"color": "Blue"}');
+CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
+USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower')),
+                ((lt || ('a' || 'b'))::pdb.simple('alias=lt_ab')),
+                (columnar_diag_up(lt)::pdb.simple('alias=lt_up')),
+                (ng::pdb.ngram(3, 5, 'alias=ng3')), ci,
+                (meta::pdb.simple('stemmer=english')));
+SELECT pg_get_indexdef('columnar_diag_expr_idx'::regclass);
+SET search_path = public, pdb;
+SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (lt || ('a' || 'b')) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
+RESET search_path;
+-- A citext column has no tokenizer to add 'columnar=true' to, so the error has no remedy.
+SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
+
+-- The index from the remedies: the queries above find the row.
+DROP INDEX columnar_diag_expr_idx;
+CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
+USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower', 'columnar=true')),
+                ((lt || ('a'::text || 'b'::text))::pdb.simple('alias=lt_ab', 'columnar=true')),
+                (columnar_diag_up(lt)::pdb.simple('alias=lt_up', 'columnar=true')),
+                (ng::pdb.ngram('3', '5', 'alias=ng3', 'columnar=true')), ci,
+                (meta::pdb.simple('stemmer=english', 'columnar=true')));
+SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (lt || ('a' || 'b')) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
+SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
+DROP TABLE columnar_diag_expr;
+DROP FUNCTION columnar_diag_up;
+
+-- An index with JSON field options: the remedy sets "fast" in the option, which keeps the
+-- tokenizer.
+CREATE TABLE columnar_diag_v1 (id int PRIMARY KEY, body text);
+INSERT INTO columnar_diag_v1 VALUES (1, 'running fast');
+SET client_min_messages = error;
+CREATE INDEX columnar_diag_v1_idx ON columnar_diag_v1 USING bm25 (id, body)
+WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default", "stemmer": "English"}, "fast": false}}');
+RESET client_min_messages;
+SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
+SELECT id FROM columnar_diag_v1 WHERE body ||| 'run';
+DROP INDEX columnar_diag_v1_idx;
+SET client_min_messages = error;
+CREATE INDEX columnar_diag_v1_idx ON columnar_diag_v1 USING bm25 (id, body)
+WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default", "stemmer": "English"}, "fast": true}}');
+RESET client_min_messages;
+SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
+SELECT id FROM columnar_diag_v1 WHERE body ||| 'run';
+DROP TABLE columnar_diag_v1;
+
+-- A field of a composite type: the remedy changes the type of the field.
+CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
+CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);
+INSERT INTO columnar_diag_comp VALUES (1, 'running databases');
+CREATE INDEX columnar_diag_comp_idx ON columnar_diag_comp
+USING paradedb (id, (ROW(summary)::columnar_diag_fields));
+SELECT id FROM columnar_diag_comp WHERE summary @@@ pdb.exists();
+SELECT id FROM columnar_diag_comp WHERE summary ||| 'run';
+DROP INDEX columnar_diag_comp_idx;
+ALTER TYPE columnar_diag_fields
+    ALTER ATTRIBUTE summary TYPE pdb.simple('stemmer=english', 'columnar=true');
+CREATE INDEX columnar_diag_comp_idx ON columnar_diag_comp
+USING paradedb (id, (ROW(summary)::columnar_diag_fields));
+SELECT id FROM columnar_diag_comp WHERE summary @@@ pdb.exists();
+SELECT id FROM columnar_diag_comp WHERE summary ||| 'run';
+DROP TABLE columnar_diag_comp;
+DROP TYPE columnar_diag_fields;
+
+-- A partitioned table: one warning names the partitioned index, not its partitions.
+CREATE TABLE columnar_diag_part (id int, category text, body text COLLATE "C")
+PARTITION BY RANGE (id);
+CREATE TABLE columnar_diag_part_1 PARTITION OF columnar_diag_part FOR VALUES FROM (0) TO (100);
+CREATE TABLE columnar_diag_part_2 PARTITION OF columnar_diag_part FOR VALUES FROM (100) TO (200);
+INSERT INTO columnar_diag_part VALUES (1, 'a', 'hello world'), (150, 'a', 'hello there');
+CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
+USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
+SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists();
+-- The index from the remedy: Top K and pdb.exists() use it.
+DROP INDEX columnar_diag_part_idx;
+CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
+USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english', 'columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
+SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists() ORDER BY id;
+DROP TABLE columnar_diag_part;
+
+DROP EXTENSION citext;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET max_parallel_workers_per_gather;

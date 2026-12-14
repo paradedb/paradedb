@@ -91,10 +91,15 @@ pub enum SortExpressionType {
 pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
-    /// Only a prefix of the ORDER BY columns can be pushed down
-    PrefixOnly { matched: usize },
-    /// Columns are not indexed with fast=true or not sortable
-    NotSortable,
+    /// Only a prefix of the ORDER BY columns can be pushed down. `not_columnar` names the
+    /// first ORDER BY field after the prefix that the index has without columnar storage.
+    PrefixOnly {
+        matched: usize,
+        not_columnar: Option<String>,
+    },
+    /// Columns are not columnar or not sortable. `not_columnar` names the first ORDER BY
+    /// field that the index has without columnar storage.
+    NotSortable { not_columnar: Option<String> },
     /// ORDER BY uses a vector distance operator whose implied metric
     /// disagrees with the index attribute's opclass (e.g. `<=>` on a
     /// column built with `vector_l2_ops`).
@@ -114,8 +119,10 @@ pub enum PathKeyInfo {
     None,
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
-    /// There were PathKeys, but we can only execute a non-empty prefix of them.
-    UsablePrefix(Vec<OrderByStyle>),
+    /// There were PathKeys, but we can only execute a non-empty prefix of them. The second
+    /// field names the first ORDER BY field after the prefix that the index has without
+    /// columnar storage.
+    UsablePrefix(Vec<OrderByStyle>, Option<String>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
 }
@@ -123,14 +130,14 @@ pub enum PathKeyInfo {
 impl PathKeyInfo {
     pub fn is_usable(&self) -> bool {
         match self {
-            PathKeyInfo::UsablePrefix(_) | PathKeyInfo::UsableAll(_) => true,
+            PathKeyInfo::UsablePrefix(..) | PathKeyInfo::UsableAll(_) => true,
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => false,
         }
     }
 
     pub fn pathkeys(&self) -> Option<&Vec<OrderByStyle>> {
         match self {
-            PathKeyInfo::UsablePrefix(pathkeys) | PathKeyInfo::UsableAll(pathkeys) => {
+            PathKeyInfo::UsablePrefix(pathkeys, _) | PathKeyInfo::UsableAll(pathkeys) => {
                 Some(pathkeys)
             }
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => None,
@@ -455,6 +462,7 @@ where
         let members = PgList::<pg_sys::EquivalenceMember>::from_pg((*equivclass).ec_members);
 
         let mut found_valid_member = false;
+        let mut not_columnar = None;
 
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
@@ -462,7 +470,7 @@ where
             if pathkey_styles.is_empty() {
                 return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, None);
             }
         }
 
@@ -522,9 +530,18 @@ where
                         if let Some(field_name) = field_name_opt
                             && let Some(hf) =
                                 context.resolve_heap_field(ResTarget::Field(&field_name))
-                            && regular_sortability_check(&hf.field)
-                            && sortable_at_position(&hf.field.field_type(), pathkey_styles.len())
                         {
+                            if !hf.field.is_fast() && hf.field.is_text() {
+                                not_columnar.get_or_insert_with(|| field_name.to_string());
+                            }
+                            if !regular_sortability_check(&hf.field)
+                                || !sortable_at_position(
+                                    &hf.field.field_type(),
+                                    pathkey_styles.len(),
+                                )
+                            {
+                                continue;
+                            }
                             pathkey_styles.push(OrderByStyle::Field {
                                 pathkey,
                                 name: field_name,
@@ -591,9 +608,9 @@ where
                 if has_score {
                     return PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression);
                 }
-                return PathKeyInfo::Unusable(UnusableReason::NotSortable);
+                return PathKeyInfo::Unusable(UnusableReason::NotSortable { not_columnar });
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, not_columnar);
             }
         }
     }

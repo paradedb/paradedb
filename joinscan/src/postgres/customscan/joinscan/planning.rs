@@ -1872,7 +1872,7 @@ unsafe fn ensure_field(side: &mut JoinSource, attno: pg_sys::AttrNumber) {
     }
     if try_ensure_field(side, attno).is_none() {
         pgrx::warning!(
-            "JoinScan: could not resolve fast field for attno {} on relation {}",
+            "JoinScan: could not resolve a columnar field for attno {} on relation {}",
             attno,
             side.scan_info.heaprelid
         );
@@ -2341,7 +2341,7 @@ pub(super) unsafe fn validate_order_by(
                     ));
                 } else if candidate_decline.is_none() {
                     candidate_decline = Some(JoinDeclineReason::new(
-                        "JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)",
+                        "JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)",
                     ));
                 }
             }

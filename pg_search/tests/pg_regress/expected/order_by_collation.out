@@ -862,7 +862,7 @@ SELECT id, name_c, name_icu FROM collation_test
 WHERE id @@@ pdb.all()
 ORDER BY name_c, name_icu
 LIMIT 5;
-WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: only partial prefix of ORDER BY can be pushed down (1 columns matched). This may cause poor performance on large datasets. Remedies: Ensure all ORDER BY columns are indexed with pdb::literal tokenizer for strings, or verify that normalizer/collation matches the index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: collation_test)
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: only partial prefix of ORDER BY can be pushed down (1 columns matched). This may cause poor performance on large datasets. Remedies: Include every ORDER BY column in the ParadeDB index with columnar storage, and check that the normalizer and collation of each column match the index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: collation_test)
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Limit
@@ -884,7 +884,7 @@ SELECT id, priority, name_icu FROM collation_test
 WHERE id @@@ pdb.all()
 ORDER BY priority, name_icu
 LIMIT 5;
-WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: only partial prefix of ORDER BY can be pushed down (1 columns matched). This may cause poor performance on large datasets. Remedies: Ensure all ORDER BY columns are indexed with pdb::literal tokenizer for strings, or verify that normalizer/collation matches the index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: collation_test)
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: only partial prefix of ORDER BY can be pushed down (1 columns matched). This may cause poor performance on large datasets. Remedies: Include every ORDER BY column in the ParadeDB index with columnar storage, and check that the normalizer and collation of each column match the index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: collation_test)
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Limit

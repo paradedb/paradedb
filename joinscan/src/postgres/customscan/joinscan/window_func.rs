@@ -542,7 +542,7 @@ fn extract_column_info(
                 var.varno as pg_sys::Index,
                 var.varattno,
             ) else {
-                return Err("arguments to window aggregate must be fast fields".to_string());
+                return Err("arguments to window aggregates must be columnar fields".to_string());
             };
 
             // Unbounded NUMERIC has no declared scale to decode the

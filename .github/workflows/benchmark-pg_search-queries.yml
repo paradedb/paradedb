@@ -55,7 +55,7 @@ on:
         type: boolean
         default: false
       publish_baseline:
-        description: "Whether to update the gh-pages baseline. Only applies to unfiltered runs of all sizes against main."
+        description: "Whether to update the gh-pages baseline. Only applies to unfiltered runs of all sizes dispatched from main."
         required: false
         type: boolean
         default: true
@@ -130,7 +130,7 @@ jobs:
       DATASET_SIZE: ${{ matrix.size }}
       INDEX_LAYOUT: ${{ matrix.index }}
       QUERY_FILTER: ${{ inputs.query_filter }}
-      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && inputs.commit == '' && (github.event_name == 'schedule' || (inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
+      PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
 
     steps:
       - name: Checkout Workflow and Benchmark Code

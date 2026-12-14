@@ -62,7 +62,7 @@ services:
       - postgres_data:/var/lib/postgresql
     command: >-
       postgres
-      -c shared_buffers=2GB
+      -c shared_buffers=${POSTGRES_SHARED_BUFFERS:-2GB}
       -c effective_cache_size=4GB
       -c work_mem=256MB
       -c maintenance_work_mem=1GB

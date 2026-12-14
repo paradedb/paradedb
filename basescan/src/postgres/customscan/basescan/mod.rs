@@ -875,19 +875,6 @@ unsafe fn is_vector_not_null(
         && (*var).varattno == vector_attno
 }
 
-fn elide_ann_null_tests(quals: &mut Qual, null_tests: &[*mut pg_sys::Node]) {
-    let is_redundant = |qual: &Qual| matches!(qual, Qual::HeapExpr { expr_node, .. } if null_tests.contains(expr_node));
-    if let Qual::And(conjuncts) = quals {
-        let original_len = conjuncts.len();
-        conjuncts.retain(|qual| !is_redundant(qual));
-        if conjuncts.len() < original_len && conjuncts.len() <= 1 {
-            *quals = conjuncts.pop().unwrap_or(Qual::All);
-        }
-    } else if is_redundant(quals) {
-        *quals = Qual::All;
-    }
-}
-
 fn finish_result_assembly_accounting(
     state: &mut CustomScanStateWrapper<BaseScan>,
     accounting: Option<(std::time::Instant, u64)>,
@@ -1163,7 +1150,7 @@ impl CustomScan for BaseScan {
 
             if !ann_null_tests.is_empty() {
                 if limit_offset.is_some() {
-                    elide_ann_null_tests(&mut quals, &ann_null_tests);
+                    quals.elide_ann_null_tests(&ann_null_tests);
                 } else if !has_deferred_quals {
                     quals = extract_scan_quals(&mut builder, &[], &mut deferred_plan_quals)?;
                 }

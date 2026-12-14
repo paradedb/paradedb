@@ -318,6 +318,20 @@ impl Qual {
         }
     }
 
+    /// Remove top-level heap predicates already guaranteed by ANN.
+    pub fn elide_ann_null_tests(&mut self, null_tests: &[*mut pg_sys::Node]) {
+        let is_redundant = |qual: &Self| matches!(qual, Self::HeapExpr { expr_node, .. } if null_tests.contains(expr_node));
+        if let Self::And(conjuncts) = self {
+            let original_len = conjuncts.len();
+            conjuncts.retain(|qual| !is_redundant(qual));
+            if conjuncts.len() < original_len && conjuncts.len() <= 1 {
+                *self = conjuncts.pop().unwrap_or(Self::All);
+            }
+        } else if is_redundant(self) {
+            *self = Self::All;
+        }
+    }
+
     /// Check if a Qual contains any HeapExpr (non-indexed predicates)
     pub fn contains_heap_expr(&self) -> bool {
         match self {

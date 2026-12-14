@@ -2730,8 +2730,8 @@ impl SearchIndexReader {
                 ..
             } => {
                 if orderby_info[1..].iter().any(|o| o.is_score()) {
-                    panic!(
-                        "pdb.score() cannot tie-break a vector distance ORDER BY: no score is computed when ordering by a vector field"
+                    unreachable!(
+                        "the planner declines pdb.score() as a tiebreaker of a vector distance ORDER BY"
                     );
                 }
                 // Only the field ID is needed; constructing a SearchField loads PostgreSQL
@@ -3788,7 +3788,9 @@ impl SearchIndexReader {
                     feature: OrderByFeature::VectorDistance { .. },
                     ..
                 } => {
-                    unimplemented!("Vector distance ORDER BY can only be the primary sort key")
+                    unreachable!(
+                        "the planner declines a vector distance ORDER BY that is not the first key"
+                    )
                 }
             }
         }

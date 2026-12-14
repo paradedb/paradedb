@@ -10,6 +10,7 @@ from typing import Any
 
 from paradedb.sqlalchemy.vector import Vector
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -117,12 +118,23 @@ class MockItemPath(Base):
     description: Mapped[str] = mapped_column(Text)
 
 
+class DocumentChunk(Base):
+    """Model for the chunked search fixture."""
+
+    __tablename__ = "document_chunks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    document_id: Mapped[int | None] = mapped_column(BigInteger)
+    embedding: Mapped[list[float]] = mapped_column(Vector(3))
+
+
 engine = create_engine(DATABASE_URL, future=True)
 
 __all__ = [
     "DATABASE_URL",
     "ArrayDemo",
     "Base",
+    "DocumentChunk",
     "MockItem",
     "MockItemGeo",
     "MockItemPath",

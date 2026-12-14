@@ -56,6 +56,9 @@ EXTERNAL_INDEXES = (
 SYNONYMS = "reference__full-text__synonyms__"
 SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
 SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
+CHUNKING = "reference__vector__chunked-search__"
+CHUNK_SETUP = CHUNKING + "group-001"
+CHUNK_INDEX = CHUNKING + "group-002"
 # SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
 CODEGROUP_SETUP = {
     "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
@@ -369,6 +372,16 @@ def write_synonym_fixtures(sources):
     )
 
 
+def write_chunk_fixtures(sources):
+    """Derive chunk fixtures from the setup and index tabs."""
+    fixtures = OUTPUT_ROOT / "fixtures"
+    drop = "DROP TABLE IF EXISTS document_chunks;\n"
+    table = drop + sources[CHUNK_SETUP]
+    (fixtures / "chunks-drop.sql").write_text(drop)
+    (fixtures / "chunks-table.sql").write_text(table)
+    (fixtures / "chunks.sql").write_text(table + sources[CHUNK_INDEX])
+
+
 def extract():
     """Validate coverage and emit snippets for the smoke-test harnesses."""
     groups, outside = inventory()
@@ -379,7 +392,7 @@ def extract():
     sources.update(
         (name, extract_snippets(group)["sql"])
         for name, group in groups.items()
-        if name.startswith(SYNONYMS)
+        if name.startswith(SYNONYMS) or name in (CHUNK_SETUP, CHUNK_INDEX)
     )
     outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
     for path in outputs.values():
@@ -410,6 +423,7 @@ def extract():
             counts[target] += 1
     counts["sql"] += write_standalone_snippets(outputs, outside, coverage)
     write_synonym_fixtures(sources)
+    write_chunk_fixtures(sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:
             raise ValueError(f"No snippets extracted for {target}")

@@ -121,6 +121,14 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
             entity.Property(synonym => synonym.Rule).HasColumnName("rule");
         });
 
+        modelBuilder.Entity<DocumentChunk>(entity =>
+        {
+            entity.ToTable("document_chunks");
+            entity.Property(chunk => chunk.Id).HasColumnName("id");
+            entity.Property(chunk => chunk.DocumentId).HasColumnName("document_id");
+            entity.Property(chunk => chunk.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(3)");
+        });
+
         // __PARADEDB_MODEL_SNIPPET__
     }
 }
@@ -172,4 +180,11 @@ public sealed class Synonym
 {
     public string SetName { get; set; } = "";
     public string Rule { get; set; } = "";
+}
+
+public sealed class DocumentChunk
+{
+    public long Id { get; set; }
+    public long? DocumentId { get; set; }
+    public float[] Embedding { get; set; } = [];
 }

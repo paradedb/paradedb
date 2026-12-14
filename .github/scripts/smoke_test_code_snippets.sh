@@ -118,6 +118,21 @@ create_snippet_synonyms() {
   esac
 }
 
+create_snippet_chunks() {
+  local snippet_file="$1"
+  case "${snippet_file##*/}" in
+    reference__vector__chunked-search__group-001.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/chunks-drop.sql"
+      ;;
+    reference__vector__chunked-search__group-002.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/chunks-table.sql"
+      ;;
+    reference__vector__chunked-search__*)
+      run_psql_file "${VERIFY_DIR}/fixtures/chunks.sql"
+      ;;
+  esac
+}
+
 python3 "${SCRIPT_DIR}/extract_code_snippets.py"
 
 # Make the external-index fixtures available to every ORM harness.
@@ -131,6 +146,7 @@ if has_target sql; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    create_snippet_chunks "$snippet_file"
 
     if ! grep -Fq 'CREATE INDEX' "$snippet_file"; then
       create_snippet_indexes
@@ -167,6 +183,7 @@ if has_target django; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    create_snippet_chunks "$snippet_file"
     if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
       create_snippet_synonyms "$snippet_file"
     fi
@@ -207,6 +224,7 @@ if has_target rails; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    create_snippet_chunks "$snippet_file"
     if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
       create_snippet_synonyms "$snippet_file"
     fi
@@ -253,6 +271,7 @@ if has_target sqlalchemy; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
 
     drop_snippet_indexes
+    create_snippet_chunks "$snippet_file"
     if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
       create_snippet_synonyms "$snippet_file"
     fi
@@ -263,7 +282,7 @@ if has_target sqlalchemy; then
 
     if {
       cat <<PY
-from sqlalchemy_snippet_harness import MockItem, MockItemGeo, MockItemPath, Order, ArrayDemo, ShopSynonym, Synonym, engine
+from sqlalchemy_snippet_harness import MockItem, MockItemGeo, MockItemPath, Order, ArrayDemo, ShopSynonym, Synonym, DocumentChunk, engine
 
 # Source: $rel_snippet
 PY
@@ -298,6 +317,7 @@ if has_target drizzle; then
     run_psql_file "${SCRIPT_DIR}/bootstrap_code_snippet_tables.sql"
     create_snippet_synonyms "$snippet_file"
     drop_snippet_indexes
+    create_snippet_chunks "$snippet_file"
 
     if ! grep -Eq 'paradedbIndex|CREATE INDEX' "$snippet_file"; then
       create_snippet_indexes
@@ -341,6 +361,7 @@ if has_target efcore; then
     run_psql_file "${SCRIPT_DIR}/bootstrap_code_snippet_tables.sql"
     create_snippet_synonyms "$snippet_file"
     drop_snippet_indexes
+    create_snippet_chunks "$snippet_file"
     if ! grep -Eq 'CREATE INDEX|modelBuilder\.' "$snippet_file"; then
       create_snippet_indexes
     fi

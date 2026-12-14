@@ -165,3 +165,18 @@ class MockItemPath(models.Model):
         app_label = "docs_snippets"
         managed = False
         db_table = "mock_items_paths"
+
+
+class DocumentChunk(models.Model):
+    """Model for the chunked search fixture."""
+
+    id = models.BigIntegerField(primary_key=True)
+    document_id = models.BigIntegerField(null=True)
+    embedding = VectorField(dimensions=3)
+
+    class Meta:
+        """Bind the model to the table created by the setup tab."""
+
+        app_label = "docs_snippets"
+        managed = False
+        db_table = "document_chunks"

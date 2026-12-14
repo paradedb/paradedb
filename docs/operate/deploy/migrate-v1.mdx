@@ -13,7 +13,7 @@ WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this pred
 HINT:  Use field === value for an indexed text token. For other column types, use field = value.
 ```
 
-## Updating a query
+## Updating a Query
 
 Suppose your application uses `id @@@ paradedb.term('description', 'shoes')`
 to search the `description` column. With the current API, you put the operator
@@ -44,7 +44,7 @@ terms, check the hint for any options you need to set explicitly. For example,
 `paradedb.fuzzy_term` counts transpositions as one edit by default, while
 `pdb.fuzzy` defaults to two.
 
-## Updating an index definition
+## Updating an Index Definition
 
 For new indexes, use `USING paradedb` in place of `USING bm25` and omit
 `key_field`. If your old definition specified a tokenizer in `text_fields`,
@@ -58,7 +58,7 @@ USING paradedb (id, description, (category::pdb.literal));
 
 If you already have an index, changing a tokenizer requires [rebuilding the index](/operate/index-maintenance/reindexing).
 
-## Checking your changes
+## Checking Your Changes
 
 Use `pdb.score` and `pdb.snippet` for scoring and highlighting. Check the
 [maintenance function replacements](/reference/sql-functions#deprecated-maintenance-functions)

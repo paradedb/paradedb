@@ -22,7 +22,9 @@ use crate::api::{FieldName, fieldname_typoid};
 use crate::nodecast;
 use crate::postgres::catalog::{is_ltree_oid, lookup_procoid, lookup_typoid};
 use crate::postgres::customscan::collation_semantics::collation_supports;
-use crate::postgres::customscan::opexpr::{OpExpr, TantivyOperatorExt, lookup_operator};
+use crate::postgres::customscan::opexpr::{
+    OpExpr, TantivyOperator, TantivyOperatorExt, lookup_operator,
+};
 use crate::postgres::customscan::qual_inspect::{PlannerContext, Qual};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::node::NodeExt;
@@ -30,6 +32,7 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::TantivyValue;
 use crate::postgres::utils::is_a;
 use crate::postgres::var::VarContext;
+use crate::query::numeric::{Float4Comparison, exact_float4, float4_comparison};
 use crate::schema::{SearchField, SearchFieldType};
 use pgrx::pg_sys::NodeTag::T_Const;
 use pgrx::{FromDatum, IntoDatum, PgList, PgOid, direct_function_call, pg_sys};
@@ -332,6 +335,21 @@ pub unsafe fn try_build_pushdown_qual(
 
             // The `opexpr` is one we can push down.
             if pushdown.varno() == rti {
+                let (pgsearch_operator, maybe_value) = match rewrite_float_comparison(
+                    &search_field,
+                    &opexpr,
+                    pgsearch_operator,
+                    maybe_value,
+                    field_is_array,
+                ) {
+                    FloatRewrite::Unchanged => (pgsearch_operator, maybe_value),
+                    FloatRewrite::Compare(operator, value) => (operator, value),
+                    FloatRewrite::NotNull => {
+                        return Some(Qual::PushdownIsNotNull { field: pushdown });
+                    }
+                    FloatRewrite::Never => return Some(Qual::Not(Box::new(Qual::All))),
+                    FloatRewrite::Decline => return None,
+                };
                 let pushed_down_funcexpr = make_opexpr(
                     &pushdown.attname(),
                     opexpr,
@@ -360,6 +378,137 @@ pub unsafe fn try_build_pushdown_qual(
         }
         None => None,
     }
+}
+
+/// How to push down a comparison of a float field with a value of the other float type.
+enum FloatRewrite {
+    /// The comparison is not between the two float types.
+    Unchanged,
+    /// `field <operator> value`, with a value of the field's type.
+    Compare(TantivyOperator, *mut pg_sys::Node),
+    /// The comparison is true for every non-NULL value of the field.
+    NotNull,
+    /// The comparison is true for no row.
+    Never,
+    /// Postgres has to evaluate the comparison.
+    Decline,
+}
+
+/// The index stores a `float4` as the `float8` of its shortest text, which is not the `float8`
+/// that Postgres widens it to. So a pushed-down value has to be of the field's own float type.
+unsafe fn rewrite_float_comparison(
+    search_field: &SearchField,
+    opexpr: &OpExpr,
+    operator: TantivyOperator,
+    value: *mut pg_sys::Node,
+    field_is_array: bool,
+) -> FloatRewrite {
+    let SearchFieldType::F64(field_oid) = search_field.field_type() else {
+        return FloatRewrite::Unchanged;
+    };
+    // `<value> = ANY(<array field>)` has a scalar value.
+    let value_is_array = matches!(opexpr, OpExpr::Array(_)) && !field_is_array;
+    let value_oid = pg_sys::exprType(value);
+    let element_oid = if value_is_array {
+        pg_sys::get_element_type(value_oid)
+    } else {
+        value_oid
+    };
+    let narrows = match (field_oid, element_oid) {
+        (pg_sys::FLOAT4OID, pg_sys::FLOAT8OID) => true,
+        (pg_sys::FLOAT8OID, pg_sys::FLOAT4OID) => false,
+        _ => return FloatRewrite::Unchanged,
+    };
+    // The pushdown treats `<value> <operator> ANY(<array field>)` as `<field> <operator> <value>`.
+    // The two are the same only for `= ANY`.
+    let is_any = opexpr.use_or() == Some(true);
+    if field_is_array && !(operator.is_eq() && is_any) {
+        return FloatRewrite::Decline;
+    }
+
+    if !narrows {
+        let widened = pg_sys::coerce_to_target_type(
+            std::ptr::null_mut(),
+            value,
+            value_oid,
+            if value_is_array {
+                pg_sys::FLOAT8ARRAYOID
+            } else {
+                pg_sys::FLOAT8OID
+            },
+            -1,
+            pg_sys::CoercionContext::COERCION_IMPLICIT,
+            pg_sys::CoercionForm::COERCE_EXPLICIT_CAST,
+            -1,
+        );
+        if widened.is_null() {
+            return FloatRewrite::Decline;
+        }
+        return match fold_to_non_null(widened) {
+            Some(widened) => FloatRewrite::Compare(operator, widened),
+            None => FloatRewrite::Decline,
+        };
+    }
+
+    // The operator of the rewrite depends on the value, so the value has to be a constant.
+    let Some(constant) = fold_to_non_null(value).and_then(|value| nodecast!(Const, value)) else {
+        return FloatRewrite::Decline;
+    };
+    let datum = (*constant).constvalue;
+
+    if value_is_array {
+        let Some(values) = Vec::<Option<f64>>::from_datum(datum, false) else {
+            return FloatRewrite::Decline;
+        };
+        let mut narrowed = Vec::with_capacity(values.len());
+        for value in values {
+            match value.map(exact_float4) {
+                None => narrowed.push(None),
+                Some(Some(exact)) => narrowed.push(Some(exact)),
+                // No `float4` equals this element, so `= ANY` is the same without it.
+                Some(None) if operator.is_eq() && is_any => {}
+                Some(None) => return FloatRewrite::Decline,
+            }
+        }
+        return FloatRewrite::Compare(operator, make_const(pg_sys::FLOAT4ARRAYOID, narrowed));
+    }
+
+    let Some(value) = f64::from_datum(datum, false) else {
+        return FloatRewrite::Decline;
+    };
+    match float4_comparison(operator, value) {
+        Some(Float4Comparison::Compare(operator, nearest)) => {
+            FloatRewrite::Compare(operator, make_const(pg_sys::FLOAT4OID, nearest))
+        }
+        Some(Float4Comparison::Always) => FloatRewrite::NotNull,
+        Some(Float4Comparison::Never) => FloatRewrite::Never,
+        None => FloatRewrite::Decline,
+    }
+}
+
+/// `value` with its constant parts evaluated. `None` for a NULL constant, which is left to
+/// Postgres.
+unsafe fn fold_to_non_null(value: *mut pg_sys::Node) -> Option<*mut pg_sys::Node> {
+    // A qual from the parse tree still has the cast of a literal as a function call.
+    let folded = pg_sys::eval_const_expressions(std::ptr::null_mut(), value);
+    let is_null = nodecast!(Const, folded).is_some_and(|constant| (*constant).constisnull);
+    (!is_null).then_some(folded)
+}
+
+unsafe fn make_const<T: IntoDatum>(typoid: pg_sys::Oid, value: T) -> *mut pg_sys::Node {
+    let mut typlen = 0;
+    let mut typbyval = false;
+    pg_sys::get_typlenbyval(typoid, &mut typlen, &mut typbyval);
+    pg_sys::makeConst(
+        typoid,
+        -1,
+        pg_sys::InvalidOid,
+        typlen.into(),
+        value.into_datum().expect("a constant should have a datum"),
+        false,
+        typbyval,
+    )
+    .cast()
 }
 
 /// Converts trivial bool expressions like `WHERE 1 = 1` to `Qual::All`

@@ -30,12 +30,11 @@ use crate::api::{FieldName, OrderByFeature, SortDirection, VectorDistinctKey};
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
-use crate::postgres::customscan::qual_inspect::is_vector_not_null;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb;
 use crate::scan::info::ScanMode;
-use pgrx::pg_sys::{Node, PlannerInfo, RestrictInfo, find_base_rel};
-use pgrx::{PgList, pg_sys};
+use pgrx::pg_sys;
+use pgrx::pg_sys::Node;
 use std::{mem, sync::Arc};
 use tantivy::vector::Nulls;
 
@@ -152,19 +151,15 @@ fn distinct_key(
 
 /// Sets `key` as the distinct key of the vector ordering that the extracted `MIN(vec <op> query)`
 /// asks of its source.
-///
-/// # Safety
-/// `root` must be the live planner state used to build `plan` and `extracted`.
-pub(super) unsafe fn attach_distinct_key(
-    root: *mut PlannerInfo,
+pub(super) fn attach_distinct_key(
     plan: &mut RelNode,
     extracted: &ExtractedDataFusionTarget,
     key: FieldName,
 ) {
     let SourceVectorOrdering {
         plan_position,
-        attno,
         order_by,
+        ann_null_tests,
     } = extracted
         .vector_order_by()
         .expect("a pushed query has a vector distance aggregate");
@@ -174,25 +169,10 @@ pub(super) unsafe fn attach_distinct_key(
         .find(|source| source.plan_position == *plan_position)
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
-    if let OrderByFeature::VectorDistance {
-        rti, distinct_by, ..
-    } = &mut order_by.feature
-    {
+    if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
         let mut exclude_null_keys = false;
         if let ScanMode::Standard { query } = &mut source.scan_info.mode {
-            let ann_null_tests = unsafe {
-                let rel = find_base_rel(root, *rti as i32);
-                PgList::<RestrictInfo>::from_pg((*rel).baserestrictinfo)
-                    .iter_ptr()
-                    .filter(|&ri| is_vector_not_null(ri, root, *rti, *attno))
-                    .map(|ri| (*ri).clause.cast())
-                    .collect::<Vec<_>>()
-            };
-            Arc::make_mut(query).elide_vector_filters(
-                &key,
-                &ann_null_tests,
-                &mut exclude_null_keys,
-            );
+            Arc::make_mut(query).elide_vector_filters(&key, ann_null_tests, &mut exclude_null_keys);
         }
         let nulls = if exclude_null_keys {
             Nulls::Exclude

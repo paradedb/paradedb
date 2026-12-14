@@ -39,6 +39,7 @@ use crate::postgres::customscan::joinscan::build::{
 pub use crate::postgres::customscan::joinscan::window_func::SupportedWindowAggType;
 use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
+use crate::postgres::customscan::qual_inspect::is_vector_not_null;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::utils::strip_relabel;
 use crate::postgres::var::{VarContext, find_one_fieldname, find_one_var};
@@ -46,14 +47,14 @@ use crate::schema::SearchFieldType;
 use crate::vector::metric::VectorMetric;
 use pgrx::PgList;
 use pgrx::pg_sys;
-use pgrx::pg_sys::AttrNumber;
 use pgrx::pg_sys::{
     F_AVG_FLOAT4, F_AVG_FLOAT8, F_AVG_INT2, F_AVG_INT4, F_AVG_INT8, F_AVG_NUMERIC, F_COUNT_,
     F_COUNT_ANY, F_MAX_DATE, F_MAX_FLOAT4, F_MAX_FLOAT8, F_MAX_INT2, F_MAX_INT4, F_MAX_INT8,
     F_MAX_NUMERIC, F_MAX_TEXT, F_MAX_TIME, F_MAX_TIMESTAMP, F_MAX_TIMESTAMPTZ, F_MAX_TIMETZ,
     F_MIN_DATE, F_MIN_FLOAT4, F_MIN_FLOAT8, F_MIN_INT2, F_MIN_INT4, F_MIN_INT8, F_MIN_MONEY,
     F_MIN_NUMERIC, F_MIN_TEXT, F_MIN_TIME, F_MIN_TIMESTAMP, F_MIN_TIMESTAMPTZ, F_MIN_TIMETZ,
-    F_SUM_FLOAT4, F_SUM_FLOAT8, F_SUM_INT2, F_SUM_INT4, F_SUM_INT8, F_SUM_NUMERIC,
+    F_SUM_FLOAT4, F_SUM_FLOAT8, F_SUM_INT2, F_SUM_INT4, F_SUM_INT8, F_SUM_NUMERIC, Node,
+    RestrictInfo, find_base_rel,
 };
 
 /// Look up a join source by RTI, returning a uniform error message that
@@ -815,8 +816,8 @@ pub unsafe fn extract_aggregate_targetlist(
 #[derive(Debug, Clone)]
 pub struct SourceVectorOrdering {
     pub plan_position: usize,
-    pub attno: AttrNumber,
     pub order_by: OrderByInfo,
+    pub ann_null_tests: Vec<*mut Node>,
 }
 
 /// `MIN(vec <op> query)` over an indexed vector column. Returns the aggregate entry, reading the source's vector score, and the vector ordering the
@@ -886,12 +887,22 @@ unsafe fn extract_vector_distance_aggregate(
             },
             direction: SortDirection::AscNullsLast,
         };
+        let ann_null_tests = unsafe {
+            let rel = find_base_rel(context.root, source.heap_rti as i32);
+            PgList::<RestrictInfo>::from_pg((*rel).baserestrictinfo)
+                .iter_ptr()
+                .filter(|&ri| {
+                    is_vector_not_null(ri, context.root, source.heap_rti, (*var).varattno)
+                })
+                .map(|ri| (*ri).clause.cast())
+                .collect()
+        };
         return Ok(Some((
             entry,
             SourceVectorOrdering {
                 plan_position,
-                attno: (*var).varattno,
                 order_by,
+                ann_null_tests,
             },
         )));
     }

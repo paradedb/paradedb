@@ -26,20 +26,24 @@ use super::join_targetlist::{
     extract_aggregate_targetlist,
 };
 use super::privdat::{DataFusionTopK, TopKSortTarget};
-use crate::api::{FieldName, OrderByFeature, SortDirection};
+use crate::api::{FieldName, OrderByFeature, SortDirection, VectorDistinctKey};
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::query::SearchQueryInput;
+use crate::query::pdb_query::pdb;
+use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
+use std::sync::Arc;
+use tantivy::vector::Nulls;
 
 /// Extracts the query for the pushdown, returning its target list and the distinct key, when the
-/// setting is on and the query has the shape the pushdown takes. `None` leaves the query to the
-/// extraction without the pushdown, which plans it as if the setting were off.
+/// query has the shape the pushdown takes. `None` leaves the query to ordinary aggregation.
 ///
 /// The shape: one group column, a fast field of the table that owns the vector; a
 /// `MIN(vec <op> query)` as the only aggregate, with no `FILTER`; no `HAVING`; ordered by the
 /// aggregate ascending, optionally then the key; a constant `LIMIT` and `OFFSET`. Under a join the
-/// key is that table's join key and nothing filters the table's rows after its scan.
+/// key must be the vector table's equality join key, and nothing filters its rows after its scan.
 ///
 /// # Safety
 ///
@@ -164,9 +168,89 @@ pub(super) fn attach_distinct_key(
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
     if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
-        *distinct_by = Some(key);
+        let nulls = if let ScanMode::Standard { query } = &mut source.scan_info.mode
+            && let Some(query_without_exists) = query.without_required_exists(&key)
+        {
+            *query = Arc::new(query_without_exists);
+            Nulls::Exclude
+        } else {
+            Nulls::Group
+        };
+        *distinct_by = Some(VectorDistinctKey { field: key, nulls });
     }
     source.scan_info.vector_order_by = Some(order_by);
+}
+
+trait VectorDistinctQueryExt {
+    /// Returns the filter with required `Exists(field)` clauses removed, or `None` if no such
+    /// clause exists. The caller must enforce field existence separately.
+    fn without_required_exists(&self, field: &FieldName) -> Option<SearchQueryInput>;
+}
+
+impl VectorDistinctQueryExt for SearchQueryInput {
+    fn without_required_exists(&self, field: &FieldName) -> Option<Self> {
+        match self {
+            Self::FieldedQuery {
+                field: query_field,
+                query: pdb::Query::Exists,
+            } if query_field == field => Some(Self::All),
+            Self::WithIndex { oid, query } => Some(Self::WithIndex {
+                oid: *oid,
+                query: Box::new(query.without_required_exists(field)?),
+            }),
+            Self::HeapFilter {
+                indexed_query,
+                always_filters,
+                recheck_filters,
+                uses_tid_bitmap,
+                bitmap_consumer_id,
+                bitmap_cell,
+            } => Some(Self::HeapFilter {
+                indexed_query: Box::new(indexed_query.without_required_exists(field)?),
+                always_filters: always_filters.clone(),
+                recheck_filters: recheck_filters.clone(),
+                uses_tid_bitmap: *uses_tid_bitmap,
+                bitmap_consumer_id: *bitmap_consumer_id,
+                bitmap_cell: bitmap_cell.clone(),
+            }),
+            Self::Boolean {
+                must,
+                should,
+                must_not,
+                minimum_should_match,
+            } => {
+                let mut clauses = must.iter().enumerate();
+                let (first_changed, replacement) = clauses.find_map(|(index, clause)| {
+                    clause
+                        .without_required_exists(field)
+                        .map(|query| (index, query))
+                })?;
+                let mut rewritten = must[..first_changed].to_vec();
+                rewritten.push(replacement);
+                rewritten.extend(clauses.map(|(_, clause)| {
+                    clause
+                        .without_required_exists(field)
+                        .unwrap_or_else(|| clause.clone())
+                }));
+
+                if should.is_empty() && must_not.is_empty() && minimum_should_match.is_none() {
+                    rewritten.retain(|clause| !matches!(clause, Self::All));
+                    match rewritten.len() {
+                        0 => return Some(Self::All),
+                        1 => return rewritten.pop(),
+                        _ => {}
+                    }
+                }
+                Some(Self::Boolean {
+                    must: rewritten,
+                    should: should.clone(),
+                    must_not: must_not.clone(),
+                    minimum_should_match: *minimum_should_match,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Whether a filter node or a join condition beyond the equi-keys sits above the scan of `rti`.

@@ -1509,7 +1509,7 @@ async fn build_source_df(
         .as_ref()
         .map(|ob| &ob.feature)
     {
-        required_early.insert(key.to_string());
+        required_early.insert(key.field.to_string());
     }
     provider.set_score_alias(&ScoreColumn::new(&display_alias).to_string());
     provider.set_vector_score_alias(&VectorScoreColumn::new(&display_alias).to_string());

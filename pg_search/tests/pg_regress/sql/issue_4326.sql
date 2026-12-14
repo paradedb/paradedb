@@ -14,10 +14,11 @@ INSERT INTO public.test_table (id, col_uuid_1, col_ts_1, col_bool_1) VALUES
     ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', '2024-01-01 10:00:00', TRUE),
     ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000002', '2024-01-01 10:01:00', FALSE);
 
-CREATE INDEX test_table_search_index ON public.test_table USING paradedb (id, col_ts_1, col_bool_1, col_uuid_1) WITH (layer_sizes='0', background_layer_sizes='100kb, 1mb, 100mb, 1gb');
+-- `id_text` indexes the text of `id`, which the window aggregate reads.
+CREATE INDEX test_table_search_index ON public.test_table USING paradedb (id, (id::pdb.literal('alias=id_text')), col_ts_1, col_bool_1, col_uuid_1) WITH (layer_sizes='0', background_layer_sizes='100kb, 1mb, 100mb, 1gb');
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT *, pdb.agg('{"value_count":{"field":"id"}}') OVER () AS agg
+SELECT *, pdb.agg('{"value_count":{"field":"id_text"}}') OVER () AS agg
 FROM "test_table"
 WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
   AND "test_table"."col_bool_1" = TRUE
@@ -26,7 +27,7 @@ WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
 ORDER BY "test_table"."col_ts_1" DESC, "test_table"."id" DESC
 LIMIT 25 OFFSET 0;
 
-SELECT *, pdb.agg('{"value_count":{"field":"id"}}') OVER () AS agg
+SELECT *, pdb.agg('{"value_count":{"field":"id_text"}}') OVER () AS agg
 FROM "test_table"
 WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
   AND "test_table"."col_bool_1" = TRUE

@@ -93,6 +93,22 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 </CodeGroup>
 
+## UUID Values
+
+A `uuid` column is indexed as its 16 bytes. Filters, sorting, aggregates, and join keys read these bytes.
+A `uuid` column that is cast to a tokenizer, such as `(id::pdb.literal)`, is indexed as text.
+
+Text queries such as [regex](/reference/full-text/regex), [more like this](/reference/full-text/more-like-this), and `pdb.agg` as a [window function](/reference/aggregates/facets), need the text of the value.
+To use them, also index the text as an [aliased field](/reference/tokenizers/multiple-per-field) with the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer, for example `(customer_id::pdb.literal('alias=customer_id_text'))`.
+Then query `customer_id::pdb.alias('customer_id_text')`, or aggregate the field `customer_id_text`.
+
+<Note>
+  An index created by an earlier version stores the text of a `uuid` column
+  until `REINDEX` rebuilds it. A join on a `uuid`
+  [`partition_by`](/reference/indexing/partition-by) key is co-partitioned only
+  when both indexes store the key the same way, so reindex both.
+</Note>
+
 ## Text and JSON Values
 
 For exact text filters and text sort keys, use the

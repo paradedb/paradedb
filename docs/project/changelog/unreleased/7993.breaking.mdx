@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- On an index created or reindexed with this version, a `uuid` field stores 16 bytes and no text. Text queries on it return an error: `pdb.match`, `pdb.phrase`, `pdb.phrase_prefix`, `pdb.regex`, `pdb.regex_phrase`, `pdb.fuzzy_term` and a `pdb.expand` synonym expansion. So do `pdb.more_like_this` with the field in `fields` and a window `pdb.agg(...) OVER ()` that reads it. In a query string, a range bound must be a full `uuid`. Index the text as a second field, for example `(id::pdb.literal('alias=id_text'))`, and use that field for them. An existing index keeps its text until `REINDEX`. A join on a `uuid` `partition_by` key is co-partitioned only when both indexes store the key the same way, so reindex both.

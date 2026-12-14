@@ -13,7 +13,7 @@ INSERT INTO test_table (uuid) VALUES
     ('c3d4e5f6-a7b8-49c0-01d2-3456789abcde');
 
 
--- verify default is literal
+-- the default indexes the 16 bytes
 CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, uuid);
 SELECT * FROM pdb.schema('idx_test_table_uuid');
 DROP INDEX idx_test_table_uuid;

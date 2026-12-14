@@ -82,6 +82,9 @@ fn derive_field_type_from_schema(
         (FieldType::I64(_), SearchFieldType::NumericBytes(oid, Some(scale))) => {
             SearchFieldType::Numeric64(oid, scale)
         }
+        // An index built before `UuidBytes`, or a `uuid` column with a custom text
+        // configuration, stores the text.
+        (FieldType::Str(_), SearchFieldType::UuidBytes(oid)) => SearchFieldType::Uuid(oid),
         _ => {
             // For all other types, the computed type is correct
             computed_type
@@ -286,10 +289,11 @@ impl SearchIndexSchema {
     /// (losing precision and mishandling NaN/Infinity sentinels) and cannot read
     /// the decimal-bytes storage at all. Standard SQL aggregates over NUMERIC
     /// route to the DataFusion backend instead; `pdb.agg()` has no such backend
-    /// and declines. Returns `false` if the field doesn't exist.
+    /// and declines. Returns `false` for a `uuid` stored as bytes too, because Tantivy
+    /// aggregations do not read bytes columns. Returns `false` if the field doesn't exist.
     pub fn supports_tantivy_aggregate(&self, name: impl AsRef<str>) -> bool {
         self.search_field(name)
-            .is_some_and(|f| !f.field_type().is_numeric())
+            .is_some_and(|f| !f.field_type().is_numeric() && !f.is_uuid_bytes())
     }
 
     /// Whether a `pdb::Query::Term` on `name` has a constant BM25 score across all matching
@@ -598,6 +602,11 @@ impl SearchField {
     /// encoding is lexicographically order-preserving.
     pub fn is_numeric_bytes(&self) -> bool {
         matches!(self.field_type, SearchFieldType::NumericBytes(..))
+    }
+
+    /// Returns true if this field stores a `uuid` as its 16 bytes.
+    pub fn is_uuid_bytes(&self) -> bool {
+        self.field_type.is_uuid_bytes()
     }
 
     pub fn supports_positions(&self) -> bool {

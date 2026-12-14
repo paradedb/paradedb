@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+`CREATE INDEX` and `REINDEX` store a `uuid` column as its 16 bytes instead of its 36-character text, so filters, joins and aggregates on `uuid` keys read smaller values and skip the text conversion.

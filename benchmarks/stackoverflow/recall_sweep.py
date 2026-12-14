@@ -181,10 +181,64 @@ def time_operating_points(command, output, stem, name):
     return rows, timings
 
 
+def diagnose(args, stem, query, root, vector):
+    """Measure overlap with the published fixture under independent session settings."""
+    output = args.output / "diagnostic"
+    output.mkdir(exist_ok=True)
+    files = workload_fixtures(root, stem, "20m")
+    [(_, expected)] = duckdb.read_parquet(str(files["ground_truth"])).fetchall()
+    cases = {
+        "probe60": {"paradedb.vector_cluster_max_probe": "60"},
+        "probe800": {"paradedb.vector_cluster_max_probe": "800"},
+        "probe6400": {"paradedb.vector_cluster_max_probe": "6400"},
+        "probe100000": {"paradedb.vector_cluster_max_probe": "100000"},
+        "no-adaptive": {
+            "paradedb.vector_cluster_max_probe": "100000",
+            "paradedb.vector_adaptive_probing": "off",
+        },
+        "no-adaptive-flat-router": {
+            "paradedb.vector_cluster_max_probe": "100000",
+            "paradedb.vector_adaptive_probing": "off",
+            "paradedb.vector_router_audit": "flat",
+        },
+        "full-precision": {
+            "paradedb.vector_cluster_max_probe": "100000",
+            "paradedb.vector_adaptive_probing": "off",
+            "paradedb.vector_router_audit": "flat",
+            "paradedb.max_scan_levels": "0",
+        },
+        "heap-exact": {
+            "paradedb.enable_custom_scan": "off",
+            "paradedb.enable_aggregate_custom_scan": "off",
+            "enable_indexscan": "off",
+            "enable_bitmapscan": "off",
+        },
+    }
+    for label, overrides in cases.items():
+        print(f"Running recall diagnostic {label}", flush=True)
+        settings = query.settings | overrides | {
+            "stackoverflow.qvec": json.dumps(vector), "statement_timeout": "6min",
+            "paradedb.vector_stats": "on",
+        }
+        prefix = "\n".join(f"SET {name} = '{value}';" for name, value in settings.items())
+        try:
+            ids = psql(args.url, "-c", f"{prefix}\n{query.sql}").splitlines()
+            hits = set(map(str, expected)) & set(ids)
+            print(f"{label}: {len(hits)}/{len(expected)} expected IDs, {len(ids)} returned, first IDs {ids[:5]}", flush=True)
+            (output / f"{label}.json").write_text(json.dumps({"ids": ids, "hits": len(hits), "expected": expected}, indent=2))
+            plan = psql(args.url, "-c", f"{prefix}\nEXPLAIN (ANALYZE, VERBOSE, BUFFERS) {query.sql}")
+            (output / f"{label}.explain.txt").write_text(plan)
+        except subprocess.CalledProcessError as error:
+            print(f"Diagnostic {label} failed with exit status {error.returncode}", flush=True)
+
+
 def sweep_workload(args, stem, query, match, options):
     """Tune one query with an index-backed vector plan."""
     source, manifest = match
     root, vector = download_fixtures(args.work / "fixtures", stem, source, manifest)
+    if stem == "top_k_vector_chunked" and manifest["size"] == "20m":
+        diagnose(args, stem, query, root, vector)
+        return [], []
     plan = explain(args.url, query, vector)
     (args.output / f"{stem}.explain.txt").write_text(plan)
     grouped = re.search(r"PgSearchScan:.*\bdistinct_by=", plan)

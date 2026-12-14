@@ -36,6 +36,18 @@ The queries pin the four vector search settings of the HN suite at their default
 
 See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings, the query vectors in `query_fixtures/vector.sql`, and how to measure how hard a query is.
 
+## Recall Sweeps
+
+Vector benchmark jobs use pdbench to sweep `paradedb.vector_cluster_max_probe`
+for selected queries marked with `-- @recall <k>`. The job summary reports the
+probe value, achieved recall, and median latency at R90, R95, and R99. The recall
+artifact contains the query plans and full reports.
+
+Each sweep uses a published fixture under `ground-truth/<size>/` in the dataset's
+S3 prefix. The fixture manifest must match the restored heap backup and the query
+file's checksum and recall cutoff. The job skips workloads without a matching
+fixture or a plan that pushes vector search into the index.
+
 ## Comparison Strategy
 
 Queries are split into three families with different comparison strategies:

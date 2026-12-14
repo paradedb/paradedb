@@ -23,6 +23,7 @@ class RecallQuery(NamedTuple):
     """Source query and the inputs pdbench needs to run it."""
 
     source: Path
+    name: str
     k: int
     vector_name: str
     settings: dict[str, str]
@@ -38,17 +39,16 @@ def recall_queries(selected=None):
         tags = RECALL.findall(content)
         if not tags:
             continue
-        if selected is not None:
-            name = path.stem
-            if path.parent != root:
-                name = path.parent.name
-                if (
-                    path.stem not in ("default", "query", name)
-                    or len(list(path.parent.glob("*.sql"))) > 1
-                ):
-                    name += f" - {path.stem}"
-            if name not in selected:
-                continue
+        name = path.stem
+        if path.parent != root:
+            name = path.parent.name
+            if (
+                path.stem not in ("default", "query", name)
+                or len(list(path.parent.glob("*.sql"))) > 1
+            ):
+                name += f" - {path.stem}"
+        if selected is not None and name not in selected:
+            continue
         if len(tags) != 1 or not re.fullmatch(r"[1-9][0-9]*", tags[0].strip()):
             raise ValueError(f"{path}: expected one -- @recall <positive integer> tag")
         parts = path.relative_to(root).with_suffix("").parts
@@ -60,8 +60,8 @@ def recall_queries(selected=None):
         ).strip()
         settings = {}
         while match := SETTING.match(sql):
-            name, value = match.groups()
-            settings[name.lower()] = value.removeprefix("'").removesuffix("'")
+            setting, value = match.groups()
+            settings[setting.lower()] = value.removeprefix("'").removesuffix("'")
             sql = sql[match.end() :]
         sql = sql.removesuffix(";").rstrip()
         if ";" in sql or not re.match(r"(?:SELECT|WITH)\b", sql, re.IGNORECASE):
@@ -72,6 +72,7 @@ def recall_queries(selected=None):
         sql = VECTOR.sub("current_setting('stackoverflow.qvec')::vector", sql)
         queries[stem] = RecallQuery(
             path,
+            name,
             int(tags[0]),
             vectors.pop(),
             settings,

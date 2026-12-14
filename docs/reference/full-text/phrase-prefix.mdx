@@ -72,15 +72,14 @@ await dbContext
   prefix rather than a complete term.
 </ParamField>
 <ParamField body="max_expansion" default={50}>
-  The maximum number of terms ParadeDB considers for the prefix in each index segment.
+  Limits how many terms ParadeDB considers when expanding the prefix.
 </ParamField>
 
 ## Performance Considerations
 
-Short prefixes like `sh` can match thousands of terms. Lowering `max_expansion` can
-speed up the search, but you may miss some matches.
+A short prefix like `sh` can match thousands of terms. Lowering `max_expansion`
+can speed up the search, but you may miss results.
 
-For example, suppose the only terms starting with `sh` in an index segment are
-`shoes` and `shorts`. ParadeDB considers them in alphabetical order. With
-`max_expansion` set to `1`, a search for `running sh` matches "running shoes" but
-misses "running shorts" in that segment.
+For example, `running sh` can match both "running shoes" and "running shorts".
+ParadeDB considers terms in alphabetical order, so with `max_expansion` set to
+`1`, you may see "running shoes" but miss "running shorts".

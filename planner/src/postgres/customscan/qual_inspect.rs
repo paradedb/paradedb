@@ -318,6 +318,21 @@ impl Qual {
         }
     }
 
+    /// The vector scan already skips rows with a NULL value in the searched column,
+    /// so an explicit `embedding IS NOT NULL` check is redundant.
+    pub fn elide_ann_null_tests(&mut self, null_tests: &[*mut pg_sys::Node]) {
+        let is_redundant = |qual: &Self| matches!(qual, Self::HeapExpr { expr_node, .. } if null_tests.contains(expr_node));
+        if let Self::And(conjuncts) = self {
+            let original_len = conjuncts.len();
+            conjuncts.retain(|qual| !is_redundant(qual));
+            if conjuncts.len() < original_len && conjuncts.len() <= 1 {
+                *self = conjuncts.pop().unwrap_or(Self::All);
+            }
+        } else if is_redundant(self) {
+            *self = Self::All;
+        }
+    }
+
     /// Check if a Qual contains any HeapExpr (non-indexed predicates)
     pub fn contains_heap_expr(&self) -> bool {
         match self {
@@ -726,7 +741,10 @@ impl From<&Qual> for SearchQueryInput {
 pub use storage::postgres::deparse::PlannerContext;
 
 #[derive(Default)]
-pub struct QualExtractState {
+pub struct QualExtractState<'a> {
+    /// Null tests that may be represented as heap expressions pending the ANN path decision.
+    pub ann_null_tests: &'a [*mut pg_sys::Node],
+
     /// Set whenever a predicate is evaluated via Tantivy in any form — an indexed
     /// pushdown, a search operator, or a heap-filtered expression that still rides
     /// along on the Tantivy scan. It is a diagnostic/logic marker and, on its own,
@@ -1195,7 +1213,7 @@ pub fn extract_quals(
             let nulltest = unsafe { nodecast!(NullTest, node) }?;
             // Generic plans keep optional-filter guards as parameter expressions,
             // which can include casts. Evaluate them at execution like OpExpr predicates.
-            if unsafe { (*nulltest).arg.contains_param() } {
+            if state.ann_null_tests.contains(&node) || unsafe { (*nulltest).arg.contains_param() } {
                 state.uses_heap_expr = true;
                 state.uses_tantivy_to_query = true;
                 return Some(Qual::HeapExpr {

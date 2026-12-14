@@ -25,7 +25,9 @@
     "If you already have a pgvector `vector(N)` column, you can index it with ParadeDB as is using pgvector's own cosine operator class.\n`CREATE INDEX items_search ON items USING paradedb (id, category, embedding vector_cosine_ops);`",
     "With hybrid search, you can set a separate `LIMIT` for the top BM25 matches and the nearest vectors. Reciprocal rank fusion (RRF) combines the results based on their position in each list.",
     "For most aggregations, you can use standard Postgres functions and `GROUP BY`. For facets and histograms, `pdb.agg` also supports Elasticsearch-compatible JSON aggregations.",
-    "You can query normalized tables directly. There are some limitations on which joins and aggregates ParadeDB can accelerate, so it's worth checking `EXPLAIN` for a ParadeDB custom scan.",
+    "We recommend keeping your schema normalized and using `JOIN` to query multiple tables. For ParadeDB to accelerate the join, each table needs a ParadeDB index. You can check for a ParadeDB custom scan in `EXPLAIN`.",
+    "Each table's ParadeDB index must include the columns you join on, filter on, sort by, or use in `SELECT DISTINCT`. Text and JSON fields used this way need to be columnar.",
+    "For ParadeDB to accelerate a top-level join that returns rows, the query needs a `LIMIT` and either a ParadeDB search operator or an `ORDER BY` on vector distance. Aggregates over joins don't require a `LIMIT`.",
     "You can connect your MCP client to https://www.paradedb.com/mcp over Streamable HTTP without any credentials."
   ],
   "url": "https://context7.com/paradedb/paradedb",

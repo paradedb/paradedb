@@ -17,7 +17,14 @@ mkdir -p "$output"
 } > "$output/host.txt"
 
 "${psql[@]}" -c 'ALTER DATABASE benchmark SET track_io_timing = on'
-sudo test -d "$volume"
+device=$(findmnt -nr -o MAJ:MIN -T /var/lib/docker)
+readahead_file="/sys/dev/block/$device/queue/read_ahead_kb"
+original_readahead=$(cat "$readahead_file")
+printf 'Docker device %s original read-ahead %s KiB\n' "$device" "$original_readahead" >> "$output/host.txt"
+restore_readahead() {
+  printf '%s\n' "$original_readahead" | sudo tee "$readahead_file" > /dev/null
+}
+trap restore_readahead EXIT
 
 snapshot() {
   date --iso-8601=ns
@@ -29,20 +36,17 @@ snapshot() {
 }
 
 run_case() {
-  local cache=$1
-  local workload=topk_title_l10_ten
-  local result="$output/postgres-8g-$cache-$workload" pid cgroup
+  local memory=$1 readahead=$2 workload=$3
+  local result="$output/postgres-$memory-ra$readahead-$workload" pid cgroup
+  export POSTGRES_SHARED_BUFFERS=512MB
+  export POSTGRES_IO_WORKERS=12
   mkdir -p "$result"
   "${compose[@]}" stop postgres
+  printf '%s\n' "$readahead" | sudo tee "$readahead_file" > /dev/null
   sync
   sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
-  if [[ "$cache" == host-cache ]]; then
-    sudo find "$volume" -type f -path '*/base/*' -exec cat {} + > /dev/null
-  fi
-  sudo find "$volume" -type f -path '*/base/*' -exec fincore -bn -o RES,SIZE {} + |
-    awk '{resident += $1; size += $2} END {printf "Resident bytes %.0f\nFile bytes %.0f\n", resident, size}' > "$result/residency.txt"
   "${compose[@]}" up --no-start postgres
-  docker update --cpuset-cpus 0-3 --memory 8g --memory-swap 8g postgres-hn
+  docker update --cpuset-cpus 0-3 --memory "$memory" --memory-swap "$memory" postgres-hn
   "${compose[@]}" up -d --no-recreate --wait --wait-timeout 300 postgres
 
   pid=$(docker inspect --format '{{.State.Pid}}' postgres-hn)
@@ -59,7 +63,7 @@ SELECT relname, pg_relation_size(oid), reltuples FROM pg_class
     WHERE relname IN ('hn_items', 'hn_items_title_tsv_idx', 'hn_items_text_tsv_idx');
 SQL
 
-  printf 'Running %s at 8 GiB with %s\n' "$workload" "$cache"
+  printf 'Running %s at %s with %s KiB read-ahead\n' "$workload" "$memory" "$readahead"
   snapshot > "$result/before.txt"
   (
     cd "$result"
@@ -73,5 +77,21 @@ SQL
   snapshot > "$result/after.txt"
 }
 
-run_case cold
-run_case host-cache
+matches_title_target() {
+  jq -e '.metrics.website_timed_queries_c1.count >= 248 and .metrics.query_duration["p(95)"] <= 684.8' \
+    "$output/postgres-$1-ra$2-topk_title_l10_ten/summary.json" > /dev/null
+}
+
+memory=12g
+readahead=128
+run_case "$memory" "$readahead" topk_title_l10_ten
+if ! matches_title_target "$memory" "$readahead"; then
+  readahead=0
+  run_case "$memory" "$readahead" topk_title_l10_ten
+fi
+if matches_title_target "$memory" "$readahead"; then
+  run_case 8g "$readahead" topk_title_l10_ten
+  if matches_title_target 8g "$readahead"; then memory=8g; fi
+  run_case "$memory" "$readahead" count_title_one
+  run_case "$memory" "$readahead" topk_text_l10_one
+fi

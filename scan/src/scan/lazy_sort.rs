@@ -43,7 +43,7 @@ use futures::Stream;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::index::SegmentId;
 
-use crate::api::OrderByInfo;
+use crate::api::{OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
@@ -1035,7 +1035,20 @@ impl LazySortStreamState {
     /// and materializing surviving rows.
     fn execute_sa_window(&mut self, mut pull: WindowPull) -> Result<Option<RecordBatch>> {
         let timer = self.baseline_metrics.elapsed_compute().timer();
-        if let Some(retry_state) = &self.retry_state {
+        let distinct = matches!(
+            self.lazy_sort.orderby_info.as_deref(),
+            Some([
+                OrderByInfo {
+                    feature: OrderByFeature::VectorDistance {
+                        distinct_by: Some(_),
+                        ..
+                    },
+                    ..
+                },
+                ..
+            ])
+        );
+        if !distinct && let Some(retry_state) = &self.retry_state {
             if let Some(docs) = retry_state.ignore_list_if_changed(self.applied_rejections) {
                 self.applied_rejections = docs.len();
                 self.rejected_ranked_count = docs
@@ -1057,53 +1070,72 @@ impl LazySortStreamState {
             schema: &self.schema,
         });
 
-        let mut top_k_search = self.segment_target.search_window(
-            &self.sa_reader,
-            &self.lazy_sort,
-            &pull,
-            &self.vector_routing,
-        );
-        check_for_cancel()?;
-        if let Some((metrics, stats)) = &mut self.vector {
-            stats.extend(std::mem::take(&mut top_k_search.vector_stats));
-            metrics.publish(&stats.summary());
-        }
-        record_pull_telemetry(
-            &self.lazy_sort,
-            &self.segment_target,
-            &mut top_k_search,
-            &self.queries,
-        );
+        let (next_batch, exhausted) = loop {
+            let mut top_k_search = self.segment_target.search_window(
+                &self.sa_reader,
+                &self.lazy_sort,
+                &pull,
+                &self.vector_routing,
+            );
+            check_for_cancel()?;
+            if let Some((metrics, stats)) = &mut self.vector {
+                stats.extend(std::mem::take(&mut top_k_search.vector_stats));
+                metrics.publish(&stats.summary());
+            }
+            record_pull_telemetry(
+                &self.lazy_sort,
+                &self.segment_target,
+                &mut top_k_search,
+                &self.queries,
+            );
 
-        let exhausted = top_k_search.results.len() < pull.window.limit.0;
+            let exhausted = top_k_search.results.len() < pull.window.limit.0;
+            top_k_search
+                .results
+                .retain(|(_, doc_addr)| match self.emitted_docs.entry(*doc_addr) {
+                    Entry::Vacant(entry) => {
+                        if !distinct {
+                            entry.insert(true);
+                        }
+                        true
+                    }
+                    Entry::Occupied(mut entry) => {
+                        entry.insert(true);
+                        false
+                    }
+                });
+            let next_batch = if !top_k_search.results.is_empty() {
+                let batch = self.scanner.materialize_topk_window(
+                    &top_k_search.results,
+                    &self.ffhelper,
+                    &mut self.visibility,
+                    pre_filters_wrapper.as_ref(),
+                    &self.schema,
+                )?;
+                check_for_cancel()?;
+                batch
+            } else {
+                None
+            };
+            if distinct {
+                if let Some(docs) = self
+                    .retry_state
+                    .as_ref()
+                    .and_then(|state| state.ignore_list_if_changed(self.applied_rejections))
+                {
+                    // An invisible winner can hide a better key. Retry this window before yielding it.
+                    self.applied_rejections = docs.len();
+                    self.sa_reader.set_topk_rejected_docs(docs);
+                    continue;
+                }
+                self.emitted_docs
+                    .extend(top_k_search.results.iter().map(|(_, doc)| (*doc, true)));
+            }
+            break (next_batch, exhausted);
+        };
         if exhausted {
             self.window_cursor.mark_exhausted();
         }
-        top_k_search
-            .results
-            .retain(|(_, doc_addr)| match self.emitted_docs.entry(*doc_addr) {
-                Entry::Vacant(entry) => {
-                    entry.insert(true);
-                    true
-                }
-                Entry::Occupied(mut entry) => {
-                    entry.insert(true);
-                    false
-                }
-            });
-        let next_batch = if !top_k_search.results.is_empty() {
-            let batch = self.scanner.materialize_topk_window(
-                &top_k_search.results,
-                &self.ffhelper,
-                &mut self.visibility,
-                pre_filters_wrapper.as_ref(),
-                &self.schema,
-            )?;
-            check_for_cancel()?;
-            batch
-        } else {
-            None
-        };
         timer.done();
 
         self.filter_metrics.flush(

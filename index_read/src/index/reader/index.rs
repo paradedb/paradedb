@@ -2710,7 +2710,10 @@ impl SearchIndexReader {
             OrderByInfo {
                 feature:
                     OrderByFeature::VectorDistance {
-                        name, query_vector, ..
+                        name,
+                        query_vector,
+                        distinct_by,
+                        ..
                     },
                 ..
             } => {
@@ -2736,6 +2739,14 @@ impl SearchIndexReader {
                     .order_by_similarity(tantivy_field, query_vector)
                     .with_probe_params(probe_params(self))
                     .with_max_scan_levels(max_scan_levels);
+                if let Some(key) = distinct_by {
+                    let key = self
+                        .schema
+                        .tantivy_schema()
+                        .get_field(&key.root())
+                        .expect("distinct key should exist in index schema");
+                    collector = collector.distinct_by(key);
+                }
                 if let Some(state) = parallel_state_holding_shared_threshold {
                     collector = collector.with_shared_threshold(std::sync::Arc::new(
                         crate::postgres::shared_threshold::new_score_threshold(state),
@@ -5503,6 +5514,7 @@ mod tests {
                 rti: 0,
                 query_vector: crate::api::QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                 metric: crate::vector::metric::VectorMetric::L2,
+                distinct_by: None,
             },
             direction: SortDirection::AscNullsLast,
         }];
@@ -5543,6 +5555,7 @@ mod tests {
                 rti: 0,
                 query_vector: QueryVector::Resolved(vec![0.0, 1.0, 0.0]),
                 metric: VectorMetric::L2,
+                distinct_by: None,
             },
             direction: SortDirection::AscNullsLast,
         }];
@@ -5684,6 +5697,7 @@ mod tests {
                             rti: 0,
                             query_vector: QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                             metric: VectorMetric::L2,
+                            distinct_by: None,
                         },
                         direction: SortDirection::AscNullsLast,
                     }];
@@ -5809,6 +5823,7 @@ mod tests {
                 rti: 0,
                 query_vector: QueryVector::Resolved(query),
                 metric: VectorMetric::L2,
+                distinct_by: None,
             },
             direction: SortDirection::AscNullsLast,
         }];

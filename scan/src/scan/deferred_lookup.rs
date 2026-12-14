@@ -251,8 +251,14 @@ pub fn rebuild_missing_ffhelpers(
     Ok(())
 }
 
-/// Carries the input's output ordering onto `output_schema` for a node that keeps row order
-/// and only changes column types, so DataFusion does not add a sort above it.
+/// Carries the input's orderings onto `output_schema` for a node that keeps row order and
+/// only changes column types, so DataFusion does not add a sort above it.
+///
+/// The result has no equivalence classes, so each ordering is carried under every name the
+/// input's classes give its columns. Otherwise an ordering kept only as `a` is lost when a
+/// projection above keeps `b`, an equal column of the input, and drops `a` (#7994). Every
+/// ordering of the input is carried, not only the concatenation `output_ordering()` returns:
+/// a node above copies them all in turn.
 pub fn preserved_ordering(
     input: &Arc<dyn ExecutionPlan>,
     output_schema: SchemaRef,
@@ -260,48 +266,96 @@ pub fn preserved_ordering(
     use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 
     let input_schema = input.schema();
-    let mut eq_props = EquivalenceProperties::new(output_schema.clone());
-    if let Some(input_ordering) = input.properties().output_ordering() {
-        let rewritten: Vec<_> = input_ordering
-            .iter()
-            .filter_map(|sort_expr| {
-                if let Some(col) = sort_expr.expr.downcast_ref::<Column>() {
-                    if col.index() >= output_schema.fields().len() {
-                        return None;
-                    }
-                    return Some(PhysicalSortExpr {
+    let input_eq = input.properties().equivalence_properties();
+    let same_type = |index: usize| {
+        index < output_schema.fields().len()
+            && index < input_schema.fields().len()
+            && output_schema.field(index).data_type() == input_schema.field(index).data_type()
+    };
+
+    // The expression a sort keeps on the output, if any.
+    let carry = |sort_expr: &PhysicalSortExpr| -> Option<PhysicalSortExpr> {
+        if let Some(col) = sort_expr.expr.downcast_ref::<Column>() {
+            if col.index() >= output_schema.fields().len() {
+                return None;
+            }
+            return Some(PhysicalSortExpr {
+                expr: Arc::new(Column::new(col.name(), col.index())) as Arc<dyn PhysicalExpr>,
+                options: sort_expr.options,
+            });
+        }
+        // For composite sort expressions (such as `score_a + score_b` from
+        // `RankJoinExec`), preserve the expression when every referenced column
+        // remains in bounds and keeps the same `DataType` in `output_schema`.
+        let mut valid = true;
+        let _ = sort_expr.expr.apply(|node| {
+            if let Some(col) = node.downcast_ref::<Column>()
+                && !same_type(col.index())
+            {
+                valid = false;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        valid.then(|| sort_expr.clone())
+    };
+
+    // `carried` and the columns the input knows to be equal to it, each one a sort the
+    // output can be said to follow at that position.
+    let alternatives = |original: &PhysicalSortExpr, carried: PhysicalSortExpr| {
+        let mut slot = vec![carried];
+        if let Some(class) = input_eq.eq_group().get_equivalence_class(&original.expr) {
+            for member in class.iter() {
+                if let Some(col) = member.downcast_ref::<Column>()
+                    && same_type(col.index())
+                    && slot.iter().all(|s| s.expr.as_ref() != member.as_ref())
+                {
+                    slot.push(PhysicalSortExpr {
                         expr: Arc::new(Column::new(col.name(), col.index()))
                             as Arc<dyn PhysicalExpr>,
-                        options: sort_expr.options,
+                        options: original.options,
                     });
                 }
-                // For composite sort expressions (such as `score_a + score_b` from
-                // `RankJoinExec`), preserve the expression when every referenced column
-                // remains in bounds and keeps the same `DataType` in `output_schema`.
-                let mut valid = true;
-                let _ = sort_expr.expr.apply(|node| {
-                    if let Some(col) = node.downcast_ref::<Column>()
-                        && (col.index() >= output_schema.fields().len()
-                            || col.index() >= input_schema.fields().len()
-                            || output_schema.field(col.index()).data_type()
-                                != input_schema.field(col.index()).data_type())
-                    {
-                        valid = false;
-                        return Ok(TreeNodeRecursion::Stop);
-                    }
-                    Ok(TreeNodeRecursion::Continue)
-                });
-                valid.then(|| sort_expr.clone())
-            })
+            }
+        }
+        slot
+    };
+
+    let mut eq_props = EquivalenceProperties::new(output_schema.clone());
+    let mut orderings: Vec<Vec<PhysicalSortExpr>> = Vec::new();
+    for input_ordering in input_eq.oeq_class().iter() {
+        // A prefix of an ordering is an ordering, so stop at the first sort the output
+        // cannot keep rather than dropping the whole ordering.
+        let slots: Vec<Vec<PhysicalSortExpr>> = input_ordering
+            .iter()
+            .map_while(|sort_expr| carry(sort_expr).map(|kept| alternatives(sort_expr, kept)))
             .collect();
-        if rewritten.len() == input_ordering.len()
-            && let Some(lex) = LexOrdering::new(rewritten)
-        {
+        let mut variants: Vec<Vec<PhysicalSortExpr>> = vec![Vec::new()];
+        for slot in &slots {
+            variants = variants
+                .iter()
+                .flat_map(|prefix| {
+                    slot.iter().map(move |choice| {
+                        let mut ordering = prefix.clone();
+                        ordering.push(choice.clone());
+                        ordering
+                    })
+                })
+                .take(MAX_PRESERVED_ORDERING_VARIANTS)
+                .collect();
+        }
+        orderings.extend(variants);
+    }
+    for ordering in orderings {
+        if let Some(lex) = LexOrdering::new(ordering) {
             eq_props.add_ordering(lex);
         }
     }
     eq_props
 }
+
+/// Upper bound on the orderings `preserved_ordering` carries for one input ordering.
+const MAX_PRESERVED_ORDERING_VARIANTS: usize = 16;
 
 #[cfg(any(test, feature = "pg_test"))]
 #[pgrx::pg_schema]

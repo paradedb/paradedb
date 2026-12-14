@@ -111,6 +111,7 @@ use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
 
 use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
+use pgrx::pg_sys::NullTestType::IS_NOT_NULL;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 use tantivy::snippet::SnippetGenerator;
 
@@ -330,68 +331,50 @@ impl BaseScan {
         };
         let context = PlannerContext::from_planner(root);
 
-        let ann_restrictions =
-            ann_vector_attno.map(|attno| without_vector_not_null(&restrict_info, root, rti, attno));
-        let scan_restrictions = ann_restrictions.as_ref().unwrap_or(&restrict_info);
-
-        let mut quals = extract_quals(
-            &context,
-            rti,
-            scan_restrictions.as_ptr().cast(),
-            ri_type,
-            indexrel,
-            false, // Base relation quals should not convert external to all
-            &mut state,
-            attempt_pushdown,
-        );
-        if has_vector_orderby && scan_restrictions.is_empty() {
-            quals = Some(Qual::All);
-        }
-
-        // If full extraction failed (e.g., baserestrictinfo contains SubPlan from
-        // RLS policies alongside our @@@ operator), try partial extraction: extract
-        // each restrict_info item individually, skipping ones we can't handle.
-        // Only use partial extraction when ALL skipped clauses are SubPlans
-        // (which will be evaluated via plan.qual). If any non-SubPlan clause
-        // is skipped, fall back to let PostgreSQL handle the query normally.
-        //
-        // TODO: We do something similar in `collect_join_sources_base_rel`,
-        // is unification possible?
-        if quals.is_none() {
-            let mut partial_quals = Vec::new();
-            let mut partial_state = QualExtractState {
-                uses_our_operator: has_vector_orderby,
-                ..Default::default()
-            };
-            let mut all_skipped_are_subplans = true;
-            for ri in scan_restrictions.iter_ptr() {
-                if let Some(qual) = extract_quals(
+        let mut extracted: Vec<_> = restrict_info
+            .iter_ptr()
+            .map(|ri| {
+                let qual = extract_quals(
                     &context,
                     rti,
                     ri.cast(),
                     ri_type,
                     indexrel,
                     false,
-                    &mut partial_state,
+                    &mut state,
                     attempt_pushdown,
-                ) {
-                    partial_quals.push(qual);
-                } else if !is_subplan(ri.cast(), root) {
-                    all_skipped_are_subplans = false;
+                );
+                (ri, qual)
+            })
+            .collect();
+
+        // The original clause still identifies top-level predicates and their security levels.
+        // Use the ANN guarantee before heap-filter folding, even with heap pushdown disabled.
+        if let Some(attno) = ann_vector_attno {
+            extracted.retain(|&(ri, _)| !is_vector_not_null(ri, root, rti, attno));
+        }
+
+        let mut quals = 'assemble: {
+            let mut conjuncts = Vec::with_capacity(extracted.len());
+            let mut skipped_subplan = false;
+            for (ri, qual) in extracted {
+                match qual {
+                    Some(qual) => conjuncts.push(qual),
+                    None if is_subplan(ri.cast(), root) => skipped_subplan = true,
+                    None => break 'assemble None,
                 }
             }
-            if !partial_quals.is_empty()
-                && partial_state.uses_our_operator
-                && all_skipped_are_subplans
-            {
-                state = partial_state;
-                quals = if partial_quals.len() == 1 {
-                    partial_quals.pop()
-                } else {
-                    Some(Qual::And(partial_quals))
-                };
+
+            // SubPlans are evaluated by plan.qual. Partial extraction still requires a search
+            // operator or vector ordering and at least one extracted conjunct.
+            match conjuncts.len() {
+                _ if skipped_subplan && !state.uses_our_operator => None,
+                0 if has_vector_orderby && !skipped_subplan => Some(Qual::All),
+                0 => None,
+                1 => conjuncts.pop(),
+                _ => Some(Qual::And(conjuncts)),
             }
-        }
+        };
 
         let allow_without_operator =
             gucs::enable_custom_scan_without_operator() || query_has_window_agg_functions(root);
@@ -478,8 +461,7 @@ impl BaseScan {
 
             // The scan is built from the join quals alone, so none of the base relation's own
             // clauses were pushed down. `plan_custom_path` already moves SubPlans to `plan.qual`;
-            // defer the rest there too, as nothing else would evaluate them. Use the
-            // original restrictions because this fallback will run without vector ordering.
+            // defer the rest there too, as nothing else would evaluate them.
             if matches!(ri_type, RestrictInfoType::BaseRelation) {
                 let mut unpushed = Vec::new();
                 for ri in restrict_info.iter_ptr() {
@@ -879,33 +861,25 @@ unsafe fn can_push_limit(
         && validate_scan_restrictions(rel).is_ok()
 }
 
-unsafe fn without_vector_not_null(
-    restrictions: &PgList<pg_sys::RestrictInfo>,
+unsafe fn is_vector_not_null(
+    ri: *mut pg_sys::RestrictInfo,
     root: *mut pg_sys::PlannerInfo,
     rti: pg_sys::Index,
     vector_attno: pg_sys::AttrNumber,
-) -> PgList<pg_sys::RestrictInfo> {
-    let is_redundant = |ri: *mut pg_sys::RestrictInfo| {
-        let Some(test) = nodecast!(NullTest, (*ri).clause) else {
-            return false;
-        };
-        let Some(var) = nodecast!(Var, (*test).arg) else {
-            return false;
-        };
-        // Preserve policy quals, which may guard other heap filters.
-        (*ri).security_level >= (*root).qual_security_level
-            && (*test).nulltesttype == pg_sys::NullTestType::IS_NOT_NULL
-            && !(*test).argisrow
-            && (*var).varno as pg_sys::Index == rti
-            && (*var).varlevelsup == 0
-            && (*var).varattno == vector_attno
+) -> bool {
+    let Some(test) = nodecast!(NullTest, (*ri).clause) else {
+        return false;
     };
-
-    let mut kept = PgList::new();
-    for ri in restrictions.iter_ptr().filter(|&ri| !is_redundant(ri)) {
-        kept.push(ri);
-    }
-    kept
+    let Some(var) = nodecast!(Var, (*test).arg) else {
+        return false;
+    };
+    // Preserve policy quals, which may guard other heap filters.
+    (*ri).security_level >= (*root).qual_security_level
+        && (*test).nulltesttype == IS_NOT_NULL
+        && !(*test).argisrow
+        && (*var).varno as pg_sys::Index == rti
+        && (*var).varlevelsup == 0
+        && (*var).varattno == vector_attno
 }
 
 fn finish_result_assembly_accounting(

@@ -45,6 +45,13 @@ BEGIN
     ASSERT jsonb_path_query_first(plan, '$.**."Exec Method"') IS DISTINCT FROM '"TopKScanExecState"'::jsonb;
     EXECUTE 'SELECT ARRAY(' || fallback_query || ')' INTO ids;
     ASSERT ids = ARRAY[1, 2];
+
+    SET LOCAL paradedb.enable_filter_pushdown = off;
+    EXECUTE 'EXPLAIN (COSTS OFF, FORMAT JSON) ' || base_query INTO plan;
+    ASSERT jsonb_path_query_first(plan, '$.**."Exec Method"') = '"TopKScanExecState"'::jsonb;
+    ASSERT (jsonb_path_query_first(plan, '$.**."Tantivy Query"') #>> '{}')::jsonb = '"all"'::jsonb;
+    EXECUTE 'SELECT ARRAY(' || base_query || ')' INTO ids;
+    ASSERT ids = ARRAY[1, 2];
 END
 $$;
 DROP TABLE ann_null_test;

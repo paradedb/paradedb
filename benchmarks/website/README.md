@@ -55,12 +55,14 @@ with the older per-case timed warmups.
 ## Website refresh in GitHub Actions
 
 Apply `benchmark-website` to a ParadeDB PR to benchmark its merge revision.
-CI removes the label so it can be reapplied and posts the homepage p95 table
-and the full PostgreSQL and Elasticsearch comparison tables alongside the run
-and patch links. Each comparison covers every workload at 1, 4, and 8 clients,
-with latency, throughput, completions, and timeouts. One label queues five
-parallel jobs. Each engine gets its own Hacker News job, Stack Overflow joins
-run together on a fourth runner, and ParadeDB Cohere runs on a fifth runner.
+CI removes the label so it can be reapplied. The report highlights latency and
+throughput changes over 15% versus the published website data. Expand the full
+tables to see the homepage p95 and the PostgreSQL and Elasticsearch
+comparisons at 1, 4, and 8 clients.
+
+One label queues five parallel jobs. Each engine gets its own Hacker News
+job, Stack Overflow joins run together on a fourth runner, and ParadeDB
+Cohere runs on a fifth runner.
 Each job loads its own dataset and can be retried independently. The patch job
 collects all five sets of captures from the same revision. Apply
 `benchmark-nonspot` first to use on-demand runners. The

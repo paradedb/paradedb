@@ -22,6 +22,28 @@ void test("merges sub-runs and imports each client count from a shared workload 
     pgvector: { p95Ms: 1122 },
   };
   fs.writeFileSync(vectorFile, JSON.stringify(previous));
+  const postgresModule = path.join(
+    root,
+    "src/components/vs/postgres-benchmark-data.json",
+  );
+  fs.writeFileSync(
+    postgresModule,
+    JSON.stringify({
+      cells: [
+        {
+          backend: "paradedb",
+          workload: "topk",
+          field: "title",
+          limit: 10,
+          terms: "one",
+          model: "closed",
+          load: 1,
+          p95: 2,
+          qps: 1,
+        },
+      ],
+    }),
+  );
   const esModule = path.join(
     root,
     "src/components/vs/elasticsearch-benchmark-data.json",
@@ -224,6 +246,13 @@ void test("merges sub-runs and imports each client count from a shared workload 
   ];
   execFileSync(process.execPath, args);
   const report = fs.readFileSync(summary, "utf8");
+  assert.match(report, /^#### Changes over 15% vs\. published results$/m);
+  assert.match(report, /^\| ParadeDB \| 1 \| 1 \|$/m);
+  assert.match(
+    report,
+    /<details>\n<summary>Full benchmark tables<\/summary>\n\n#### Website homepage/,
+  );
+  assert.ok(report.trim().endsWith("</details>"));
   assert.match(report, /^#### Website homepage$/m);
   assert.match(
     report,
@@ -386,4 +415,37 @@ void test("merges sub-runs and imports each client count from a shared workload 
   });
   assert.equal(incomplete.status, 1);
   assert.match(incomplete.stderr, /summary\.json/);
+});
+
+void test("summarizes significant matched latency and throughput changes", async () => {
+  const { summarizeChanges } = await import("./summarize-changes.mjs");
+  const baseline = {
+    backend: "fts",
+    workload: "topk",
+    field: "text",
+    limit: 10,
+    terms: "one",
+    model: "closed",
+    load: 1,
+    p50: 10,
+    p95: 20,
+    p99: null,
+    qps: 10,
+  };
+  const current = { ...baseline, p50: 8, p95: 23, p99: 40, qps: 8 };
+  const report = summarizeChanges([current], [baseline]).join("\n");
+  assert.match(report, /\| PostgreSQL \| 1 \| 1 \|/);
+  assert.match(report, /\| p50 \(ms\) \| 10 \| 8 \| -20\.0% \|/);
+  assert.match(report, /\| QPS \| 10 \| 8 \| -20\.0% \|/);
+  assert.doesNotMatch(report, /p95 \(ms\)|p99 \(ms\)|\+15\.0%/);
+  assert.match(
+    summarizeChanges([{ ...current, load: 4 }], [baseline]).join("\n"),
+    /No matching measurements changed/,
+  );
+  assert.match(
+    summarizeChanges([{ ...baseline, qps: 1 }], [{ ...baseline, qps: 0 }]).join(
+      "\n",
+    ),
+    /No matching measurements changed/,
+  );
 });

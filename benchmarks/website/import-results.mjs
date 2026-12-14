@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { summarizeChanges } from "./summarize-changes.mjs";
 
 const matrix = JSON.parse(
   readFileSync(new URL("./website-vs-matrix.json", import.meta.url)),
@@ -177,11 +178,11 @@ function comparisonTable(comparisons, name, backend, workloads) {
   return table;
 }
 
+const postgresComparisonPath = "src/components/vs/postgres-benchmark-data.json";
 const elasticsearchComparisonPath =
   "src/components/vs/elasticsearch-benchmark-data.json";
 
-function readDiskBbqBaseline(outRoot, targetRecall) {
-  const baseline = readJson(join(outRoot, elasticsearchComparisonPath));
+function diskBbqBaseline(baseline, targetRecall) {
   const { vectorVisitPercentage, vectorRecall } = baseline.run ?? {};
   const cells = baseline.cells.filter(
     (cell) => cell.backend === "es" && cell.workload === "vector",
@@ -368,7 +369,13 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     measuredSeconds,
   };
 
-  const diskBbq = readDiskBbqBaseline(outRoot, vectorData.targetRecall);
+  const previousElasticsearch = readJson(
+    join(outRoot, elasticsearchComparisonPath),
+  );
+  const diskBbq = diskBbqBaseline(
+    previousElasticsearch,
+    vectorData.targetRecall,
+  );
   for (const cell of diskBbq.cells) {
     comparisons.set(comparisonKey("vector", cell.load, "es"), cell);
   }
@@ -390,8 +397,14 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
     vectorRecall: diskBbq.vectorRecall,
   });
 
+  const changes = summaryPath
+    ? summarizeChanges(captured, [
+        ...previousElasticsearch.cells,
+        ...readJson(join(outRoot, postgresComparisonPath)).cells,
+      ])
+    : [];
   const outputs = [
-    ["src/components/vs/postgres-benchmark-data.json", postgresData, 2],
+    [postgresComparisonPath, postgresData, 2],
     ["public/benchmarks/pdb-vs-fts.json", postgresData],
     [elasticsearchComparisonPath, elasticsearchComparison, 2],
     ["public/benchmarks/pdb-vs-es.json", elasticsearchComparison],
@@ -410,6 +423,11 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
       [
         `${paradedb} · ${postgres} · Elasticsearch ${elasticsearchVersion}`,
         "",
+        ...changes,
+        "",
+        "<details>",
+        "<summary>Full benchmark tables</summary>",
+        "",
         ...homepageTable(comparisons, esP95, vectorData),
         "",
         ...comparisonTable(comparisons, "PostgreSQL", "fts", postgresWorkloads),
@@ -422,6 +440,8 @@ function refreshWebsiteBenchmarks(runPath, outRoot, summaryPath) {
         ),
         "",
         `The Elasticsearch vector rows use the published Serverless DiskBBQ baseline (${(diskBbq.vectorRecall * 100).toFixed(1)}% recall).`,
+        "",
+        "</details>",
         "",
       ].join("\n"),
     );

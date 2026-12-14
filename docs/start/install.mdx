@@ -72,24 +72,6 @@ If you already self-host PostgreSQL, you can install our Postgres extension, `pg
 
 We provide prebuilt binaries for PostgreSQL 15 through 19 on Debian, Ubuntu, Red Hat Enterprise Linux, and macOS. See the [Self-Hosted PostgreSQL guide](/operate/deploy/self-hosted/extension) for supported OS versions and installation instructions for each platform.
 
-On Debian or Ubuntu, download the `.deb` package for your OS release, Postgres major version, and CPU architecture. Save it as `pg_search.deb` and run this command from the download directory.
-
-```bash
-sudo apt install ./pg_search.deb
-```
-
-Run `SHOW config_file;` in `psql` to locate `postgresql.conf`. Add `pg_search` to `shared_preload_libraries`, keeping any existing entries.
-
-```ini
-shared_preload_libraries = 'pg_search'
-```
-
-Restart Postgres, then connect to each database where you want to use ParadeDB and run the following as a superuser.
-
-```sql
-CREATE EXTENSION pg_search;
-```
-
 </Tab>
 <Tab title="Kubernetes">
 

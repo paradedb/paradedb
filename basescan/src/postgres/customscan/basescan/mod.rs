@@ -112,6 +112,7 @@ use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
 
 use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
+use pgrx::pg_sys::NullTestType::IS_NOT_NULL;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 use tantivy::snippet::SnippetGenerator;
 
@@ -316,16 +317,18 @@ impl BaseScan {
         builder: &mut CustomPathBuilder<BaseScan>,
         root: *mut pg_sys::PlannerInfo,
         rti: pg_sys::Index,
-        restrict_info: PgList<pg_sys::RestrictInfo>,
+        restrict_info: &PgList<pg_sys::RestrictInfo>,
         ri_type: RestrictInfoType,
         indexrel: &PgSearchRelation,
         uses_score_or_snippet: bool,
         has_vector_orderby: bool,
         attempt_pushdown: bool,
+        ann_null_tests: &[*mut pg_sys::Node],
         deferred_plan_quals: &mut Vec<String>,
     ) -> Option<Qual> {
         let mut state = QualExtractState {
             uses_our_operator: has_vector_orderby,
+            ann_null_tests,
             ..Default::default()
         };
         let context = PlannerContext::from_planner(root);
@@ -357,6 +360,7 @@ impl BaseScan {
             let mut partial_quals = Vec::new();
             let mut partial_state = QualExtractState {
                 uses_our_operator: has_vector_orderby,
+                ann_null_tests,
                 ..Default::default()
             };
             let mut all_skipped_are_subplans = true;
@@ -446,17 +450,11 @@ impl BaseScan {
                     qual
                 });
             }
-            let mut quals = match join_quals.len() {
+            let quals = match join_quals.len() {
                 0 => None,
                 1 => join_quals.pop(),
                 _ => Some(Qual::And(join_quals)),
             };
-
-            let quals = Self::handle_heap_expr_optimization(
-                &join_qual_state,
-                &mut quals,
-                allow_without_operator,
-            );
 
             // If we have found something to push down in the join, then we can use the join quals
             // Note: these Join quals won't help in filtering down the data (as they contain
@@ -492,8 +490,6 @@ impl BaseScan {
             return quals;
         }
 
-        let quals = Self::handle_heap_expr_optimization(&state, &mut quals, allow_without_operator);
-
         // Finally, decide whether we can actually use the extracted quals.
         // We allow custom scan if:
         // 1. The query uses a search operator or indexed vector ordering. Plain PostgreSQL
@@ -508,23 +504,6 @@ impl BaseScan {
         } else {
             None
         }
-    }
-
-    unsafe fn handle_heap_expr_optimization(
-        state: &QualExtractState,
-        quals: &mut Option<Qual>,
-        allow_without_operator: bool,
-    ) -> Option<Qual> {
-        if state.uses_heap_expr && !state.uses_our_operator && !allow_without_operator {
-            return None;
-        }
-
-        // Apply HeapExpr optimization to the base relation quals
-        if let Some(q) = quals {
-            optimize_quals_with_heap_expr(q);
-        }
-
-        quals.clone()
     }
 }
 
@@ -876,6 +855,27 @@ unsafe fn is_limit_pushdown_safe(
         && !classify_target_list_srf(root).is_unsafe()
 }
 
+unsafe fn is_vector_not_null(
+    ri: *mut pg_sys::RestrictInfo,
+    root: *mut pg_sys::PlannerInfo,
+    rti: pg_sys::Index,
+    vector_attno: pg_sys::AttrNumber,
+) -> bool {
+    let Some(test) = nodecast!(NullTest, (*ri).clause) else {
+        return false;
+    };
+    let Some(var) = nodecast!(Var, (*test).arg) else {
+        return false;
+    };
+    // Policy quals can guard other heap filters.
+    (*ri).security_level >= (*root).qual_security_level
+        && (*test).nulltesttype == IS_NOT_NULL
+        && !(*test).argisrow
+        && (*var).varno as pg_sys::Index == rti
+        && (*var).varlevelsup == 0
+        && (*var).varattno == vector_attno
+}
+
 fn finish_result_assembly_accounting(
     state: &mut CustomScanStateWrapper<BaseScan>,
     accounting: Option<(std::time::Instant, u64)>,
@@ -958,14 +958,16 @@ impl CustomScan for BaseScan {
             let paradedb_index = source_context.indexrel().unwrap();
             let topk_pathkey_info = pullup_topk_pathkeys(&source_context, root);
             let raw_limit_offset = LimitOffset::from_root(root);
-            let has_vector_orderby = raw_limit_offset.is_some()
-                && topk_pathkey_info
-                    .pathkeys()
-                    .and_then(|orders| orders.first())
-                    .is_some_and(|order| {
-                        matches!(order, OrderByStyle::VectorDistance { .. })
-                            && order.direction().is_asc()
-                    });
+            let ascending_vector_field = topk_pathkey_info
+                .pathkeys()
+                .and_then(|orders| orders.first())
+                .and_then(|order| match order {
+                    OrderByStyle::VectorDistance { name, .. } if order.direction().is_asc() => {
+                        Some(name)
+                    }
+                    _ => None,
+                });
+            let has_vector_orderby = raw_limit_offset.is_some() && ascending_vector_field.is_some();
 
             if matches!(ri_type, RestrictInfoType::None)
                 && !has_window_aggs
@@ -1021,18 +1023,41 @@ impl CustomScan for BaseScan {
                 is_select,
             )?;
 
-            let quals = Self::extract_all_possible_quals(
-                &mut builder,
-                root,
-                rti,
-                pushable_restrict_info,
-                ri_type,
-                paradedb_index,
-                maybe_needs_const_projections,
-                has_vector_orderby,
-                is_select,
-                &mut deferred_plan_quals,
-            );
+            let ann_null_tests: Vec<_> = if has_vector_orderby
+                && is_select
+                && !has_window_aggs
+                && matches!(ri_type, RestrictInfoType::BaseRelation)
+                && deferred_plan_quals.is_empty()
+                && let Some(attno) = ascending_vector_field
+                    .and_then(|field| source_context.get_attno_by_name(field.as_ref()))
+            {
+                pushable_restrict_info
+                    .iter_ptr()
+                    .filter(|&ri| is_vector_not_null(ri, root, rti, attno))
+                    .map(|ri| (*ri).clause.cast())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let extract_scan_quals =
+                |builder: &mut CustomPathBuilder<BaseScan>,
+                 provisional_null_tests: &[*mut pg_sys::Node],
+                 deferred_plan_quals: &mut Vec<String>| {
+                    Self::extract_all_possible_quals(
+                        builder,
+                        root,
+                        rti,
+                        &pushable_restrict_info,
+                        ri_type,
+                        paradedb_index,
+                        maybe_needs_const_projections,
+                        has_vector_orderby,
+                        is_select,
+                        provisional_null_tests,
+                        deferred_plan_quals,
+                    )
+                };
+            let quals = extract_scan_quals(&mut builder, &ann_null_tests, &mut deferred_plan_quals);
             // Computed after extraction, which may defer clauses of its own.
             let has_deferred_quals = !deferred_plan_quals.is_empty();
 
@@ -1050,7 +1075,7 @@ impl CustomScan for BaseScan {
             // - `None` with `has_window_aggs`: No quals were extracted (e.g., no WHERE clause),
             //   but pdb.agg() window functions require ParadeDB custom scan execution, so default to Qual::All.
             // - `None` without `has_window_aggs`: Neither quals nor window aggs exist; decline custom path.
-            let quals = match quals {
+            let mut quals = match quals {
                 Some(q) => q,
                 None if has_window_aggs => Qual::All,
                 None if whole_where_folded_away => {
@@ -1123,6 +1148,15 @@ impl CustomScan for BaseScan {
                         has_deferred_quals,
                     )
             });
+
+            if !ann_null_tests.is_empty() {
+                if limit_offset.is_some() {
+                    quals.elide_ann_null_tests(&ann_null_tests);
+                } else if !has_deferred_quals {
+                    quals = extract_scan_quals(&mut builder, &[], &mut deferred_plan_quals)?;
+                }
+            }
+            optimize_quals_with_heap_expr(&mut quals);
 
             // Get all columns referenced by this RTE throughout the entire query
             let referenced_columns = collect_maybe_fast_field_referenced_columns(rti, rel);

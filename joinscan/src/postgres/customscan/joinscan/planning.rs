@@ -2221,6 +2221,7 @@ pub(super) unsafe fn validate_order_by(
                             expr,
                             crate::postgres::var::VarContext::from_planner(root),
                             source,
+                            false,
                         )
                     {
                         let varno = (*var).varno as pg_sys::Index;
@@ -3248,6 +3249,7 @@ impl JoinSortExprKind {
                 check_expr as *mut pg_sys::Node,
                 crate::postgres::var::VarContext::from_planner(root),
                 source,
+                false,
             ) {
                 let varno = (*var).varno as pg_sys::Index;
                 if source.heap_rti == varno

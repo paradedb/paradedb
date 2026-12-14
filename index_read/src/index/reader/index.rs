@@ -2740,12 +2740,12 @@ impl SearchIndexReader {
                     .with_probe_params(probe_params(self))
                     .with_max_scan_levels(max_scan_levels);
                 if let Some(key) = distinct_by {
-                    let key = self
+                    let field = self
                         .schema
                         .tantivy_schema()
-                        .get_field(&key.root())
+                        .get_field(&key.field.root())
                         .expect("distinct key should exist in index schema");
-                    collector = collector.distinct_by(key);
+                    collector = collector.distinct_by(field, key.nulls);
                 }
                 if let Some(state) = parallel_state_holding_shared_threshold {
                     collector = collector.with_shared_threshold(std::sync::Arc::new(
@@ -3667,7 +3667,7 @@ impl SearchIndexReader {
         });
         (
             collector
-                .merge_fruits(fruits)
+                .merge_segments(fruits, on_segment)
                 .expect("vector results should merge"),
             aggregation,
         )

@@ -1,6 +1,6 @@
 -- Hash-join InList dynamic filters on string-backed join keys.
 --
--- `uuid` and tokenizer-cast text columns both store their terms as text, the
+-- `uuid` and tokenizer-cast text columns both have a term dictionary, the
 -- same as a plain `text` field, but only `text` used to convert the join-derived
 -- InList into a TermSetQuery. The others fell back to a post-search pre-filter,
 -- so the probe side read every document in the index.
@@ -167,5 +167,101 @@ LIMIT 10;
 (10 rows)
 
 RESET paradedb.hash_join_inlist_max_distinct_values;
+-- =============================================================================
+-- TEST 4: dense uuid InList
+-- =============================================================================
+-- 1,000 of 5,000 keys is past `paradedb.term_set_bitset_max_density_multi`. A numeric key
+-- of that density stays a pre-filter. A `uuid` key is still pushed into the index.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
+   Relation Tree: b INNER p
+   Join Cond: p.fk_uuid = b.id
+   Limit: 10
+   Order By: b.ordinal asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[ordinal@1 as col_1, ctid_0@0 as ctid_0], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1]
+     :   SortExec: TopK(fetch=10), expr=[ordinal@1 ASC NULLS LAST], preserve_partitioning=[false], filter=[ordinal@1 < 10], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1, row_replacements=10]
+     :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=1.00 K, output_bytes=71.8 KB, output_batches=1, ctids_fetched=1.00 K, ctids_lazy=0]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk_uuid@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=1.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=69.2 KB, array_map_created_count=0, build_input_batches=1, build_input_rows=1.00 K, input_batches=1, input_rows=1.00 K, avg_fanout=100% (1.00 K/1.00 K), output_rows_skew=0%, probe_hit_rate=100% (1.00 K/1.00 K)]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ordinal","lower_bound":null,"upper_bound":{"included":1000}}}]}}, metrics=[output_rows=1.00 K, output_bytes=31.2 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=1.00 K, output_bytes=23.4 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=1.00 K]
+(14 rows)
+
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+ ordinal 
+---------
+       1
+       2
+       3
+       4
+       5
+       6
+       7
+       8
+       9
+      10
+(10 rows)
+
+-- 3,000 keys is more than half of the terms, so the term set reads the column, not the postings.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
+   Relation Tree: b INNER p
+   Join Cond: p.fk_uuid = b.id
+   Limit: 10
+   Order By: b.ordinal asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[ordinal@1 as col_1, ctid_0@0 as ctid_0], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1]
+     :   SortExec: TopK(fetch=10), expr=[ordinal@1 ASC NULLS LAST], preserve_partitioning=[false], filter=[ordinal@1 < 10], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1, row_replacements=10]
+     :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=3.00 K, output_bytes=87.4 KB, output_batches=1, ctids_fetched=3.00 K, ctids_lazy=0]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk_uuid@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=3.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=173.5 KB, array_map_created_count=0, build_input_batches=1, build_input_rows=3.00 K, input_batches=1, input_rows=3.00 K, avg_fanout=100% (3.00 K/3.00 K), output_rows_skew=0%, probe_hit_rate=100% (3.00 K/3.00 K)]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ordinal","lower_bound":null,"upper_bound":{"included":3000}}}]}}, metrics=[output_rows=3.00 K, output_bytes=93.8 KB, output_batches=1, rows_pruned=0, rows_scanned=3.00 K]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=3.00 K, output_bytes=70.3 KB, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=3.00 K]
+(14 rows)
+
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+ ordinal 
+---------
+       1
+       2
+       3
+       4
+       5
+       6
+       7
+       8
+       9
+      10
+(10 rows)
+
 DROP TABLE strkey_probe;
 DROP TABLE strkey_build;

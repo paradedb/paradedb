@@ -1791,6 +1791,7 @@ fn resolve_in_list_substrates(
         FieldType::Str(_) => {
             search_field.exact_fast_field_for_term_set() == ExactFastField::Available
         }
+        FieldType::Bytes(opts) if search_field.is_uuid_bytes() => opts.is_fast(),
         _ => return None,
     };
     let exact_postings = if tantivy_field_type.is_indexed() {
@@ -2139,9 +2140,10 @@ fn try_convert_in_list_to_query(
     // fast-field probe inside the scorer. Keeping a dense numeric `InListExpr` as a batch-level
     // `PreFilter` instead evaluates its vectorized `static_filter` hash set over the fast-field
     // batch before heap visibility (`fetch_ctids`) and non-filter column materialization.
-    // Keyword text columns (`field.is_text()`), fields without a fast representation, and columns
-    // the segments are sorted by all push down directly (`TermSetWeight` resolves dictionary
-    // ordinals / postings or gallops the sorted column inside the search).
+    // Keyword text columns (`field.is_text()`), `uuid` bytes columns, fields without a fast
+    // representation, and columns the segments are sorted by all push down directly
+    // (`TermSetWeight` resolves dictionary ordinals / postings or gallops the sorted column
+    // inside the search).
     // On `lazy_sort` scans (`InListLinearFallback::PushToIndex`), leaving the `InList` out of
     // the Tantivy query causes the top-K collector to fill its window with non-matching rows
     // that `PreFilter` then discards, forcing expanding top-K re-queries; always push to the
@@ -2149,6 +2151,7 @@ fn try_convert_in_list_to_query(
     if linear_fallback == InListLinearFallback::KeepAsPreFilter {
         let linear_fallback_possible = field.is_fast()
             && !field.is_text()
+            && !field.is_uuid_bytes()
             && !(crate::gucs::term_set_gallop_enabled() && sorted_by_field == Some(col.name()));
         let density = in_list.list().len() as f64 / max_segment_docs.max(1) as f64;
         if linear_fallback_possible && density > crate::gucs::term_set_bitset_max_density_multi() {

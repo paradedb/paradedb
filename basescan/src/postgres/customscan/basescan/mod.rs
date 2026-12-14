@@ -316,65 +316,81 @@ impl BaseScan {
         builder: &mut CustomPathBuilder<BaseScan>,
         root: *mut pg_sys::PlannerInfo,
         rti: pg_sys::Index,
-        restrict_info: PgList<pg_sys::RestrictInfo>,
+        restrict_info: &PgList<pg_sys::RestrictInfo>,
         ri_type: RestrictInfoType,
         indexrel: &PgSearchRelation,
         uses_score_or_snippet: bool,
         has_vector_orderby: bool,
         attempt_pushdown: bool,
-        ann_vector_attno: Option<pg_sys::AttrNumber>,
+        ann_null_tests: &[*mut pg_sys::Node],
         deferred_plan_quals: &mut Vec<String>,
     ) -> Option<Qual> {
         let mut state = QualExtractState {
             uses_our_operator: has_vector_orderby,
+            ann_null_tests,
             ..Default::default()
         };
         let context = PlannerContext::from_planner(root);
 
-        let mut extracted: Vec<_> = restrict_info
-            .iter_ptr()
-            .map(|ri| {
-                let qual = extract_quals(
+        let mut quals = extract_quals(
+            &context,
+            rti,
+            restrict_info.as_ptr().cast(),
+            ri_type,
+            indexrel,
+            false, // Base relation quals should not convert external to all
+            &mut state,
+            attempt_pushdown,
+        );
+        if has_vector_orderby && restrict_info.is_empty() {
+            quals = Some(Qual::All);
+        }
+
+        // If full extraction failed (e.g., baserestrictinfo contains SubPlan from
+        // RLS policies alongside our @@@ operator), try partial extraction: extract
+        // each restrict_info item individually, skipping ones we can't handle.
+        // Only use partial extraction when ALL skipped clauses are SubPlans
+        // (which will be evaluated via plan.qual). If any non-SubPlan clause
+        // is skipped, fall back to let PostgreSQL handle the query normally.
+        //
+        // TODO: We do something similar in `collect_join_sources_base_rel`,
+        // is unification possible?
+        if quals.is_none() {
+            let mut partial_quals = Vec::new();
+            let mut partial_state = QualExtractState {
+                uses_our_operator: has_vector_orderby,
+                ann_null_tests,
+                ..Default::default()
+            };
+            let mut all_skipped_are_subplans = true;
+            for ri in restrict_info.iter_ptr() {
+                if let Some(qual) = extract_quals(
                     &context,
                     rti,
                     ri.cast(),
                     ri_type,
                     indexrel,
                     false,
-                    &mut state,
+                    &mut partial_state,
                     attempt_pushdown,
-                );
-                (ri, qual)
-            })
-            .collect();
-
-        // The original clause still identifies top-level predicates and their security levels.
-        // Use the ANN guarantee before heap-filter folding, even with heap pushdown disabled.
-        if let Some(attno) = ann_vector_attno {
-            extracted.retain(|&(ri, _)| !is_vector_not_null(ri, root, rti, attno));
-        }
-
-        let mut quals = 'assemble: {
-            let mut conjuncts = Vec::with_capacity(extracted.len());
-            let mut skipped_subplan = false;
-            for (ri, qual) in extracted {
-                match qual {
-                    Some(qual) => conjuncts.push(qual),
-                    None if is_subplan(ri.cast(), root) => skipped_subplan = true,
-                    None => break 'assemble None,
+                ) {
+                    partial_quals.push(qual);
+                } else if !is_subplan(ri.cast(), root) {
+                    all_skipped_are_subplans = false;
                 }
             }
-
-            // SubPlans are evaluated by plan.qual. Partial extraction still requires a search
-            // operator or vector ordering and at least one extracted conjunct.
-            match conjuncts.len() {
-                _ if skipped_subplan && !state.uses_our_operator => None,
-                0 if has_vector_orderby && !skipped_subplan => Some(Qual::All),
-                0 => None,
-                1 => conjuncts.pop(),
-                _ => Some(Qual::And(conjuncts)),
+            if !partial_quals.is_empty()
+                && partial_state.uses_our_operator
+                && all_skipped_are_subplans
+            {
+                state = partial_state;
+                quals = if partial_quals.len() == 1 {
+                    partial_quals.pop()
+                } else {
+                    Some(Qual::And(partial_quals))
+                };
             }
-        };
+        }
 
         let allow_without_operator =
             gucs::enable_custom_scan_without_operator() || query_has_window_agg_functions(root);
@@ -433,17 +449,11 @@ impl BaseScan {
                     qual
                 });
             }
-            let mut quals = match join_quals.len() {
+            let quals = match join_quals.len() {
                 0 => None,
                 1 => join_quals.pop(),
                 _ => Some(Qual::And(join_quals)),
             };
-
-            let quals = Self::handle_heap_expr_optimization(
-                &join_qual_state,
-                &mut quals,
-                allow_without_operator,
-            );
 
             // If we have found something to push down in the join, then we can use the join quals
             // Note: these Join quals won't help in filtering down the data (as they contain
@@ -479,8 +489,6 @@ impl BaseScan {
             return quals;
         }
 
-        let quals = Self::handle_heap_expr_optimization(&state, &mut quals, allow_without_operator);
-
         // Finally, decide whether we can actually use the extracted quals.
         // We allow custom scan if:
         // 1. The query uses a search operator or indexed vector ordering. Plain PostgreSQL
@@ -495,23 +503,6 @@ impl BaseScan {
         } else {
             None
         }
-    }
-
-    unsafe fn handle_heap_expr_optimization(
-        state: &QualExtractState,
-        quals: &mut Option<Qual>,
-        allow_without_operator: bool,
-    ) -> Option<Qual> {
-        if state.uses_heap_expr && !state.uses_our_operator && !allow_without_operator {
-            return None;
-        }
-
-        // Apply HeapExpr optimization to the base relation quals
-        if let Some(q) = quals {
-            optimize_quals_with_heap_expr(q);
-        }
-
-        quals.clone()
     }
 }
 
@@ -684,10 +675,28 @@ impl BaseScanDeclineReason {
     }
 }
 
-unsafe fn validate_scan_restrictions(
+/// Returns `Ok(())` if all predicates in `baserestrictinfo` can be fully
+/// evaluated inside custom scan. Returns `Err` if Postgres will need to apply a
+/// post-filter above the scan.
+///
+/// Used to gate:
+///   1. LIMIT pushdown: pushing LIMIT below a post-filter would cap output prematurely.
+///   2. Window aggregates (`pdb.agg()`): window aggregates require full pushdown to avoid data loss.
+unsafe fn has_non_pushable_predicates(
     rel: *mut pg_sys::RelOptInfo,
+    quals_pushed: &Option<Qual>,
+    has_deferred_quals: bool,
 ) -> Result<(), BaseScanDeclineReason> {
-    for ri in PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo).iter_ptr() {
+    // Deferred clauses run in `plan.qual`, after the scan has produced (and counted) its rows.
+    if has_deferred_quals {
+        return Err(BaseScanDeclineReason::new(
+            "WHERE clause contains predicates that must be evaluated after the scan, for example to respect row-level security policies",
+        ));
+    }
+
+    let restrict_list = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
+
+    for ri in restrict_list.iter_ptr() {
         let clause = (*ri).clause as *mut pg_sys::Node;
         if pg_sys::contain_subplans(clause) {
             return Err(BaseScanDeclineReason::new(
@@ -701,29 +710,9 @@ unsafe fn validate_scan_restrictions(
         }
     }
 
-    Ok(())
-}
-
-/// Returns `Ok(())` if all predicates in `baserestrictinfo` can be fully
-/// evaluated inside custom scan. Returns `Err` if Postgres will need to apply a
-/// post-filter above the scan.
-unsafe fn validate_window_agg_predicates(
-    rel: *mut pg_sys::RelOptInfo,
-    quals_pushed: &Option<Qual>,
-    has_deferred_quals: bool,
-) -> Result<(), BaseScanDeclineReason> {
-    // Deferred clauses run in `plan.qual`, after the scan has produced (and counted) its rows.
-    if has_deferred_quals {
-        return Err(BaseScanDeclineReason::new(
-            "WHERE clause contains predicates that must be evaluated after the scan, for example to respect row-level security policies",
-        ));
-    }
-
-    validate_scan_restrictions(rel)?;
-
     // If qual extraction returned None but restrictions exist,
     // something is being left as a post-filter.
-    if quals_pushed.is_none() && !(*rel).baserestrictinfo.is_null() {
+    if quals_pushed.is_none() && !restrict_list.is_empty() {
         let message = if crate::gucs::enable_filter_pushdown() {
             "WHERE clause contains predicates that cannot be pushed down"
         } else {
@@ -834,31 +823,35 @@ unsafe fn runs_after_lower_security_quals(
             })
 }
 
-/// Checks whether the scan can bound the query's output. Deferred quals are checked
-/// after extraction because they run above the scan.
-unsafe fn can_push_limit(
+/// Returns true if the query's LIMIT can safely be pushed into this scan node.
+///
+/// Three conditions must hold:
+///   1. This rel bounds the output cardinality (single rel, partitioned, or
+///      the preserved driving side of a LEFT LATERAL join whose ORDER BY can
+///      be satisfied by this scan). Without this, pushing LIMIT to a filtered
+///      or inner side of a join would silently truncate results.
+///   2. No non-pushable predicates sit between this scan and the LIMIT.
+///   3. No unsafe SRFs (anything other than `unnest`) in the target list.
+///
+/// Independent of whether PG's `limit_tuples` is set or the LIMIT involves a
+/// `Param`: that's the caller's policy decision.
+unsafe fn is_limit_pushdown_safe(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
     baserels: *mut pg_sys::Bitmapset,
     rti: pg_sys::Index,
-    order: &PathKeyInfo,
-    limit: &LimitOffset,
+    topk_pathkey_info: &PathKeyInfo,
+    quals: &Option<Qual>,
+    has_deferred_quals: bool,
 ) -> bool {
-    let srf = classify_target_list_srf(root);
-    // A row-preserving snippet unnest (#5573) or a rank over the same order (#5742)
-    // can consume the first N rows even when PostgreSQL clears limit_tuples.
-    let usable_limit = (*root).limit_tuples > -1.0
-        || limit.has_any_param()
-        || srf.is_safe()
-        || window_limit_pushdown_is_safe((*root).parse);
+    let rel_is_single_or_partitioned = pg_sys::bms_equal((*rel).relids, baserels)
+        || range_table::is_partitioned_table_setup(root, (*rel).relids, baserels);
+    let is_left_driven_lateral = !matches!(topk_pathkey_info, PathKeyInfo::Unusable(_))
+        && is_driving_left_join_lateral(root, rel, rti);
 
-    usable_limit
-        && !srf.is_unsafe()
-        && (pg_sys::bms_equal((*rel).relids, baserels)
-            || range_table::is_partitioned_table_setup(root, (*rel).relids, baserels)
-            || (!matches!(order, PathKeyInfo::Unusable(_))
-                && is_driving_left_join_lateral(root, rel, rti)))
-        && validate_scan_restrictions(rel).is_ok()
+    (rel_is_single_or_partitioned || is_left_driven_lateral)
+        && has_non_pushable_predicates(rel, quals, has_deferred_quals).is_ok()
+        && !classify_target_list_srf(root).is_unsafe()
 }
 
 unsafe fn is_vector_not_null(
@@ -873,13 +866,26 @@ unsafe fn is_vector_not_null(
     let Some(var) = nodecast!(Var, (*test).arg) else {
         return false;
     };
-    // Preserve policy quals, which may guard other heap filters.
+    // Policy quals can guard other heap filters.
     (*ri).security_level >= (*root).qual_security_level
         && (*test).nulltesttype == IS_NOT_NULL
         && !(*test).argisrow
         && (*var).varno as pg_sys::Index == rti
         && (*var).varlevelsup == 0
         && (*var).varattno == vector_attno
+}
+
+fn elide_ann_null_tests(quals: &mut Qual, null_tests: &[*mut pg_sys::Node]) {
+    let is_redundant = |qual: &Qual| matches!(qual, Qual::HeapExpr { expr_node, .. } if null_tests.contains(expr_node));
+    if let Qual::And(conjuncts) = quals {
+        let original_len = conjuncts.len();
+        conjuncts.retain(|qual| !is_redundant(qual));
+        if conjuncts.len() < original_len && conjuncts.len() <= 1 {
+            *quals = conjuncts.pop().unwrap_or(Qual::All);
+        }
+    } else if is_redundant(quals) {
+        *quals = Qual::All;
+    }
 }
 
 fn finish_result_assembly_accounting(
@@ -1029,42 +1035,41 @@ impl CustomScan for BaseScan {
                 is_select,
             )?;
 
-            #[cfg(feature = "pg15")]
-            let baserels = (*root).all_baserels;
-            #[cfg(not(feature = "pg15"))]
-            let baserels = (*root).all_query_rels;
-
-            let limit_candidate = raw_limit_offset
-                .filter(|_| deferred_plan_quals.is_empty())
-                .filter(|limit| {
-                    can_push_limit(root, rel, baserels, rti, &topk_pathkey_info, limit)
-                });
-
-            // ANN only visits documents with vectors. Window aggregates also read the
-            // full set of matches, so they still need the explicit null check.
-            let ann_vector_attno = limit_candidate
-                .as_ref()
-                .and(ascending_vector_field)
-                .filter(|_| {
-                    is_select
-                        && !has_window_aggs
-                        && matches!(ri_type, RestrictInfoType::BaseRelation)
-                })
-                .and_then(|field| source_context.get_attno_by_name(field.as_ref()));
-
-            let quals = Self::extract_all_possible_quals(
-                &mut builder,
-                root,
-                rti,
-                pushable_restrict_info,
-                ri_type,
-                paradedb_index,
-                maybe_needs_const_projections,
-                has_vector_orderby,
-                is_select,
-                ann_vector_attno,
-                &mut deferred_plan_quals,
-            );
+            let ann_null_tests: Vec<_> = if has_vector_orderby
+                && is_select
+                && !has_window_aggs
+                && matches!(ri_type, RestrictInfoType::BaseRelation)
+                && deferred_plan_quals.is_empty()
+                && let Some(attno) = ascending_vector_field
+                    .and_then(|field| source_context.get_attno_by_name(field.as_ref()))
+            {
+                pushable_restrict_info
+                    .iter_ptr()
+                    .filter(|&ri| is_vector_not_null(ri, root, rti, attno))
+                    .map(|ri| (*ri).clause.cast())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let extract_scan_quals =
+                |builder: &mut CustomPathBuilder<BaseScan>,
+                 provisional_null_tests: &[*mut pg_sys::Node],
+                 deferred_plan_quals: &mut Vec<String>| {
+                    Self::extract_all_possible_quals(
+                        builder,
+                        root,
+                        rti,
+                        &pushable_restrict_info,
+                        ri_type,
+                        paradedb_index,
+                        maybe_needs_const_projections,
+                        has_vector_orderby,
+                        is_select,
+                        provisional_null_tests,
+                        deferred_plan_quals,
+                    )
+                };
+            let quals = extract_scan_quals(&mut builder, &ann_null_tests, &mut deferred_plan_quals);
             // Computed after extraction, which may defer clauses of its own.
             let has_deferred_quals = !deferred_plan_quals.is_empty();
 
@@ -1072,7 +1077,7 @@ impl CustomScan for BaseScan {
             // non-pushable predicates (e.g. subqueries, volatile functions, or unpushable
             // filters when filter pushdown is disabled) that would cause silent data loss or incorrect results.
             if has_window_aggs
-                && let Err(reason) = validate_window_agg_predicates(rel, &quals, has_deferred_quals)
+                && let Err(reason) = has_non_pushable_predicates(rel, &quals, has_deferred_quals)
             {
                 pgrx::error!("Cannot execute window aggregate: {}", reason.message);
             }
@@ -1082,7 +1087,7 @@ impl CustomScan for BaseScan {
             // - `None` with `has_window_aggs`: No quals were extracted (e.g., no WHERE clause),
             //   but pdb.agg() window functions require ParadeDB custom scan execution, so default to Qual::All.
             // - `None` without `has_window_aggs`: Neither quals nor window aggs exist; decline custom path.
-            let quals = match quals {
+            let mut quals = match quals {
                 Some(q) => q,
                 None if has_window_aggs => Qual::All,
                 None if whole_where_folded_away => {
@@ -1106,6 +1111,11 @@ impl CustomScan for BaseScan {
             // states. Should consider having a separate builder for PrivateData.
             let mut custom_private = PrivateData::default();
 
+            #[cfg(feature = "pg15")]
+            let baserels = (*builder.args().root).all_baserels;
+            #[cfg(not(feature = "pg15"))]
+            let baserels = (*builder.args().root).all_query_rels;
+
             // Detect if we are in a join context (more than 1 base relation in the query)
             // If so, we want to be aggressive with parallelism to enable Parallel Hash Join
             let is_join_context = pg_sys::bms_num_members(baserels) > 1;
@@ -1113,11 +1123,52 @@ impl CustomScan for BaseScan {
             // GROUP BY (`groupClause`) or SELECT DISTINCT (`distinctClause`) above this scan: PG
             // under-costs the serial HashAggregate (see `decide_scan_parallelism`), so route these
             // through the row heuristic. Scalar aggregates leave both empty and stay cost-chosen.
-            let parse = (*root).parse;
+            let parse = (*builder.args().root).parse;
             let has_grouping = !parse.is_null()
                 && (!(*parse).groupClause.is_null() || !(*parse).distinctClause.is_null());
 
-            let limit_offset = limit_candidate.filter(|_| !has_deferred_quals);
+            // Push the LIMIT/OFFSET into this scan when one of:
+            //   - PG already proved it safe (`limit_tuples > -1.0`)
+            //   - The value is a Param (PG can't evaluate at plan time but
+            //     we can at exec time)
+            //   - A row-preserving `unnest` of a ParadeDB snippet SRF zeroed
+            //     PG's `limit_tuples`, but `limit + offset` rows here is
+            //     still enough (the paradedb SRF is non-empty by
+            //     construction on matching rows). `unnest` of a user
+            //     expression is NOT covered by this override — see #5573.
+            // `is_limit_pushdown_safe` then gates on topology + predicates +
+            // unsafe SRFs.
+            let limit_offset = raw_limit_offset.filter(|lo| {
+                let pg_says_pushable = (*builder.args().root).limit_tuples > -1.0;
+                let unnest_override = classify_target_list_srf(builder.args().root).is_safe();
+
+                // PG zeroes `limit_tuples` whenever a WindowAgg sits between the LIMIT and the
+                // scan, because in general a window function needs every row. When the window is
+                // a bare ranking over the same order as the LIMIT, the top N rows *are* the first
+                // N in window order, so feeding the WindowAgg only those N is result-preserving.
+                // This is what makes the natural RRF hybrid-search shape a Top K scan. See #5742.
+                let window_override = window_limit_pushdown_is_safe(parse);
+
+                (pg_says_pushable || lo.has_any_param() || unnest_override || window_override)
+                    && is_limit_pushdown_safe(
+                        builder.args().root,
+                        rel,
+                        baserels,
+                        rti,
+                        &topk_pathkey_info,
+                        &Some(quals.clone()),
+                        has_deferred_quals,
+                    )
+            });
+
+            if !ann_null_tests.is_empty() {
+                if limit_offset.is_some() {
+                    elide_ann_null_tests(&mut quals, &ann_null_tests);
+                } else if !has_deferred_quals {
+                    quals = extract_scan_quals(&mut builder, &[], &mut deferred_plan_quals)?;
+                }
+            }
+            optimize_quals_with_heap_expr(&mut quals);
 
             // Get all columns referenced by this RTE throughout the entire query
             let referenced_columns = collect_maybe_fast_field_referenced_columns(rti, rel);

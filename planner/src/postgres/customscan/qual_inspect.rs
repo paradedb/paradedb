@@ -726,7 +726,10 @@ impl From<&Qual> for SearchQueryInput {
 pub use storage::postgres::deparse::PlannerContext;
 
 #[derive(Default)]
-pub struct QualExtractState {
+pub struct QualExtractState<'a> {
+    /// Null tests that may be represented as heap expressions pending the ANN path decision.
+    pub ann_null_tests: &'a [*mut pg_sys::Node],
+
     /// Set whenever a predicate is evaluated via Tantivy in any form — an indexed
     /// pushdown, a search operator, or a heap-filtered expression that still rides
     /// along on the Tantivy scan. It is a diagnostic/logic marker and, on its own,
@@ -1195,7 +1198,7 @@ pub fn extract_quals(
             let nulltest = unsafe { nodecast!(NullTest, node) }?;
             // Generic plans keep optional-filter guards as parameter expressions,
             // which can include casts. Evaluate them at execution like OpExpr predicates.
-            if unsafe { (*nulltest).arg.contains_param() } {
+            if state.ann_null_tests.contains(&node) || unsafe { (*nulltest).arg.contains_param() } {
                 state.uses_heap_expr = true;
                 state.uses_tantivy_to_query = true;
                 return Some(Qual::HeapExpr {

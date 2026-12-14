@@ -90,7 +90,7 @@ $$;
 CREATE INDEX vdp_idx ON vdp
     USING paradedb (id, doc_id, (doc_name::pdb.literal), doc_uuid, tags, vec vector_l2_ops);
 
--- The nullable key can form a NULL group, so this query uses the ordinary aggregate.
+-- The collector includes a single NULL group by default.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
@@ -106,7 +106,7 @@ EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 SELECT * FROM vdp_vector_search(:'q');
 
--- A NOT NULL constraint also permits pushdown.
+-- A non-nullable key needs no predicate.
 EXPLAIN (COSTS OFF)
 SELECT id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY id ORDER BY d, id LIMIT 5;
 
@@ -149,7 +149,11 @@ FROM vdp_prepared;
 SELECT * FROM vdp_compare(:'q');
 DROP TABLE vdp_prepared;
 
--- A text key.
+-- A missing text key forms a group without decoding a dictionary term.
+\set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
+SELECT * FROM vdp_compare(:'q');
+
+-- Exclude the missing text key.
 \set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_name IS NOT NULL GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
@@ -172,8 +176,12 @@ CREATE TABLE vdj (
 );
 CREATE INDEX vdj_idx ON vdj USING paradedb (id, doc_id, vec vector_l2_ops);
 SET paradedb.global_mutable_segment_rows = 0;
-INSERT INTO vdj SELECT k, k, format('[1,%s,0]', k / 100.0)::vector FROM generate_series(1, 30) k;
-INSERT INTO vdj SELECT 100 + k, k, format('[1,%s,0.5]', k / 100.0)::vector FROM generate_series(1, 30) k;
+INSERT INTO vdj
+SELECT k, k, format('[1,%s,0]', k / 100.0)::vector FROM generate_series(1, 30) k
+UNION ALL SELECT 0, NULL, '[1,0,0]'::vector;
+INSERT INTO vdj
+SELECT 100 + k, k, format('[1,%s,0.5]', k / 100.0)::vector FROM generate_series(1, 30) k
+UNION ALL SELECT 100, NULL, '[1,0,0]'::vector;
 RESET paradedb.global_mutable_segment_rows;
 
 CREATE TABLE vdj_docs (

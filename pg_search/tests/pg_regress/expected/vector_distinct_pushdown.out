@@ -82,22 +82,26 @@ $$;
 -- ============================================================
 CREATE INDEX vdp_idx ON vdp
     USING paradedb (id, doc_id, (doc_name::pdb.literal), doc_uuid, tags, vec vector_l2_ops);
--- The nullable key can form a NULL group, so this query uses the ordinary aggregate.
+-- The collector includes a single NULL group by default.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
-                          QUERY PLAN                          
---------------------------------------------------------------
+                                                         QUERY PLAN                                                          
+-----------------------------------------------------------------------------------------------------------------------------
  Limit
-   ->  Sort
-         Sort Key: (min((vec <-> '[1,0,0]'::vector))), doc_id
-         ->  HashAggregate
-               Group Key: doc_id
-               ->  Seq Scan on vdp
-(6 rows)
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: vdp_idx (vdp)
+         Group By: doc_id
+         Aggregates: MIN(<-> distance)(pdb.vector_score(vdp))
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdp_0.pdb.vector_score(vdp)) as agg_0]
+           :     DistinctKeyLimitExec: key=doc_id@0, keys=5
+           :       CooperativeExec
+           :         PgSearchScan: table=vdp, segments=1, lazy_sort=10, distinct_by=doc_id, visibility=eager, query="all"
+(12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                           pushed                          |                        reference                         | same 
 ----------------------------------------------------------+----------------------------------------------------------+------
  1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | t
@@ -106,20 +110,23 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 -- An optional IS NOT NULL also permits a NULL group.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_id IS NOT NULL OR id = 10 GROUP BY doc_id ORDER BY d, doc_id LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
-                           QUERY PLAN                            
------------------------------------------------------------------
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   ->  Sort
-         Sort Key: (min((vec <-> '[1,0,0]'::vector))), doc_id
-         ->  HashAggregate
-               Group Key: doc_id
-               ->  Seq Scan on vdp
-                     Filter: ((doc_id IS NOT NULL) OR (id = 10))
-(7 rows)
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: vdp_idx (vdp)
+         Group By: doc_id
+         Aggregates: MIN(<-> distance)(pdb.vector_score(vdp))
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdp_0.pdb.vector_score(vdp)) as agg_0]
+           :     DistinctKeyLimitExec: key=doc_id@0, keys=5
+           :       CooperativeExec
+           :         PgSearchScan: table=vdp, segments=1, lazy_sort=10, distinct_by=doc_id, visibility=eager, query={"boolean":{"should":[{"exists":{"field":"doc_id"}},{"term":{"field":"id","value":10}}]}}
+(12 rows)
 
 SELECT * FROM vdp_compare(:'q');
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: vdp)
                           pushed                          |                        reference                         | same 
 ----------------------------------------------------------+----------------------------------------------------------+------
  1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | 1:0.00000, NULL:0.01414, 2:0.07071, 6:0.50990, 4:0.76158 | t
@@ -166,7 +173,7 @@ SELECT * FROM vdp_vector_search(:'q');
  Windows: 1
 (11 rows)
 
--- A NOT NULL constraint also permits pushdown.
+-- A non-nullable key needs no predicate.
 EXPLAIN (COSTS OFF)
 SELECT id, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY id ORDER BY d, id LIMIT 5;
                                                        QUERY PLAN                                                        
@@ -268,7 +275,15 @@ SELECT * FROM vdp_compare(:'q');
 (1 row)
 
 DROP TABLE vdp_prepared;
--- A text key.
+-- A missing text key forms a group without decoding a dictionary term.
+\set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
+SELECT * FROM vdp_compare(:'q');
+                                  pushed                                  |                                reference                                 | same 
+--------------------------------------------------------------------------+--------------------------------------------------------------------------+------
+ doc-1:0.00000, NULL:0.01414, doc-2:0.07071, doc-6:0.50990, doc-4:0.76158 | doc-1:0.00000, NULL:0.01414, doc-2:0.07071, doc-6:0.50990, doc-4:0.76158 | t
+(1 row)
+
+-- Exclude the missing text key.
 \set q 'SELECT doc_name, MIN(vec <-> ''[1,0,0]'') AS d FROM vdp WHERE doc_name IS NOT NULL GROUP BY doc_name ORDER BY d, doc_name LIMIT 5'
 EXPLAIN (COSTS OFF) :q;
                                                           QUERY PLAN                                                           
@@ -361,8 +376,12 @@ CREATE TABLE vdj (
 );
 CREATE INDEX vdj_idx ON vdj USING paradedb (id, doc_id, vec vector_l2_ops);
 SET paradedb.global_mutable_segment_rows = 0;
-INSERT INTO vdj SELECT k, k, format('[1,%s,0]', k / 100.0)::vector FROM generate_series(1, 30) k;
-INSERT INTO vdj SELECT 100 + k, k, format('[1,%s,0.5]', k / 100.0)::vector FROM generate_series(1, 30) k;
+INSERT INTO vdj
+SELECT k, k, format('[1,%s,0]', k / 100.0)::vector FROM generate_series(1, 30) k
+UNION ALL SELECT 0, NULL, '[1,0,0]'::vector;
+INSERT INTO vdj
+SELECT 100 + k, k, format('[1,%s,0.5]', k / 100.0)::vector FROM generate_series(1, 30) k
+UNION ALL SELECT 100, NULL, '[1,0,0]'::vector;
 RESET paradedb.global_mutable_segment_rows;
 CREATE TABLE vdj_docs (
     id       int PRIMARY KEY,
@@ -456,11 +475,11 @@ SELECT * FROM vdp_vector_search(:'q');
  Segments: ivf=0 flat=2 empty=0
  Clusters: probed=0 total=0
  Stop: recall=0 budget=0 exhausted=0
- Rows Scored: full_precision=0 flat=120
+ Rows Scored: full_precision=0 flat=124
  Rows Visited: total=0 filter=0 deleted=0
  Access: routed=0 located=0
  Work: charged=0.0 budget=0.0
- Distinct: groups=60 key_reads=112 term_decodes=0
+ Distinct: groups=62 key_reads=116 term_decodes=0
  Windows: 2
 (11 rows)
 

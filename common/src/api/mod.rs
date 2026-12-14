@@ -469,6 +469,12 @@ impl ScoreOrderExpr {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VectorDistinctKey {
+    pub field: FieldName,
+    pub include_nulls: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum OrderByFeature {
     Score {
         rti: u32,
@@ -497,7 +503,7 @@ pub enum OrderByFeature {
         metric: VectorMetric,
         /// A fast field the search keeps one hit per value of: each value's nearest document.
         /// `LIMIT` and `OFFSET` then count values.
-        distinct_by: Option<FieldName>,
+        distinct_by: Option<VectorDistinctKey>,
     },
 }
 

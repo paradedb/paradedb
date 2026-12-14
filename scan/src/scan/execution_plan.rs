@@ -1745,7 +1745,7 @@ impl DisplayAs for PgSearchScanPlan {
             ..
         }) = self.vector_order_by().map(|order_by| &order_by.feature)
         {
-            write!(f, ", distinct_by={key}")?;
+            write!(f, ", distinct_by={}", key.field)?;
         }
         // Only a projected deferred column leaves the scan as ordinals; a string column the
         // plan did not defer is decoded here whatever the setting says.

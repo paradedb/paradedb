@@ -25,6 +25,8 @@ use tests::fixtures::*;
 const TOAST_REPETITIONS: usize = 1000;
 const BACKGROUND_MERGE_TIMEOUT: Duration = Duration::from_secs(30);
 const BACKGROUND_MERGE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const XMIN_RELEASE_TIMEOUT: Duration = Duration::from_secs(30);
+const XMIN_RELEASE_POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 fn setup(database: &Db, cache: bool) -> PgConnection {
     let mut conn = block_on(database.connection());
@@ -36,6 +38,48 @@ fn setup(database: &Db, cache: bool) -> PgConnection {
     )
     .execute(&mut conn);
     conn
+}
+
+/// Opens a `REPEATABLE READ` snapshot on `snapshot` and returns its `txid_current()`.
+fn begin_snapshot(snapshot: &mut PgConnection) -> i64 {
+    "BEGIN ISOLATION LEVEL REPEATABLE READ".execute(snapshot);
+    let (xid,): (i64,) = "SELECT txid_current()".fetch_one(snapshot);
+    xid
+}
+
+/// Rolls back `snapshot`, then waits until no other backend in `conn`'s database has a
+/// `backend_xmin` at or before `snapshot_xid`, so that the next `VACUUM` on `conn` can remove
+/// the rows the snapshot kept alive. A background worker (such as the mutable sweep) can take
+/// its own snapshot while `snapshot` is open and still hold it after the `ROLLBACK`.
+fn rollback_and_wait_for_xmin(
+    conn: &mut PgConnection,
+    snapshot: &mut PgConnection,
+    snapshot_xid: i64,
+) {
+    "ROLLBACK".execute(snapshot);
+    let deadline = Instant::now() + XMIN_RELEASE_TIMEOUT;
+    loop {
+        "SELECT pg_stat_clear_snapshot()".execute(conn);
+        // `age()` compares xids modulo wraparound; `txid_current()` carries the epoch.
+        let holders: Vec<String> = format!(
+            "SELECT format('pid=%s backend_type=%s state=%s backend_xmin=%s query=%s',
+                           pid, backend_type, state, backend_xmin, query)
+             FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> pg_backend_pid()
+               AND backend_xmin IS NOT NULL
+               AND age(backend_xmin) >= age(({snapshot_xid} % 4294967296)::text::xid)"
+        )
+        .fetch_scalar(conn);
+        if holders.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "backends still hold an xmin at or before {snapshot_xid}: {holders:#?}"
+        );
+        sleep(XMIN_RELEASE_POLL_INTERVAL);
+    }
 }
 
 #[rstest]
@@ -61,7 +105,7 @@ fn vacuum_retains_deferred_ctids(
     }
     "DELETE FROM toast_vacuum WHERE id <= 2".execute(&mut conn);
     let mut snapshot = setup(&database, true);
-    "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT txid_current()".execute(&mut snapshot);
+    let snapshot_xid = begin_snapshot(&mut snapshot);
     format!("DELETE FROM toast_vacuum WHERE id = 3 OR ({defer_all} AND id = 4)").execute(&mut conn);
     "VACUUM (INDEX_CLEANUP ON) toast_vacuum".execute(&mut conn);
     let (surviving, deferred, indexed, bounded): (i64, i64, i64, bool) = format!(
@@ -81,7 +125,7 @@ fn vacuum_retains_deferred_ctids(
     "INSERT INTO toast_vacuum VALUES (5, 'token newest')".execute(&mut conn);
     let expected = if defer_all { vec![5] } else { vec![4, 5] };
     assert_eq!(query.fetch_scalar::<i32>(&mut conn), expected);
-    "ROLLBACK".execute(&mut snapshot);
+    rollback_and_wait_for_xmin(&mut conn, &mut snapshot, snapshot_xid);
     "VACUUM (INDEX_CLEANUP ON) toast_vacuum".execute(&mut conn);
     let (mutable,): (i64,) =
         "SELECT count(*) FROM pdb.index_info('toast_vacuum_idx') WHERE mutable"
@@ -126,7 +170,7 @@ fn merge_defers_unsafe_toast(
         Some(block_on(Db::new()))
     };
     let mut snapshot = setup(other_database.as_ref().unwrap_or(&database), cache);
-    "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT txid_current()".execute(&mut snapshot);
+    let snapshot_xid = begin_snapshot(&mut snapshot);
     "DELETE FROM toast_merge WHERE id = 1".execute(&mut conn);
     format!("VACUUM {toast_relation}").execute(&mut conn);
     let (toast_values,): (i64,) = format!("SELECT count(DISTINCT chunk_id) FROM {toast_relation}")
@@ -156,7 +200,7 @@ fn merge_defers_unsafe_toast(
             (1..=6).collect::<Vec<_>>()
         );
     }
-    "ROLLBACK".execute(&mut snapshot);
+    rollback_and_wait_for_xmin(&mut conn, &mut snapshot, snapshot_xid);
     "VACUUM toast_merge".execute(&mut conn);
     for id in target + 8..=2 * target + 8 {
         format!("INSERT INTO toast_merge VALUES ({id}, 'token newest')").execute(&mut conn);
@@ -191,7 +235,7 @@ fn background_merge_preserves_deferred_segments(
             .execute(&mut conn);
     }
     let mut snapshot = setup(&database, true);
-    "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT txid_current()".execute(&mut snapshot);
+    let snapshot_xid = begin_snapshot(&mut snapshot);
     "DELETE FROM toast_no_progress;
      ALTER INDEX toast_no_progress_idx SET (mutable_segment_rows = 0, layer_sizes = '100mb')"
         .execute(&mut conn);
@@ -241,7 +285,7 @@ fn background_merge_preserves_deferred_segments(
         query.fetch_scalar::<i32>(&mut snapshot),
         (1..=6).collect::<Vec<_>>()
     );
-    "ROLLBACK".execute(&mut snapshot);
+    rollback_and_wait_for_xmin(&mut conn, &mut snapshot, snapshot_xid);
     "VACUUM toast_no_progress".execute(&mut conn);
     let (mutable,): (i64,) =
         "SELECT count(*) FROM pdb.index_info('toast_no_progress_idx') WHERE mutable"

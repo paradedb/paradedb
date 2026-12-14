@@ -322,6 +322,10 @@ pub struct JoinScanState {
 
     /// Retained executed physical plan for EXPLAIN ANALYZE metrics extraction.
     pub physical_plan: Option<Arc<dyn ExecutionPlan>>,
+    /// The `TaskContext` `physical_plan` executed with. Under MPP, EXPLAIN ANALYZE needs it to
+    /// rewrite the plan with the dynamic filters its workers reported. Its session holds DSM
+    /// stream references, so it is dropped together with `physical_plan`.
+    pub physical_task_ctx: Option<Arc<TaskContext>>,
 
     /// Runtime MPP lifecycle for this scan (#5667: the plan comes first; workers spawn only after
     /// it exists). Initialized from `PrivateData.parallel_mode_ok` and transitions to `Disabled`
@@ -418,6 +422,7 @@ impl JoinScanState {
         self.current_batch = None;
         self.batch_index = 0;
         self.physical_plan = None;
+        self.physical_task_ctx = None;
         self.runtime = None;
         self.output_batch_col_indices.clear();
 

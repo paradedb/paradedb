@@ -24,6 +24,7 @@
 use crate::postgres::customscan::explain::ExplainFormat;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::joinscan::build::{JoinCSClause, JoinLevelExpr, RelationAlias};
+use datafusion::execution::TaskContext;
 use datafusion::physical_plan::metrics::MetricValue;
 use datafusion::physical_plan::{DisplayFormatType, ExecutionPlan};
 use datafusion_distributed::{DistributedExec, display_plan_ascii};
@@ -181,17 +182,27 @@ pub fn explain_physical_plan(plan: &Arc<dyn ExecutionPlan>, explainer: &mut Expl
     }
 }
 
-/// Merges MPP worker metrics if we are the leader. If the merge times out or fails,
+/// Merges MPP worker metrics, and the dynamic filters the workers reported when `task_ctx` (the
+/// context `plan` executed with) is given, if we are the leader. If the merge times out or fails,
 /// it appends a warning to the explainer and returns the original plan.
 pub fn get_plan_with_merged_metrics(
     plan: &Arc<dyn ExecutionPlan>,
+    task_ctx: Option<&Arc<TaskContext>>,
     is_leader: bool,
     has_runtime: bool,
     explainer: &mut Explainer,
 ) -> Arc<dyn ExecutionPlan> {
     if is_leader && has_runtime {
-        if let Some(merged) = crate::postgres::customscan::mpp::glue::merge_worker_metrics(plan) {
-            return merged;
+        if let Some(merged) =
+            crate::postgres::customscan::mpp::glue::merge_worker_metrics(plan, task_ctx)
+        {
+            if let Some(error) = merged.dynamic_filter_error {
+                explainer.add_text(
+                    "  (worker dynamic filters unavailable; they display as empty)",
+                    error,
+                );
+            }
+            return merged.plan;
         }
         explainer.add_text(
             "  (worker metrics incomplete; a worker may not have reported)",

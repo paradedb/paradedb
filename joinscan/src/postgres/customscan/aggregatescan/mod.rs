@@ -1007,6 +1007,7 @@ impl CustomScan for AggregateScan {
                     runtime_context: None,
                     runtime: None,
                     physical_plan: None,
+                    physical_task_ctx: None,
                     stream: None,
                     current_batch: None,
                     batch_row_idx: 0,
@@ -1404,6 +1405,7 @@ impl AggregateScan {
             &mut df_state.stream,
             &mut df_state.current_batch,
             &mut df_state.physical_plan,
+            &mut df_state.physical_task_ctx,
             &mut df_state.runtime,
             &mut df_state.mpp,
             &df_state.spilled,
@@ -1562,6 +1564,7 @@ impl AggregateScan {
             };
             get_plan_with_merged_metrics(
                 &plan,
+                df_state.physical_task_ctx.as_ref(),
                 df_state.mpp.is_active(),
                 df_state.runtime.is_some(),
                 explainer,
@@ -2497,6 +2500,7 @@ impl AggregateScan {
                 ));
                 Arc::new(clone_task_context_with_config(&task_ctx, cfg))
             };
+            df_state.physical_task_ctx = Some(Arc::clone(&task_ctx));
             let stream = {
                 let _guard = runtime.enter();
                 match physical_plan.execute(0, task_ctx) {

@@ -183,34 +183,30 @@ impl VectorSortDecline {
         })
     }
 
-    /// The planner warning for this decline. The message names the cause and the action and
-    /// points at the HINT, so a client that shows only the message still says what to do. The
-    /// HINT gives the rewrite and, for a shape not supported yet, a feature request.
+    /// The planner warning for this decline. The message holds the cause and the cost. The HINT
+    /// holds the fix or, for a shape not supported yet, the query that works and a feature request.
     pub fn warning(&self) -> WarningText {
         let column = &self.column;
         let operator = self.operator;
         let distance = format!("{column} {} <query vector>", operator.operator());
         let rrf = "reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf)";
         let request = feature_request("this feature");
-        let (cause, action, hint): (String, &str, String) = match &self.reason {
+        let (cause, hint): (String, String) = match &self.reason {
             VectorSortReason::NotFirstKey => (
                 format!("{distance} is not its first key"),
-                "Put the distance first as shown in the HINT.",
                 format!(
                     "Use ORDER BY {distance}, followed by sortable index columns as tiebreakers."
                 ),
             ),
             VectorSortReason::Descending => (
                 "the distance is sorted DESC".into(),
-                "Farthest-first search is not supported yet; use the nearest-first form shown in \
-                 the HINT.",
                 format!(
-                    "Remove DESC: ORDER BY {distance} returns the nearest rows first. {request}"
+                    "Remove DESC: ORDER BY {distance} returns the nearest rows first. \
+                     Farthest-first search is not supported yet. {request}"
                 ),
             ),
             VectorSortReason::NullsFirst => (
                 "the distance is sorted NULLS FIRST".into(),
-                "Use NULLS LAST as shown in the HINT.",
                 format!(
                     "Use ORDER BY {distance}; NULLS LAST is the default. The index never returns \
                      rows with a NULL {column}, so select them separately with WHERE {column} IS \
@@ -219,7 +215,6 @@ impl VectorSortDecline {
             ),
             VectorSortReason::TooManyKeys { max } => (
                 format!("it has more than {max} keys"),
-                "Remove tiebreakers as shown in the HINT.",
                 format!(
                     "Keep ORDER BY {distance} and at most {} tiebreakers.",
                     max.saturating_sub(1)
@@ -228,7 +223,6 @@ impl VectorSortDecline {
             VectorSortReason::ScoreTiebreak => (
                 "pdb.score() breaks distance ties, and a vector search computes no BM25 score"
                     .into(),
-                "Break ties with an index column as shown in the HINT.",
                 format!(
                     "Break ties with a sortable index column, as in ORDER BY {distance}, \
                      <column>. To rank by BM25 and distance together, use {rrf}."
@@ -249,7 +243,6 @@ impl VectorSortDecline {
                 };
                 (
                     cause,
-                    "Make the tiebreaker sortable as shown in the HINT.",
                     format!(
                         "Index {subject} as a sortable column; a text column needs the literal or \
                          literal normalized tokenizer, such as {example}::pdb.literal. Or break \
@@ -261,7 +254,6 @@ impl VectorSortDecline {
                 "the query also selects pdb.score() from this table, and a vector search computes \
                  no BM25 score"
                     .into(),
-                "Remove pdb.score() or combine the searches as shown in the HINT.",
                 format!(
                     "Remove pdb.score() from the SELECT list. To rank by BM25 and distance \
                      together, use {rrf}. Scoring the rows of a vector search is not supported \
@@ -276,11 +268,10 @@ impl VectorSortDecline {
                 };
                 (
                     format!("the distance {distance} is inside an expression"),
-                    "Order by the distance itself as shown in the HINT.",
                     format!(
-                        "If the expression is a similarity such as {similarity}, ORDER BY \
-                         {distance} returns the rows in the same order as ORDER BY {similarity} \
-                         DESC; compute the similarity in the SELECT list."
+                        "Use ORDER BY {distance}. If the expression is a similarity such as \
+                         {similarity}, this returns the rows in the same order as ORDER BY \
+                         {similarity} DESC; compute the similarity in the SELECT list."
                     ),
                 )
             }
@@ -288,7 +279,6 @@ impl VectorSortDecline {
                 format!(
                     "the distance is computed on an expression of \"{column}\", such as a cast"
                 ),
-                "Compute the distance on the column itself as shown in the HINT.",
                 format!(
                     "Use ORDER BY {distance}. The index already scores quantized vectors, so a \
                      halfvec cast or a truncated prefix is not needed for speed."
@@ -296,7 +286,6 @@ impl VectorSortDecline {
             ),
             VectorSortReason::QueryVectorFromRow => (
                 "the query vector depends on the current row".into(),
-                "Pass one query vector for the whole query as shown in the HINT.",
                 format!(
                     "Pass the query vector as a literal or a bind parameter. In a single-table \
                      query, a scalar subquery that does not reference the outer query also works. \
@@ -305,12 +294,10 @@ impl VectorSortDecline {
             ),
             VectorSortReason::QueryVectorVolatile => (
                 "the query vector calls a volatile function".into(),
-                "Compute the query vector first as shown in the HINT.",
                 "Compute the query vector before the query and pass it as a bind parameter.".into(),
             ),
             VectorSortReason::QueryVectorSubquery => (
                 "the query vector of a join is a subquery".into(),
-                "Pass the query vector as a parameter as shown in the HINT.",
                 format!(
                     "In a join, pass the query vector as a literal or a bind parameter. A subquery \
                      query vector in a join is not supported yet. {request}"
@@ -324,7 +311,6 @@ impl VectorSortDecline {
                     index.opclass_name(),
                     index.description(),
                 ),
-                "Match the operator to the index as shown in the HINT.",
                 format!(
                     "Use ORDER BY {column} {} <query vector>, or rebuild the index with {column} \
                      {} in its column list.",
@@ -336,7 +322,7 @@ impl VectorSortDecline {
         WarningText {
             message: format!(
                 "ORDER BY on \"{column}\" does not use the ParadeDB index because {cause}, so \
-                 PostgreSQL sorts every matching row. {action}"
+                 PostgreSQL sorts every matching row"
             ),
             hint: Some(hint),
         }
@@ -526,37 +512,36 @@ mod tests {
                 }
                 .warning();
 
-                // Message: the column, the cause, the cost, then an action that points at the HINT.
+                // Message: one sentence with the column, the cause and the cost. The fix is the HINT's.
                 let message = &text.message;
-                let (cause, action) = message
+                let cause = message
                     .strip_prefix(
                         "ORDER BY on \"embedding\" does not use the ParadeDB index because ",
                     )
-                    .and_then(|rest| rest.split_once(", so PostgreSQL sorts every matching row. "))
+                    .and_then(|rest| rest.strip_suffix(", so PostgreSQL sorts every matching row"))
                     .unwrap_or_else(|| panic!("{reason:?}: {message}"));
                 assert!(
                     cause.starts_with(|c: char| c.is_lowercase()),
                     "{reason:?}: {message}"
                 );
-                assert!(
-                    action.starts_with(|c: char| c.is_uppercase()),
-                    "{reason:?}: {message}"
-                );
-                assert!(
-                    action.ends_with("shown in the HINT."),
-                    "{reason:?}: {message}"
-                );
-                assert!(!message.contains("vector index"), "{reason:?}: {message}");
+                for phrase in [". ", "HINT", "not supported yet", "vector index"] {
+                    assert!(!message.contains(phrase), "{reason:?}: {message}");
+                }
 
-                // HINT: full sentences, ending with the feature request exactly where the shape
-                // is not supported yet.
+                // HINT: full sentences. It says "not supported yet" and ends with the feature
+                // request exactly where the shape is not supported yet.
                 let hint = text.hint.expect("every vector warning has a HINT");
                 assert!(
                     hint.starts_with(|c: char| c.is_uppercase()),
                     "{reason:?}: {hint}"
                 );
                 assert_eq!(
-                    hint.ends_with(&request),
+                    hint.ends_with(&format!(" not supported yet. {request}")),
+                    not_supported_yet(&reason),
+                    "{reason:?}: {hint}"
+                );
+                assert_eq!(
+                    hint.contains("not supported yet"),
                     not_supported_yet(&reason),
                     "{reason:?}: {hint}"
                 );
@@ -588,8 +573,7 @@ mod tests {
             text.message,
             "ORDER BY on \"vec\" does not use the ParadeDB index because it uses <-> (L2 \
              distance) and the index stores \"vec\" with vector_cosine_ops (cosine distance), so \
-             PostgreSQL sorts every matching row. Match the operator to the index as shown in \
-             the HINT."
+             PostgreSQL sorts every matching row"
         );
         assert_eq!(
             text.hint.as_deref(),

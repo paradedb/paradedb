@@ -9,14 +9,14 @@ If a vector query is slow or returns unexpected rows, start with `EXPLAIN`.
 
 ## A Query Does Not Use the Vector Index
 
-Look for `Exec Method: TopKScanExecState` and check whether the plan has a `Sort` node. When the index cannot serve a vector `ORDER BY ... LIMIT`, Postgres sorts the rows and ParadeDB raises a warning that names the vector column, the cause, and what to do. Its `HINT` gives the query to write instead:
+Look for `Exec Method: TopKScanExecState` and check whether the plan has a `Sort` node. When the index cannot serve a vector `ORDER BY ... LIMIT`, Postgres sorts the rows and ParadeDB raises a warning that names the vector column and the cause. Its `HINT` gives the fix or, for a shape that is not supported yet, the query that works today and a link to request the shape:
 
 ```csv
-WARNING:  ORDER BY on "embedding" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: mock_items)
-HINT:  Remove DESC: ORDER BY embedding <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "embedding" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: mock_items)
+HINT:  Remove DESC: ORDER BY embedding <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ```
 
-If your client shows only the `WARNING` line, run `\set VERBOSITY default` in `psql` to see the `HINT`. For a shape that is not supported yet, the `HINT` ends with a link to request it.
+If your client shows only the `WARNING` line, run `\set VERBOSITY default` in `psql` to see the `HINT`.
 
 | Cause in the warning                                                 | What to do                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

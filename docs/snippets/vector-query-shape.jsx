@@ -42,7 +42,7 @@ export const VectorQueryShape = () => {
       verdict: "Postgres sort",
       line: "The index was built for cosine distance. This operator asks for L2.",
       warning:
-        'ORDER BY on "embedding" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "embedding" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT.',
+        'ORDER BY on "embedding" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "embedding" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row',
       hint: "Use ORDER BY embedding <=> <query vector>, or rebuild the index with embedding vector_l2_ops in its column list.",
       plan: ["Limit", "  ->  *Sort", "        ->  Seq Scan on mock_items"],
     },

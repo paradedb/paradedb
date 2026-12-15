@@ -397,7 +397,7 @@ Click a highlighted part of the query to see how changing it affects the `EXPLAI
 
 ### Unsupported Query Shapes
 
-These shapes return PostgreSQL's rows and raise a [warning](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index) that names the reason:
+These shapes don't use the vector index: PostgreSQL computes the distance for every matching row and sorts them, and the planner raises a [warning](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index) that names the reason:
 
 | Shape                                            | Example                                                                      |
 | ------------------------------------------------ | ---------------------------------------------------------------------------- |

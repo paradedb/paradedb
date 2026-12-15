@@ -289,6 +289,11 @@ SELECT :'rows_on' AS rows_on, :'rows_off' AS rows_off,
 
 SET paradedb.planner_warnings = 'error';
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3;
+
+-- Two declines in one statement: one ERROR with both causes and the HINT of each.
+(SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3)
+UNION ALL
+(SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <-> '[1,0,0]' LIMIT 3);
 RESET paradedb.planner_warnings;
 
 DROP TABLE vsw_parents;

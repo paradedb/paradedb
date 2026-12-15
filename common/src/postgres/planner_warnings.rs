@@ -123,7 +123,7 @@ impl ToWarningContexts for Vec<String> {
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
 /// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause"),
-///   with an optional DETAIL and HINT
+///   with an optional HINT
 /// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
 ///   Supported types:
 ///   - `()`: No context (global warning)
@@ -142,7 +142,7 @@ pub fn add_planner_warning<S1: Into<String>, C: ToWarningContexts>(
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
 /// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause"),
-///   with an optional DETAIL and HINT
+///   with an optional HINT
 /// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
 /// * `details` - Additional details (e.g. types) to union for this warning.
 pub fn add_detailed_planner_warning<

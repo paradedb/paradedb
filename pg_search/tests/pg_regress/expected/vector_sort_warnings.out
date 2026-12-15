@@ -68,7 +68,7 @@ SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' LIMIT 3;
 -- NotFirstKey
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY rating, vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row. Put the distance first as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns as tiebreakers.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -84,7 +84,7 @@ HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns a
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY rating, vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row. Put the distance first as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns as tiebreakers.
  id 
 ----
@@ -96,8 +96,8 @@ HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns a
 -- Descending
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: vsw)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -112,8 +112,8 @@ HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows fir
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: vsw)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
   6
@@ -124,7 +124,7 @@ HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows fir
 -- NullsFirst
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' NULLS FIRST LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -140,7 +140,7 @@ HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' NULLS FIRST LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
  id 
 ----
@@ -153,7 +153,7 @@ HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax'
 ORDER BY vec <=> '[1,0,0]', id, rating, a1, a2, a3 LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it has more than 5 keys, so PostgreSQL sorts every matching row. Remove tiebreakers as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it has more than 5 keys, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Keep ORDER BY vec <=> <query vector> and at most 4 tiebreakers.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -170,7 +170,7 @@ HINT:  Keep ORDER BY vec <=> <query vector> and at most 4 tiebreakers.
 
 SELECT id FROM vsw WHERE body @@@ 'tax'
 ORDER BY vec <=> '[1,0,0]', id, rating, a1, a2, a3 LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it has more than 5 keys, so PostgreSQL sorts every matching row. Remove tiebreakers as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it has more than 5 keys, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Keep ORDER BY vec <=> <query vector> and at most 4 tiebreakers.
  id 
 ----
@@ -182,7 +182,7 @@ HINT:  Keep ORDER BY vec <=> <query vector> and at most 4 tiebreakers.
 -- ScoreTiebreak
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]', pdb.score(id) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Break ties with an index column as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query vector>, <column>. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf).
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -198,7 +198,7 @@ HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query ve
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]', pdb.score(id) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Break ties with an index column as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query vector>, <column>. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf).
  id 
 ----
@@ -210,7 +210,7 @@ HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query ve
 -- TiebreakerNotSortable
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]', body LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because a tiebreaker is not a sortable index column, so PostgreSQL sorts every matching row. Make the tiebreaker sortable as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because a tiebreaker is not a sortable index column, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Index the tiebreaker as a sortable column; a text column needs the literal or literal normalized tokenizer, such as <column>::pdb.literal. Or break ties with a column that is already sortable.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -226,7 +226,7 @@ HINT:  Index the tiebreaker as a sortable column; a text column needs the litera
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]', body LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because a tiebreaker is not a sortable index column, so PostgreSQL sorts every matching row. Make the tiebreaker sortable as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because a tiebreaker is not a sortable index column, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Index the tiebreaker as a sortable column; a text column needs the literal or literal normalized tokenizer, such as <column>::pdb.literal. Or break ties with a column that is already sortable.
  id 
 ----
@@ -238,7 +238,7 @@ HINT:  Index the tiebreaker as a sortable column; a text column needs the litera
 -- ScoreSelected
 EXPLAIN (COSTS OFF)
 SELECT id, pdb.score(id) FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Remove pdb.score() or combine the searches as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf). Scoring the rows of a vector search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -254,7 +254,7 @@ HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance tog
 (9 rows)
 
 SELECT id, pdb.score(id) FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Remove pdb.score() or combine the searches as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf). Scoring the rows of a vector search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id |    score    
 ----+-------------
@@ -266,8 +266,8 @@ HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance tog
 -- WrappedDistance
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY 1 - (vec <=> '[1,0,0]') DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row. Order by the distance itself as shown in the HINT. (table: vsw)
-HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), ORDER BY vec <=> <query vector> returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity such as 1 - (vec <=> <query vector>), this returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -282,8 +282,8 @@ HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), O
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY 1 - (vec <=> '[1,0,0]') DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row. Order by the distance itself as shown in the HINT. (table: vsw)
-HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), ORDER BY vec <=> <query vector> returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity such as 1 - (vec <=> <query vector>), this returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
  id 
 ----
   6
@@ -295,7 +295,7 @@ HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), O
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax'
 ORDER BY vec::halfvec(3) <=> '[1,0,0]'::halfvec(3) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is computed on an expression of "vec", such as a cast, so PostgreSQL sorts every matching row. Compute the distance on the column itself as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is computed on an expression of "vec", such as a cast, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>. The index already scores quantized vectors, so a halfvec cast or a truncated prefix is not needed for speed.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -312,7 +312,7 @@ HINT:  Use ORDER BY vec <=> <query vector>. The index already scores quantized v
 
 SELECT id FROM vsw WHERE body @@@ 'tax'
 ORDER BY vec::halfvec(3) <=> '[1,0,0]'::halfvec(3) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is computed on an expression of "vec", such as a cast, so PostgreSQL sorts every matching row. Compute the distance on the column itself as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is computed on an expression of "vec", such as a cast, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>. The index already scores quantized vectors, so a halfvec cast or a truncated prefix is not needed for speed.
  id 
 ----
@@ -325,7 +325,7 @@ HINT:  Use ORDER BY vec <=> <query vector>. The index already scores quantized v
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax'
 ORDER BY vec <=> (CASE WHEN random() < 2 THEN '[1,0,0]'::vector END) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector calls a volatile function, so PostgreSQL sorts every matching row. Compute the query vector first as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector calls a volatile function, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Compute the query vector before the query and pass it as a bind parameter.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -342,7 +342,7 @@ HINT:  Compute the query vector before the query and pass it as a bind parameter
 
 SELECT id FROM vsw WHERE body @@@ 'tax'
 ORDER BY vec <=> (CASE WHEN random() < 2 THEN '[1,0,0]'::vector END) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector calls a volatile function, so PostgreSQL sorts every matching row. Compute the query vector first as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector calls a volatile function, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Compute the query vector before the query and pass it as a bind parameter.
  id 
 ----
@@ -354,7 +354,7 @@ HINT:  Compute the query vector before the query and pass it as a bind parameter
 -- MetricMismatch
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <-> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
                                                                        QUERY PLAN                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -370,7 +370,7 @@ HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector
 (9 rows)
 
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <-> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
  id 
 ----
@@ -410,8 +410,8 @@ SELECT id FROM vsw ORDER BY vec <=> '[1,0,0]' LIMIT 3;
 -- Descending
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: vsw)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                       QUERY PLAN                      
 ------------------------------------------------------
  Limit
@@ -421,8 +421,8 @@ HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows fir
 (4 rows)
 
 SELECT id FROM vsw ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: vsw)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
   6
@@ -433,7 +433,7 @@ HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows fir
 -- NullsFirst
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw ORDER BY vec <=> '[1,0,0]' NULLS FIRST LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
                          QUERY PLAN                          
 -------------------------------------------------------------
@@ -444,7 +444,7 @@ HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index
 (4 rows)
 
 SELECT id FROM vsw ORDER BY vec <=> '[1,0,0]' NULLS FIRST LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
  id 
 ----
@@ -456,8 +456,8 @@ HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index
 -- WrappedDistance
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw ORDER BY 1 - (vec <=> '[1,0,0]') DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row. Order by the distance itself as shown in the HINT. (table: vsw)
-HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), ORDER BY vec <=> <query vector> returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity such as 1 - (vec <=> <query vector>), this returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
                                    QUERY PLAN                                   
 --------------------------------------------------------------------------------
  Limit
@@ -467,8 +467,8 @@ HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), O
 (4 rows)
 
 SELECT id FROM vsw ORDER BY 1 - (vec <=> '[1,0,0]') DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row. Order by the distance itself as shown in the HINT. (table: vsw)
-HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), ORDER BY vec <=> <query vector> returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity such as 1 - (vec <=> <query vector>), this returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
  id 
 ----
   6
@@ -482,7 +482,7 @@ SELECT o.n, s.id
 FROM (VALUES (1, '[1,0,0]'::vector), (2, '[0,1,0]'::vector)) o(n, v)
 CROSS JOIN LATERAL (SELECT id FROM vsw ORDER BY vec <=> o.v LIMIT 1) s
 ORDER BY o.n;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row. Pass one query vector for the whole query as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Pass the query vector as a literal or a bind parameter. In a single-table query, a scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                             QUERY PLAN                            
 ------------------------------------------------------------------
@@ -500,7 +500,7 @@ SELECT o.n, s.id
 FROM (VALUES (1, '[1,0,0]'::vector), (2, '[0,1,0]'::vector)) o(n, v)
 CROSS JOIN LATERAL (SELECT id FROM vsw ORDER BY vec <=> o.v LIMIT 1) s
 ORDER BY o.n;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row. Pass one query vector for the whole query as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Pass the query vector as a literal or a bind parameter. In a single-table query, a scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  n | id 
 ---+----
@@ -511,7 +511,7 @@ HINT:  Pass the query vector as a literal or a bind parameter. In a single-table
 -- MetricMismatch
 EXPLAIN (COSTS OFF)
 SELECT id FROM vsw ORDER BY vec <-> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
                    QUERY PLAN                    
 -------------------------------------------------
@@ -522,7 +522,7 @@ HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector
 (4 rows)
 
 SELECT id FROM vsw ORDER BY vec <-> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
  id 
 ----
@@ -572,7 +572,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.rating, c.vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row. Put the distance first as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns as tiebreakers.
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -601,7 +601,7 @@ HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns a
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.rating, c.vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row. Put the distance first as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because vec <=> <query vector> is not its first key, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>, followed by sortable index columns as tiebreakers.
  id 
 ----
@@ -615,8 +615,8 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]' DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (tables: c, p)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (tables: c, p)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
  Limit
@@ -644,8 +644,8 @@ HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows fir
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]' DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (tables: c, p)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (tables: c, p)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
   6
@@ -658,7 +658,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]' NULLS FIRST LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -687,7 +687,7 @@ HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]' NULLS FIRST LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
  id 
 ----
@@ -701,7 +701,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]', pdb.score(c.id) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Break ties with an index column as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query vector>, <column>. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf).
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -730,7 +730,7 @@ HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query ve
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]', pdb.score(c.id) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Break ties with an index column as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because pdb.score() breaks distance ties, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Break ties with a sortable index column, as in ORDER BY vec <=> <query vector>, <column>. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf).
  id 
 ----
@@ -744,7 +744,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]', c.body LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the tiebreaker "body" is not a sortable index column, so PostgreSQL sorts every matching row. Make the tiebreaker sortable as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the tiebreaker "body" is not a sortable index column, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Index body as a sortable column; a text column needs the literal or literal normalized tokenizer, such as body::pdb.literal. Or break ties with a column that is already sortable.
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -773,7 +773,7 @@ HINT:  Index body as a sortable column; a text column needs the literal or liter
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]', c.body LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the tiebreaker "body" is not a sortable index column, so PostgreSQL sorts every matching row. Make the tiebreaker sortable as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the tiebreaker "body" is not a sortable index column, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Index body as a sortable column; a text column needs the literal or literal normalized tokenizer, such as body::pdb.literal. Or break ties with a column that is already sortable.
  id 
 ----
@@ -787,7 +787,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id, pdb.score(c.id) FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Remove pdb.score() or combine the searches as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf). Scoring the rows of a vector search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -816,7 +816,7 @@ HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance tog
 SELECT c.id, pdb.score(c.id) FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Remove pdb.score() or combine the searches as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf). Scoring the rows of a vector search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id | score 
 ----+-------
@@ -830,8 +830,8 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY 1 - (c.vec <=> '[1,0,0]') DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row. Order by the distance itself as shown in the HINT. (tables: c, p)
-HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), ORDER BY vec <=> <query vector> returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row (tables: c, p)
+HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity such as 1 - (vec <=> <query vector>), this returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
  Limit
@@ -859,8 +859,8 @@ HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), O
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY 1 - (c.vec <=> '[1,0,0]') DESC LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row. Order by the distance itself as shown in the HINT. (tables: c, p)
-HINT:  If the expression is a similarity such as 1 - (vec <=> <query vector>), ORDER BY vec <=> <query vector> returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance vec <=> <query vector> is inside an expression, so PostgreSQL sorts every matching row (tables: c, p)
+HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity such as 1 - (vec <=> <query vector>), this returns the rows in the same order as ORDER BY 1 - (vec <=> <query vector>) DESC; compute the similarity in the SELECT list.
  id 
 ----
   6
@@ -873,7 +873,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> (SELECT vec FROM vsw WHERE id = 1) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector of a join is a subquery, so PostgreSQL sorts every matching row. Pass the query vector as a parameter as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector of a join is a subquery, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  In a join, pass the query vector as a literal or a bind parameter. A subquery query vector in a join is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -905,7 +905,7 @@ HINT:  In a join, pass the query vector as a literal or a bind parameter. A subq
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> (SELECT vec FROM vsw WHERE id = 1) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector of a join is a subquery, so PostgreSQL sorts every matching row. Pass the query vector as a parameter as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector of a join is a subquery, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  In a join, pass the query vector as a literal or a bind parameter. A subquery query vector in a join is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
@@ -919,7 +919,7 @@ EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <-> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
@@ -948,7 +948,7 @@ HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <-> '[1,0,0]' LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row. Match the operator to the index as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
  id 
 ----
@@ -970,7 +970,7 @@ WITH bm25 AS MATERIALIZED (
 SELECT n.id, n.score = b.score AS bm25_score
 FROM nearest n JOIN bm25 b USING (id)
 ORDER BY n.id;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row. Remove pdb.score() or combine the searches as shown in the HINT. (table: vsw)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query also selects pdb.score() from this table, and a vector search computes no BM25 score, so PostgreSQL sorts every matching row (table: vsw)
 HINT:  Remove pdb.score() from the SELECT list. To rank by BM25 and distance together, use reciprocal rank fusion (https://www.paradedb.com/docs/reference/hybrid/rrf). Scoring the rows of a vector search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id | bm25_score 
 ----+------------
@@ -992,7 +992,7 @@ SELECT string_agg(id::text, ',') AS rows_on FROM (
     WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
     ORDER BY c.vec <=> '[1,0,0]' NULLS FIRST LIMIT 3
 ) s \gset
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row. Use NULLS LAST as shown in the HINT. (tables: c, p)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (tables: c, p)
 HINT:  Use ORDER BY vec <=> <query vector>; NULLS LAST is the default. The index never returns rows with a NULL vec, so select them separately with WHERE vec IS NULL.
 SELECT set_config('paradedb.enable_join_custom_scan', 'off', true) AS join_custom_scan;
  join_custom_scan 
@@ -1018,8 +1018,17 @@ SELECT :'rows_on' AS rows_on, :'rows_off' AS rows_off,
 -- ============================================================
 SET paradedb.planner_warnings = 'error';
 SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3;
-ERROR:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row. Farthest-first search is not supported yet; use the nearest-first form shown in the HINT. (table: vsw)
-HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+ERROR:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+-- Two declines in one statement: one ERROR with both causes and the HINT of each.
+(SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <=> '[1,0,0]' DESC LIMIT 3)
+UNION ALL
+(SELECT id FROM vsw WHERE body @@@ 'tax' ORDER BY vec <-> '[1,0,0]' LIMIT 3);
+ERROR:  ParadeDB planner scan errors:
+- ORDER BY on "vec" does not use the ParadeDB index because it uses <-> (L2 distance) and the index stores "vec" with vector_cosine_ops (cosine distance), so PostgreSQL sorts every matching row (table: vsw)
+- ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: vsw)
+HINT:  Use ORDER BY vec <=> <query vector>, or rebuild the index with vec vector_l2_ops in its column list.
+Remove DESC: ORDER BY vec <=> <query vector> returns the nearest rows first. Farthest-first search is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 RESET paradedb.planner_warnings;
 DROP TABLE vsw_parents;
 DROP TABLE vsw;

@@ -192,11 +192,6 @@ jobs:
         with:
           packages: libsecret-1-dev libopenblas-dev lld
 
-      - name: Install Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: "24"
-
       - name: Install Ruby
         uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1
         with:

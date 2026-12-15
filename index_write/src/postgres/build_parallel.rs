@@ -402,6 +402,17 @@ impl<'a> BuildWorker<'a> {
             let per_worker_memory_budget =
                 gucs::adjust_maintenance_work_mem(nparticipants).get() / nparticipants;
 
+            // Load the tokenizer dictionaries before the budget starts. They live for the rest
+            // of the process and are not working memory of the build, matching how Postgres
+            // treats `maintenance_work_mem`. Charging them would also depend on whether this
+            // backend had already loaded them. Indexing reads only each field's own tokenizer.
+            let schema = self.indexrel.schema()?;
+            for (field, _) in schema.categorized_fields().iter() {
+                if let Some(tokenizer) = field.field_config().tokenizer() {
+                    tokenizer.preload_dictionaries();
+                }
+            }
+
             // TODO: make less conservative
             with_budget(
                 per_worker_memory_budget * 7,

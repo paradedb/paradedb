@@ -36,7 +36,7 @@ use cost::{
     parallel_divisor, topk_can_prune_for_method,
 };
 
-use planner::postgres::customscan::vector_cost::VectorWork;
+use planner::postgres::customscan::vector_cost;
 use std::ffi::CStr;
 use std::num::NonZeroUsize;
 use std::ptr::addr_of_mut;
@@ -1351,23 +1351,22 @@ impl CustomScan for BaseScan {
 
                 // Decide the policy first: its reason gates the path cost below.
                 let policy = if let Some(VectorFilterPlan::Planned(strategy)) = vector_filter_plan {
+                    let work = vector_field.as_ref().and_then(|field| {
+                        vector_cost::VectorWork::for_query(
+                            strategy,
+                            estimation_query
+                                .resolve(query.clone())
+                                .unwrap_or(query.clone()),
+                            (*rel).tuples.max(1.0),
+                            selectivity,
+                            field,
+                            source_context.indexrel().unwrap().options(),
+                        )
+                    });
                     WorkerPathPolicy::for_vector_topk(
                         strategy,
                         available_workers(),
-                        || {
-                            let filter = estimation_query
-                                .resolve(query.clone())
-                                .unwrap_or_else(|_| query.clone());
-                            if filter.is_match_all() {
-                                return None;
-                            }
-                            VectorWork::for_query(
-                                (*rel).tuples.max(1.0),
-                                selectivity,
-                                vector_field.as_ref()?,
-                                source_context.indexrel().unwrap().options(),
-                            )
-                        },
+                        work,
                         parallel_leader_participates,
                     )
                 } else if matches!(vector_filter_plan, Some(VectorFilterPlan::Deferred)) {

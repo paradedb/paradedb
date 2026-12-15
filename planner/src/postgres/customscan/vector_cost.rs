@@ -21,8 +21,10 @@ use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::catalog::lookup_reltuples;
 use crate::postgres::options::BM25IndexOptions;
+use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
 use index_read::scan::info::{ScanInfo, ScanMode};
+use std::sync::Arc;
 use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
 // Minimum estimated byte-work saved to cover worker startup and coordination.
@@ -40,11 +42,25 @@ pub struct VectorWork {
 
 impl VectorWork {
     pub fn for_query(
+        strategy: VectorFilterStrategy,
+        query: Arc<SearchQueryInput>,
         vectors: f64,
         selectivity: f64,
         field: &FieldName,
         options: &BM25IndexOptions,
     ) -> Option<Self> {
+        if matches!(
+            strategy,
+            VectorFilterStrategy::Pre {
+                uses_fast_fields: true
+            } | VectorFilterStrategy::Post {
+                stage: PostFilterStage::AfterQuantizedScoring,
+                ..
+            }
+        ) || query.is_match_all()
+        {
+            return None;
+        }
         let Some(SearchFieldType::Vector(_, dimensions, _)) = options.get_field_type(field) else {
             return None;
         };
@@ -128,8 +144,8 @@ impl VectorWork {
 
 pub fn vector_parallel_wins(
     strategy: VectorFilterStrategy,
+    work: Option<VectorWork>,
     participants: f64,
-    estimate: impl FnOnce() -> Option<VectorWork>,
 ) -> bool {
     match strategy {
         VectorFilterStrategy::Post {
@@ -139,7 +155,13 @@ pub fn vector_parallel_wins(
         VectorFilterStrategy::Pre {
             uses_fast_fields: true,
         } => true,
-        _ => estimate().is_some_and(|work| work.parallel_wins(participants)),
+        VectorFilterStrategy::Pre {
+            uses_fast_fields: false,
+        }
+        | VectorFilterStrategy::Post {
+            stage: PostFilterStage::BeforeQuantizedScoring,
+            ..
+        } => work.is_some_and(|work| work.parallel_wins(participants)),
     }
 }
 
@@ -163,10 +185,15 @@ pub fn vector_scan_parallel_wins(
     let index = PgSearchRelation::open(scan.indexrelid);
     let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
     let strategy = estimate.vector_filter_strategy?;
-    let selectivity = estimate.selectivity?;
-    Some(vector_parallel_wins(strategy, participants, || {
-        VectorWork::for_query(vectors, selectivity, field, index.options())
-    }))
+    let work = VectorWork::for_query(
+        strategy,
+        query.clone(),
+        vectors,
+        estimate.selectivity?,
+        field,
+        index.options(),
+    );
+    Some(vector_parallel_wins(strategy, work, participants))
 }
 
 #[cfg(test)]
@@ -228,7 +255,7 @@ mod tests {
                         }
                     };
                     assert_eq!(
-                        vector_parallel_wins(strategy, participants, || Some(work)),
+                        vector_parallel_wins(strategy, Some(work), participants),
                         parallel
                     );
                 }

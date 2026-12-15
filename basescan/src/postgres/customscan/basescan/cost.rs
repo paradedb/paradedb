@@ -86,18 +86,19 @@ impl WorkerPathPolicy {
     pub(super) fn for_vector_topk(
         strategy: VectorFilterStrategy,
         workers: usize,
-        estimate: impl FnOnce() -> Option<VectorWork>,
+        work: Option<VectorWork>,
         leader_participates: bool,
     ) -> Self {
         let reason = WorkerDecisionReason::VectorWork;
         let Some(nworkers) = NonZeroUsize::new(workers) else {
             return Self::SerialOnly { reason };
         };
-        if vector_parallel_wins(
+        let parallel = vector_parallel_wins(
             strategy,
+            work,
             parallel_divisor(nworkers, leader_participates),
-            estimate,
-        ) {
+        );
+        if parallel {
             Self::ParallelOnly { nworkers, reason }
         } else {
             Self::SerialOnly { reason }
@@ -557,20 +558,13 @@ mod vector_filter_tests {
             ] {
                 let serialized = serde_json::to_string(&strategy).unwrap();
                 let restored = serde_json::from_str(&serialized).unwrap();
-                for leader_participates in [false, true] {
-                    assert_eq!(
-                        matches!(
-                            WorkerPathPolicy::for_vector_topk(
-                                restored,
-                                workers,
-                                || None,
-                                leader_participates,
-                            ),
-                            WorkerPathPolicy::ParallelOnly { .. }
-                        ),
-                        parallel
-                    );
-                }
+                assert_eq!(
+                    matches!(
+                        WorkerPathPolicy::for_vector_topk(restored, workers, None, true),
+                        WorkerPathPolicy::ParallelOnly { .. }
+                    ),
+                    parallel
+                );
             }
         }
     }

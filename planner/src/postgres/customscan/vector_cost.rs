@@ -166,11 +166,16 @@ pub fn vector_parallel_wins(
     }
 }
 
-pub fn estimate_vector_work(
+pub struct VectorParallelInputs {
+    pub strategy: VectorFilterStrategy,
+    pub work: Option<VectorWork>,
+}
+
+pub fn estimate_vector_parallel_inputs(
     scan: &ScanInfo,
     field: &FieldName,
     query: &Arc<SearchQueryInput>,
-) -> Option<(VectorFilterStrategy, Option<VectorWork>)> {
+) -> Option<VectorParallelInputs> {
     if query.has_postgres_expressions() || query.has_heap_filters() {
         return None;
     }
@@ -187,7 +192,7 @@ pub fn estimate_vector_work(
         field,
         index.options(),
     );
-    Some((strategy, work))
+    Some(VectorParallelInputs { strategy, work })
 }
 
 #[cfg(test)]

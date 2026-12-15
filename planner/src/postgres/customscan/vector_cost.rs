@@ -18,9 +18,7 @@
 use crate::api::FieldName;
 use crate::gucs;
 use crate::postgres::options::BM25IndexOptions;
-use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
-use std::sync::Arc;
 use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
 // Minimum estimated byte-work saved to cover worker startup and coordination.
@@ -31,32 +29,18 @@ struct VectorSearchStats {
     matches: f64,
 }
 
-pub(super) struct VectorWork {
+pub struct VectorWork {
     scan_bytes: f64,
     extra_routing_bytes: f64,
 }
 
 impl VectorWork {
-    pub(super) fn for_query(
-        strategy: VectorFilterStrategy,
-        query: Arc<SearchQueryInput>,
+    pub fn for_query(
         vectors: f64,
         selectivity: f64,
         field: &FieldName,
         options: &BM25IndexOptions,
     ) -> Option<Self> {
-        if matches!(
-            strategy,
-            VectorFilterStrategy::Pre {
-                uses_fast_fields: true
-            } | VectorFilterStrategy::Post {
-                stage: PostFilterStage::AfterQuantizedScoring,
-                ..
-            }
-        ) || query.is_match_all()
-        {
-            return None;
-        }
         let Some(SearchFieldType::Vector(_, dimensions, _)) = options.get_field_type(field) else {
             return None;
         };
@@ -131,16 +115,34 @@ impl VectorWork {
         }
     }
 
-    pub(super) fn parallel_wins(&self, participants: f64) -> bool {
+    fn parallel_wins(&self, participants: f64) -> bool {
         participants > 1.0
             && self.scan_bytes * (1.0 - 1.0 / participants) - self.extra_routing_bytes
                 > MIN_PARALLEL_SAVINGS_BYTES
     }
 }
 
+/// An absent strategy represents a match-all query with no filter work.
+pub fn vector_parallel_wins(
+    strategy: Option<VectorFilterStrategy>,
+    participants: f64,
+    estimate: impl FnOnce() -> Option<VectorWork>,
+) -> bool {
+    participants > 1.0
+        && match strategy {
+            Some(VectorFilterStrategy::Post {
+                stage: PostFilterStage::AfterQuantizedScoring,
+                ..
+            }) => false,
+            Some(VectorFilterStrategy::Pre {
+                uses_fast_fields: true,
+            }) => true,
+            _ => estimate().is_some_and(|work| work.parallel_wins(participants)),
+        }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::cost::WorkerPathPolicy;
     use super::*;
 
     fn work(matches: f64, max_probe: usize, dimensions: usize, bits: usize) -> VectorWork {
@@ -160,57 +162,47 @@ mod tests {
 
     #[test]
     fn worker_policy_preserves_costed_posting_filters() {
-        for workers in [0, 7] {
-            for leader_participates in [false, true] {
-                for cheap in [false, true] {
-                    for strategy in [
-                        VectorFilterStrategy::Post {
-                            stage: PostFilterStage::BeforeQuantizedScoring,
-                            estimated_selectivity: 0.1,
-                        },
-                        VectorFilterStrategy::Post {
-                            stage: PostFilterStage::AfterQuantizedScoring,
-                            estimated_selectivity: 0.1,
-                        },
-                        VectorFilterStrategy::Pre {
-                            uses_fast_fields: false,
-                        },
-                        VectorFilterStrategy::Pre {
-                            uses_fast_fields: true,
-                        },
-                    ] {
-                        let work = if cheap {
-                            work(100.0, 65_536, 1024, 1)
-                        } else {
-                            work(8_000_000.0, 1024, 1024, 1)
+        for participants in [1.0, 8.0] {
+            for cheap in [false, true] {
+                for strategy in [
+                    VectorFilterStrategy::Post {
+                        stage: PostFilterStage::BeforeQuantizedScoring,
+                        estimated_selectivity: 0.1,
+                    },
+                    VectorFilterStrategy::Post {
+                        stage: PostFilterStage::AfterQuantizedScoring,
+                        estimated_selectivity: 0.1,
+                    },
+                    VectorFilterStrategy::Pre {
+                        uses_fast_fields: false,
+                    },
+                    VectorFilterStrategy::Pre {
+                        uses_fast_fields: true,
+                    },
+                ] {
+                    let work = if cheap {
+                        work(100.0, 65_536, 1024, 1)
+                    } else {
+                        work(8_000_000.0, 1024, 1024, 1)
+                    };
+                    let parallel = participants > 1.0
+                        && match strategy {
+                            VectorFilterStrategy::Post {
+                                stage: PostFilterStage::BeforeQuantizedScoring,
+                                ..
+                            } => !cheap,
+                            VectorFilterStrategy::Post {
+                                stage: PostFilterStage::AfterQuantizedScoring,
+                                ..
+                            } => false,
+                            VectorFilterStrategy::Pre { uses_fast_fields } => {
+                                uses_fast_fields || !cheap
+                            }
                         };
-                        let parallel = workers > 0
-                            && match strategy {
-                                VectorFilterStrategy::Post {
-                                    stage: PostFilterStage::BeforeQuantizedScoring,
-                                    ..
-                                } => !cheap,
-                                VectorFilterStrategy::Post {
-                                    stage: PostFilterStage::AfterQuantizedScoring,
-                                    ..
-                                } => false,
-                                VectorFilterStrategy::Pre { uses_fast_fields } => {
-                                    uses_fast_fields || !cheap
-                                }
-                            };
-                        assert_eq!(
-                            matches!(
-                                WorkerPathPolicy::for_vector_topk(
-                                    strategy,
-                                    workers,
-                                    Some(work),
-                                    leader_participates,
-                                ),
-                                WorkerPathPolicy::ParallelOnly { .. }
-                            ),
-                            parallel
-                        );
-                    }
+                    assert_eq!(
+                        vector_parallel_wins(Some(strategy), participants, || Some(work)),
+                        parallel
+                    );
                 }
             }
         }
@@ -218,8 +210,18 @@ mod tests {
 
     #[test]
     fn larger_probe_budgets_cover_worker_startup() {
-        assert!(!work(8_000_000.0, 32, 1024, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 1024, 1024, 1).parallel_wins(8.0));
+        assert!(!vector_parallel_wins(None, 8.0, || Some(work(
+            8_000_000.0,
+            6,
+            1024,
+            1
+        ))));
+        assert!(vector_parallel_wins(None, 8.0, || Some(work(
+            8_000_000.0,
+            1024,
+            1024,
+            1
+        ))));
     }
 
     #[test]

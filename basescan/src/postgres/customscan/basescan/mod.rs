@@ -21,7 +21,6 @@ mod cost;
 pub mod exec_methods;
 pub mod parallel;
 pub mod privdat;
-mod vector_cost;
 pub use planner::postgres::customscan::basescan::{missing_scan_error, projections};
 mod scan_state;
 pub mod telemetry;
@@ -37,6 +36,7 @@ use cost::{
     parallel_divisor, topk_can_prune_for_method,
 };
 
+use planner::postgres::customscan::vector_cost::VectorWork;
 use std::ffi::CStr;
 use std::num::NonZeroUsize;
 use std::ptr::addr_of_mut;
@@ -1351,22 +1351,21 @@ impl CustomScan for BaseScan {
 
                 // Decide the policy first: its reason gates the path cost below.
                 let policy = if let Some(VectorFilterPlan::Planned(strategy)) = vector_filter_plan {
-                    let work = vector_field.as_ref().and_then(|field| {
-                        vector_cost::VectorWork::for_query(
-                            strategy,
-                            estimation_query
-                                .resolve(query.clone())
-                                .unwrap_or(query.clone()),
-                            (*rel).tuples.max(1.0),
-                            selectivity,
-                            field,
-                            source_context.indexrel().unwrap().options(),
-                        )
-                    });
+                    let match_all = estimation_query
+                        .resolve(query.clone())
+                        .unwrap_or_else(|_| query.clone())
+                        .is_match_all();
                     WorkerPathPolicy::for_vector_topk(
-                        strategy,
+                        (!match_all).then_some(strategy),
                         available_workers(),
-                        work,
+                        || {
+                            VectorWork::for_query(
+                                (*rel).tuples.max(1.0),
+                                if match_all { 1.0 } else { selectivity },
+                                vector_field.as_ref()?,
+                                source_context.indexrel().unwrap().options(),
+                            )
+                        },
                         parallel_leader_participates,
                     )
                 } else if matches!(vector_filter_plan, Some(VectorFilterPlan::Deferred)) {

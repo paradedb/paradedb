@@ -9,8 +9,7 @@
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
 
--- One backend, except in the section that forces parallel workers: a pushed query over two or
--- more segments otherwise plans across workers.
+-- Disable workers except in the section that checks the parallel decision.
 SET max_parallel_workers_per_gather = 0;
 
 CREATE TABLE vdp (
@@ -225,17 +224,18 @@ SELECT * FROM vdp_compare(:'q');
 ROLLBACK;
 
 -- ============================================================
--- Across parallel workers, forced on these small tables. Every key has a chunk in each of
--- `vdj`'s two segments. The tasks divide the segments between them and each stops after four
--- keys; one aggregate above the tasks keeps each key once, at its nearest distance.
+-- Both queries qualify under the MPP row gate. The standalone six-probe query stays serial,
+-- and the joined query still splits the two segments across tasks.
 -- ============================================================
 SET max_parallel_workers_per_gather = 3;
 SET max_parallel_workers = 8;
 SET min_parallel_table_scan_size = 0;
 SET parallel_setup_cost = 0;
 SET parallel_tuple_cost = 0;
+SET paradedb.mpp_min_rows = 0;
+SET paradedb.vector_cluster_max_probe = 6;
 
--- Merge the NULL group from both workers into one group.
+-- The MatchAll scan keeps one NULL group.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
@@ -244,6 +244,7 @@ SELECT * FROM vdp_compare(:'q');
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 
+RESET paradedb.vector_cluster_max_probe;
 \set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
@@ -253,6 +254,7 @@ RESET max_parallel_workers;
 RESET min_parallel_table_scan_size;
 RESET parallel_setup_cost;
 RESET parallel_tuple_cost;
+RESET paradedb.mpp_min_rows;
 
 -- ============================================================
 -- Shapes that fall back to ordinary aggregation

@@ -1597,21 +1597,23 @@ impl AggregateScan {
                     build_physical_plan(ctx, built.logical).await
                 })
             };
-            let plan_result =
-                if let Some(budget) = mpp_budget(df_state.mpp.is_eligible(), &df_state.plan) {
-                    // EXPLAIN-time: skip the DSM gRPC channel resolver install (no execution).
-                    // Plan against the cap first; fall back to serial when launch would not run (#5784).
-                    match build_with(&Self::build_mpp_plan_context(
-                        budget,
-                        MppMetricsCollection::Disabled,
-                    )) {
-                        Ok(mpp_plan) if mpp_plan_has_data_parallelism(&mpp_plan) => Ok(mpp_plan),
-                        Ok(_) => build_with(&create_aggregate_session_context()),
-                        Err(e) => Err(e),
-                    }
-                } else {
-                    build_with(&create_aggregate_session_context())
-                };
+            let plan_result = if let Some(budget) =
+                mpp_budget(df_state.mpp.is_eligible(), &df_state.plan)
+                    .filter(|&budget| vector_distinct::mpp_worthwhile(&df_state.plan, budget))
+            {
+                // EXPLAIN-time: skip the DSM gRPC channel resolver install (no execution).
+                // Plan against the cap first; fall back to serial when launch would not run (#5784).
+                match build_with(&Self::build_mpp_plan_context(
+                    budget,
+                    MppMetricsCollection::Disabled,
+                )) {
+                    Ok(mpp_plan) if mpp_plan_has_data_parallelism(&mpp_plan) => Ok(mpp_plan),
+                    Ok(_) => build_with(&create_aggregate_session_context()),
+                    Err(e) => Err(e),
+                }
+            } else {
+                build_with(&create_aggregate_session_context())
+            };
             match plan_result {
                 Ok(p) => p,
                 Err(e) => {
@@ -2367,6 +2369,7 @@ impl AggregateScan {
                     .as_ref()
                     .expect("DataFusion state must be initialized");
                 unsafe { exec_mpp_budget(estate, df_state.mpp.is_eligible(), &df_state.plan) }
+                    .filter(|&budget| vector_distinct::mpp_worthwhile(&df_state.plan, budget))
             };
 
             // On an MPP attempt, layer the distributed planner over the aggregate

@@ -29,7 +29,9 @@ use datafusion::common::{DataFusionError, Result};
 use datafusion::execution::memory_pool::MemoryPool;
 use datafusion::execution::{SessionState, SessionStateBuilder};
 use datafusion::prelude::SessionContext;
-use datafusion_distributed::grpc::{BoxCloneSyncChannel, create_worker_client};
+use datafusion_distributed::grpc::{
+    BoxCloneSyncChannel, EndpointExt, ServerExt, create_worker_client,
+};
 use datafusion_distributed::{
     ChannelResolver, DistributedConfig, DistributedExt, SessionStateBuilderExt, Worker,
     WorkerChannel, WorkerPlanRewriteEvent, WorkerPlanRewriteEventResponse, WorkerQueryContext,
@@ -177,13 +179,13 @@ impl DsmGrpcChannelResolver {
 }
 
 /// HTTP/2 per-stream flow-control window (`4 MiB`, matching `HTTP2_MAX_FRAME_SIZE`) so shuffle
-/// batches do not stall on `65,535`-byte `WINDOW_UPDATE` round-trips over the DSM rings while
-/// keeping per-connection transport buffering bounded.
+/// batches do not stall on `65,535`-byte `WINDOW_UPDATE` round-trips over the DSM rings.
+///
+/// `datafusion-distributed` reads every partition over its own stream and sets the connection
+/// window to the HTTP/2 maximum (`with_distributed_datafusion_defaults`), so that unread
+/// partitions cannot starve the one a query waits for. This window is therefore what bounds the
+/// transport's buffering: up to `4 MiB` per open partition stream, outside `work_mem`.
 const HTTP2_STREAM_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
-
-/// HTTP/2 connection-level flow-control window (`8 MiB`, also passed to
-/// `with_distributed_worker_connection_buffer_budget_bytes`).
-const HTTP2_CONNECTION_WINDOW_SIZE: u32 = 8 * 1024 * 1024;
 
 /// HTTP/2 maximum frame payload size (`4 MiB`, up from the `16 KiB` spec default) so `FlightData`
 /// messages are sent and received in a single `DATA` frame without `16 KiB` chunking/reassembly.
@@ -192,8 +194,8 @@ const HTTP2_MAX_FRAME_SIZE: u32 = 4 * 1024 * 1024;
 fn mpp_grpc_server_builder() -> Server {
     Server::builder()
         .initial_stream_window_size(HTTP2_STREAM_WINDOW_SIZE)
-        .initial_connection_window_size(HTTP2_CONNECTION_WINDOW_SIZE)
         .max_frame_size(HTTP2_MAX_FRAME_SIZE)
+        .with_distributed_datafusion_defaults()
 }
 
 #[async_trait]
@@ -232,8 +234,8 @@ impl ChannelResolver for DsmGrpcChannelResolver {
         let endpoint = Endpoint::from_shared(url.as_str().to_owned())
             .map_err(|e| DataFusionError::Internal(format!("mpp: invalid endpoint '{url}': {e}")))?
             .initial_stream_window_size(HTTP2_STREAM_WINDOW_SIZE)
-            .initial_connection_window_size(HTTP2_CONNECTION_WINDOW_SIZE)
-            .max_frame_size(HTTP2_MAX_FRAME_SIZE);
+            .max_frame_size(HTTP2_MAX_FRAME_SIZE)
+            .with_distributed_datafusion_defaults();
         let tonic_channel = endpoint.connect_with_connector_lazy(service_fn(move |_: Uri| {
             let slot = Arc::clone(&stream_slot);
             async move {
@@ -353,10 +355,6 @@ fn build_mpp_session_context(
         .with_distributed_desired_task_count_handler(n_participants)
         .with_distributed_compression(None)
         .expect("with_distributed_compression")
-        .with_distributed_worker_connection_buffer_budget_bytes(
-            HTTP2_CONNECTION_WINDOW_SIZE as usize,
-        )
-        .expect("with_distributed_worker_connection_buffer_budget_bytes")
         .with_distributed_broadcast_joins(true)
         .expect("with_distributed_broadcast_joins")
         .with_distributed_remote_dynamic_filters(true)

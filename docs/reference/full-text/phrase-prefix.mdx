@@ -71,16 +71,15 @@ await dbContext
   An `ARRAY` of tokens that the search is looking to match, followed by a term
   prefix rather than a complete term.
 </ParamField>
-<ParamField body="max_expansions" default={50}>
-  Limits the number of term variations that the prefix can expand to during the
-  search. This helps in controlling the breadth of the search by setting a cap
-  on how many different terms the prefix can match.
+<ParamField body="max_expansion" default={50}>
+  Limits how many terms ParadeDB considers when expanding the prefix.
 </ParamField>
 
 ## Performance Considerations
 
-Expanding a prefix might lead to thousands of matching terms, which impacts search times.
+A short prefix like `sh` can match thousands of terms. Lowering `max_expansion`
+can speed up the search, but you may miss results.
 
-With `max_expansions`, the prefix term is expanded to at most `max_expansions` terms
-in lexicographic order. For instance, if `sh` matches `shall`, `share`, `shoe`, and `shore` but `max_expansions` is set to 3,
-`sh` will only be expanded to `shall`, `share`, and `shoe`.
+For example, `running sh` can match both "running shoes" and "running shorts".
+ParadeDB considers terms in alphabetical order, so with `max_expansion` set to
+`1`, you may see "running shoes" but miss "running shorts".

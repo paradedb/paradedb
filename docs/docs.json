@@ -320,7 +320,8 @@
               {
                 "group": "Administration",
                 "pages": [
-                  "operate/deploy/upgrading"
+                  "operate/deploy/upgrading",
+                  "operate/deploy/migrate-v1"
                 ]
               },
               {

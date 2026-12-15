@@ -125,7 +125,7 @@ jobs:
     env:
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
       BENCHMARKER_REF: ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3
-      PDBENCH_REF: a08e3ebf8ffdad612e1405df14276ebbf40f2216
+      PDBENCH_REF: 4698ed1074d207890cf0a704d254c37f5dd85a6d
       RESULTS_DATASET: stackoverflow-${{ matrix.size }}-${{ matrix.index }}-8cpu-32gb
       DATASET_SIZE: ${{ matrix.size }}
       INDEX_LAYOUT: ${{ matrix.index }}
@@ -265,6 +265,36 @@ jobs:
             printf "Benchmarker \`%s\`. Shared Docker Compose configuration from pdbench \`%s\`.\n\n" "$BENCHMARKER_REF" "$PDBENCH_REF"
             printf '%s\n' "$CACHE_SUMMARY"
           } > ../benchmark-artifacts/result-context.md
+
+      - name: Build pdbench for Recall Calibration
+        if: startsWith(matrix.index, 'vector_') && steps.clean.outputs.selected == 'true'
+        uses: ./.github/actions/build-pdbench
+
+      - name: Install Recall Fixture Reader
+        if: startsWith(matrix.index, 'vector_') && steps.clean.outputs.selected == 'true'
+        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          packages: python3-venv
+
+      - name: Calibrate Vector Recall
+        if: startsWith(matrix.index, 'vector_') && steps.clean.outputs.selected == 'true'
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' && !inputs.fail_on_error }}
+        env:
+          CACHE_STATE_FILE: ${{ steps.cluster.outputs.cache_state_file }}
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/stackoverflow-recall-venv"
+          python="$RUNNER_TEMP/stackoverflow-recall-venv/bin/python"
+          "$python" -m pip install --only-binary=:all: duckdb==2.0.0
+          output=benchmark-artifacts/recall
+          "$python" benchmarks/stackoverflow/recall_sweep.py \
+            --url "$PARADEDB_URL" --snapshot-state "$CACHE_STATE_FILE" \
+            --operating-points benchmark-artifacts/operating_points.json \
+            --work "$RUNNER_TEMP/stackoverflow-recall-work" --output "$output"
+          if [ -f "$output/operating_points.md" ]; then
+            printf '\n' >> benchmark-artifacts/result-context.md
+            cat "$output/operating_points.md" >> benchmark-artifacts/result-context.md
+          fi
 
       - name: Benchmark and Profile Clean Heap
         if: steps.clean.outputs.selected == 'true'

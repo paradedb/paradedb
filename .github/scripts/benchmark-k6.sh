@@ -24,7 +24,8 @@ while IFS= read -r point; do
   [ -n "$point" ] || continue
   case "$point" in
     */* | . | ..)
-      echo "Invalid benchmark workload name: $point" >&2; exit 1
+      echo "Invalid benchmark workload name: $point" >&2
+      exit 1
       ;;
   esac
   k6_command=(

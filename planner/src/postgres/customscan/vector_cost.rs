@@ -16,9 +16,13 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use crate::api::FieldName;
+use crate::api::operator::estimate_selectivity_and_cost;
 use crate::gucs;
+use crate::postgres::PgSearchRelation;
+use crate::postgres::catalog::lookup_reltuples;
 use crate::postgres::options::BM25IndexOptions;
 use crate::schema::SearchFieldType;
+use index_read::scan::info::{ScanInfo, ScanMode};
 use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
 // Minimum estimated byte-work saved to cover worker startup and coordination.
@@ -138,6 +142,39 @@ pub fn vector_parallel_wins(
         }) => true,
         _ => estimate().is_some_and(|work| work.parallel_wins(participants)),
     }
+}
+
+/// Returns no decision when the scan's vector work cannot be estimated.
+pub fn vector_scan_parallel_wins(
+    scan: &ScanInfo,
+    field: &FieldName,
+    participants: f64,
+) -> Option<bool> {
+    let ScanMode::Standard { query } = &scan.mode else {
+        return None;
+    };
+    if query.has_postgres_expressions() || query.has_heap_filters() {
+        return None;
+    }
+
+    let match_all = query.is_match_all();
+    let vectors = lookup_reltuples(scan.heaprelid)
+        .filter(|&rows| rows > 0.0)
+        .or_else(|| scan.estimate.known_rows().filter(|_| match_all))?;
+    let index = PgSearchRelation::open(scan.indexrelid);
+    let (strategy, selectivity) = if match_all {
+        (None, 1.0)
+    } else {
+        let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
+        (
+            Some(estimate.vector_filter_strategy?),
+            estimate.selectivity?,
+        )
+    };
+
+    Some(vector_parallel_wins(strategy, participants, || {
+        VectorWork::for_query(vectors, selectivity, field, index.options())
+    }))
 }
 
 #[cfg(test)]

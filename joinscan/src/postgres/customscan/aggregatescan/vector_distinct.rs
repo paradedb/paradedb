@@ -26,20 +26,15 @@ use super::join_targetlist::{
     extract_aggregate_targetlist,
 };
 use super::privdat::{DataFusionTopK, TopKSortTarget};
-use crate::api::operator::estimate_selectivity_and_cost;
 use crate::api::{FieldName, OrderByFeature, SortDirection, VectorDistinctKey};
-use crate::postgres::PgSearchRelation;
-use crate::postgres::catalog::lookup_reltuples;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
-use crate::postgres::customscan::mpp::glue::ParticipantCount;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb;
 use crate::scan::info::ScanMode;
 use pgrx::pg_sys;
 use pgrx::pg_sys::Node;
-use planner::postgres::customscan::vector_cost::{VectorWork, vector_parallel_wins};
 use std::{mem, sync::Arc};
 use tantivy::vector::Nulls;
 
@@ -187,50 +182,6 @@ pub(super) fn attach_distinct_key(
         *distinct_by = Some(VectorDistinctKey { field: key, nulls });
     }
     source.scan_info.vector_order_by = Some(order_by);
-}
-
-pub(super) fn cost_allows_parallel(plan: &RelNode, participants: ParticipantCount) -> bool {
-    let RelNode::Scan(source) = plan else {
-        return true;
-    };
-    let info = &source.scan_info;
-    let Some(OrderByFeature::VectorDistance {
-        name: field,
-        distinct_by: Some(_),
-        ..
-    }) = info.vector_order_by.as_ref().map(|order| &order.feature)
-    else {
-        return true;
-    };
-    let ScanMode::Standard { query } = &info.mode else {
-        return true;
-    };
-    let match_all = query.is_match_all();
-    let vectors = lookup_reltuples(info.heaprelid)
-        .filter(|&rows| rows > 0.0)
-        .or_else(|| info.estimate.known_rows().filter(|_| match_all));
-    let Some(vectors) = vectors else {
-        return true;
-    };
-    if query.has_postgres_expressions() || query.has_heap_filters() {
-        return true;
-    }
-
-    let index = PgSearchRelation::open(info.indexrelid);
-    let (strategy, selectivity) = if match_all {
-        (None, 1.0)
-    } else {
-        let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
-        let (Some(strategy), Some(selectivity)) =
-            (estimate.vector_filter_strategy, estimate.selectivity)
-        else {
-            return true;
-        };
-        (Some(strategy), selectivity)
-    };
-    vector_parallel_wins(strategy, f64::from(participants.get()), || {
-        VectorWork::for_query(vectors, selectivity, field, index.options())
-    })
 }
 
 trait VectorDistinctQueryExt {

@@ -46,6 +46,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pgrx::{check_for_interrupts, pg_sys};
+use planner::postgres::customscan::vector_cost::vector_scan_parallel_wins;
 
 use crate::parallel_worker::builder::ParallelProcessBuilder;
 use crate::parallel_worker::{
@@ -209,7 +210,7 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 /// Compute the effective [`MppBudget`] when a scan over `plan` qualifies for MPP, or `None` when
 /// MPP is ineligible or gated off.
 ///
-/// Enforces three checks in a single pass over `plan.sources()`:
+/// Checks parallel safety, the worker budget, and estimated work:
 /// 1. `parallel_mode_ok`: the statement, absorbed sources, and pushed-down expressions allow
 ///    parallel mode (`#6157`).
 /// 2. Participant budget: starts from PostgreSQL's global parallel worker GUCs ([`bg_worker_cap`]),
@@ -222,6 +223,7 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 ///    left ungated) must meet `paradedb.mpp_min_rows`, unless `debug_parallel_query` is active or
 ///    an indexed source explicitly sets `parallel_workers = N` (`N > 0`), matching PostgreSQL's
 ///    `compute_parallel_worker`.
+/// 4. Standalone vector distinct scans also consult the shared vector cost model.
 ///
 /// TODO: Evaluate aligning MPP's size and cost gates with PostgreSQL's
 /// `min_parallel_table_scan_size`, `min_parallel_index_scan_size`, `parallel_setup_cost`, and
@@ -278,7 +280,15 @@ pub(crate) fn mpp_budget(parallel_mode_ok: bool, plan: &RelNode) -> Option<MppBu
         return None;
     }
 
-    Some(MppBudget::new(bg_cap, leader))
+    let budget = MppBudget::new(bg_cap, leader);
+    if let Some((scan, field)) = plan.standalone_vector_distinct()
+        && vector_scan_parallel_wins(scan, field, f64::from(budget.participants().get()))
+            == Some(false)
+    {
+        return None;
+    }
+
+    Some(budget)
 }
 
 /// Decide on the first `exec_custom_scan` pull whether to attempt an MPP launch, returning the

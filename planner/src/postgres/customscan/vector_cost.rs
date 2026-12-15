@@ -23,7 +23,7 @@ use crate::postgres::catalog::lookup_reltuples;
 use crate::postgres::options::BM25IndexOptions;
 use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
-use index_read::scan::info::{ScanInfo, ScanMode};
+use index_read::scan::info::ScanInfo;
 use std::sync::Arc;
 use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
@@ -165,18 +165,11 @@ pub fn vector_parallel_wins(
     }
 }
 
-/// Returns no decision when the scan's vector work cannot be estimated.
-pub fn vector_scan_parallel_wins(
+pub fn estimate_vector_work(
     scan: &ScanInfo,
     field: &FieldName,
-    participants: f64,
-) -> Option<bool> {
-    let ScanMode::Standard { query } = &scan.mode else {
-        return None;
-    };
-    if query.is_match_all() {
-        return Some(false);
-    }
+    query: &Arc<SearchQueryInput>,
+) -> Option<(VectorFilterStrategy, Option<VectorWork>)> {
     if query.has_postgres_expressions() || query.has_heap_filters() {
         return None;
     }
@@ -193,7 +186,7 @@ pub fn vector_scan_parallel_wins(
         field,
         index.options(),
     );
-    Some(vector_parallel_wins(strategy, work, participants))
+    Some((strategy, work))
 }
 
 #[cfg(test)]

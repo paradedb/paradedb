@@ -46,7 +46,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pgrx::{check_for_interrupts, pg_sys};
-use planner::postgres::customscan::vector_cost::vector_scan_parallel_wins;
+use planner::postgres::customscan::vector_cost::{estimate_vector_work, vector_parallel_wins};
 
 use crate::parallel_worker::builder::ParallelProcessBuilder;
 use crate::parallel_worker::{
@@ -64,7 +64,7 @@ use crate::postgres::customscan::mpp::worker::{MppWorkerInputs, run_mpp_worker};
 use crate::postgres::customscan::parallel::RelParallelWorkers;
 use crate::postgres::{ParallelScanArgs, ParallelScanState};
 use crate::scan::execution_plan::prepare_vector_routing;
-use crate::scan::info::RowEstimate;
+use crate::scan::info::{RowEstimate, ScanMode};
 
 /// `state_values()` order. Each index maps to a `ParallelState` TOC entry the workers look up.
 const MESH_IDX: usize = 0;
@@ -282,10 +282,16 @@ pub(crate) fn mpp_budget(parallel_mode_ok: bool, plan: &RelNode) -> Option<MppBu
 
     let budget = MppBudget::new(bg_cap, leader);
     if let Some((scan, field)) = plan.standalone_vector_distinct()
-        && vector_scan_parallel_wins(scan, field, f64::from(budget.participants().get()))
-            == Some(false)
+        && let ScanMode::Standard { query } = &scan.mode
     {
-        return None;
+        if query.is_match_all() {
+            return None;
+        }
+        if let Some((strategy, work)) = estimate_vector_work(scan, field, query)
+            && !vector_parallel_wins(strategy, work, f64::from(budget.participants().get()))
+        {
+            return None;
+        }
     }
 
     Some(budget)

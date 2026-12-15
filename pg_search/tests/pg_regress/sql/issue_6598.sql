@@ -36,7 +36,7 @@ FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val'
 ORDER BY t1.rating IS NULL, t1.id LIMIT 5;
 
-SELECT DISTINCT t1.id, paradedb.score(t1.id) + paradedb.score(t2.id)
+SELECT DISTINCT t1.id, pdb.score(t1.id) + pdb.score(t2.id)
 FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val 42 77' AND t2.val ||| 'val'
 ORDER BY 2 DESC, 1 LIMIT 5;
@@ -85,7 +85,7 @@ FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val'
 ORDER BY t1.rating IS NULL, t1.id LIMIT 5;
 
-SELECT DISTINCT t1.id, paradedb.score(t1.id) + paradedb.score(t2.id)
+SELECT DISTINCT t1.id, pdb.score(t1.id) + pdb.score(t2.id)
 FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val 42 77' AND t2.val ||| 'val'
 ORDER BY 2 DESC, 1 LIMIT 5;

@@ -45,6 +45,7 @@ pub fn all_pg_search_udafs() -> Vec<Arc<AggregateUDF>> {
         numeric_agg::numeric64_avg_udaf(),
         numeric_agg::numeric_bytes_sum_udaf(),
         numeric_agg::numeric_bytes_avg_udaf(),
+        capped_count::capped_count_udaf(),
         cardinality_agg::tantivy_cardinality_udaf(),
         carry_value::carry_value_udaf(),
         pdb_agg_udaf::pdb_agg_udaf(),

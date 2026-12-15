@@ -7,8 +7,7 @@
 -- has a vector, and no LIMIT cuts between keys that tie on a distance.
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
--- One backend, except in the section that forces parallel workers: a pushed query over two or
--- more segments otherwise plans across workers.
+-- Disable workers except in the section that checks the parallel decision.
 SET max_parallel_workers_per_gather = 0;
 CREATE TABLE vdp (
     id       int PRIMARY KEY,
@@ -526,20 +525,21 @@ pushed|reference|same
 \pset format aligned
 ROLLBACK;
 -- ============================================================
--- Across parallel workers, forced on these small tables. Every key has a chunk in each of
--- `vdj`'s two segments. The tasks divide the segments between them and each stops after four
--- keys; one aggregate above the tasks keeps each key once, at its nearest distance.
+-- Both queries qualify under the MPP row gate. The standalone six-probe query stays serial,
+-- and the joined query still splits the two segments across tasks.
 -- ============================================================
 SET max_parallel_workers_per_gather = 3;
 SET max_parallel_workers = 8;
 SET min_parallel_table_scan_size = 0;
 SET parallel_setup_cost = 0;
 SET parallel_tuple_cost = 0;
--- Merge the NULL group from both workers into one group.
+SET paradedb.mpp_min_rows = 0;
+SET paradedb.vector_cluster_max_probe = 6;
+-- The MatchAll scan keeps one NULL group.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
-                                                          QUERY PLAN                                                           
--------------------------------------------------------------------------------------------------------------------------------
+                                                         QUERY PLAN                                                          
+-----------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -547,19 +547,12 @@ EXPLAIN (COSTS OFF) :q;
          Group By: doc_id
          Aggregates: MIN(<-> distance)(pdb.vector_score(vdj))
          DataFusion Physical Plan: 
-           : ┌───── DistributedExec
-           : │ SortExec: TopK(fetch=4), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
-           : │   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdj_0.pdb.vector_score(vdj)) as agg_0]
-           : │     CoalescePartitionsExec
-           : │       [Stage 1] => NetworkCoalesceExec: output_partitions=2, input_tasks=2
-           : └──────────────────────────────────────────────────
-           :   ┌───── Stage 1 ── tasks=2, partitions=2
-           :   │ DistinctKeyLimitExec: key=doc_id@0, keys=4
-           :   │   DistributedLeafExec:
-           :   │     t0: PgSearchScan: table=vdj, segments=2, lazy_sort=8, distinct_by=doc_id, visibility=eager, query="all"
-           :   │     t1: PgSearchScan: table=vdj, segments=2, lazy_sort=8, distinct_by=doc_id, visibility=eager, query="all"
-           :   └──────────────────────────────────────────────────
-(19 rows)
+           : SortExec: TopK(fetch=4), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdj_0.pdb.vector_score(vdj)) as agg_0]
+           :     DistinctKeyLimitExec: key=doc_id@0, keys=4
+           :       CooperativeExec
+           :         PgSearchScan: table=vdj, segments=2, lazy_sort=8, distinct_by=doc_id, visibility=eager, query="all"
+(12 rows)
 
 SELECT * FROM vdp_compare(:'q');
                     pushed                     |                   reference                   | same 
@@ -567,10 +560,14 @@ SELECT * FROM vdp_compare(:'q');
  NULL:0.00000, 1:0.01000, 2:0.02000, 3:0.03000 | NULL:0.00000, 1:0.01000, 2:0.02000, 3:0.03000 | t
 (1 row)
 
+-- MatchAll stays serial even when the row estimate and probe budget would justify workers.
+BEGIN;
+UPDATE pg_class SET reltuples = 10000000 WHERE oid = 'vdj'::regclass;
+SET LOCAL paradedb.vector_cluster_max_probe = 65536;
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
-                                                                  QUERY PLAN                                                                  
-----------------------------------------------------------------------------------------------------------------------------------------------
+                                                                QUERY PLAN                                                                
+------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -578,19 +575,12 @@ EXPLAIN (COSTS OFF) :q;
          Group By: doc_id
          Aggregates: MIN(<-> distance)(pdb.vector_score(vdj))
          DataFusion Physical Plan: 
-           : ┌───── DistributedExec
-           : │ SortExec: TopK(fetch=4), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
-           : │   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdj_0.pdb.vector_score(vdj)) as agg_0]
-           : │     CoalescePartitionsExec
-           : │       [Stage 1] => NetworkCoalesceExec: output_partitions=2, input_tasks=2
-           : └──────────────────────────────────────────────────
-           :   ┌───── Stage 1 ── tasks=2, partitions=2
-           :   │ DistinctKeyLimitExec: key=doc_id@0, keys=4
-           :   │   DistributedLeafExec:
-           :   │     t0: PgSearchScan: table=vdj, segments=2, lazy_sort=8, distinct_by=doc_id (excludes nulls), visibility=eager, query="all"
-           :   │     t1: PgSearchScan: table=vdj, segments=2, lazy_sort=8, distinct_by=doc_id (excludes nulls), visibility=eager, query="all"
-           :   └──────────────────────────────────────────────────
-(19 rows)
+           : SortExec: TopK(fetch=4), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(vdj_0.pdb.vector_score(vdj)) as agg_0]
+           :     DistinctKeyLimitExec: key=doc_id@0, keys=4
+           :       CooperativeExec
+           :         PgSearchScan: table=vdj, segments=2, lazy_sort=8, distinct_by=doc_id (excludes nulls), visibility=eager, query="all"
+(12 rows)
 
 SELECT * FROM vdp_compare(:'q');
                    pushed                   |                 reference                  | same 
@@ -598,6 +588,8 @@ SELECT * FROM vdp_compare(:'q');
  1:0.01000, 2:0.02000, 3:0.03000, 4:0.04000 | 1:0.01000, 2:0.02000, 3:0.03000, 4:0.04000 | t
 (1 row)
 
+ROLLBACK;
+RESET paradedb.vector_cluster_max_probe;
 \set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
                                                                                                       QUERY PLAN                                                                                                      
@@ -642,6 +634,7 @@ RESET max_parallel_workers;
 RESET min_parallel_table_scan_size;
 RESET parallel_setup_cost;
 RESET parallel_tuple_cost;
+RESET paradedb.mpp_min_rows;
 -- ============================================================
 -- Shapes that fall back to ordinary aggregation
 -- ============================================================

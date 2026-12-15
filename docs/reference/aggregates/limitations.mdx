@@ -29,7 +29,7 @@ import { search } from "@paradedb/prisma-paradedb";
 // Not pushed down — no ParadeDB operator
 await db.query(
   items
-    .select((f, fn) => ({ count: fn.raw`count(*)::int`.returns("pg/int4@1") }))
+    .select((f, fn) => ({ count: fn.count() }))
     .where((f, fn) => fn.eq(f.rating, 5))
     .build(),
 );
@@ -37,7 +37,7 @@ await db.query(
 // Pushed down — ParadeDB operator triggers aggregate pushdown
 await db.query(
   items
-    .select((f, fn) => ({ count: fn.raw`count(*)::int`.returns("pg/int4@1") }))
+    .select((f, fn) => ({ count: fn.count() }))
     .where((f, fn) => fn.and(fn.eq(f.rating, 5), search.all(f.id)))
     .build(),
 );

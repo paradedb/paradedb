@@ -20,6 +20,18 @@ FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -119,6 +131,18 @@ Suppose we want to find rows that contain both `running` **and** `shoes`. This i
 SELECT description, rating, category
 FROM mock_items
 WHERE description &&& 'running shoes';
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAll(f.description, "running shoes"))
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -232,6 +256,23 @@ FROM mock_items
 WHERE description ||| 'running shoes'::pdb.whitespace;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search, tokenizer } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.tokenize("running shoes", tokenizer.whitespace()),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search, tokenizer } from "@paradedb/drizzle-paradedb";
 
@@ -304,6 +345,18 @@ which means that no further processing is done.
 SELECT description, rating, category
 FROM mock_items
 WHERE description &&& ARRAY['running', 'shoes'];
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAll(f.description, ["running", "shoes"]))
+    .build(),
+);
 ```
 
 ```ts Drizzle

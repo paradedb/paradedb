@@ -26,6 +26,18 @@ FROM mock_items
 WHERE description ### 'running shoes';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.phrase(f.description, "running shoes"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -131,6 +143,18 @@ FROM mock_items
 WHERE description ### 'shoes running'::pdb.slop(2);
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.phrase(f.description, search.slop("shoes running", 2)))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -190,6 +214,23 @@ The phrase query supports custom query tokenization.
 SELECT description, rating, category
 FROM mock_items
 WHERE description ### 'running shoes'::pdb.whitespace;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search, tokenizer } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.phrase(
+        f.description,
+        search.tokenize("running shoes", tokenizer.whitespace()),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -266,6 +307,18 @@ FROM mock_items
 WHERE description ### ARRAY['running', 'shoes'];
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.phrase(f.description, ["running", "shoes"]))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -323,6 +376,20 @@ Adding slop is supported:
 SELECT description, rating, category
 FROM mock_items
 WHERE description ### ARRAY['shoes', 'running']::pdb.slop(2);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.phrase(f.description, search.slop(["shoes", "running"], 2)),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

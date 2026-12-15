@@ -18,6 +18,23 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.icu), category);
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField("description", tokenizer.icu()),
+      "category",
+    ),
+  ),
+);
+```
+
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
@@ -98,6 +115,26 @@ For example, the following code block adds English stemming to `description`:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField(
+        "description",
+        tokenizer.simple({ stemmer: "english" }),
+      ),
+      "category",
+    ),
+  ),
+);
 ```
 
 ```ts Drizzle
@@ -204,6 +241,29 @@ USING paradedb (
 );
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField(
+        "description",
+        tokenizer.simple({ k1: 0.9, b: 0.3 }),
+      ),
+      indexing.paradedbField(
+        "category",
+        tokenizer.simple({ k1: 1.5, b: 0.75 }),
+      ),
+    ),
+  ),
+);
+```
+
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
@@ -304,6 +364,26 @@ enables it for `description`:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('pnorms=true')), category);
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField(
+        "description",
+        tokenizer.unicodeWords({ pnorms: true }),
+      ),
+      "category",
+    ),
+  ),
+);
 ```
 
 ```ts Drizzle

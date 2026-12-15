@@ -22,6 +22,7 @@ TARGET_SUFFIXES = {
     "django": "py",
     "rails": "rb",
     "sqlalchemy": "py",
+    "prisma": "ts",
     "drizzle": "ts",
     "efcore": "cs",
 }
@@ -65,7 +66,7 @@ CODEGROUP_SETUP = {
         EXTERNAL_INDEXES + "001"
     ],
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
-        EXTERNAL_INDEXES + "012"
+        EXTERNAL_INDEXES + "013"
     ],
 }
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -105,6 +106,7 @@ def classify(info):
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
+        ("prisma", "ts"),
         ("drizzle", "ts"),
         ("efcore", "cs"),
     ):

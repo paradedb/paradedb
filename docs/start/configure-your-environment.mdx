@@ -49,6 +49,134 @@ index](/start/create-your-first-index).
 
 </Tab>
 
+<Tab title="Prisma">
+
+Use Node.js 24.11 or later in the 24.x series. These examples use Prisma 8 release candidates.
+Install the matching versions of the Prisma CLI, PostgreSQL adapter, and
+[@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb).
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install @paradedb/prisma-paradedb@0.1.1 pg \
+  @prisma/orm-postgres@8.0.0-rc.28 @prisma/orm-family-sql@8.0.0-rc.28 \
+  @prisma/orm-target-postgres@8.0.0-rc.28
+npm install -D prisma@8.0.0-rc.39 @prisma/cli-engine@0.10.4 @types/pg typescript@7.0.2
+```
+
+Create a contract for the columns you’ll query in the demo table.
+
+```ts mock-items.ts
+import { indexing } from "@paradedb/prisma-paradedb";
+import paradedb from "@paradedb/prisma-paradedb/pack";
+import {
+  int4Column,
+  textColumn,
+  varcharColumn,
+  boolColumn,
+  rawColumn,
+} from "@prisma/orm-postgres/adapter/column-types";
+import {
+  defineContract,
+  postgres15,
+  postgresDriver,
+  sql,
+} from "@prisma/orm-postgres/contract-builder";
+
+export const contract = defineContract(
+  {
+    requiredCapabilities: [...postgres15, ...postgresDriver],
+    extensions: { paradedb },
+  },
+  ({ field, model }) => {
+    const Item = model("Item", {
+      fields: {
+        id: field.column(int4Column).id(),
+        description: field.column(textColumn),
+        rating: field.column(int4Column),
+        category: field.column(varcharColumn(255)),
+        in_stock: field.column(boolColumn),
+        weight_range: field.column(rawColumn(sql`int4range`)),
+        embedding: field.column(indexing.vector({ dimensions: 8 })),
+      },
+    });
+    return { models: { Item: Item.sql({ table: "mock_items" }) } };
+  },
+);
+```
+
+Register ParadeDB with the Prisma CLI.
+
+```ts prisma.config.ts
+import { definePrismaConfig } from "@prisma/cli-engine";
+import { defineConfig } from "@prisma/orm-postgres/config";
+import paradedb from "@paradedb/prisma-paradedb/control";
+
+export default definePrismaConfig({
+  orm: defineConfig({
+    contract: "./mock-items.ts",
+    output: "./generated",
+    extensions: [paradedb],
+    db: { connection: process.env.DATABASE_URL ?? "" },
+  }),
+});
+```
+
+Generate the contract and its TypeScript types.
+
+```bash
+npx prisma contract emit
+```
+
+Replace `<PASSWORD>` in `db.ts`. Use the PostgreSQL client for setup and index
+creation, and Prisma’s query builder for searches.
+
+```ts db.ts
+import pg from "pg";
+import postgres from "@prisma/orm-postgres/runtime";
+import { contractFromJson } from "@prisma/orm-postgres/static";
+import paradedb from "@paradedb/prisma-paradedb/runtime";
+import type { Contract } from "./generated/contract.d.ts";
+import json from "./generated/contract.json" with { type: "json" };
+
+const url = "postgres://postgres:<PASSWORD>@localhost:5432/paradedb";
+export const client = new pg.Client({ connectionString: url });
+export const db = postgres({
+  contract: contractFromJson<Contract>(json),
+  extensions: [paradedb],
+  // ParadeDB creates the demo table outside Prisma migrations.
+  verifyContractSignature: false,
+});
+await client.connect();
+await db.connect({ url });
+export const items = db.sql.public.mock_items;
+```
+
+Start the Node.js REPL.
+
+```bash
+node
+```
+
+Load the connection and helpers once. When pasting subsequent examples, skip
+the static imports and use `.editor` for multiline queries. Press Ctrl+D to run them.
+
+```ts
+const { client, db, items } = await import("./db.ts");
+const { indexing, search, diagnostics, tokenizer } = await import("@paradedb/prisma-paradedb");
+const { sql } = await import("@prisma/orm-postgres/contract-builder");
+```
+
+Create and populate `mock_items`.
+
+```ts
+await client.query("CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'mock_items')");
+```
+
+Keep the REPL open and [create your first index](/start/create-your-first-index).
+
+</Tab>
+
 <Tab title="Drizzle">
 To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed.
 

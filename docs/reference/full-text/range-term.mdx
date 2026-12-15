@@ -18,6 +18,18 @@ SELECT id, weight_range FROM mock_items
 WHERE weight_range @@@ pdb.range_term(1);
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, weightRange: f.weight_range }))
+    .where((f) => search.rangeTerm(f.weight_range, 1))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -76,6 +88,18 @@ point with the query range:
 ```sql SQL
 SELECT id, weight_range FROM mock_items
 WHERE weight_range @@@ pdb.range_term('(10, 12]'::int4range, 'Intersects');
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, weightRange: f.weight_range }))
+    .where((f) => search.rangeTerm(f.weight_range, "(10, 12]", "Intersects"))
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -148,6 +172,18 @@ SELECT id, weight_range FROM mock_items
 WHERE weight_range @@@ pdb.range_term('(3, 9]'::int4range, 'Contains');
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, weightRange: f.weight_range }))
+    .where((f) => search.rangeTerm(f.weight_range, "(3, 9]", "Contains"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -216,6 +252,18 @@ The following query finds all ranges that contain the query range:
 ```sql SQL
 SELECT id, weight_range FROM mock_items
 WHERE weight_range @@@ pdb.range_term('(2, 11]'::int4range, 'Within');
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, weightRange: f.weight_range }))
+    .where((f) => search.rangeTerm(f.weight_range, "(2, 11]", "Within"))
+    .build(),
+);
 ```
 
 ```ts Drizzle

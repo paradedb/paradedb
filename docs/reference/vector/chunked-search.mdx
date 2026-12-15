@@ -29,6 +29,25 @@ INSERT INTO document_chunks (id, document_id, embedding) VALUES
   (5, NULL, '[0.95, 0.1, 0]');
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+
+await client.query(`
+CREATE TABLE document_chunks (
+  id bigint PRIMARY KEY,
+  document_id bigint,
+  embedding pdb.vector(3) NOT NULL
+);
+
+INSERT INTO document_chunks (id, document_id, embedding) VALUES
+  (1, 101, '[1, 0, 0]'),
+  (2, 101, '[0.98, 0.1, 0]'),
+  (3, 102, '[0.8, 0.6, 0]'),
+  (4, 103, '[0, 1, 0]'),
+  (5, NULL, '[0.95, 0.1, 0]');
+`);
+```
+
 ```ts Drizzle
 import { sql } from "drizzle-orm";
 
@@ -145,6 +164,23 @@ CREATE INDEX document_chunks_search_idx ON document_chunks
 USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "document_chunks",
+    "document_chunks_search_idx",
+    indexing.indexExpression(
+      "id",
+      "document_id",
+      indexing.vectorField("embedding", "cosine"),
+    ),
+  ),
+);
+```
+
 ```ts Drizzle
 import { sql } from "drizzle-orm";
 
@@ -213,6 +249,22 @@ FROM document_chunks
 GROUP BY document_id
 ORDER BY distance, document_id
 LIMIT 2;
+```
+
+```ts Prisma
+import { db } from "./db.ts";
+
+await db.query(
+  db.raw.sql`
+  SELECT document_id, MIN(embedding <=> ${JSON.stringify([1, 0, 0])}::pdb.vector) AS distance
+  FROM document_chunks
+  GROUP BY document_id
+  ORDER BY distance, document_id
+  LIMIT 2;
+`
+    .returnsRow({ document_id: "pg/int8@1", distance: "pg/float8@1" })
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -293,6 +345,23 @@ WHERE document_id IS NOT NULL
 GROUP BY document_id
 ORDER BY distance, document_id
 LIMIT 2;
+```
+
+```ts Prisma
+import { db } from "./db.ts";
+
+await db.query(
+  db.raw.sql`
+  SELECT document_id, MIN(embedding <=> ${JSON.stringify([1, 0, 0])}::pdb.vector) AS distance
+  FROM document_chunks
+  WHERE document_id IS NOT NULL
+  GROUP BY document_id
+  ORDER BY distance, document_id
+  LIMIT 2;
+`
+    .returnsRow({ document_id: "pg/int8@1", distance: "pg/float8@1" })
+    .build(),
+);
 ```
 
 ```ts Drizzle

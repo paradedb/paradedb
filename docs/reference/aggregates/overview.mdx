@@ -61,6 +61,18 @@ FROM mock_items
 WHERE category === 'electronics';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ filter: "*" }) }))
+    .where((f) => search.term(f.category, "electronics"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -127,6 +139,21 @@ WHERE category === 'electronics'
 GROUP BY rating
 ORDER BY rating
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: search.agg({ filter: "*" }) }))
+    .where((f) => search.term(f.category, "electronics"))
+    .groupBy("rating")
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -220,6 +247,21 @@ FROM mock_items
 WHERE category === 'electronics';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      avgRating: search.agg({ avg: { field: "rating" } }),
+      count: search.agg({ filter: "*" }),
+    }))
+    .where((f) => search.term(f.category, "electronics"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -310,6 +352,18 @@ FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ filter: "*" }, false) }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -371,6 +425,18 @@ An unvacuumed dead tuple skews a small result visibly and a large one barely at 
 SELECT pdb.agg('{"filter": "*"}', 'threshold')
 FROM mock_items
 WHERE description ||| 'running shoes';
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ filter: "*" }, "threshold") }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -453,6 +519,18 @@ If `metadata` is a JSON field with key `color`, use `metadata.color` as the fiel
 SELECT pdb.agg('{"terms": {"field": "metadata.color"}}')
 FROM mock_items
 WHERE id @@@ pdb.all();
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ terms: { field: "metadata.color" } }) }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
 ```
 
 ```ts Drizzle

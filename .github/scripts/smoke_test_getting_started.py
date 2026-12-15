@@ -14,6 +14,7 @@ settings ellipses and the indicated migration insertion points are substituted.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,8 @@ from extract_code_snippets import (
     COVERAGE_PATH,
     DOCS_ROOT,
     FENCE_PATTERN,
+    OUTPUT_ROOT,
+    SCRIPT_DIR,
     classify,
     fence_digest,
     inventory,
@@ -37,6 +40,7 @@ ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
     "sql": "SQL",
+    "prisma": "Prisma",
     "drizzle": "Drizzle",
     "django": "Django",
     "sqlalchemy": "SQLAlchemy",
@@ -159,6 +163,60 @@ def setup_sql(cwd, env):
     assert [
         line.split("|")[0] for line in result.stdout.splitlines()
     ] == EXPECTED_DESCRIPTIONS
+
+
+def setup_prisma(cwd, env):
+    """Build the documented contract and exercise the Prisma REPL examples."""
+    env = env.copy()
+    env.pop("npm_config_legacy_peer_deps", None)  # Prisma requires its peers.
+    shell(block("prisma", "bash", 0), cwd, env)
+    for name in ("mock-items.ts", "prisma.config.ts", "db.ts"):
+        (cwd / name).write_text(connection_text(block("prisma", f"ts {name}"), env))
+    shell(block("prisma", "bash", 1), cwd, env)
+    source = block("prisma", "ts", 0) + "\n" + block("prisma", "ts", 1)
+    for page in ("start/create-your-first-index.mdx", "start/run-queries.mdx"):
+        body = re.sub(
+            r"^import .*?;\n", "", example(page, "prisma"), flags=re.MULTILINE
+        )
+        source += "\n" + body.replace(
+            "await db.query", "const rows = await db.query", 1
+        )
+    source += (
+        "\nif (JSON.stringify(rows.map(row => row.description)) !== "
+        f"JSON.stringify({json.dumps(EXPECTED_DESCRIPTIONS)})) "
+        'throw new Error("Unexpected tutorial query rows");\nawait db.close();\nawait client.end();\n'
+    )
+    run(["node", "--input-type=module"], cwd, env, source)
+
+
+def run_prisma_snippets(cwd, env):
+    """Reuse the tutorial project for the typed reference examples."""
+    snippets = sorted((OUTPUT_ROOT / "prisma").glob("*.ts"))
+    if not snippets:
+        raise ValueError("Run extract_code_snippets.py before testing Prisma examples")
+    for snippet in snippets:
+        shutil.copyfile(snippet, cwd / snippet.name)
+    run(
+        [
+            "npx",
+            "tsc",
+            "--noEmit",
+            "--strict",
+            "--skipLibCheck",
+            "--module",
+            "nodenext",
+            "--allowImportingTsExtensions",
+            "--resolveJsonModule",
+            "mock-items.ts",
+            "prisma.config.ts",
+            *(s.name for s in snippets),
+        ],
+        cwd,
+        env,
+    )
+    harness = SCRIPT_DIR / "prisma_snippet_harness.ts"
+    shutil.copyfile(harness, cwd / harness.name)
+    run(["node", harness.name, str(SCRIPT_DIR), *(s.name for s in snippets)], cwd, env)
 
 
 def setup_drizzle(cwd, env):
@@ -423,6 +481,8 @@ def main():
                 globals()["setup_" + target](cwd, env)
                 validate_setup_coverage(target)
                 verify(cwd, env)
+                if target == "prisma":
+                    run_prisma_snippets(cwd, env)
                 print(
                     f"PASS: {LABELS[target]} setup, migrations, first index and first query",
                     flush=True,

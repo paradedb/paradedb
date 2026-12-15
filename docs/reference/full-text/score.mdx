@@ -31,6 +31,20 @@ ORDER BY pdb.score(id) DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { desc } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -109,6 +123,22 @@ FROM mock_items
 WHERE description ||| 'keyboard' OR rating < 2
 ORDER BY pdb.score(id) DESC
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f, fn) =>
+      fn.or(search.matchAny(f.description, "keyboard"), fn.lt(f.rating, 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -221,6 +251,33 @@ WHERE o.customer_name ||| 'Johnson'
   OR m.description ||| 'running shoes'
 ORDER BY score DESC, o.order_id
 LIMIT 5;
+```
+
+```ts Prisma
+import { db } from "./db.ts";
+
+await db.query(
+  db.raw.sql`
+  SELECT
+    o.order_id,
+    o.customer_name,
+    m.description,
+    pdb.score(o.order_id) + pdb.score(m.id) AS score
+  FROM orders o
+  JOIN mock_items m ON o.product_id = m.id
+  WHERE o.customer_name ||| ${"Johnson"}
+    OR m.description ||| ${"running shoes"}
+  ORDER BY score DESC, o.order_id
+  LIMIT 5;
+`
+    .returnsRow({
+      order_id: "pg/int4@1",
+      customer_name: "pg/text@1",
+      description: "pg/text@1",
+      score: "pg/float4@1",
+    })
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -354,6 +411,21 @@ ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { asc, desc } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -430,6 +502,25 @@ FROM mock_items
 WHERE description ||| 'shoes'
 ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 1;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      explanation: search.explainScore(f.id),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(1)
+    .build(),
+);
 ```
 
 ```ts Drizzle

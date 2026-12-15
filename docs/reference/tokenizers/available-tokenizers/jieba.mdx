@@ -68,6 +68,25 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.jieba('chinese_convert=t2s')));
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField(
+        "description",
+        tokenizer.jieba({ chinese_convert: "t2s" }),
+      ),
+    ),
+  ),
+);
+```
+
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 

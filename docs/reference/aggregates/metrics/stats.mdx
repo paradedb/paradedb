@@ -12,6 +12,18 @@ SELECT pdb.agg('{"stats": {"field": "rating"}}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ stats: { field: "rating" } }) }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 

@@ -19,6 +19,12 @@ ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
 SELECT '[1,2,3]'::pdb.vector;
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+
+await client.query("SELECT '[1,2,3]'::pdb.vector;");
+```
+
 ```ts Drizzle
 import { sql } from "drizzle-orm";
 
@@ -55,6 +61,24 @@ To index vectors, simply add them to the ParadeDB index alongside other fields.
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      "description",
+      "category",
+      indexing.vectorField("embedding", "cosine"),
+    ),
+  ),
+);
 ```
 
 ```ts Drizzle
@@ -141,6 +165,12 @@ embedding pdb.vector_cosine_ops  -- cosine
 embedding pdb.vector_ip_ops      -- inner product
 ```
 
+```ts Prisma
+indexing.vectorField("embedding", "l2"); // L2 (default)
+indexing.vectorField("embedding", "cosine"); // cosine
+indexing.vectorField("embedding", "ip"); // inner product
+```
+
 ```ts Drizzle
 indexing.vectorField(mockItems.embedding, "l2"); // L2 (default)
 indexing.vectorField(mockItems.embedding, "cosine"); // cosine
@@ -209,6 +239,14 @@ Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported 
 If you define your schema in an ORM, use the mapping for your column type.
 
 <Tabs>
+<Tab title="Prisma">
+
+Use `indexing.vector({ dimensions: 8 })` for a native `pdb.vector` column and
+`indexing.pgvector({ dimensions: 8 })` for an existing pgvector column.
+Create native columns in SQL. Prisma 8 RC drops the `pdb` schema qualifier
+when verifying the column type during `prisma db init`.
+
+</Tab>
 <Tab title="Drizzle">
 
 Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`
@@ -273,6 +311,25 @@ The defaults work well for most workloads. These options trade build time and in
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops)
 WITH (target_leaf_size=200);
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      "description",
+      "category",
+      indexing.vectorField("embedding", "cosine"),
+    ),
+    { targetLeafSize: 200 },
+  ),
+);
 ```
 
 ```ts Drizzle

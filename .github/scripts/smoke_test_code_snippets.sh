@@ -4,7 +4,7 @@ set -euo pipefail
 
 # If you don't want check the snippets for all languages at once, pass in the list you'd like to check:
 # scripts/smoke_test_code_snippets.sh sql rails
-ORMS=${*:-'sql django sqlalchemy rails drizzle efcore'}
+ORMS=${*:-'sql django sqlalchemy rails prisma drizzle efcore'}
 
 has_target() {
   [[ " $ORMS " == *" $1 "* ]]
@@ -137,7 +137,7 @@ python3 "${SCRIPT_DIR}/extract_code_snippets.py"
 
 # Make the external-index fixtures available to every ORM harness.
 run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-001.sql"
-run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-012.sql"
+run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-013.sql"
 
 sql_pass_count=0
 sql_fail_count=0

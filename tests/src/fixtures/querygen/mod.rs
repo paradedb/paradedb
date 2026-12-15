@@ -314,6 +314,17 @@ fn generated_queries_setup_inner(
         partition_by.as_deref().unwrap_or("none")
     ));
 
+    // An index with a vector field builds with a scalar `partition_by` only while
+    // `paradedb.vector_allow_scalar_partition` is on.
+    let has_vector_field = columns_def
+        .iter()
+        .any(|c| c.is_indexed && c.index_expression == Some(IndexExpression::VectorCosine));
+    if partition_by.is_some() && has_vector_field {
+        let allow_sql = "SET paradedb.vector_allow_scalar_partition = on;\n";
+        allow_sql.execute_result(conn)?;
+        setup_sql.push_str(allow_sql);
+    }
+
     let column_definitions = columns_def
         .iter()
         .map(|col| {

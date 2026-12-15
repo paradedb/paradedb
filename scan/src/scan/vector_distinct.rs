@@ -19,15 +19,18 @@
 //!
 //! The planner asks a vector scan for one row per key (`distinct_by`) when the query is
 //! `GROUP BY key ORDER BY MIN(distance) LIMIT K`, and plans the aggregate as `MAX` of the vector
-//! score. This rule streams that scan in score order with windows sized for `K` keys, and puts a
-//! [`DistinctKeyLimitExec`] under the aggregate so the stream ends once `K` keys have arrived.
+//! score. This rule delegates the aggregate input to `try_rewrite_under_sort` (choosing either
+//! `RankJoinExec` or a `lazy_sort`-probe `HashJoinExec` per `RankJoinRule`'s heuristics, or
+//! `lazy_sort` on a single-table scan) so the stream arrives in descending score order with
+//! windows sized for `K` keys, and puts a [`DistinctKeyLimitExec`] under the aggregate so the
+//! stream ends once `K` keys have arrived.
 //!
 //! ```text
-//! SortExec(fetch=K, sort=[agg DESC])          SortExec(fetch=K, sort=[agg DESC])
+//! SortExec(fetch=K, sort=[agg DESC, ...])     SortExec(fetch=K, sort=[agg DESC, ...])
 //!   AggregateExec(group=[key], max(score))      AggregateExec(group=[key], max(score))
 //!     ... joins ...                    ==>        DistinctKeyLimitExec(key, K)
-//!       PgSearchScanPlan(distinct_by=key)           ... joins ...
-//!                                                     PgSearchScanPlan(lazy_sort: score DESC)
+//!       PgSearchScanPlan(distinct_by=key)           ... RankJoinExec / HashJoinExec ...
+//!                                                     PgSearchScanPlan(lazy_sort: score DESC, ...)
 //! ```
 //!
 //! Rows arrive in descending score, so each key first appears with its best score and the
@@ -61,7 +64,7 @@ use futures::StreamExt;
 use crate::api::{HashSet, OrderByFeature};
 use crate::postgres::customscan::joinscan::VectorScoreColumn;
 use crate::scan::execution_plan::PgSearchScanPlan;
-use crate::scan::rank_join_rule::rewrite_vector_probe_spine;
+use crate::scan::rank_join_rule::{map_ordering_through_passthrough, try_rewrite_under_sort};
 
 // --- Rule ---
 
@@ -94,10 +97,14 @@ impl PhysicalOptimizerRule for VectorDistinctRule {
         }
         Ok(plan
             .transform_down(|node| {
-                let Some(k) = node.downcast_ref::<SortExec>().and_then(SortExec::fetch) else {
+                let Some(sort) = node.downcast_ref::<SortExec>() else {
                     return Ok(Transformed::no(node));
                 };
-                let Some(input) = rewrite_first_aggregate(node.children()[0], k)? else {
+                let Some(k) = sort.fetch() else {
+                    return Ok(Transformed::no(node));
+                };
+                let Some(input) = rewrite_first_aggregate(node.children()[0], sort.expr(), k)?
+                else {
                     return Ok(Transformed::no(node));
                 };
                 let node = replace_children_if_necessary(node, vec![input])?;
@@ -123,16 +130,17 @@ fn is_distinct(scan: &PgSearchScanPlan) -> bool {
 /// by one key and takes the `MAX` of its score.
 fn rewrite_first_aggregate(
     node: &Arc<dyn ExecutionPlan>,
+    sort_exprs: &LexOrdering,
     k: usize,
 ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
     if let Some(agg) = node.downcast_ref::<AggregateExec>() {
         match agg.mode() {
             AggregateMode::Partial | AggregateMode::Single | AggregateMode::SinglePartitioned => {
-                return rewrite_aggregate(agg, k);
+                return rewrite_aggregate(agg, sort_exprs, k);
             }
             AggregateMode::Final | AggregateMode::FinalPartitioned => {
                 if let Some(single) = fold_split_aggregate(node)? {
-                    return rewrite_aggregate(&single, k);
+                    return rewrite_aggregate(&single, sort_exprs, k);
                 }
             }
             _ => {}
@@ -141,7 +149,10 @@ fn rewrite_first_aggregate(
     let [child] = node.children()[..] else {
         return Ok(None);
     };
-    let Some(child) = rewrite_first_aggregate(child, k)? else {
+    let Some(child_sort_exprs) = map_ordering_through_passthrough(node, sort_exprs)? else {
+        return Ok(None);
+    };
+    let Some(child) = rewrite_first_aggregate(child, &child_sort_exprs, k)? else {
         return Ok(None);
     };
     replace_children_if_necessary(Arc::clone(node), vec![child]).map(Some)
@@ -170,7 +181,11 @@ fn fold_split_aggregate(final_agg: &Arc<dyn ExecutionPlan>) -> Result<Option<Agg
     .map(Some)
 }
 
-fn rewrite_aggregate(agg: &AggregateExec, k: usize) -> Result<Option<Arc<dyn ExecutionPlan>>> {
+fn rewrite_aggregate(
+    agg: &AggregateExec,
+    sort_exprs: &LexOrdering,
+    k: usize,
+) -> Result<Option<Arc<dyn ExecutionPlan>>> {
     let input = agg.input();
     let has_distinct_scan = input.exists(|node| {
         Ok(node
@@ -194,15 +209,35 @@ fn rewrite_aggregate(agg: &AggregateExec, k: usize) -> Result<Option<Arc<dyn Exe
         return Ok(None);
     }
 
-    let ordering = LexOrdering::new([PhysicalSortExpr::new(
+    let key_tie_break = match &sort_exprs[..] {
+        [_, secondary]
+            if secondary
+                .expr
+                .downcast_ref::<Column>()
+                .is_some_and(|col| col.index() == 0) =>
+        {
+            Some(secondary.options)
+        }
+        _ => None,
+    };
+    let mut order_exprs = vec![PhysicalSortExpr::new(
         Arc::clone(score),
         SortOptions {
             descending: true,
             nulls_first: false,
         },
-    )])
-    .expect("one sort expression");
-    let spine = rewrite_vector_probe_spine(input, &ordering, k)?.ok_or_else(|| {
+    )];
+    if let Some(options) = key_tie_break {
+        order_exprs.push(PhysicalSortExpr::new(Arc::clone(key), options));
+    }
+    let ordering = LexOrdering::new(order_exprs).expect("non-empty sort expressions");
+    let spine = try_rewrite_under_sort(
+        input,
+        &ordering,
+        k.max(1),
+        crate::gucs::rank_join_min_rows(),
+    )?
+    .ok_or_else(|| {
         DataFusionError::Internal(
             "distinct vector scan could not be streamed in score order under its aggregate".into(),
         )

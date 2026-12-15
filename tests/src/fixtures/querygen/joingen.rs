@@ -138,6 +138,24 @@ impl JoinExpr {
             .any(|s| matches!(s.on_condition, Some(OnCondition::NonEqui { .. })))
     }
 
+    /// Equi-join columns referenced on `table`, deduplicated in step order.
+    pub fn equi_join_columns_for(&self, table: &str) -> Vec<&str> {
+        let mut cols = Vec::new();
+        for step in &self.steps {
+            let touches_table = step.table == table || step.on_left_table.as_deref() == Some(table);
+            if !touches_table {
+                continue;
+            }
+            if let Some(OnCondition::Equi { col } | OnCondition::Mixed { equi_col: col, .. }) =
+                step.on_condition.as_ref()
+                && !cols.contains(&col.as_str())
+            {
+                cols.push(col.as_str());
+            }
+        }
+        cols
+    }
+
     /// If this is a 2-table equi-join with no lateral unnests, returns `(outer, inner, col)`.
     pub fn as_equi_pair(&self) -> Option<(&str, &str, &str)> {
         if self.steps.len() == 1

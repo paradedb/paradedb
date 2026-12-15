@@ -46,9 +46,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pgrx::{check_for_interrupts, pg_sys};
-use planner::postgres::customscan::vector_cost::{
-    estimate_vector_parallel_inputs, vector_parallel_wins,
-};
+use planner::postgres::customscan::vector_cost::{VectorParallelInputs, vector_parallel_wins};
 
 use crate::parallel_worker::builder::ParallelProcessBuilder;
 use crate::parallel_worker::{
@@ -289,7 +287,7 @@ pub(crate) fn mpp_budget(parallel_mode_ok: bool, plan: &RelNode) -> Option<MppBu
         if query.is_match_all() {
             return None;
         }
-        if let Some(inputs) = estimate_vector_parallel_inputs(scan, field, query)
+        if let Some(inputs) = VectorParallelInputs::for_scan(scan, field, query)
             && !vector_parallel_wins(
                 inputs.strategy,
                 inputs.work.as_ref(),

@@ -171,28 +171,30 @@ pub struct VectorParallelInputs {
     pub work: Option<VectorWork>,
 }
 
-pub fn estimate_vector_parallel_inputs(
-    scan: &ScanInfo,
-    field: &FieldName,
-    query: &Arc<SearchQueryInput>,
-) -> Option<VectorParallelInputs> {
-    if query.has_postgres_expressions() || query.has_heap_filters() {
-        return None;
-    }
+impl VectorParallelInputs {
+    pub fn for_scan(
+        scan: &ScanInfo,
+        field: &FieldName,
+        query: &Arc<SearchQueryInput>,
+    ) -> Option<Self> {
+        if query.has_postgres_expressions() || query.has_heap_filters() {
+            return None;
+        }
 
-    let vectors = lookup_reltuples(scan.heaprelid).filter(|&rows| rows > 0.0)?;
-    let index = PgSearchRelation::open(scan.indexrelid);
-    let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
-    let strategy = estimate.vector_filter_strategy?;
-    let work = VectorWork::for_query(
-        strategy,
-        query.clone(),
-        vectors,
-        estimate.selectivity?,
-        field,
-        index.options(),
-    );
-    Some(VectorParallelInputs { strategy, work })
+        let vectors = lookup_reltuples(scan.heaprelid).filter(|&rows| rows > 0.0)?;
+        let index = PgSearchRelation::open(scan.indexrelid);
+        let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
+        let strategy = estimate.vector_filter_strategy?;
+        let work = VectorWork::for_query(
+            strategy,
+            query.clone(),
+            vectors,
+            estimate.selectivity?,
+            field,
+            index.options(),
+        );
+        Some(Self { strategy, work })
+    }
 }
 
 #[cfg(test)]

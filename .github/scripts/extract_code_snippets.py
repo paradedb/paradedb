@@ -207,7 +207,10 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.partition("::")[0] in SETUP_PAGES:
+        if key.startswith("start/configure-your-environment.mdx::") or (
+            key.startswith("start/create-your-first-index.mdx::")
+            and fence["info"] == "bash"
+        ):
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"

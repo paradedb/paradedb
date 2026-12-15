@@ -46,23 +46,25 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @paradedb/prisma-paradedb@0.1.1 pg \
+npm install @paradedb/prisma-paradedb@0.2.0 pg \
   @prisma/orm-postgres@8.0.0-rc.28 @prisma/orm-family-sql@8.0.0-rc.28 \
   @prisma/orm-target-postgres@8.0.0-rc.28
 npm install -D prisma@8.0.0-rc.39 @prisma/cli-engine@0.10.4 @types/pg typescript@7.0.2
 ```
 
-Create a contract for the columns you’ll query in the demo table.
+Define the demo table in your Prisma contract.
 
 ```ts mock-items.ts
-import { indexing } from "@paradedb/prisma-paradedb";
-import paradedb from "@paradedb/prisma-paradedb/pack";
 import {
-  int4Column,
-  textColumn,
-  varcharColumn,
   boolColumn,
+  dateStringColumn,
+  int4Column,
+  jsonbColumn,
   rawColumn,
+  textColumn,
+  timeStringColumn,
+  timestampStringColumn,
+  varcharColumn,
 } from "@prisma/orm-postgres/adapter/column-types";
 import {
   defineContract,
@@ -70,6 +72,8 @@ import {
   postgresDriver,
   sql,
 } from "@prisma/orm-postgres/contract-builder";
+import { indexing } from "@paradedb/prisma-paradedb";
+import paradedb from "@paradedb/prisma-paradedb/pack";
 
 export const contract = defineContract(
   {
@@ -84,6 +88,10 @@ export const contract = defineContract(
         rating: field.column(int4Column),
         category: field.column(varcharColumn(255)),
         in_stock: field.column(boolColumn),
+        metadata: field.column(jsonbColumn),
+        created_at: field.column(timestampStringColumn),
+        last_updated_date: field.column(dateStringColumn),
+        latest_available_time: field.column(timeStringColumn()),
         weight_range: field.column(rawColumn(sql`int4range`)),
         embedding: field.column(indexing.vector({ dimensions: 8 })),
       },
@@ -110,16 +118,40 @@ export default definePrismaConfig({
 });
 ```
 
-Generate the contract and its TypeScript types.
+Replace `<PASSWORD>` and run the first migration in a fresh ParadeDB database.
+Keep this shell open so the next migration uses the same connection.
 
 ```bash
+export DATABASE_URL='postgres://postgres:<PASSWORD>@localhost:5432/paradedb'
 npx prisma contract emit
+npx prisma migration plan --from @empty --name create-items
+npx prisma db migrate --yes
 ```
 
-Replace `<PASSWORD>` in `db.ts`. Use the PostgreSQL client for setup and index
-creation, and Prisma’s query builder for searches.
+Use `psql` to copy ParadeDB’s sample rows into the table Prisma created.
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+CREATE SCHEMA demo_seed;
+CALL pdb.create_paradedb_test_table(schema_name => 'demo_seed', table_name => 'mock_items');
+INSERT INTO mock_items (
+  id, description, rating, category, in_stock, metadata, created_at,
+  last_updated_date, latest_available_time, weight_range, embedding
+)
+SELECT * FROM demo_seed.mock_items;
+DROP TABLE demo_seed.mock_items;
+DROP SCHEMA demo_seed;
+COMMIT;
+SQL
+```
+
+Save the connection and query helpers in `db.ts`. After you [create your first
+index](/start/create-your-first-index), `indexing.indexName` resolves its physical
+name from the generated contract for diagnostics.
 
 ```ts db.ts
+import { indexing } from "@paradedb/prisma-paradedb";
 import pg from "pg";
 import postgres from "@prisma/orm-postgres/runtime";
 import { contractFromJson } from "@prisma/orm-postgres/static";
@@ -127,20 +159,19 @@ import paradedb from "@paradedb/prisma-paradedb/runtime";
 import type { Contract } from "./generated/contract.d.ts";
 import json from "./generated/contract.json" with { type: "json" };
 
-const url = "postgres://postgres:<PASSWORD>@localhost:5432/paradedb";
+const url = process.env.DATABASE_URL!;
+export const indexName = indexing.indexName(json, "mock_items", "search_idx");
 export const client = new pg.Client({ connectionString: url });
 export const db = postgres({
   contract: contractFromJson<Contract>(json),
   extensions: [paradedb],
-  // ParadeDB creates the demo table outside Prisma migrations.
-  verifyContractSignature: false,
 });
 await client.connect();
 await db.connect({ url });
 export const items = db.sql.public.mock_items;
 ```
 
-Start the Node.js REPL.
+After applying the index migration on the next page, start the Node.js REPL.
 
 ```bash
 node
@@ -150,21 +181,11 @@ Load the connection and helpers once. When pasting subsequent examples, skip
 the static imports and use `.editor` for multiline queries. Press Ctrl+D to run them.
 
 ```ts
-const { client, db, items } = await import("./db.ts");
+const { client, db, items, indexName } = await import("./db.ts");
 const { indexing, search, diagnostics, tokenizer } =
   await import("@paradedb/prisma-paradedb");
 const { sql } = await import("@prisma/orm-postgres/contract-builder");
 ```
-
-Create and populate `mock_items`.
-
-```ts
-await client.query(
-  "CALL pdb.create_paradedb_test_table(schema_name => 'public', table_name => 'mock_items')",
-);
-```
-
-Keep the REPL open and [create your first index](/start/create-your-first-index).
 
 </Tab>
 

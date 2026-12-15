@@ -1045,7 +1045,8 @@ mod tests {
     #[pg_test]
     fn vector_partition_default_respects_explicit_options() {
         Spi::run(
-            "CREATE TABLE vector_partition_options (id BIGINT, emb pdb.vector(2), other pdb.vector(2));",
+            "CREATE TABLE vector_partition_options (id BIGINT, emb pdb.vector(2), other pdb.vector(2));
+             SET paradedb.vector_allow_scalar_partition = on;",
         )
         .unwrap();
         for (option, expected) in [
@@ -1081,6 +1082,16 @@ mod tests {
             drop(heaprel);
             Spi::run("DROP INDEX vector_partition_options_idx").unwrap();
         }
+    }
+
+    #[pg_test(error = "partition_by = 'id' is not supported on an index with a vector field")]
+    fn vector_partition_rejects_scalar_field() {
+        Spi::run(
+            "CREATE TABLE vector_partition_options (id BIGINT, emb pdb.vector(2));
+             CREATE INDEX vector_partition_options_idx ON vector_partition_options
+             USING paradedb (id, emb) WITH (target_segment_count = 4, partition_by = 'id');",
+        )
+        .unwrap();
     }
 
     #[pg_test(error = "a ParadeDB index may only index one vector field")]

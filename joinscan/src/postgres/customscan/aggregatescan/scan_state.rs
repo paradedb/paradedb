@@ -27,18 +27,20 @@ use crate::postgres::customscan::aggregatescan::pdb_agg::PdbAggPlan;
 use crate::postgres::customscan::aggregatescan::privdat::{DataFusionTopK, FilterExpr};
 use crate::postgres::customscan::bitmap_intersection::BitmapExec;
 use crate::postgres::customscan::joinscan::build::RelNode;
-use crate::postgres::customscan::mpp::glue::{MppLaunchTiming, MppLifecycle};
+use crate::postgres::customscan::mpp::glue::{MppBudget, MppLaunchTiming, MppLifecycle};
 use crate::postgres::customscan::mpp::interrupt::PgTokioRuntime;
 use crate::postgres::customscan::projections::{PlaceholderColumn, PlaceholderProjection};
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::heap::VisibilityStats;
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::BitmapCell;
+use crate::scan::info::ScanMode;
 use std::ptr::NonNull;
 
 use arrow_array::RecordBatch;
 use datafusion::physical_plan::SendableRecordBatchStream;
 use pgrx::pg_sys;
+use planner::postgres::customscan::vector_cost::{VectorParallelInputs, vector_parallel_wins};
 
 use super::AggIndexInfo;
 
@@ -74,6 +76,7 @@ pub struct DataFusionAggState {
     /// it exists). Initialized from `PrivateData.parallel_mode_ok` and transitions to `Disabled`
     /// on budget rejection, launch fallback, or `EndCustomScan`.
     pub mpp: MppLifecycle,
+    pub vector_parallel_inputs: Option<VectorParallelInputs>,
     /// Tokio runtime for async DataFusion execution (dropped after `stream`, `physical_plan`,
     /// and `mpp` so background tasks are quiesced and deferred drops are drained first).
     pub runtime: Option<PgTokioRuntime>,
@@ -125,6 +128,24 @@ pub struct DataFusionAggState {
 }
 
 impl DataFusionAggState {
+    pub(super) fn vector_allows_mpp(&self, budget: &MppBudget) -> bool {
+        if self.plan.is_standalone_vector_distinct()
+            && let RelNode::Scan(source) = &self.plan
+            && let ScanMode::Standard { query } = &source.scan_info.mode
+            && query.is_match_all()
+        {
+            return false;
+        }
+
+        self.vector_parallel_inputs.as_ref().is_none_or(|inputs| {
+            vector_parallel_wins(
+                inputs.strategy,
+                inputs.work.as_ref(),
+                f64::from(budget.participants().get()),
+            )
+        })
+    }
+
     /// Visit every `SearchQueryInput` reachable from this aggregate: scan queries in `plan`,
     /// per-aggregate `FILTER` predicates in `targetlist`, and `having_filter`.
     /// `FilterExpr::SearchTag` locates its tag column by comparing its query against the scan's

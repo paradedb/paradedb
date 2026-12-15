@@ -35,6 +35,7 @@ struct VectorSearchStats {
     matches: f64,
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct VectorWork {
     scan_bytes: f64,
     extra_routing_bytes: f64,
@@ -166,6 +167,7 @@ pub fn vector_parallel_wins(
     }
 }
 
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct VectorParallelInputs {
     pub strategy: VectorFilterStrategy,
     pub work: Option<VectorWork>,
@@ -173,7 +175,11 @@ pub struct VectorParallelInputs {
 
 impl VectorParallelInputs {
     pub fn for_scan(scan: &ScanInfo, query: &Arc<SearchQueryInput>) -> Option<Self> {
-        if query.has_postgres_expressions() || query.has_heap_filters() {
+        if query.is_match_all()
+            || query.has_postgres_expressions()
+            || query.has_parameters()
+            || query.has_heap_filters()
+        {
             return None;
         }
 

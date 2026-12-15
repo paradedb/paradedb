@@ -46,7 +46,6 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use pgrx::{check_for_interrupts, pg_sys};
-use planner::postgres::customscan::vector_cost::{VectorParallelInputs, vector_parallel_wins};
 
 use crate::parallel_worker::builder::ParallelProcessBuilder;
 use crate::parallel_worker::{
@@ -64,7 +63,7 @@ use crate::postgres::customscan::mpp::worker::{MppWorkerInputs, run_mpp_worker};
 use crate::postgres::customscan::parallel::RelParallelWorkers;
 use crate::postgres::{ParallelScanArgs, ParallelScanState};
 use crate::scan::execution_plan::prepare_vector_routing;
-use crate::scan::info::{RowEstimate, ScanMode};
+use crate::scan::info::RowEstimate;
 
 /// `state_values()` order. Each index maps to a `ParallelState` TOC entry the workers look up.
 const MESH_IDX: usize = 0;
@@ -223,7 +222,6 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 ///    left ungated) must meet `paradedb.mpp_min_rows`, unless `debug_parallel_query` is active or
 ///    an indexed source explicitly sets `parallel_workers = N` (`N > 0`), matching PostgreSQL's
 ///    `compute_parallel_worker`.
-/// 4. Standalone vector distinct scans also consult the shared vector cost model.
 ///
 /// TODO: Evaluate aligning MPP's size and cost gates with PostgreSQL's
 /// `min_parallel_table_scan_size`, `min_parallel_index_scan_size`, `parallel_setup_cost`, and
@@ -280,26 +278,7 @@ pub(crate) fn mpp_budget(parallel_mode_ok: bool, plan: &RelNode) -> Option<MppBu
         return None;
     }
 
-    let budget = MppBudget::new(bg_cap, leader);
-    if plan.is_standalone_vector_distinct()
-        && let RelNode::Scan(source) = plan
-        && let ScanMode::Standard { query } = &source.scan_info.mode
-    {
-        if query.is_match_all() {
-            return None;
-        }
-        if let Some(inputs) = VectorParallelInputs::for_scan(&source.scan_info, query)
-            && !vector_parallel_wins(
-                inputs.strategy,
-                inputs.work.as_ref(),
-                f64::from(budget.participants().get()),
-            )
-        {
-            return None;
-        }
-    }
-
-    Some(budget)
+    Some(MppBudget::new(bg_cap, leader))
 }
 
 /// Decide on the first `exec_custom_scan` pull whether to attempt an MPP launch, returning the

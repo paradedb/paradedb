@@ -5,6 +5,7 @@ import json
 import random
 import statistics
 import subprocess
+from hashlib import sha256
 from itertools import product
 from pathlib import Path
 
@@ -14,8 +15,11 @@ from recall_sweep import download_fixtures, fixtures_for_snapshot
 from recall_workloads import DATASET, psql, recall_queries, workload_fixtures
 
 WORKLOAD = "top_k_vector_chunked"
-WORKER_CAPS = (0, 2, 8)
-PROBES = (2, 6, 13, 17, 36, 60, 100, 200)
+WORKER_CAPS = (0, 8)
+PROBES = (6,)
+PRE_PATCH_ORDERED_TOP_100_SHA256 = (
+    "e2c073459905e7a5d8b8258e1c742195e7c82b09bdf9e2f8b550a79f3cf2f0e8"
+)
 WARMUP_ROUNDS = 3
 TIMED_ROUNDS = 20
 
@@ -103,7 +107,7 @@ def measure(url, settings, sql, query_id, cases, expected):
 def summarize(samples, k, task_counts):
     """Report recall ranges and p50 server times for each case."""
     lines = [
-        "| Worker cap | Plan tasks | Max probe | Recall@K range | p50 plan | p50 exec | p50 total |",
+        "| Worker cap | Tasks | Probe | Recall@K | p50 plan | p50 exec | p50 total |",
         "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for (workers, probe), rows in sorted(samples.items()):
@@ -139,26 +143,35 @@ def run(args):
     settings = settings_sql(
         query.settings | {"statement_timeout": "120s", "paradedb.vector_stats": "off"}
     )
-    legacy = args.backend == "MaxSim"
-    caps = (0,) if legacy else WORKER_CAPS
+    caps = WORKER_CAPS
+    global_workers = int(
+        psql(
+            args.url,
+            "-c",
+            "SELECT least(current_setting('max_worker_processes')::int, "
+            "current_setting('max_parallel_workers')::int)",
+        ).strip()
+    )
+    if global_workers < max(caps):
+        raise ValueError(
+            f"Expected at least {max(caps)} background workers: {global_workers}"
+        )
     cases = list(product(caps, PROBES))
     task_counts = {}
     query_id = None
     for workers in caps:
         plan = explain(
-            args.url, settings, workers, PROBES[-2], sql, "VERBOSE, FORMAT JSON"
+            args.url, settings, workers, PROBES[0], sql, "VERBOSE, FORMAT JSON"
         )
         (args.output / f"plan-workers-{workers}.json").write_text(plan)
         task_counts[workers] = plan.count("PgSearchScan: table=comments,")
-        if legacy:
-            if '"Backend": "MaxSim"' not in plan:
-                raise ValueError("Expected the historical MaxSim backend")
-            task_counts[workers] = 1
-        elif not task_counts[workers] or "distinct_by=post_id" not in plan:
-            raise ValueError(f"Expected distinct pushdown at worker cap {workers}")
-        if not legacy and workers in (0, 8) and task_counts[workers] != max(1, workers):
+        if (
+            task_counts[workers] != 1
+            or "distinct_by=post_id" not in plan
+            or "DistributedExec" in plan
+        ):
             raise ValueError(
-                f"Unexpected task layout at worker cap {workers}: {task_counts}"
+                f"Expected standalone serial distinct pushdown at worker cap {workers}"
             )
         [node] = json.loads(plan)
         query_id = node["Query Identifier"]
@@ -191,6 +204,26 @@ def run(args):
             "ANALYZE, VERBOSE, BUFFERS, TIMING ON",
         )
         (args.output / f"work-workers-{workers}-probe-{probe}.txt").write_text(plan)
+        if (
+            plan.count("PgSearchScan: table=comments,") != 1
+            or "DistributedExec" in plan
+            or "MPP Launch" in plan
+        ):
+            raise ValueError(
+                f"Expected one task and no MPP launch at worker cap {workers}"
+            )
+
+    for case, rows in samples.items():
+        for row in rows:
+            digest = sha256("\n".join(row["ids"]).encode()).hexdigest()
+            if len(row["ids"]) != query.k or digest != PRE_PATCH_ORDERED_TOP_100_SHA256:
+                raise ValueError(
+                    f"Ordered top {query.k} differs from the baseline at {case}: {digest}"
+                )
+    print(
+        "Both worker caps returned the same ordered top 100 as the pre-patch benchmark.",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":

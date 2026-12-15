@@ -24,7 +24,7 @@
   "navigation": {
     "versions": [
       {
-        "version": "v0.28.0",
+        "version": "v0.28.1",
         "tabs": [
           {
             "tab": "Start",
@@ -345,6 +345,7 @@
                   {
                     "group": "v0.28",
                     "pages": [
+                      "project/changelog/0.28.1",
                       "project/changelog/0.28.0"
                     ],
                     "expanded": false

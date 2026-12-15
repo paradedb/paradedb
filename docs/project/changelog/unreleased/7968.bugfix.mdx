@@ -1,5 +1,0 @@
----
-header: stability
----
-
-- `CREATE INDEX` and `REINDEX` now refuse a `partition_by` other than the vector field on an index with a vector field, since vector queries that span partitions lose recall. Set `paradedb.vector_allow_scalar_partition = on` to build one anyway when every vector query filters to one partition.

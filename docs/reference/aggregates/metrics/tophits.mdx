@@ -18,6 +18,27 @@ WHERE id @@@ pdb.all()
 GROUP BY rating;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      agg: search.agg({
+        top_hits: {
+          size: 3,
+          sort: [{ created_at: "desc" }],
+          docvalue_fields: ["id", "created_at"],
+        },
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -128,6 +149,28 @@ WHERE id @@@ pdb.all()
 GROUP BY rating;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      agg: search.agg({
+        top_hits: {
+          size: 3,
+          from: 1,
+          sort: [{ created_at: "desc" }],
+          docvalue_fields: ["id", "created_at"],
+        },
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -223,6 +266,27 @@ SELECT pdb.agg('{"top_hits": {"size": 3, "sort": [{"created_at": "desc"}, {"id":
 FROM mock_items
 WHERE id @@@ pdb.all()
 GROUP BY rating;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      agg: search.agg({
+        top_hits: {
+          size: 3,
+          sort: [{ created_at: "desc" }, { id: "asc" }],
+          docvalue_fields: ["id", "created_at"],
+        },
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .build(),
+);
 ```
 
 ```ts Drizzle

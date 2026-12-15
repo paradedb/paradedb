@@ -13,6 +13,22 @@ FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      agg: search.agg({
+        date_histogram: { field: "created_at", fixed_interval: "30d" },
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({

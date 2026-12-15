@@ -21,7 +21,23 @@ CREATE INDEX shop_synonyms_idx ON shop_synonyms
 USING paradedb (rule);
 ```
 
-</Tab>
+```ts Prisma
+import { client } from "./db.ts";
+
+await client.query(`
+  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+`);
+
+await client.query(`
+  INSERT INTO shop_synonyms (rule) VALUES
+      ('couch, sofa, divan'),
+      ('sneakers => running shoes');
+`);
+```
+
+```ts Drizzle
+import { sql } from "drizzle-orm";
+import { pgTable, serial, text } from "drizzle-orm/pg-core";
 
 <Tab title="Drizzle">
 
@@ -179,8 +195,71 @@ public sealed class ShopSynonym
 }
 ```
 
-</Tab>
-</Tabs>
+</CodeGroup>
+
+Next, create an index over the synonym rules.
+
+<CodeGroup>
+```sql SQL
+CREATE INDEX shop_synonyms_idx ON shop_synonyms
+USING paradedb (rule);
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+
+await client.query(`
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+`);
+```
+
+```ts Drizzle
+import { sql } from "drizzle-orm";
+
+await db.execute(sql`
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+`);
+```
+
+```python Django
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE INDEX shop_synonyms_idx ON shop_synonyms
+        USING paradedb (rule);
+    """)
+```
+
+```python SQLAlchemy
+from sqlalchemy import text
+
+with engine.begin() as conn:
+    conn.execute(text("""
+        CREATE INDEX shop_synonyms_idx ON shop_synonyms
+        USING paradedb (rule);
+    """))
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute <<~SQL
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+SQL
+```
+
+```cs EF Core
+using Microsoft.EntityFrameworkCore;
+
+await dbContext.Database.ExecuteSqlRawAsync("""
+    CREATE INDEX shop_synonyms_idx ON shop_synonyms
+    USING paradedb (rule);
+    """);
+```
+
+</CodeGroup>
 
 Finally, run a query searching for all defined synonyms of `couch`:
 
@@ -188,6 +267,23 @@ Finally, run a query searching for all defined synonyms of `couch`:
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.expand("couch", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -278,6 +374,20 @@ Load each line as a separate rule. The examples preserve backslashes, blank line
 \copy shop_synonyms (rule) FROM 'synonyms.txt' WITH (FORMAT csv, DELIMITER E'\x01', QUOTE E'\x02', FORCE_NOT_NULL (rule))
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+
+const { createReadStream } = await import("node:fs");
+const { createInterface } = await import("node:readline");
+const lines = createInterface({
+  input: createReadStream("synonyms.txt"),
+  crlfDelay: Infinity,
+});
+for await (const rule of lines) {
+  await client.query("INSERT INTO shop_synonyms (rule) VALUES ($1)", [rule]);
+}
+```
+
 ```ts Drizzle
 var { createReadStream } = await import("node:fs");
 var { createInterface } = await import("node:readline");
@@ -334,6 +444,62 @@ indexed using that same tokenizer.
 CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
 USING paradedb ((rule::pdb.simple('stemmer=english')));
 ```
+
+```ts Prisma
+import { client } from "./db.ts";
+
+await client.query(`
+  CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
+  USING paradedb ((rule::pdb.simple('stemmer=english')));
+`);
+```
+
+```ts Drizzle
+import { sql } from "drizzle-orm";
+
+await db.execute(sql`
+  CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
+  USING paradedb ((rule::pdb.simple('stemmer=english')));
+`);
+```
+
+```python Django
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
+        USING paradedb ((rule::pdb.simple('stemmer=english')));
+    """)
+```
+
+```python SQLAlchemy
+from sqlalchemy import text
+
+with engine.begin() as conn:
+    conn.execute(text("""
+        CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
+        USING paradedb ((rule::pdb.simple('stemmer=english')));
+    """))
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute <<~SQL
+  CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
+  USING paradedb ((rule::pdb.simple('stemmer=english')));
+SQL
+```
+
+```cs EF Core
+using Microsoft.EntityFrameworkCore;
+
+await dbContext.Database.ExecuteSqlRawAsync("""
+    CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
+    USING paradedb ((rule::pdb.simple('stemmer=english')));
+    """);
+```
+
+</CodeGroup>
 
 If your queries require different tokenizers for different fields, create one synonym index for each tokenizer on the same table.
 

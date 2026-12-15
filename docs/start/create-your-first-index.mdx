@@ -28,7 +28,33 @@ USING paradedb (
 );
 ```
 
-</Tab>
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      "description",
+      indexing.vectorField("embedding", "cosine"),
+      "category",
+      "rating",
+      "in_stock",
+      "created_at",
+      "last_updated_date",
+      "latest_available_time",
+      "metadata",
+      "weight_range",
+    ),
+  ),
+);
+```
+
+```ts Drizzle
+import { sql } from "drizzle-orm";
 
 <Tab title="Drizzle">
 

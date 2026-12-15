@@ -13,6 +13,26 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=description_concat')));
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+import { sql } from "@prisma/orm-postgres/contract-builder";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField(
+        sql`description || ' ' || category`,
+        tokenizer.simple({ alias: "description_concat" }),
+      ),
+    ),
+  ),
+);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing
@@ -134,6 +154,24 @@ the expression `rating + 1`, which returns an integer:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+import { sql } from "@prisma/orm-postgres/contract-builder";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      "description",
+      sql`((rating + 1)::pdb.alias('rating'))`,
+    ),
+  ),
+);
 ```
 
 ```ts Drizzle

@@ -22,6 +22,30 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.description, search.boost("shoes", 2)),
+        search.matchAny(f.category, "footwear"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -120,6 +144,29 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f, fn) =>
+      fn.raw`${f.description} @@@ pdb.regex(${"key.*"})::pdb.boost(2)`.returns(
+        "pg/bool@1",
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -200,6 +247,27 @@ FROM mock_items
 WHERE description ||| 'shose'::pdb.fuzzy(2)::pdb.boost(2)
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) =>
+      search.matchAny(f.description, search.boost(search.fuzzy("shose", 2), 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -292,6 +360,25 @@ FROM mock_items
 WHERE description ||| 'shoes'::pdb.const(1)
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f) => search.matchAny(f.description, search.constant("shoes", 1)))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle

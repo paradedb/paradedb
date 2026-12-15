@@ -166,6 +166,19 @@ CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, categories);
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "array_demo",
+    "search_idx",
+    indexing.indexExpression("id", "categories"),
+  ),
+);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, arrayDemo, (table) =>
   indexing.paradedbIndex("array_search_idx").on(table.id, table.categories),
@@ -247,6 +260,22 @@ Text arrays can be [tokenized](/reference/tokenizers/overview) and [filtered](/r
 ```sql SQL
 CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, (categories::pdb.literal));
+```
+
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "array_demo",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField("categories", tokenizer.literal()),
+    ),
+  ),
+);
 ```
 
 ```ts Drizzle

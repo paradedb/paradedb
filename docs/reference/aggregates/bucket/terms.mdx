@@ -20,6 +20,20 @@ GROUP BY rating
 LIMIT 10;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: search.agg({ filter: "*" }) }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .limit(10)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -101,6 +115,21 @@ WHERE id @@@ pdb.all()
 GROUP BY rating
 ORDER BY rating
 LIMIT 10;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: search.agg({ filter: "*" }) }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .orderBy("rating")
+    .limit(10)
+    .build(),
+);
 ```
 
 ```ts Drizzle

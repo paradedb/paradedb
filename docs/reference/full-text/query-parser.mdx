@@ -16,6 +16,18 @@ SELECT description, rating, category FROM mock_items
 WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3');
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.parse(f.id, "description:(sleek shoes) AND rating:>3"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -80,6 +92,22 @@ Terms without a field name search across indexed fields in both modes.
 ```sql SQL
 SELECT description, rating, category FROM mock_items
 WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3', lenient => true);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.parse(f.id, "description:(sleek shoes) AND rating:>3", {
+        lenient: true,
+      }),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -147,6 +175,22 @@ For instance, the following query returns documents containing both `sleek` and 
 ```sql SQL
 SELECT description, rating, category FROM mock_items
 WHERE mock_items @@@ pdb.parse('description:(sleek shoes)', conjunction_mode => true);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.parse(f.id, "description:(sleek shoes)", {
+        conjunctionMode: true,
+      }),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

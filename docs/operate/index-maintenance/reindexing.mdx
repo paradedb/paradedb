@@ -22,6 +22,20 @@ CREATE INDEX CONCURRENTLY search_idx_v2
 ON mock_items USING paradedb (id, description, category);
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx_v2",
+    indexing.indexExpression("id", "description", "category"),
+    { concurrently: true },
+  ),
+);
+```
+
 ```ts Drizzle
 // Run this statement outside a transaction.
 await indexing.createIndex(

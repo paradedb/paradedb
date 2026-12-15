@@ -20,6 +20,16 @@ SELECT id FROM mock_items
 WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+
+await client.query(`
+  EXPLAIN (COSTS OFF)
+  SELECT id FROM mock_items
+  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
+`);
+```
+
 ```ts Drizzle
 var query = db
   .select({ id: mockItems.id })
@@ -95,6 +105,17 @@ To see what a synonym index turns a text into, call `pdb.synonym_expansion`:
 <CodeGroup>
 ```sql SQL
 SELECT * FROM pdb.synonym_expansion('shop_synonyms_idx', 'red sofa');
+```
+
+```ts Prisma
+import { db } from "./db.ts";
+import { diagnostics } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  diagnostics
+    .synonymExpansion("shop_synonyms_idx", "red sofa")
+    .build(db.raw.sql),
+);
 ```
 
 ```ts Drizzle

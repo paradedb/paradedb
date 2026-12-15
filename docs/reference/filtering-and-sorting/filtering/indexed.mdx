@@ -18,6 +18,23 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -164,6 +181,23 @@ FROM mock_items
 WHERE description === 'shoes' AND category = 'Footwear';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.description, "shoes"),
+        fn.eq(f.category, "Footwear"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -234,6 +268,23 @@ SET paradedb.planner_warnings = 'off';
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category IN ('Footwear', 'Apparel');
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.description, "shoes"),
+        fn.in(f.category, ["Footwear", "Apparel"]),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

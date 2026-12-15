@@ -17,6 +17,20 @@ FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      agg: search.agg({ histogram: { field: "rating", interval: "1" } }),
+    }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({

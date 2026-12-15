@@ -27,6 +27,27 @@ FROM mock_items
 WHERE description === 'RUNNING';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+// Term query 1
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.term(f.description, "running"))
+    .build(),
+);
+
+// Term query 2
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.term(f.description, "RUNNING"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 // Term query 1
 await db
@@ -161,6 +182,18 @@ Passing a text array to the right-hand side of `===` means "find all documents c
 SELECT description, rating, category
 FROM mock_items
 WHERE description === ARRAY['shoes', 'running'];
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.term(f.description, ["shoes", "running"]))
+    .build(),
+);
 ```
 
 ```ts Drizzle

@@ -25,6 +25,23 @@ USING paradedb (id, (description::pdb.edge_ngram(1, 10)))
 WITH (search_tokenizer = 'unicode_words');
 ```
 
+```ts Prisma
+import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+
+await client.query(
+  indexing.createIndexSql(
+    "mock_items",
+    "search_idx",
+    indexing.indexExpression(
+      "id",
+      indexing.paradedbField("description", tokenizer.edgeNgram(1, 10)),
+    ),
+    { searchTokenizer: tokenizer.unicodeWords() },
+  ),
+);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing

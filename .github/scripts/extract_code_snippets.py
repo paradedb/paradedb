@@ -22,6 +22,7 @@ TARGET_SUFFIXES = {
     "django": "py",
     "rails": "rb",
     "sqlalchemy": "py",
+    "prisma": "ts",
     "drizzle": "ts",
     "efcore": "cs",
 }
@@ -51,21 +52,19 @@ IGNORED_CODEGROUPS = {
     ),
 }
 SYNONYMS = "reference__full-text__synonyms__"
-EXTERNAL = "reference__filtering-and-sorting__filtering__external-indexes__"
-# Setup tabs create the tables and define mappings used by later examples.
-MODEL_GROUPS = {
-    SYNONYMS + "getting-started__group-001": ("ShopSynonym", "shop_synonyms"),
-    "reference__vector__chunked-search__group-001": (
-        "DocumentChunk",
-        "document_chunks",
-    ),
-    "reference__full-text__score__group-003": ("Order", "orders"),
-    EXTERNAL + "group-001": ("MockItemGeo", "mock_items_geo"),
-    EXTERNAL + "group-003": ("MockItemPath", "mock_items_paths"),
-    "reference__indexing__field-types__arrays__group-001": ("ArrayDemo", "array_demo"),
-}
-MODEL_PAGES = {
-    name.split("__group-")[0].replace("__", "/") + ".mdx" for name in MODEL_GROUPS
+SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
+SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
+CHUNKING = "reference__vector__chunked-search__"
+CHUNK_SETUP = CHUNKING + "group-001"
+CHUNK_INDEX = CHUNKING + "group-002"
+# SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
+CODEGROUP_SETUP = {
+    "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
+        EXTERNAL_INDEXES + "001"
+    ],
+    "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
+        EXTERNAL_INDEXES + "013"
+    ],
 }
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"
@@ -107,6 +106,7 @@ def classify(info):
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
+        ("prisma", "ts"),
         ("drizzle", "ts"),
         ("efcore", "cs"),
     ):

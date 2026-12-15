@@ -20,6 +20,25 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -105,6 +124,25 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAll(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -186,6 +224,25 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ description: f.description, score: search.score(f.id) }))
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -280,6 +337,27 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db.query(
+  items
+    .select("description", "embedding")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -382,6 +460,20 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -461,6 +553,29 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      description: f.description,
+      snippet: search.snippet(f.description),
+      score: search.score(f.id),
+    }))
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -565,6 +680,25 @@ FROM mock_items
 WHERE description ||| 'running shoes'
 ORDER BY rating
 LIMIT 2;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      description: f.description,
+      rating: f.rating,
+      category: f.category,
+      agg: search.agg({ filter: "*" }).over(),
+    }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle

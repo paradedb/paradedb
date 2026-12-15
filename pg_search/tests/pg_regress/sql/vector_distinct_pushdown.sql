@@ -240,9 +240,14 @@ SET paradedb.vector_cluster_max_probe = 6;
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
 
+-- MatchAll stays serial even when the row estimate and probe budget would justify workers.
+BEGIN;
+UPDATE pg_class SET reltuples = 10000000 WHERE oid = 'vdj'::regclass;
+SET LOCAL paradedb.vector_cluster_max_probe = 65536;
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
 SELECT * FROM vdp_compare(:'q');
+ROLLBACK;
 
 RESET paradedb.vector_cluster_max_probe;
 \set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'

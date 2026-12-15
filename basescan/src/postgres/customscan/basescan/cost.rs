@@ -94,7 +94,7 @@ impl WorkerPathPolicy {
             return Self::SerialOnly { reason };
         };
         if vector_parallel_wins(
-            Some(strategy),
+            strategy,
             parallel_divisor(nworkers, leader_participates),
             estimate,
         ) {

@@ -126,20 +126,19 @@ impl VectorWork {
     }
 }
 
-/// An absent strategy represents a match-all query with no filter work.
 pub fn vector_parallel_wins(
-    strategy: Option<VectorFilterStrategy>,
+    strategy: VectorFilterStrategy,
     participants: f64,
     estimate: impl FnOnce() -> Option<VectorWork>,
 ) -> bool {
     match strategy {
-        Some(VectorFilterStrategy::Post {
+        VectorFilterStrategy::Post {
             stage: PostFilterStage::AfterQuantizedScoring,
             ..
-        }) => false,
-        Some(VectorFilterStrategy::Pre {
+        } => false,
+        VectorFilterStrategy::Pre {
             uses_fast_fields: true,
-        }) => true,
+        } => true,
         _ => estimate().is_some_and(|work| work.parallel_wins(participants)),
     }
 }
@@ -153,25 +152,18 @@ pub fn vector_scan_parallel_wins(
     let ScanMode::Standard { query } = &scan.mode else {
         return None;
     };
+    if query.is_match_all() {
+        return Some(false);
+    }
     if query.has_postgres_expressions() || query.has_heap_filters() {
         return None;
     }
 
-    let match_all = query.is_match_all();
-    let vectors = lookup_reltuples(scan.heaprelid)
-        .filter(|&rows| rows > 0.0)
-        .or_else(|| scan.estimate.known_rows().filter(|_| match_all))?;
+    let vectors = lookup_reltuples(scan.heaprelid).filter(|&rows| rows > 0.0)?;
     let index = PgSearchRelation::open(scan.indexrelid);
-    let (strategy, selectivity) = if match_all {
-        (None, 1.0)
-    } else {
-        let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
-        (
-            Some(estimate.vector_filter_strategy?),
-            estimate.selectivity?,
-        )
-    };
-
+    let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
+    let strategy = estimate.vector_filter_strategy?;
+    let selectivity = estimate.selectivity?;
     Some(vector_parallel_wins(strategy, participants, || {
         VectorWork::for_query(vectors, selectivity, field, index.options())
     }))
@@ -236,7 +228,7 @@ mod tests {
                         }
                     };
                     assert_eq!(
-                        vector_parallel_wins(Some(strategy), participants, || Some(work)),
+                        vector_parallel_wins(strategy, participants, || Some(work)),
                         parallel
                     );
                 }
@@ -246,18 +238,8 @@ mod tests {
 
     #[test]
     fn larger_probe_budgets_cover_worker_startup() {
-        assert!(!vector_parallel_wins(None, 8.0, || Some(work(
-            8_000_000.0,
-            6,
-            1024,
-            1
-        ))));
-        assert!(vector_parallel_wins(None, 8.0, || Some(work(
-            8_000_000.0,
-            1024,
-            1024,
-            1
-        ))));
+        assert!(!work(8_000_000.0, 32, 1024, 1).parallel_wins(8.0));
+        assert!(work(8_000_000.0, 1024, 1024, 1).parallel_wins(8.0));
     }
 
     #[test]

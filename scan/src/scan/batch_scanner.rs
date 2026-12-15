@@ -180,7 +180,8 @@ pub struct Scanner {
     pub pre_filter_rows_scanned: usize,
     /// Rows removed by pre-materialization filters.
     pub pre_filter_rows_pruned: usize,
-    pub score_threshold_pushed: bool,
+    /// The highest score threshold pushed into a segment scorer, if any was.
+    pub max_pushed_score_threshold: Option<Score>,
     score_threshold: Option<Score>,
     tagged_queries: Vec<TaggedMatchQuery>,
     current_segment_ord: Option<SegmentOrdinal>,
@@ -330,7 +331,7 @@ impl Scanner {
             fetch_ordinals_in_scan,
             pre_filter_rows_scanned: 0,
             pre_filter_rows_pruned: 0,
-            score_threshold_pushed: false,
+            max_pushed_score_threshold: None,
             score_threshold: None,
             tagged_queries: Vec::new(),
             current_segment_ord: None,
@@ -439,7 +440,10 @@ impl Scanner {
             let segment_ord = scorer_iter.segment_ord();
             if can_pushdown && let Some(threshold) = self.score_threshold {
                 scorer_iter.set_threshold(threshold);
-                self.score_threshold_pushed = true;
+                self.max_pushed_score_threshold = Some(
+                    self.max_pushed_score_threshold
+                        .map_or(threshold, |max| max.max(threshold)),
+                );
             }
 
             let Some((first_score, first_id)) = scorer_iter.next() else {

@@ -56,8 +56,8 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
 };
 use datafusion_distributed::{
-    DesiredTaskCountEvent, DesiredTaskCountEventResponse, ScaleUpLeafNodeEvent,
-    ScaleUpLeafNodeEventResponse,
+    DesiredTaskCountEvent, DesiredTaskCountEventResponse, FloatGaugeMetricExt, MaxFloatGaugeMetric,
+    ScaleUpLeafNodeEvent, ScaleUpLeafNodeEventResponse,
 };
 use datafusion_proto::physical_plan::{
     PhysicalExtensionCodec, PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
@@ -2253,7 +2253,8 @@ impl PushdownMetricChannel {
 pub(super) struct FilterStepMetrics {
     inlist: PushdownMetricChannel,
     hash: PushdownMetricChannel,
-    score_pushdown_metric_recorded: bool,
+    /// The highest score threshold pushed into the scorer, registered once one is pushed.
+    score_threshold: Option<MaxFloatGaugeMetric>,
     flushed_rows_scanned: usize,
     flushed_rows_pruned: usize,
 }
@@ -2293,7 +2294,7 @@ impl FilterStepMetrics {
                 outcome.hash,
                 hash_sink,
             ),
-            score_pushdown_metric_recorded: false,
+            score_threshold: None,
             flushed_rows_scanned: 0,
             flushed_rows_pruned: 0,
         }
@@ -2319,8 +2320,8 @@ impl FilterStepMetrics {
         self.inlist.flush(plan_metrics, target_partition, exhausted);
         self.hash.flush(plan_metrics, target_partition, exhausted);
 
-        if scanner.score_threshold_pushed && !self.score_pushdown_metric_recorded {
-            self.record_score_metric(plan_metrics, target_partition);
+        if let Some(threshold) = scanner.max_pushed_score_threshold {
+            self.record_score_threshold(plan_metrics, target_partition, threshold);
         }
 
         if let Some(counter) = rows_scanned {
@@ -2346,11 +2347,11 @@ impl FilterStepMetrics {
         target_partition: usize,
         rows_scanned: &Option<Count>,
         rows_pruned: &Option<Count>,
-        ra_score_pushed: bool,
+        ra_score_threshold: Option<Score>,
     ) {
         self.inlist.flush_ra(plan_metrics, target_partition);
-        if ra_score_pushed && !self.score_pushdown_metric_recorded {
-            self.record_score_metric(plan_metrics, target_partition);
+        if let Some(threshold) = ra_score_threshold {
+            self.record_score_threshold(plan_metrics, target_partition, threshold);
         }
         self.flush(
             scanner,
@@ -2362,15 +2363,22 @@ impl FilterStepMetrics {
         );
     }
 
-    fn record_score_metric(
+    /// Records `threshold` in `dynamic_filter_pushdown_score`, which displays the highest score
+    /// threshold that a Top K dynamic filter pushed into the scorer. Thresholds only rise, so
+    /// that is the last one.
+    fn record_score_threshold(
         &mut self,
         plan_metrics: &ExecutionPlanMetricsSet,
         target_partition: usize,
+        threshold: Score,
     ) {
-        MetricBuilder::new(plan_metrics)
-            .counter("dynamic_filter_pushdown_score", target_partition)
-            .add(1);
-        self.score_pushdown_metric_recorded = true;
+        self.score_threshold
+            .get_or_insert_with(|| {
+                MetricBuilder::new(plan_metrics)
+                    .with_partition(target_partition)
+                    .max_float_gauge("dynamic_filter_pushdown_score")
+            })
+            .set_max(f64::from(threshold));
     }
 }
 

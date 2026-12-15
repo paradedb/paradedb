@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797297565135,
+  "lastUpdate": 1797297593729,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search 'stackoverflow (bm25)' (100k rows)": [
@@ -818170,6 +818170,162 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16542198358-queries"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Ming",
+            "username": "rebasedming",
+            "email": "ming.ying.nyc@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "2954164d74027ded1ce2f5ec7b661587cf2ce3c1",
+          "message": "ci: tune Stack Overflow vector benchmarks at fixed recall (#7998)\n\nReuse the Cohere and MS MARCO `pdbench search` sweep in the Stack\nOverflow vector benchmark jobs. The suite uses the flat query and both\ngrouped `MIN(distance)` queries from #7941. For each selected `@recall`\nworkload, check the published fixture against the restored heap and SQL,\nverify the vector plan, then tune `paradedb.vector_cluster_max_probe`\nfor R90, R95, and R99.\n\nThe job summary lists the achieved recall and median latency for each\nselected probe. The recall artifact contains the plans and pdbench JSON\nand HTML reports. A workload without a matching fixture or with an exact\nfallback is reported as skipped. Fixture generation is handled\nseparately in #7961.\n\nAll 43 benchmarks crate tests passed. Verified the three query hashes\nand fixture checksums against the published bundles at 100K, 1M, and\n20M. The [earlier CI\nrun](https://github.com/paradedb/paradedb/actions/runs/49055277723)\nreached all three recall targets for all three workloads at every size\non `vector_by_embedding`. Both grouped plans showed\n`distinct_by=post_id` in the ParadeDB scan.\n\n\nThe [100K run on the main-based\nbranch](https://github.com/paradedb/paradedb/actions/runs/49370004389)\nreached R90, R95, and R99 for all three workloads. The [recall\nartifact](https://github.com/paradedb/paradedb/actions/runs/49370004389/artifacts/16798279319)\nconfirms `distinct_by=post_id` in both grouped plans.",
+          "timestamp": "2026-12-15T00:06:25Z",
+          "url": "https://github.com/paradedb/paradedb/commit/2954164d74027ded1ce2f5ec7b661587cf2ce3c1"
+        },
+        "date": 1797297593605,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "stackoverflow_posts_idx build time",
+            "value": 0.3276442950833333,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "stackoverflow_posts_idx index size",
+            "value": 5035,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "comments_idx build time",
+            "value": 0.27655586376666663,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "comments_idx index size",
+            "value": 6852,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "users_idx build time",
+            "value": 0.005497283816666667,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "users_idx index size",
+            "value": 35,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "join_hybrid_comments_posts_high_selectivity - rrf",
+            "value": 69.13399009999999,
+            "range": "\u00b12.329 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1167.899; n=10; p50=68.918; p95=74.563; p99=75.940; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 10 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY min(distance), post_id) AS rank FROM ( SELECT c.post_id, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.score >= 10 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.id LIMIT 400 ) chunks GROUP BY post_id ORDER BY min(distance), post_id LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_high_selectivity_uuid - rrf",
+            "value": 117.76576300000002,
+            "range": "\u00b10.529 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1393.282; n=10; p50=117.419; p95=118.935; p99=119.214; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 10 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY min(distance), post_uuid) AS rank FROM ( SELECT c.post_uuid, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.score >= 10 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.comment_uuid LIMIT 400 ) chunks GROUP BY post_uuid ORDER BY min(distance), post_uuid LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_low_selectivity - rrf",
+            "value": 171.004589,
+            "range": "\u00b10.280 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2302.756; n=10; p50=171.109; p95=171.440; p99=171.521; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.post_type_id = 2 AND p.score <= 0 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY min(distance), post_id) AS rank FROM ( SELECT c.post_id, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.post_type_id = 2 AND p.score <= 0 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.id LIMIT 400 ) chunks GROUP BY post_id ORDER BY min(distance), post_id LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_low_selectivity_uuid - rrf",
+            "value": 420.73830590000006,
+            "range": "\u00b10.342 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2761.757; n=10; p50=420.701; p95=421.446; p99=421.500; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.post_type_id = 2 AND p.score <= 0 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY min(distance), post_uuid) AS rank FROM ( SELECT c.post_uuid, c.embedding <=> bench_query_vector('python_pandas_merge') AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all() AND p.post_type_id = 2 AND p.score <= 0 ORDER BY c.embedding <=> bench_query_vector('python_pandas_merge'), c.comment_uuid LIMIT 400 ) chunks GROUP BY post_uuid ORDER BY min(distance), post_uuid LIMIT 100 ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_top_k_vector_chunked_low_selectivity@r90",
+            "value": 37.3325697,
+            "range": "91.00% recall, max_probe=16",
+            "unit": "mean ms",
+            "extra": "n=10, p50=37.159 ms"
+          },
+          {
+            "name": "join_top_k_vector_chunked_low_selectivity@r95",
+            "value": 39.165960500000004,
+            "range": "97.00% recall, max_probe=28",
+            "unit": "mean ms",
+            "extra": "n=10, p50=39.132 ms"
+          },
+          {
+            "name": "join_top_k_vector_chunked_low_selectivity@r99",
+            "value": 51.33878610000001,
+            "range": "99.00% recall, max_probe=204",
+            "unit": "mean ms",
+            "extra": "n=10, p50=51.232 ms"
+          },
+          {
+            "name": "top_k_vector@r90",
+            "value": 5.6672208,
+            "range": "90.50% recall, max_probe=64",
+            "unit": "mean ms",
+            "extra": "n=10, p50=5.669 ms"
+          },
+          {
+            "name": "top_k_vector@r95",
+            "value": 8.4540041,
+            "range": "95.75% recall, max_probe=155",
+            "unit": "mean ms",
+            "extra": "n=10, p50=8.337 ms"
+          },
+          {
+            "name": "top_k_vector@r99",
+            "value": 11.7933102,
+            "range": "99.50% recall, max_probe=283",
+            "unit": "mean ms",
+            "extra": "n=10, p50=11.733 ms"
+          },
+          {
+            "name": "top_k_vector_chunked@r90",
+            "value": 4.0718593,
+            "range": "90.00% recall, max_probe=34",
+            "unit": "mean ms",
+            "extra": "n=10, p50=4.037 ms"
+          },
+          {
+            "name": "top_k_vector_chunked@r95",
+            "value": 5.700091100000001,
+            "range": "95.00% recall, max_probe=88",
+            "unit": "mean ms",
+            "extra": "n=10, p50=5.625 ms"
+          },
+          {
+            "name": "top_k_vector_chunked@r99",
+            "value": 11.199682899999999,
+            "range": "100.00% recall, max_probe=283",
+            "unit": "mean ms",
+            "extra": "n=10, p50=11.155 ms"
+          }
+        ],
+        "publication_id": "16828920036-queries"
       }
     ],
     "pg_search 'stackoverflow (vector_unpartitioned)' (1m rows)": [

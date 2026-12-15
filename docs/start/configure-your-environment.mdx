@@ -163,14 +163,17 @@ the static imports and use `.editor` for multiline queries. Press Ctrl+D to run 
 
 ```ts
 const { client, db, items } = await import("./db.ts");
-const { indexing, search, diagnostics, tokenizer } = await import("@paradedb/prisma-paradedb");
+const { indexing, search, diagnostics, tokenizer } =
+  await import("@paradedb/prisma-paradedb");
 const { sql } = await import("@prisma/orm-postgres/contract-builder");
 ```
 
 Create and populate `mock_items`.
 
 ```ts
-await client.query("CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'mock_items')");
+await client.query(
+  "CALL paradedb.create_paradedb_test_table(schema_name => 'public', table_name => 'mock_items')",
+);
 ```
 
 Keep the REPL open and [create your first index](/start/create-your-first-index).

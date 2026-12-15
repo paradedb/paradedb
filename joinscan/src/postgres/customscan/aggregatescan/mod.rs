@@ -1598,9 +1598,9 @@ impl AggregateScan {
                 })
             };
             let plan_result = if let Some(budget) =
-                mpp_budget(df_state.mpp.is_eligible(), &df_state.plan)
-                    .filter(|&budget| vector_distinct::mpp_worthwhile(&df_state.plan, budget))
-            {
+                mpp_budget(df_state.mpp.is_eligible(), &df_state.plan).filter(|budget| {
+                    vector_distinct::cost_allows_parallel(&df_state.plan, budget.participants())
+                }) {
                 // EXPLAIN-time: skip the DSM gRPC channel resolver install (no execution).
                 // Plan against the cap first; fall back to serial when launch would not run (#5784).
                 match build_with(&Self::build_mpp_plan_context(
@@ -2369,7 +2369,9 @@ impl AggregateScan {
                     .as_ref()
                     .expect("DataFusion state must be initialized");
                 unsafe { exec_mpp_budget(estate, df_state.mpp.is_eligible(), &df_state.plan) }
-                    .filter(|&budget| vector_distinct::mpp_worthwhile(&df_state.plan, budget))
+                    .filter(|budget| {
+                        vector_distinct::cost_allows_parallel(&df_state.plan, budget.participants())
+                    })
             };
 
             // On an MPP attempt, layer the distributed planner over the aggregate

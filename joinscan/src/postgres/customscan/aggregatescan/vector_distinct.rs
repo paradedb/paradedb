@@ -32,7 +32,7 @@ use crate::postgres::PgSearchRelation;
 use crate::postgres::catalog::lookup_reltuples;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
-use crate::postgres::customscan::mpp::glue::MppBudget;
+use crate::postgres::customscan::mpp::glue::ParticipantCount;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb;
@@ -189,7 +189,7 @@ pub(super) fn attach_distinct_key(
     source.scan_info.vector_order_by = Some(order_by);
 }
 
-pub(super) fn mpp_worthwhile(plan: &RelNode, budget: MppBudget) -> bool {
+pub(super) fn cost_allows_parallel(plan: &RelNode, participants: ParticipantCount) -> bool {
     let RelNode::Scan(source) = plan else {
         return true;
     };
@@ -228,7 +228,7 @@ pub(super) fn mpp_worthwhile(plan: &RelNode, budget: MppBudget) -> bool {
         };
         (Some(strategy), selectivity)
     };
-    vector_parallel_wins(strategy, f64::from(budget.participants().get()), || {
+    vector_parallel_wins(strategy, f64::from(participants.get()), || {
         VectorWork::for_query(vectors, selectivity, field, index.options())
     })
 }

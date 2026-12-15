@@ -149,11 +149,15 @@ USING paradedb (rule);
 
 ```ts Prisma
 import { client } from "./db.ts";
+import { indexing } from "@paradedb/prisma-paradedb";
 
-await client.query(`
-  CREATE INDEX shop_synonyms_idx ON shop_synonyms
-  USING paradedb (rule);
-`);
+await client.query(
+  indexing.createIndexSql(
+    "shop_synonyms",
+    "shop_synonyms_idx",
+    indexing.indexExpression("rule"),
+  ),
+);
 ```
 
 ```ts Drizzle
@@ -408,11 +412,17 @@ USING paradedb ((rule::pdb.simple('stemmer=english')));
 
 ```ts Prisma
 import { client } from "./db.ts";
+import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
 
-await client.query(`
-  CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
-  USING paradedb ((rule::pdb.simple('stemmer=english')));
-`);
+await client.query(
+  indexing.createIndexSql(
+    "shop_synonyms",
+    "shop_synonyms_en_idx",
+    indexing.indexExpression(
+      indexing.paradedbField("rule", tokenizer.simple({ stemmer: "english" })),
+    ),
+  ),
+);
 ```
 
 ```ts Drizzle

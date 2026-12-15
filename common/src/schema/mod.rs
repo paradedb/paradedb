@@ -63,6 +63,36 @@ pub enum SearchFieldType {
     Vector(pg_sys::Oid, usize, VectorMetric),
 }
 
+/// The index stores a `uuid` as its 36-character text term. DataFusion reads it as
+/// `FixedSizeBinary` of this width, so a key hashes and compares as 16 bytes.
+pub const UUID_BYTE_WIDTH: i32 = 16;
+
+/// The 16 bytes of a `uuid` term, or `None` if the term is not a `uuid`.
+pub fn uuid_term_to_bytes(term: &[u8]) -> Option<uuid::Bytes> {
+    uuid::Uuid::try_parse_ascii(term)
+        .ok()
+        .map(uuid::Uuid::into_bytes)
+}
+
+/// The term the index stores for a `uuid`, or `None` if `bytes` is not 16 bytes long.
+pub fn uuid_bytes_to_term(bytes: &[u8]) -> Option<String> {
+    uuid::Uuid::from_slice(bytes)
+        .ok()
+        .map(|uuid| uuid.hyphenated().to_string())
+}
+
+pub const UUID_TERM_LENGTH: usize = uuid::fmt::Hyphenated::LENGTH;
+
+/// [`uuid_bytes_to_term`] into `buf`, for a per-row loop that should not allocate.
+pub fn uuid_bytes_to_term_in<'a>(
+    bytes: &[u8],
+    buf: &'a mut [u8; UUID_TERM_LENGTH],
+) -> Option<&'a str> {
+    uuid::Uuid::from_slice(bytes)
+        .ok()
+        .map(|uuid| &*uuid.hyphenated().encode_lower(buf))
+}
+
 impl SearchFieldType {
     pub fn default_config(&self) -> SearchFieldConfig {
         match self {
@@ -153,11 +183,25 @@ impl SearchFieldType {
         )
     }
 
+    /// A tokenizer cast of a `uuid` column, such as `(id::pdb.literal)`, stores the same text
+    /// terms as the `uuid` column itself, so both read as 16 bytes and compare with each other.
+    pub fn is_uuid(&self) -> bool {
+        match self {
+            SearchFieldType::Uuid(_) => true,
+            SearchFieldType::Tokenized(_, _, inner_typoid) => *inner_typoid == pg_sys::UUIDOID,
+            _ => false,
+        }
+    }
+
     pub fn arrow_data_type(&self) -> arrow_schema::DataType {
         match self {
+            SearchFieldType::Uuid(_) => arrow_schema::DataType::FixedSizeBinary(UUID_BYTE_WIDTH),
+            SearchFieldType::Tokenized(..) if self.is_uuid() => {
+                arrow_schema::DataType::FixedSizeBinary(UUID_BYTE_WIDTH)
+            }
+
             SearchFieldType::Text(_)
             | SearchFieldType::Tokenized(..)
-            | SearchFieldType::Uuid(_)
             | SearchFieldType::Inet(_)
             | SearchFieldType::Ltree(_)
             | SearchFieldType::Json(_)

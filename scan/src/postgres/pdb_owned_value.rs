@@ -22,7 +22,7 @@ use arrow_schema::DataType;
 use datafusion::common::ScalarValue;
 
 use crate::postgres::datetime::PostgresDateTime;
-use crate::schema::SearchFieldType;
+use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH, uuid_bytes_to_term, uuid_term_to_bytes};
 
 /// DataFusion [`ScalarValue`] and Arrow array conversion methods for [`PdbOwnedValue`].
 pub trait PdbOwnedValueScalarExt: Sized {
@@ -82,6 +82,10 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
             ScalarValue::Binary(Some(v))
             | ScalarValue::LargeBinary(Some(v))
             | ScalarValue::BinaryView(Some(v)) => Self::Bytes(v),
+            // Only a `uuid` column reads as `FixedSizeBinary`.
+            ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(v)) => {
+                Self::Str(uuid_bytes_to_term(&v)?)
+            }
             _ => return None,
         })
     }
@@ -163,6 +167,11 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
                 | SearchFieldType::Tokenized(..)
                 | SearchFieldType::Uuid(_),
             ) => Some(PdbOwnedValue::Str(v.clone())),
+            (ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(v)), field_type)
+                if field_type.is_uuid() =>
+            {
+                uuid_bytes_to_term(v).map(PdbOwnedValue::Str)
+            }
 
             // Numeric64 (scaled integers)
             (ScalarValue::Int64(Some(v)), SearchFieldType::Numeric64(_, scale)) => {
@@ -244,6 +253,12 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
                 Some(ScalarValue::Utf8View(Some(v.clone())))
             }
             (DataType::Utf8, PdbOwnedValue::Str(v)) => Some(ScalarValue::Utf8(Some(v.clone()))),
+            (DataType::FixedSizeBinary(UUID_BYTE_WIDTH), PdbOwnedValue::Str(v)) => {
+                Some(ScalarValue::FixedSizeBinary(
+                    UUID_BYTE_WIDTH,
+                    Some(uuid_term_to_bytes(v.as_bytes())?.to_vec()),
+                ))
+            }
             // Fast fields store Timestamp/Date values as i64 microseconds.
             (DataType::Timestamp(TimeUnit::Microsecond, None), PdbOwnedValue::I64(v)) => {
                 Some(ScalarValue::TimestampMicrosecond(Some(*v), None))
@@ -313,6 +328,33 @@ mod tests {
         assert_eq!(
             PdbOwnedValue::from_execution_scalar(&ScalarValue::Int64(Some(104)), &scale0),
             PdbOwnedValue::from_scalar(&ScalarValue::Int64(Some(104)), &scale0)
+        );
+    }
+
+    /// Split points and `pdb.agg` keys hold the term the index stores, so a `uuid` must come
+    /// back from its 16 bytes as the same text.
+    #[test]
+    fn uuid_round_trips_through_fixed_size_binary() {
+        let field = SearchFieldType::Uuid(pg_sys::UUIDOID);
+        let term = "a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11";
+        let bytes = uuid_term_to_bytes(term.as_bytes()).unwrap().to_vec();
+        let scalar = ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(bytes));
+
+        assert_eq!(
+            PdbOwnedValue::Str(term.into()).to_scalar(&field.arrow_data_type()),
+            Some(scalar.clone())
+        );
+        assert_eq!(
+            PdbOwnedValue::from_scalar(&scalar, &field),
+            Some(PdbOwnedValue::Str(term.into()))
+        );
+        assert_eq!(
+            PdbOwnedValue::from_arrow(scalar.to_array().unwrap().as_ref(), 0),
+            Some(PdbOwnedValue::Str(term.into()))
+        );
+        assert_eq!(
+            PdbOwnedValue::Str("not a uuid".into()).to_scalar(&field.arrow_data_type()),
+            None
         );
     }
 }

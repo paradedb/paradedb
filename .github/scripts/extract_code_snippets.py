@@ -19,11 +19,11 @@ CODEGROUP_PATTERN = re.compile(r"<CodeGroup[ >].*?</CodeGroup>", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 TARGET_SUFFIXES = {
     "sql": "sql",
-    "django": "py",
-    "rails": "rb",
-    "sqlalchemy": "py",
     "prisma": "ts",
     "drizzle": "ts",
+    "django": "py",
+    "sqlalchemy": "py",
+    "rails": "rb",
     "efcore": "cs",
 }
 EXECUTABLE_LANGUAGES = {
@@ -103,11 +103,11 @@ def classify(info):
     if info.lower().startswith("sql"):
         return "sql"
     for target, language in (
+        ("prisma", "ts"),
+        ("drizzle", "ts"),
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
-        ("prisma", "ts"),
-        ("drizzle", "ts"),
         ("efcore", "cs"),
     ):
         if info.lower().startswith(language) and target in parts:
@@ -341,11 +341,41 @@ def main():
     return extract()
 
 
-def efcore_program(example, program):
-    """Replace the query block in the tutorial program."""
-    before, query = program.split("// Start of query block")
-    _, after = query.split("// End of query block")
-    return before + example + after
+def prepare_synonym_snippet(name, target, body, sources):
+    """Isolate synonym examples and map their reader-supplied file to a fixture."""
+    if target == "sql":
+        setup = ""
+        if name != SYNONYM_SETUP:
+            setup += sources[SYNONYM_SETUP]
+        if name not in (SYNONYM_SETUP, SYNONYM_INDEX):
+            setup += sources[SYNONYM_INDEX]
+        body = (
+            f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
+            f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n" + setup + body
+        )
+    body = body.replace(
+        "synonyms.txt", (OUTPUT_ROOT / "fixtures/synonyms.txt").as_posix()
+    )
+    if name == SYNONYM_SETUP:
+        # Keep documented model declarations separate from shared fixture models.
+        if target == "drizzle":
+            body = body.replace("const shopSynonyms =", "const docsShopSynonyms =")
+        elif target == "sqlalchemy":
+            body = body.replace(
+                "from models import Base",
+                "from sqlalchemy.orm import DeclarativeBase\n\n"
+                "class Base(DeclarativeBase):\n    pass",
+            )
+        elif target == "rails":
+            body = body.replace(
+                "class ShopSynonym < ApplicationRecord",
+                "class DocsShopSynonym < ActiveRecord::Base",
+            )
+        elif target == "efcore":
+            body = body.replace("class ShopSynonym", "class DocsShopSynonym")
+    if target == "efcore":
+        body = re.sub(r"^using [^\n]+;\n", "", body, flags=re.MULTILINE)
+    return body
 
 
 def write_tutorial_fixtures():

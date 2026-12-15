@@ -84,7 +84,7 @@ pub(super) enum WorkerPathPolicy {
 
 impl WorkerPathPolicy {
     pub(super) fn for_vector_topk(
-        strategy: Option<VectorFilterStrategy>,
+        strategy: VectorFilterStrategy,
         workers: usize,
         estimate: impl FnOnce() -> Option<VectorWork>,
         leader_participates: bool,
@@ -94,7 +94,7 @@ impl WorkerPathPolicy {
             return Self::SerialOnly { reason };
         };
         if vector_parallel_wins(
-            strategy,
+            Some(strategy),
             parallel_divisor(nworkers, leader_participates),
             estimate,
         ) {
@@ -559,7 +559,7 @@ mod vector_filter_tests {
                 let restored = serde_json::from_str(&serialized).unwrap();
                 assert_eq!(
                     matches!(
-                        WorkerPathPolicy::for_vector_topk(Some(restored), workers, || None, true),
+                        WorkerPathPolicy::for_vector_topk(restored, workers, || None, true),
                         WorkerPathPolicy::ParallelOnly { .. }
                     ),
                     parallel

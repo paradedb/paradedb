@@ -1351,17 +1351,19 @@ impl CustomScan for BaseScan {
 
                 // Decide the policy first: its reason gates the path cost below.
                 let policy = if let Some(VectorFilterPlan::Planned(strategy)) = vector_filter_plan {
-                    let match_all = estimation_query
-                        .resolve(query.clone())
-                        .unwrap_or_else(|_| query.clone())
-                        .is_match_all();
                     WorkerPathPolicy::for_vector_topk(
-                        (!match_all).then_some(strategy),
+                        strategy,
                         available_workers(),
                         || {
+                            let filter = estimation_query
+                                .resolve(query.clone())
+                                .unwrap_or_else(|_| query.clone());
+                            if filter.is_match_all() {
+                                return None;
+                            }
                             VectorWork::for_query(
                                 (*rel).tuples.max(1.0),
-                                if match_all { 1.0 } else { selectivity },
+                                selectivity,
                                 vector_field.as_ref()?,
                                 source_context.indexrel().unwrap().options(),
                             )

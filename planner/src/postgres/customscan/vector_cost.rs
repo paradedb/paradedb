@@ -134,17 +134,11 @@ impl VectorWork {
             },
         }
     }
-
-    fn parallel_wins(&self, participants: f64) -> bool {
-        participants > 1.0
-            && self.scan_bytes * (1.0 - 1.0 / participants) - self.extra_routing_bytes
-                > MIN_PARALLEL_SAVINGS_BYTES
-    }
 }
 
 pub fn vector_parallel_wins(
     strategy: VectorFilterStrategy,
-    work: Option<VectorWork>,
+    work: Option<&VectorWork>,
     participants: f64,
 ) -> bool {
     match strategy {
@@ -161,7 +155,14 @@ pub fn vector_parallel_wins(
         | VectorFilterStrategy::Post {
             stage: PostFilterStage::BeforeQuantizedScoring,
             ..
-        } => work.is_some_and(|work| work.parallel_wins(participants)),
+        } => {
+            participants > 1.0
+                && work.is_some_and(|work| {
+                    let saved_bytes =
+                        work.scan_bytes * (1.0 - 1.0 / participants) - work.extra_routing_bytes;
+                    saved_bytes > MIN_PARALLEL_SAVINGS_BYTES
+                })
+        }
     }
 }
 
@@ -208,6 +209,16 @@ mod tests {
         )
     }
 
+    fn posting_filter_wins(work: &VectorWork, participants: f64) -> bool {
+        vector_parallel_wins(
+            VectorFilterStrategy::Pre {
+                uses_fast_fields: false,
+            },
+            Some(work),
+            participants,
+        )
+    }
+
     #[test]
     fn worker_policy_preserves_costed_posting_filters() {
         for participants in [1.0, 8.0] {
@@ -248,7 +259,7 @@ mod tests {
                         }
                     };
                     assert_eq!(
-                        vector_parallel_wins(strategy, Some(work), participants),
+                        vector_parallel_wins(strategy, Some(&work), participants),
                         parallel
                     );
                 }
@@ -258,24 +269,27 @@ mod tests {
 
     #[test]
     fn larger_probe_budgets_cover_worker_startup() {
-        assert!(!work(8_000_000.0, 32, 1024, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 1024, 1024, 1).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 32, 1024, 1), 8.0));
+        assert!(posting_filter_wins(&work(8_000_000.0, 1024, 1024, 1), 8.0));
     }
 
     #[test]
     fn vector_width_changes_the_crossover() {
-        assert!(!work(8_000_000.0, 128, 128, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 128, 4096, 1).parallel_wins(8.0));
-        assert!(!work(8_000_000.0, 128, 1024, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 128, 1024, 4).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 128, 128, 1), 8.0));
+        assert!(posting_filter_wins(&work(8_000_000.0, 128, 4096, 1), 8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 128, 1024, 1), 8.0));
+        assert!(posting_filter_wins(&work(8_000_000.0, 128, 1024, 4), 8.0));
         let full_precision_bits = size_of::<f32>() * u8::BITS as usize;
-        assert!(work(8_000_000.0, 128, 1024, full_precision_bits).parallel_wins(8.0));
+        assert!(posting_filter_wins(
+            &work(8_000_000.0, 128, 1024, full_precision_bits),
+            8.0
+        ));
     }
 
     #[test]
     fn filtered_reads_can_cover_startup_at_smaller_probe_budgets() {
-        assert!(!work(8_000_000.0, 128, 1024, 1).parallel_wins(8.0));
-        assert!(work(800_000.0, 128, 1024, 1).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 128, 1024, 1), 8.0));
+        assert!(posting_filter_wins(&work(800_000.0, 128, 1024, 1), 8.0));
     }
 
     #[test]
@@ -283,7 +297,7 @@ mod tests {
         for budget in [32, 1024, 65_536] {
             let work = work(100.0, budget, 1024, 1);
             assert!(work.extra_routing_bytes > work.scan_bytes);
-            assert!(!work.parallel_wins(8.0));
+            assert!(!posting_filter_wins(&work, 8.0));
         }
     }
 
@@ -293,14 +307,14 @@ mod tests {
             scan_bytes: 4.0 * MIN_PARALLEL_SAVINGS_BYTES,
             extra_routing_bytes: 3.0 * MIN_PARALLEL_SAVINGS_BYTES,
         };
-        assert!(!work.parallel_wins(8.0));
-        assert!(
-            VectorWork {
+        assert!(!posting_filter_wins(&work, 8.0));
+        assert!(posting_filter_wins(
+            &VectorWork {
                 extra_routing_bytes: 0.0,
                 ..work
-            }
-            .parallel_wins(8.0)
-        );
+            },
+            8.0,
+        ));
     }
 
     #[test]
@@ -310,9 +324,9 @@ mod tests {
             extra_routing_bytes: 0.0,
         };
         for participants in [0.0, 1.0, 2.0] {
-            assert!(!work.parallel_wins(participants));
+            assert!(!posting_filter_wins(&work, participants));
         }
-        assert!(work.parallel_wins(4.0));
+        assert!(posting_filter_wins(&work, 4.0));
     }
 
     #[test]
@@ -347,6 +361,6 @@ mod tests {
             assert_eq!(capped.scan_bytes, unbounded.scan_bytes);
             assert_eq!(capped.extra_routing_bytes, unbounded.extra_routing_bytes);
         }
-        assert!(!work(0.0, usize::MAX, 1024, 1).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(0.0, usize::MAX, 1024, 1), 8.0));
     }
 }

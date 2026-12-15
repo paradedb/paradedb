@@ -288,7 +288,11 @@ pub(crate) fn mpp_budget(parallel_mode_ok: bool, plan: &RelNode) -> Option<MppBu
             return None;
         }
         if let Some((strategy, work)) = estimate_vector_work(scan, field, query)
-            && !vector_parallel_wins(strategy, work, f64::from(budget.participants().get()))
+            && !vector_parallel_wins(
+                strategy,
+                work.as_ref(),
+                f64::from(budget.participants().get()),
+            )
         {
             return None;
         }

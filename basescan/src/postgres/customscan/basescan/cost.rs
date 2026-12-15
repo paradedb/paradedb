@@ -95,7 +95,7 @@ impl WorkerPathPolicy {
         };
         let parallel = vector_parallel_wins(
             strategy,
-            work,
+            work.as_ref(),
             parallel_divisor(nworkers, leader_participates),
         );
         if parallel {

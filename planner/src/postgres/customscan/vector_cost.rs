@@ -15,8 +15,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use crate::api::FieldName;
 use crate::api::operator::estimate_selectivity_and_cost;
+use crate::api::{FieldName, OrderByFeature};
 use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::catalog::lookup_reltuples;
@@ -172,15 +172,16 @@ pub struct VectorParallelInputs {
 }
 
 impl VectorParallelInputs {
-    pub fn for_scan(
-        scan: &ScanInfo,
-        field: &FieldName,
-        query: &Arc<SearchQueryInput>,
-    ) -> Option<Self> {
+    pub fn for_scan(scan: &ScanInfo, query: &Arc<SearchQueryInput>) -> Option<Self> {
         if query.has_postgres_expressions() || query.has_heap_filters() {
             return None;
         }
 
+        let OrderByFeature::VectorDistance { name: field, .. } =
+            &scan.vector_order_by.as_ref()?.feature
+        else {
+            return None;
+        };
         let vectors = lookup_reltuples(scan.heaprelid).filter(|&rows| rows > 0.0)?;
         let index = PgSearchRelation::open(scan.indexrelid);
         let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));

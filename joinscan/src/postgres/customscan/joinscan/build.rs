@@ -31,7 +31,7 @@
 //! Note: ORDER BY score pushdown is implemented via pathkeys on CustomPath at planning
 //! time. See `pathkey_uses_scores_from_source()` in planning.rs.
 
-use crate::api::{FieldName, OrderByFeature, OrderByInfo};
+use crate::api::{OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::{FieldCardinality, WhichFastField};
 use crate::nodecast;
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
@@ -1421,19 +1421,23 @@ impl RelNode {
             .map(|s| s.plan_position)
     }
 
-    pub(crate) fn standalone_vector_distinct(&self) -> Option<(&ScanInfo, &FieldName)> {
+    pub(crate) fn is_standalone_vector_distinct(&self) -> bool {
         let Self::Scan(source) = self else {
-            return None;
+            return false;
         };
-        let scan = &source.scan_info;
-        match &scan.vector_order_by.as_ref()?.feature {
-            OrderByFeature::VectorDistance {
-                name,
-                distinct_by: Some(_),
-                ..
-            } => Some((scan, name)),
-            _ => None,
-        }
+        source
+            .scan_info
+            .vector_order_by
+            .as_ref()
+            .is_some_and(|order| {
+                matches!(
+                    order.feature,
+                    OrderByFeature::VectorDistance {
+                        distinct_by: Some(_),
+                        ..
+                    }
+                )
+            })
     }
 
     /// Look up a source by its previously-resolved `plan_position`. Use at

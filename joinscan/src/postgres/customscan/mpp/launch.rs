@@ -281,13 +281,14 @@ pub(crate) fn mpp_budget(parallel_mode_ok: bool, plan: &RelNode) -> Option<MppBu
     }
 
     let budget = MppBudget::new(bg_cap, leader);
-    if let Some((scan, field)) = plan.standalone_vector_distinct()
-        && let ScanMode::Standard { query } = &scan.mode
+    if plan.is_standalone_vector_distinct()
+        && let RelNode::Scan(source) = plan
+        && let ScanMode::Standard { query } = &source.scan_info.mode
     {
         if query.is_match_all() {
             return None;
         }
-        if let Some(inputs) = VectorParallelInputs::for_scan(scan, field, query)
+        if let Some(inputs) = VectorParallelInputs::for_scan(&source.scan_info, query)
             && !vector_parallel_wins(
                 inputs.strategy,
                 inputs.work.as_ref(),

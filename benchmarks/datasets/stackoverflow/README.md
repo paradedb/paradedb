@@ -21,15 +21,14 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 
 ## Vector Queries
 
-- `join_hybrid_comments_posts_very_low_selectivity`: the hybrid search query of a RAG application with a broad filter (`p.score >= 1`, ~55% of posts) where `RankJoinExec` outperforms scanning and broadcasting the build-side hash table.
-- `join_hybrid_comments_posts_low_selectivity`: that query with a ~25% filter (`p.post_type_id = 2 AND p.score <= 0`), with posts as documents and comments as chunks.
-- `join_hybrid_comments_posts_medium_selectivity`: that query with an intermediate filter (`p.score >= 4`, ~12% of posts) just above `paradedb.rank_join_unscored_selectivity_threshold` (8%).
-- `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter (`p.score >= 10`, ~3% of posts), for which `RankJoinRule` picks a hash-join probe strategy.
-- `join_hybrid_comments_posts_{very_low,low,medium,high}_selectivity_uuid`: those four queries with UUID keys.
-- `join_vector_comments_posts_large_limit`: chunked vector join with `LIMIT 2000` (`> MAX_RANK_JOIN_K`), exercising `HashJoinExec` with a `lazy_sort` probe when `RankJoinExec` declines on `K`.
+- `join_hybrid_comments_posts_03pct`: the hybrid search query of a RAG application with a narrow filter (`p.score >= 10`, ~3% of posts), for which `RankJoinRule` picks a hash-join probe strategy.
+- `join_hybrid_comments_posts_12pct`: that query with an intermediate filter (`p.score >= 4`, ~12% of posts) just above `paradedb.rank_join_unscored_selectivity_threshold` (8%).
+- `join_hybrid_comments_posts_25pct`: that query with a ~25% filter (`p.post_type_id = 2 AND p.score <= 0`), with posts as documents and comments as chunks.
+- `join_hybrid_comments_posts_55pct`: that query with a broad filter (`p.score >= 1`, ~55% of posts) where `RankJoinExec` outperforms scanning and broadcasting the build-side hash table.
+- `join_hybrid_comments_posts_{03pct,12pct,25pct,55pct}_uuid`: those four queries with UUID keys.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
 - `top_k_vector_chunked`: ranks the top 100 posts by their closest embedded comment.
-- `join_top_k_vector_chunked_{high,low,very_low,ultra_low}_selectivity{,_uuid}`: 3-table chunked vector joins (`comments -> posts -> users`) without a `lexical` CTE across ~0.5%, ~13.5%, ~30%, and ~54% selectivities (both INT and UUID `post_uuid` join keys), each with `default.sql`, forced `lazy_topk.sql` (`paradedb.enable_rank_join = off`), and forced `rank_join.sql` (`paradedb.rank_join_unscored_selectivity_threshold = 0.0`) variants to track heuristic crossover behavior cleanly.
+- `join_top_k_vector_chunked_{00.5pct,14pct,30pct,54pct}{,_uuid}`: 3-table chunked vector joins (`comments -> posts -> users`) without a `lexical` CTE across ~0.5%, ~13.5%, ~30%, and ~54% selectivities (both INT and UUID `post_uuid` join keys), each with `default.sql`, forced `lazy_topk.sql` (`paradedb.enable_rank_join = off`), and forced `rank_join.sql` (`paradedb.rank_join_unscored_selectivity_threshold = 0.0`) variants to track heuristic crossover behavior cleanly.
 
 A hybrid query has one variant per fusion method (`rrf.sql` is reciprocal rank fusion, running with default planner heuristics).
 

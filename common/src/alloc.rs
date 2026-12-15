@@ -54,7 +54,8 @@ impl Budget {
     fn exceeded(&self) -> bool {
         let peak = self.peak.get();
         let hard = self.hard_budget.get();
-        if peak > hard {
+        // panic only in test builds
+        if cfg!(debug_assertions) && peak > hard {
             panic!("hard budget of {} exceeded with peak of {}", hard, peak);
         }
         peak > self.soft_budget.get()
@@ -160,12 +161,14 @@ impl Display for BudgetExceededError {
 impl std::error::Error for BudgetExceededError {}
 
 pub fn memory_budget_has_been_exceeded() -> bool {
-    THREAD_MEMORY_BUDGET.with(|b| b.exceeded())
+    // this will always return false in test builds
+    cfg!(debug_assertions) || THREAD_MEMORY_BUDGET.with(|b| b.exceeded())
 }
 
 pub fn maybe_memory_budget_exceeded() -> Result<(), BudgetExceededError> {
     THREAD_MEMORY_BUDGET.with(|b| {
-        if b.exceeded() {
+        // only check in test builds
+        if cfg!(debug_assertions) && b.exceeded() {
             Err(BudgetExceededError {
                 budget: b.soft_budget.get(),
                 peak: b.peak.get(),

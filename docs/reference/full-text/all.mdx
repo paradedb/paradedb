@@ -39,7 +39,7 @@ import { search } from "@paradedb/prisma-paradedb";
 await db.query(
   items
     .select("id", "description", "rating", "category")
-    .where((f, fn) => fn.raw`${f.rating} IS NOT NULL`.returns("pg/bool@1"))
+    .where((f, fn) => fn.ne(f.rating, null))
     .orderBy("rating")
     .limit(5)
     .build(),
@@ -51,7 +51,7 @@ await db.query(
     .select("id", "description", "rating", "category")
     .where((f, fn) =>
       fn.and(
-        fn.raw`${f.rating} IS NOT NULL`.returns("pg/bool@1"),
+        fn.ne(f.rating, null),
         search.all(f.id),
       ),
     )

@@ -155,7 +155,7 @@ await db.query(
   items
     .select((f, fn) => ({
       inStock: f.in_stock,
-      groupRows: fn.raw`count(*)::int`.returns("pg/int4@1"),
+      groupRows: fn.count(),
       total: search.combineAgg({ value_count: { field: "id" } }),
     }))
     .where((f) => search.matchAny(f.description, "shoes"))

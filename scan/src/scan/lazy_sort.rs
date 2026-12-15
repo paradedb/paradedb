@@ -1008,7 +1008,7 @@ impl LazySortStreamState {
             self.target_partition,
             &self.rows_scanned,
             &self.rows_pruned,
-            effective_ra_threshold.is_some(),
+            effective_ra_threshold,
         );
 
         Ok(ra_batch.unwrap_or_else(|| RecordBatch::new_empty(self.schema.clone())))

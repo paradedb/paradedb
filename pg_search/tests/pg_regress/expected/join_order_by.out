@@ -759,7 +759,7 @@ RESET paradedb.enable_rank_join;
 -- =============================================================================
 -- TEST 5b: Top K dynamic score filter pushdown
 -- ORDER BY score DESC on the probe side allows Top K to tighten its score
--- threshold after the first batch and push it into the scanner (dynamic_filter_pushdown_score=1).
+-- threshold after the first batch and push it into the scanner (dynamic_filter_pushdown_score=<threshold>).
 -- =============================================================================
 SET paradedb.enable_rank_join = off;
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
@@ -785,7 +785,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=t1, segments=2, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20.00 K, output_bytes=312.5 KB, output_batches=4]
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=2, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=8.19 K, output_bytes=224.0 KB, output_batches=4, dynamic_filter_pushdown_hash_linear=1, dynamic_filter_pushdown_score=1, rows_pruned=11.81 K, rows_scanned=20.00 K]
+     :           PgSearchScan: table=t2, segments=2, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=8.19 K, output_bytes=224.0 KB, output_batches=4, dynamic_filter_pushdown_hash_linear=1, rows_pruned=11.81 K, rows_scanned=20.00 K, dynamic_filter_pushdown_score=0.000025033636]
 (14 rows)
 
 RESET paradedb.enable_rank_join;

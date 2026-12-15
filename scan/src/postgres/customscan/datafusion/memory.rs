@@ -30,20 +30,16 @@ use parking_lot::RwLock;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Consumer names registered by `datafusion-distributed` for in-flight gRPC Flight batch buffers
-/// (`src/protocol/grpc/spawn_select_all.rs` and `src/protocol/grpc/worker_client.rs`).
+/// Consumer name registered by `datafusion-distributed` for the Flight batches a worker queues
+/// while serving partitions (`src/protocol/grpc/spawn_select_all.rs`).
 const NETWORK_BOUNDARY_CONSUMER: &str = "NetworkBoundary";
-const WORKER_CONNECTION_CONSUMER: &str = "WorkerConnection";
 
-/// Returns `true` if `reservation` belongs to a `datafusion-distributed` transport buffer that is
-/// bounded by `WorkerConnection`'s per-connection buffer budget and HTTP/2 flow-control windows
-/// rather than the operator `work_mem` pool.
+/// Returns `true` if `reservation` belongs to a `datafusion-distributed` transport buffer, which
+/// its bounded per-partition queues and the HTTP/2 stream windows bound instead of the operator
+/// `work_mem` pool.
 #[inline]
 fn is_excluded_transport_consumer(reservation: &MemoryReservation) -> bool {
-    matches!(
-        reservation.consumer().name(),
-        NETWORK_BOUNDARY_CONSUMER | WORKER_CONNECTION_CONSUMER
-    )
+    reservation.consumer().name() == NETWORK_BOUNDARY_CONSUMER
 }
 
 /// Caps DataFusion allocations at PostgreSQL's `work_mem` and reports an overflow as a
@@ -100,19 +96,15 @@ impl MemoryPool for WorkMemMemoryPool {
     }
 
     fn grow(&self, reservation: &MemoryReservation, additional: usize) {
-        // `datafusion-distributed` registers `NetworkBoundary` (`spawn_select_all`) and
-        // `WorkerConnection` (`worker_client`) consumers to track in-flight Flight batches using
+        // `datafusion-distributed` registers a `NetworkBoundary` consumer (`spawn_select_all`)
+        // to track the Flight batches a worker queues for its partition streams, using
         // infallible `MemoryReservation::grow`/`shrink`.
         //
         // Exclude those transport buffers from the pool-wide `GreedyMemoryPool` counter so they
         // do not consume the operator `work_mem` budget (which `create_memory_pool` sizes only
         // for sort and join operators) and cause `try_grow` callers (`SortExec`, `HashJoinExec`,
-        // `GroupedHashAggregateStream`, etc.) to spill or fail with `ResourcesExhausted`.
-        //
-        // Note that `MemoryReservation::grow` updates `reservation.size` directly on the
-        // reservation before calling `pool.grow`, so `WorkerConnection`'s per-connection
-        // backpressure check (`memory_reservation.size() >= worker_connection_buffer_budget_bytes`)
-        // still enforces its own byte bound even when the pool ignores the call here.
+        // `GroupedHashAggregateStream`, etc.) to spill or fail with `ResourcesExhausted`. The
+        // bounded per-partition queues and HTTP/2 stream windows bound them instead.
         if is_excluded_transport_consumer(reservation) {
             return;
         }
@@ -120,7 +112,7 @@ impl MemoryPool for WorkMemMemoryPool {
     }
 
     fn shrink(&self, reservation: &MemoryReservation, returned: usize) {
-        // Mirror `grow`: `NetworkBoundary` and `WorkerConnection` are not counted in `self.pool`.
+        // Mirror `grow`: `NetworkBoundary` is not counted in `self.pool`.
         if is_excluded_transport_consumer(reservation) {
             return;
         }
@@ -245,19 +237,17 @@ mod tests {
         res.grow(8192);
         assert_eq!(pool.reserved(), 8192);
 
-        // Transport consumers are excluded across `grow`, `try_grow`, and `shrink`, while still
-        // tracking their own `MemoryReservation::size()` for per-connection backpressure.
-        for consumer_name in [NETWORK_BOUNDARY_CONSUMER, WORKER_CONNECTION_CONSUMER] {
-            let transport_res = MemoryConsumer::new(consumer_name).register(&pool);
-            transport_res.grow(4096);
-            transport_res
-                .try_grow(4096)
-                .expect("excluded transport consumer try_grow must succeed");
-            assert_eq!(transport_res.size(), 8192);
-            assert_eq!(pool.reserved(), 8192);
-            transport_res.shrink(8192);
-            assert_eq!(transport_res.size(), 0);
-            assert_eq!(pool.reserved(), 8192);
-        }
+        // The transport consumer is excluded across `grow`, `try_grow`, and `shrink`, while still
+        // tracking its own `MemoryReservation::size()`.
+        let transport_res = MemoryConsumer::new(NETWORK_BOUNDARY_CONSUMER).register(&pool);
+        transport_res.grow(4096);
+        transport_res
+            .try_grow(4096)
+            .expect("excluded transport consumer try_grow must succeed");
+        assert_eq!(transport_res.size(), 8192);
+        assert_eq!(pool.reserved(), 8192);
+        transport_res.shrink(8192);
+        assert_eq!(transport_res.size(), 0);
+        assert_eq!(pool.reserved(), 8192);
     }
 }

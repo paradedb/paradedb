@@ -30,7 +30,7 @@ Manual `workflow_dispatch` runs on both the query and vector workflows also acce
 
 ## Stack Overflow Timing and Reports
 
-The Stack Overflow suite uses the same Docker resources and k6 action as the vector suites, with PostgreSQL 19 to match the existing heap snapshots. PostgreSQL uses 8 CPUs and 32 GiB RAM. k6 uses one virtual user, with 10 seconds of warmup and 50 seconds of measurement per SQL query. The separate host `perf` pass uses 5 seconds of warmup and 10 seconds of measurement.
+The Stack Overflow suite uses the same Docker resources and k6 action as the vector suites, with PostgreSQL 19 to match the existing heap snapshots. PostgreSQL uses 8 CPUs and 32 GiB RAM. k6 uses one virtual user, with 2 seconds of warmup and 8 seconds of measurement per SQL query. The separate host `perf` pass captures 5 seconds per query.
 
 The Benchmarker reports publish p50, p95, p99, QPS, and per-query dashboards. Each size and index layout starts its own baseline in Benchmarker. These timings use a warmup, so the legacy cold-cache series end at the migration. Queries marked `-- @mvcc_sensitive` also run after dirtying the heap. k6 measures and profiles the clean heap before the dirtying script runs.
 
@@ -43,7 +43,8 @@ cargo run --release -- build-index --url "$PARADEDB_URL" --index bm25 --size 100
 cargo run --release -- prepare-queries --url "$PARADEDB_URL" --index bm25 --size 100k \
   --query-filter '^count_filter' --output /tmp/stackoverflow-queries.json
 
-OPERATING_POINTS=/tmp/stackoverflow-queries.json OPERATING_POINT='count_filter - basescan' \
+WARMUP_SECONDS=2 DURATION_SECONDS=8 \
+  OPERATING_POINTS=/tmp/stackoverflow-queries.json OPERATING_POINT='count_filter - basescan' \
   /path/to/benchmarker/k6 run --out dashboard=json,html stackoverflow/k6/search.js
 ```
 

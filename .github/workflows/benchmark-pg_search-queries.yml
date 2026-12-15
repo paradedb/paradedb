@@ -130,6 +130,9 @@ jobs:
       DATASET_SIZE: ${{ matrix.size }}
       INDEX_LAYOUT: ${{ matrix.index }}
       QUERY_FILTER: ${{ inputs.query_filter }}
+      WARMUP_SECONDS: "2"
+      DURATION_SECONDS: "8"
+      PROFILE_DURATION_SECONDS: "5"
       PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
 
     steps:
@@ -305,6 +308,8 @@ jobs:
         with:
           dataset: ${{ env.RESULTS_DATASET }}
           script: benchmarks/stackoverflow/k6/search.js
+          profile-warmup-seconds: "0"
+          profile-duration-seconds: ${{ env.PROFILE_DURATION_SECONDS }}
           fail-on-query-error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
 
       - name: Prepare Dirty SQL Workloads
@@ -330,6 +335,8 @@ jobs:
           dataset: ${{ env.RESULTS_DATASET }}-dirty
           script: benchmarks/stackoverflow/k6/search.js
           operating-points: benchmark-artifacts/dirty-operating-points.json
+          profile-warmup-seconds: "0"
+          profile-duration-seconds: ${{ env.PROFILE_DURATION_SECONDS }}
           fail-on-query-error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
 
       - name: Check for Publishable Results

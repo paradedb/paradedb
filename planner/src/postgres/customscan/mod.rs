@@ -51,6 +51,7 @@ pub mod pushdown;
 pub mod qual_inspect;
 pub mod range_table;
 pub mod scan;
+pub mod vector_cost;
 
 use crate::api::window_aggregate::window_agg_oid;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;

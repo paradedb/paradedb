@@ -21,7 +21,6 @@ mod cost;
 pub mod exec_methods;
 pub mod parallel;
 pub mod privdat;
-mod vector_cost;
 pub use planner::postgres::customscan::basescan::{missing_scan_error, projections};
 mod scan_state;
 pub mod telemetry;
@@ -37,6 +36,7 @@ use cost::{
     parallel_divisor, topk_can_prune_for_method,
 };
 
+use planner::postgres::customscan::vector_cost::{VectorParallelInputs, VectorWork};
 use std::ffi::CStr;
 use std::num::NonZeroUsize;
 use std::ptr::addr_of_mut;
@@ -1206,12 +1206,11 @@ impl CustomScan for BaseScan {
                         );
                         precomputed_query_cost = estimated.query_cost;
                         precomputed_segment_count = estimated.segment_count;
-                        vector_filter_plan =
-                            vector_field.as_ref().map(|_| {
-                                VectorFilterPlan::Planned(estimated.vector_filter_strategy.expect(
-                                    "vector filter strategy must be selected during planning",
-                                ))
-                            });
+                        vector_filter_plan = vector_field.as_ref().map(|_| {
+                            estimated
+                                .vector_filter_strategy
+                                .map_or(VectorFilterPlan::Deferred, VectorFilterPlan::Planned)
+                        });
                         if norm_selec != UNASSIGNED_SELECTIVITY {
                             norm_selec
                         } else {
@@ -1350,29 +1349,31 @@ impl CustomScan for BaseScan {
                 };
 
                 // Decide the policy first: its reason gates the path cost below.
-                let policy = if let Some(VectorFilterPlan::Planned(strategy)) = vector_filter_plan {
-                    let work = vector_field.as_ref().and_then(|field| {
-                        vector_cost::VectorWork::for_query(
+                let policy = if let (Some(field), Some(filter_plan)) =
+                    (vector_field.as_ref(), vector_filter_plan)
+                {
+                    let match_all = estimation_query
+                        .resolve(query.clone())
+                        .unwrap_or_else(|_| query.clone())
+                        .is_match_all();
+                    let inputs = match filter_plan {
+                        VectorFilterPlan::Planned(strategy) => Some(VectorParallelInputs {
                             strategy,
-                            estimation_query
-                                .resolve(query.clone())
-                                .unwrap_or(query.clone()),
-                            (*rel).tuples.max(1.0),
-                            selectivity,
-                            field,
-                            source_context.indexrel().unwrap().options(),
-                        )
-                    });
+                            work: VectorWork::for_field(
+                                (*rel).tuples.max(1.0),
+                                selectivity,
+                                field,
+                                source_context.indexrel().unwrap().options(),
+                            ),
+                        }),
+                        VectorFilterPlan::Deferred => None,
+                    };
                     WorkerPathPolicy::for_vector_topk(
-                        strategy,
+                        match_all,
+                        inputs.as_ref(),
                         available_workers(),
-                        work,
                         parallel_leader_participates,
                     )
-                } else if matches!(vector_filter_plan, Some(VectorFilterPlan::Deferred)) {
-                    WorkerPathPolicy::SerialOnly {
-                        reason: WorkerDecisionReason::VectorWork,
-                    }
                 } else {
                     decide_scan_parallelism(ScanParallelismInputs {
                         prunability: topk_can_prune_for_method(&method, root, &quals),

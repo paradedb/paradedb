@@ -15,11 +15,15 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use crate::api::FieldName;
+use crate::api::operator::estimate_selectivity_and_cost;
+use crate::api::{FieldName, OrderByFeature};
 use crate::gucs;
+use crate::postgres::PgSearchRelation;
+use crate::postgres::catalog::lookup_reltuples;
 use crate::postgres::options::BM25IndexOptions;
 use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
+use index_read::scan::info::ScanInfo;
 use std::sync::Arc;
 use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
@@ -31,32 +35,19 @@ struct VectorSearchStats {
     matches: f64,
 }
 
-pub(super) struct VectorWork {
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+pub struct VectorWork {
     scan_bytes: f64,
     extra_routing_bytes: f64,
 }
 
 impl VectorWork {
-    pub(super) fn for_query(
-        strategy: VectorFilterStrategy,
-        query: Arc<SearchQueryInput>,
+    pub fn for_field(
         vectors: f64,
         selectivity: f64,
         field: &FieldName,
         options: &BM25IndexOptions,
     ) -> Option<Self> {
-        if matches!(
-            strategy,
-            VectorFilterStrategy::Pre {
-                uses_fast_fields: true
-            } | VectorFilterStrategy::Post {
-                stage: PostFilterStage::AfterQuantizedScoring,
-                ..
-            }
-        ) || query.is_match_all()
-        {
-            return None;
-        }
         let Some(SearchFieldType::Vector(_, dimensions, _)) = options.get_field_type(field) else {
             return None;
         };
@@ -130,17 +121,69 @@ impl VectorWork {
             },
         }
     }
+}
 
-    pub(super) fn parallel_wins(&self, participants: f64) -> bool {
-        participants > 1.0
-            && self.scan_bytes * (1.0 - 1.0 / participants) - self.extra_routing_bytes
-                > MIN_PARALLEL_SAVINGS_BYTES
+pub fn vector_parallel_wins(
+    match_all: bool,
+    inputs: Option<&VectorParallelInputs>,
+    participants: f64,
+) -> bool {
+    let Some(inputs) = inputs.filter(|_| !match_all) else {
+        return false;
+    };
+    match inputs.strategy {
+        VectorFilterStrategy::Post {
+            stage: PostFilterStage::AfterQuantizedScoring,
+            ..
+        } => false,
+        VectorFilterStrategy::Pre {
+            uses_fast_fields: true,
+        } => true,
+        VectorFilterStrategy::Pre {
+            uses_fast_fields: false,
+        }
+        | VectorFilterStrategy::Post {
+            stage: PostFilterStage::BeforeQuantizedScoring,
+            ..
+        } => {
+            participants > 1.0
+                && inputs.work.as_ref().is_some_and(|work| {
+                    let saved_bytes =
+                        work.scan_bytes * (1.0 - 1.0 / participants) - work.extra_routing_bytes;
+                    saved_bytes > MIN_PARALLEL_SAVINGS_BYTES
+                })
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub struct VectorParallelInputs {
+    pub strategy: VectorFilterStrategy,
+    pub work: Option<VectorWork>,
+}
+
+impl VectorParallelInputs {
+    pub fn for_scan(scan: &ScanInfo, query: &Arc<SearchQueryInput>) -> Option<Self> {
+        if query.is_match_all() || query.has_postgres_expressions() || query.has_heap_filters() {
+            return None;
+        }
+
+        let OrderByFeature::VectorDistance { name: field, .. } =
+            &scan.vector_order_by.as_ref()?.feature
+        else {
+            return None;
+        };
+        let vectors = lookup_reltuples(scan.heaprelid).filter(|&rows| rows > 0.0)?;
+        let index = PgSearchRelation::open(scan.indexrelid);
+        let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
+        let strategy = estimate.vector_filter_strategy?;
+        let work = VectorWork::for_field(vectors, estimate.selectivity?, field, index.options());
+        Some(Self { strategy, work })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::cost::WorkerPathPolicy;
     use super::*;
 
     fn work(matches: f64, max_probe: usize, dimensions: usize, bits: usize) -> VectorWork {
@@ -158,84 +201,109 @@ mod tests {
         )
     }
 
+    fn posting_filter_wins(work: &VectorWork, participants: f64) -> bool {
+        vector_parallel_wins(
+            false,
+            Some(&VectorParallelInputs {
+                strategy: VectorFilterStrategy::Pre {
+                    uses_fast_fields: false,
+                },
+                work: Some(*work),
+            }),
+            participants,
+        )
+    }
+
     #[test]
     fn worker_policy_preserves_costed_posting_filters() {
-        for workers in [0, 7] {
-            for leader_participates in [false, true] {
-                for cheap in [false, true] {
-                    for strategy in [
+        for participants in [1.0, 8.0] {
+            for cheap in [false, true] {
+                for strategy in [
+                    VectorFilterStrategy::Post {
+                        stage: PostFilterStage::BeforeQuantizedScoring,
+                        estimated_selectivity: 0.1,
+                    },
+                    VectorFilterStrategy::Post {
+                        stage: PostFilterStage::AfterQuantizedScoring,
+                        estimated_selectivity: 0.1,
+                    },
+                    VectorFilterStrategy::Pre {
+                        uses_fast_fields: false,
+                    },
+                    VectorFilterStrategy::Pre {
+                        uses_fast_fields: true,
+                    },
+                ] {
+                    let work = if cheap {
+                        work(100.0, 65_536, 1024, 1)
+                    } else {
+                        work(8_000_000.0, 1024, 1024, 1)
+                    };
+                    let saved_enough = participants > 1.0 && !cheap;
+                    let parallel = match strategy {
                         VectorFilterStrategy::Post {
                             stage: PostFilterStage::BeforeQuantizedScoring,
-                            estimated_selectivity: 0.1,
-                        },
+                            ..
+                        } => saved_enough,
                         VectorFilterStrategy::Post {
                             stage: PostFilterStage::AfterQuantizedScoring,
-                            estimated_selectivity: 0.1,
-                        },
-                        VectorFilterStrategy::Pre {
-                            uses_fast_fields: false,
-                        },
-                        VectorFilterStrategy::Pre {
-                            uses_fast_fields: true,
-                        },
-                    ] {
-                        let work = if cheap {
-                            work(100.0, 65_536, 1024, 1)
-                        } else {
-                            work(8_000_000.0, 1024, 1024, 1)
-                        };
-                        let parallel = workers > 0
-                            && match strategy {
-                                VectorFilterStrategy::Post {
-                                    stage: PostFilterStage::BeforeQuantizedScoring,
-                                    ..
-                                } => !cheap,
-                                VectorFilterStrategy::Post {
-                                    stage: PostFilterStage::AfterQuantizedScoring,
-                                    ..
-                                } => false,
-                                VectorFilterStrategy::Pre { uses_fast_fields } => {
-                                    uses_fast_fields || !cheap
-                                }
-                            };
-                        assert_eq!(
-                            matches!(
-                                WorkerPathPolicy::for_vector_topk(
-                                    strategy,
-                                    workers,
-                                    Some(work),
-                                    leader_participates,
-                                ),
-                                WorkerPathPolicy::ParallelOnly { .. }
-                            ),
-                            parallel
-                        );
-                    }
+                            ..
+                        } => false,
+                        VectorFilterStrategy::Pre { uses_fast_fields } => {
+                            uses_fast_fields || saved_enough
+                        }
+                    };
+                    assert_eq!(
+                        vector_parallel_wins(
+                            false,
+                            Some(&VectorParallelInputs {
+                                strategy,
+                                work: Some(work),
+                            }),
+                            participants,
+                        ),
+                        parallel
+                    );
                 }
             }
         }
     }
 
     #[test]
+    fn match_all_and_missing_estimates_stay_serial() {
+        let fast_fields = VectorParallelInputs {
+            strategy: VectorFilterStrategy::Pre {
+                uses_fast_fields: true,
+            },
+            work: None,
+        };
+        assert!(!vector_parallel_wins(true, Some(&fast_fields), 8.0));
+        assert!(!vector_parallel_wins(false, None, 8.0));
+    }
+
+    #[test]
     fn larger_probe_budgets_cover_worker_startup() {
-        assert!(!work(8_000_000.0, 32, 1024, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 1024, 1024, 1).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 32, 1024, 1), 8.0));
+        assert!(posting_filter_wins(&work(8_000_000.0, 1024, 1024, 1), 8.0));
     }
 
     #[test]
     fn vector_width_changes_the_crossover() {
-        assert!(!work(8_000_000.0, 128, 128, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 128, 4096, 1).parallel_wins(8.0));
-        assert!(!work(8_000_000.0, 128, 1024, 1).parallel_wins(8.0));
-        assert!(work(8_000_000.0, 128, 1024, 4).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 128, 128, 1), 8.0));
+        assert!(posting_filter_wins(&work(8_000_000.0, 128, 4096, 1), 8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 128, 1024, 1), 8.0));
+        assert!(posting_filter_wins(&work(8_000_000.0, 128, 1024, 4), 8.0));
         let full_precision_bits = size_of::<f32>() * u8::BITS as usize;
-        assert!(work(8_000_000.0, 128, 1024, full_precision_bits).parallel_wins(8.0));
+        assert!(posting_filter_wins(
+            &work(8_000_000.0, 128, 1024, full_precision_bits),
+            8.0
+        ));
     }
 
     #[test]
     fn filtered_reads_can_cover_startup_at_smaller_probe_budgets() {
-        assert!(!work(8_000_000.0, 128, 1024, 1).parallel_wins(8.0));
-        assert!(work(800_000.0, 128, 1024, 1).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(8_000_000.0, 128, 1024, 1), 8.0));
+        assert!(posting_filter_wins(&work(800_000.0, 128, 1024, 1), 8.0));
     }
 
     #[test]
@@ -243,7 +311,7 @@ mod tests {
         for budget in [32, 1024, 65_536] {
             let work = work(100.0, budget, 1024, 1);
             assert!(work.extra_routing_bytes > work.scan_bytes);
-            assert!(!work.parallel_wins(8.0));
+            assert!(!posting_filter_wins(&work, 8.0));
         }
     }
 
@@ -253,14 +321,14 @@ mod tests {
             scan_bytes: 4.0 * MIN_PARALLEL_SAVINGS_BYTES,
             extra_routing_bytes: 3.0 * MIN_PARALLEL_SAVINGS_BYTES,
         };
-        assert!(!work.parallel_wins(8.0));
-        assert!(
-            VectorWork {
+        assert!(!posting_filter_wins(&work, 8.0));
+        assert!(posting_filter_wins(
+            &VectorWork {
                 extra_routing_bytes: 0.0,
                 ..work
-            }
-            .parallel_wins(8.0)
-        );
+            },
+            8.0,
+        ));
     }
 
     #[test]
@@ -270,9 +338,9 @@ mod tests {
             extra_routing_bytes: 0.0,
         };
         for participants in [0.0, 1.0, 2.0] {
-            assert!(!work.parallel_wins(participants));
+            assert!(!posting_filter_wins(&work, participants));
         }
-        assert!(work.parallel_wins(4.0));
+        assert!(posting_filter_wins(&work, 4.0));
     }
 
     #[test]
@@ -307,6 +375,6 @@ mod tests {
             assert_eq!(capped.scan_bytes, unbounded.scan_bytes);
             assert_eq!(capped.extra_routing_bytes, unbounded.extra_routing_bytes);
         }
-        assert!(!work(0.0, usize::MAX, 1024, 1).parallel_wins(8.0));
+        assert!(!posting_filter_wins(&work(0.0, usize::MAX, 1024, 1), 8.0));
     }
 }

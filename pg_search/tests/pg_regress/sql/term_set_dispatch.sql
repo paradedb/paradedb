@@ -19,7 +19,7 @@
 -- Each inner-scan dispatch decision is captured as a token in the EXPLAIN
 -- ANALYZE plan:
 --
---     PgSearchScan: segments=1, dynamic_filters=1, dynamic_filter_pushdown=<strategy>, ...
+--     PgSearchScan: segments=1, dynamic_filters=[DynamicFilter [ ... ]], dynamic_filter_pushdown=<strategy>, ...
 --
 -- where <strategy> ∈ {bitset_from_postings, linear, gallop, empty, true}.
 -- The captured EXPLAIN block in `expected/term_set_dispatch.out` is the

@@ -714,8 +714,8 @@ JOIN rj_posts p ON u.id = p.user_id
 WHERE u.id <= 1 AND p.title @@@ 'bm25'
 ORDER BY p.views DESC NULLS LAST, p.id ASC
 LIMIT 5;
-                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                     
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=2.00 loops=1)
    Relation Tree: u INNER p
    Join Cond: u.id = p.user_id
@@ -729,7 +729,7 @@ LIMIT 5;
      :         PgSearchScan: table=u, segments={included=1, pruned=1}, query={"range":{"field":"id","lower_bound":null,"upper_bound":{"included":1}}}, metrics=[output_rows=1, output_bytes=16.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[p], metrics=[output_rows=2, output_bytes=64.0 B, output_batches=1, ctids_fetched=2, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=2, output_bytes=64.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=2]
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=[DynamicFilter [ user_id@1 >= 1 AND user_id@1 <= 1 AND user_id@1 IN (SET) ([1]) ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=2, output_bytes=64.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=2]
 (14 rows)
 
 SELECT u.id AS u_id, p.id AS p_id
@@ -752,8 +752,8 @@ JOIN rj_posts p ON u.id = p.user_id
 WHERE u.id <= 1 AND p.title @@@ 'bm25'
 ORDER BY pdb.score(p.id) DESC, p.id ASC
 LIMIT 5;
-                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                        
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=2.00 loops=1)
    Relation Tree: u INNER p
    Join Cond: u.id = p.user_id
@@ -767,7 +767,7 @@ LIMIT 5;
      :         PgSearchScan: table=u, segments={included=1, pruned=1}, query={"range":{"field":"id","lower_bound":null,"upper_bound":{"included":1}}}, metrics=[output_rows=1, output_bytes=16.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[p], metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, ctids_fetched=2, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=2]
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=[DynamicFilter [ user_id@2 >= 1 AND user_id@2 <= 1 AND user_id@2 IN (SET) ([1]) ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=2]
 (14 rows)
 
 SELECT u.id AS u_id, p.id AS p_id
@@ -792,8 +792,8 @@ JOIN rj_posts p ON u.id = p.user_id
 WHERE u.id <= 1 AND p.title @@@ 'bm25'
 ORDER BY pdb.score(p.id) DESC, p.id ASC
 LIMIT 5;
-                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                        
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=2.00 loops=1)
    Relation Tree: u INNER p
    Join Cond: u.id = p.user_id
@@ -807,7 +807,7 @@ LIMIT 5;
      :         PgSearchScan: table=u, segments={included=1, pruned=1}, query={"range":{"field":"id","lower_bound":null,"upper_bound":{"included":1}}}, metrics=[output_rows=1, output_bytes=16.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[p], metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, ctids_fetched=2, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, dynamic_filter_pushdown_hash_linear=1, queries=1, rows_pruned=0, rows_scanned=2]
+     :         PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=[DynamicFilter [ user_id@2 >= 1 AND user_id@2 <= 1 AND hash_lookup ]], query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, dynamic_filter_pushdown_hash_linear=1, queries=1, rows_pruned=0, rows_scanned=2]
 (14 rows)
 
 SELECT u.id AS u_id, p.id AS p_id

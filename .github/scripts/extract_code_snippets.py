@@ -19,11 +19,11 @@ CODEGROUP_PATTERN = re.compile(r"<CodeGroup[ >].*?</CodeGroup>", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 TARGET_SUFFIXES = {
     "sql": "sql",
-    "django": "py",
-    "rails": "rb",
-    "sqlalchemy": "py",
     "prisma": "ts",
     "drizzle": "ts",
+    "django": "py",
+    "sqlalchemy": "py",
+    "rails": "rb",
     "efcore": "cs",
 }
 EXECUTABLE_LANGUAGES = {
@@ -103,11 +103,11 @@ def classify(info):
     if info.lower().startswith("sql"):
         return "sql"
     for target, language in (
+        ("prisma", "ts"),
+        ("drizzle", "ts"),
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
-        ("prisma", "ts"),
-        ("drizzle", "ts"),
         ("efcore", "cs"),
     ):
         if info.lower().startswith(language) and target in parts:
@@ -340,16 +340,16 @@ def prepare_synonym_snippet(name, target, body, sources):
         # Keep documented model declarations separate from shared fixture models.
         if target == "drizzle":
             body = body.replace("const shopSynonyms =", "const docsShopSynonyms =")
-        elif target == "rails":
-            body = body.replace(
-                "class ShopSynonym < ApplicationRecord",
-                "class DocsShopSynonym < ActiveRecord::Base",
-            )
         elif target == "sqlalchemy":
             body = body.replace(
                 "from models import Base",
                 "from sqlalchemy.orm import DeclarativeBase\n\n"
                 "class Base(DeclarativeBase):\n    pass",
+            )
+        elif target == "rails":
+            body = body.replace(
+                "class ShopSynonym < ApplicationRecord",
+                "class DocsShopSynonym < ActiveRecord::Base",
             )
         elif target == "efcore":
             body = body.replace("class ShopSynonym", "class DocsShopSynonym")

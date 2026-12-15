@@ -538,8 +538,8 @@ SET paradedb.vector_cluster_max_probe = 6;
 -- The MatchAll scan keeps one NULL group.
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
-                                                          QUERY PLAN                                                          
-------------------------------------------------------------------------------------------------------------------------------
+                                                         QUERY PLAN                                                          
+-----------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -562,8 +562,8 @@ SELECT * FROM vdp_compare(:'q');
 
 \set q 'SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdj WHERE doc_id IS NOT NULL GROUP BY doc_id ORDER BY d, doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;
-                                                                 QUERY PLAN                                                                
--------------------------------------------------------------------------------------------------------------------------------------------
+                                                                QUERY PLAN                                                                
+------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion

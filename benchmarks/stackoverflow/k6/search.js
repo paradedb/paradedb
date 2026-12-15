@@ -2,9 +2,9 @@ import { check } from "k6";
 import { createWorkload, getOperatingPoint } from "../../k6/workload.js";
 
 const point = getOperatingPoint();
-const session = point.statement_timeout_ms
-  ? { statement_timeout: point.statement_timeout_ms }
-  : {};
+const session = { ...point.session };
+if (point.statement_timeout_ms)
+  session.statement_timeout = point.statement_timeout_ms;
 const workload = createWorkload({
   backend: "paradedb",
   session,

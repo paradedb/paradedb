@@ -15,7 +15,7 @@ mkdir -p "$results"
 if [ "$mode" = measure ]; then
   if ! grep -qF 'Published k6 latency and QPS are measured without perf.' "$context"; then
     printf '\nPublished k6 latency and QPS are measured without perf. PostgreSQL profiles come from a separate, shorter pass and do not contribute to published timings.\n' \
-      >> "$context"
+      >>"$context"
   fi
 fi
 
@@ -23,7 +23,10 @@ points="$(jq -r '.[] | select(.reached) | .name' "$manifest")"
 while IFS= read -r point; do
   [ -n "$point" ] || continue
   case "$point" in
-    */*|.|..) echo "Invalid benchmark workload name: $point" >&2; exit 1 ;;
+    */* | . | ..)
+      echo "Invalid benchmark workload name: $point" >&2
+      exit 1
+      ;;
   esac
   k6_command=(
     taskset -c "$client_cores" "$root/benchmarker/k6" run --out "dashboard=json,html"
@@ -54,7 +57,7 @@ while IFS= read -r point; do
     mv "${jsons[0]}" "$results/$point.json"
     mv "${htmls[0]}" "$results/$point.html"
     if ! jq -e 'any(.runs[]?.queries[]?.latencies[]?; true)' "$results/$point.json" >/dev/null; then
-      printf "\n- No completed measurement samples for \`%s\`.\n" "$point" >> "$context"
+      printf "\n- No completed measurement samples for \`%s\`.\n" "$point" >>"$context"
     fi
     rmdir "$output"
   else
@@ -63,6 +66,6 @@ while IFS= read -r point; do
     if [ "$status" -ne "$threshold_failure" ] || [ "$FAIL_ON_QUERY_ERROR" != false ]; then
       exit "$status"
     fi
-    printf "\n- Skipped \`%s\` after a failed query check.\n" "$point" >> "$context"
+    printf "\n- Skipped \`%s\` after a failed query check.\n" "$point" >>"$context"
   fi
-done <<< "$points"
+done <<<"$points"

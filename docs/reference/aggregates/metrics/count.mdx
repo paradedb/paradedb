@@ -173,15 +173,6 @@ WHERE id @@@ pdb.all();
 (1 row)
 ```
 
-When every aggregate in the query is a `count`, ParadeDB stops reading rows shortly after every count is settled, which takes one row more than its limit. It checks between batches of rows, so it can read a batch past that point. With parallel workers, each worker stops after its own counts are settled. This also holds under an aggregate `FILTER`. Only rows the transaction can see count towards the limit.
-
-In these cases the result is capped the same way, but every matching row is still read:
-
-- another aggregate in the query is not a `count`;
-- `pdb.agg` is used as a window function.
-
-`up_to` must be a positive integer, and it is the only option `count` takes. `count` caps the one total of a query on one table: it is not accepted with `GROUP BY`, with a nested aggregation of its own, over a join, or with a `visibility` other than the default. Under a bucket aggregation such as `terms`, it counts each bucket's rows up to the limit. The buckets cannot be ordered by it: order them by `_count`. A `visibility` given as a query parameter is checked each time the query runs.
-
 ## SQL Count Syntax
 
 Use `COUNT(*)` to count all matching rows, including rows with null values, without reading a field's columnar data:

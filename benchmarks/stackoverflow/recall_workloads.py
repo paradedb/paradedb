@@ -53,6 +53,7 @@ def recall_queries(selected=None):
             raise ValueError(f"{path}: expected one -- @recall <positive integer> tag")
         parts = path.relative_to(root).with_suffix("").parts
         stem = parts[0] if len(parts) == 1 or parts[1] == "default" else "_".join(parts)
+        stem = stem.replace(".", "p")
         if not re.fullmatch(r"[a-z0-9_]+", stem) or stem in queries:
             raise ValueError(f"{path}: invalid or duplicate fixture name {stem}")
         sql = "\n".join(

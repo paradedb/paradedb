@@ -175,11 +175,7 @@ pub struct VectorParallelInputs {
 
 impl VectorParallelInputs {
     pub fn for_scan(scan: &ScanInfo, query: &Arc<SearchQueryInput>) -> Option<Self> {
-        if query.is_match_all()
-            || query.has_postgres_expressions()
-            || query.has_parameters()
-            || query.has_heap_filters()
-        {
+        if query.is_match_all() || query.has_postgres_expressions() || query.has_heap_filters() {
             return None;
         }
 

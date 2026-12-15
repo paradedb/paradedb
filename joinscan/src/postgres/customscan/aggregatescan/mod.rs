@@ -899,7 +899,7 @@ impl CustomScan for AggregateScan {
                     && let ScanMode::Standard { query } = &source.scan_info.mode
                 {
                     *vector_parallel_inputs =
-                        VectorParallelInputs::for_scan(&source.scan_info, query);
+                        VectorParallelInputs::for_scan(&source.scan_info, query).map(Box::new);
                 }
 
                 unsafe {

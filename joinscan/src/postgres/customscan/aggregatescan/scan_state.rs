@@ -76,7 +76,7 @@ pub struct DataFusionAggState {
     /// it exists). Initialized from `PrivateData.parallel_mode_ok` and transitions to `Disabled`
     /// on budget rejection, launch fallback, or `EndCustomScan`.
     pub mpp: MppLifecycle,
-    pub vector_parallel_inputs: Option<VectorParallelInputs>,
+    pub vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
     /// Tokio runtime for async DataFusion execution (dropped after `stream`, `physical_plan`,
     /// and `mpp` so background tasks are quiesced and deferred drops are drained first).
     pub runtime: Option<PgTokioRuntime>,

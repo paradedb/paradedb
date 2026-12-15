@@ -355,7 +355,7 @@ pub enum PrivateData {
         /// expressions).
         parallel_mode_ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        vector_parallel_inputs: Option<VectorParallelInputs>,
+        vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
     },
 }
 

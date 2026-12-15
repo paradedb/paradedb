@@ -43,8 +43,9 @@ use tantivy::vector::Nulls;
 ///
 /// The shape: one group column, a fast field of the table that owns the vector; a
 /// `MIN(vec <op> query)` as the only aggregate, with no `FILTER`; no `HAVING`; ordered by the
-/// aggregate ascending, optionally then the key; a constant `LIMIT` and `OFFSET`. Under a join the
-/// key must be the vector table's equality join key, and nothing filters its rows after its scan.
+/// aggregate ascending, optionally then the key (when raw-sortable); a constant `LIMIT` and
+/// `OFFSET`. Under a join the key must be the vector table's only equality join key, and nothing
+/// filters its rows after its scan.
 ///
 /// # Safety
 ///
@@ -129,17 +130,28 @@ fn distinct_key(
         return None;
     }
 
+    let source = plan.source_at_plan_position(*plan_position)?;
+    if topk.sorts.len() == 2 {
+        let tie_break_sortable = source
+            .to_source_context()
+            .schema()
+            .and_then(|s| s.search_field(&key.field_name))
+            .is_some_and(|sf| {
+                sf.is_raw_sortable()
+                    && crate::postgres::customscan::orderby::sortable_at_position(
+                        &sf.field_type(),
+                        1,
+                    )
+            });
+        if !tie_break_sortable {
+            return None;
+        }
+    }
+
     if !matches!(plan, RelNode::Scan(_)) {
-        let source_rti = plan
-            .source_at_plan_position(*plan_position)?
-            .scan_info
-            .heap_rti;
-        let is_join_key = plan.join_keys().iter().any(|pair| {
-            (pair.outer_rti == source_rti && pair.outer_attno == key.attno)
-                || (pair.inner_rti == source_rti && pair.inner_attno == key.attno)
-        });
+        let source_rti = source.scan_info.heap_rti;
         if !plan.supports_vector_order_by(source_rti)
-            || !is_join_key
+            || !only_joins_on_key(plan, source_rti, key.attno)
             || has_multi_table_clauses
             || filters_after_scan(plan, source_rti)
         {
@@ -147,6 +159,29 @@ fn distinct_key(
         }
     }
     Some(FieldName::from(key.field_name.as_str()))
+}
+
+/// Whether `source_rti` participates in at least one equi-join key and every equi-join key
+/// referencing `source_rti` is on `attno`. If `source_rti` also joins on another column
+/// (composite equi-join or star join on two columns), deduplicating by `attno` inside the scan
+/// could hide a farther row that satisfies the second join behind a closer row that does not.
+fn only_joins_on_key(plan: &RelNode, source_rti: pg_sys::Index, attno: pg_sys::AttrNumber) -> bool {
+    let mut saw_source_key = false;
+    for pair in plan.join_keys() {
+        if pair.outer_rti == source_rti {
+            if pair.outer_attno != attno {
+                return false;
+            }
+            saw_source_key = true;
+        }
+        if pair.inner_rti == source_rti {
+            if pair.inner_attno != attno {
+                return false;
+            }
+            saw_source_key = true;
+        }
+    }
+    saw_source_key
 }
 
 /// Sets `key` as the distinct key of the vector ordering that the extracted `MIN(vec <op> query)`

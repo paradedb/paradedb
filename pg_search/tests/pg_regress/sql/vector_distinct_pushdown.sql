@@ -262,6 +262,96 @@ RESET parallel_tuple_cost;
 RESET paradedb.mpp_min_rows;
 
 -- ============================================================
+-- RankJoinExec under DistinctKeyLimitExec: selectivity threshold switches between
+-- RankJoinExec and HashJoinExec for 2-table and 3-table grouped vector joins.
+-- ============================================================
+CREATE TABLE vdj_posts (
+    id       int PRIMARY KEY,
+    owner_id int,
+    category text
+);
+INSERT INTO vdj_posts
+SELECT k, ((k - 1) % 10) + 1, CASE WHEN k <= 12 THEN 'drop' ELSE 'keep' END
+FROM generate_series(1, 30) k;
+CREATE INDEX vdj_posts_idx ON vdj_posts USING paradedb (id, owner_id, category);
+
+CREATE TABLE vdj_owners (
+    id   int PRIMARY KEY,
+    tier text
+);
+INSERT INTO vdj_owners
+SELECT k, CASE WHEN k <= 3 THEN 'active' ELSE 'inactive' END
+FROM generate_series(1, 10) k;
+CREATE INDEX vdj_owners_idx ON vdj_owners USING paradedb (id, tier);
+ANALYZE vdj_posts;
+ANALYZE vdj_owners;
+
+SET paradedb.rank_join_min_rows = 1;
+
+-- 2-table join (18 / 30 = 60% >= default 0.40): chooses RankJoinExec under DistinctKeyLimitExec.
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' AND c.vec IS NOT NULL GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
+-- 3-table chain (c -> p -> o; 18/30 * 3/10 = 18% < default 0.40): threshold 0.0 forces
+-- RankJoinExec; resetting to default 0.40 switches back to HashJoinExec.
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_posts p ON c.doc_id = p.id JOIN vdj_owners o ON p.owner_id = o.id WHERE p.category @@@ ''keep'' AND o.tier @@@ ''active'' AND c.vec IS NOT NULL GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
+SET paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0;
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
+RESET paradedb.vector_rank_join_unscored_selectivity_threshold;
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
+RESET paradedb.rank_join_min_rows;
+DROP TABLE vdj_owners;
+DROP TABLE vdj_posts;
+
+-- ============================================================
+-- Secondary tiebreaker across LIMIT K boundary (exact distance ties across two segments).
+-- Keys are inserted out of order so DocAddress order disagrees with both ASC and DESC.
+-- ============================================================
+CREATE TABLE vdt_ties (
+    id     int PRIMARY KEY,
+    doc_id int,
+    vec    vector(3)
+);
+CREATE INDEX vdt_ties_idx ON vdt_ties USING paradedb (id, doc_id, vec vector_l2_ops);
+SET paradedb.global_mutable_segment_rows = 0;
+INSERT INTO vdt_ties VALUES
+    (1, 18,   '[0,1,0]'),
+    (2, 17,   '[0,1,0]'),
+    (3, NULL, '[0,1,0]');
+INSERT INTO vdt_ties VALUES
+    (4, 14,   '[0,1,0]'),
+    (5, 16,   '[0,1,0]'),
+    (6, 13,   '[0,1,0]'),
+    (7, 15,   '[1,0,0]');
+RESET paradedb.global_mutable_segment_rows;
+ANALYZE vdt_ties;
+
+-- Single-table ties: ASC NULLS LAST, DESC NULLS LAST, and ASC NULLS FIRST.
+SELECT * FROM vdp_compare('SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdt_ties GROUP BY doc_id ORDER BY d, doc_id ASC NULLS LAST LIMIT 3');
+SELECT * FROM vdp_compare('SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdt_ties GROUP BY doc_id ORDER BY d, doc_id DESC NULLS LAST LIMIT 3');
+SELECT * FROM vdp_compare('SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdt_ties GROUP BY doc_id ORDER BY d, doc_id ASC NULLS FIRST LIMIT 3');
+
+-- Joined ties under both RankJoinExec and HashJoinExec.
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0;
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id ASC LIMIT 3');
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id DESC LIMIT 3');
+RESET paradedb.vector_rank_join_unscored_selectivity_threshold;
+RESET paradedb.rank_join_min_rows;
+
+SET paradedb.enable_rank_join = off;
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id ASC LIMIT 3');
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id DESC LIMIT 3');
+RESET paradedb.enable_rank_join;
+
+DROP TABLE vdt_ties;
+
+-- ============================================================
 -- Shapes that fall back to ordinary aggregation
 -- ============================================================
 -- A second aggregate.

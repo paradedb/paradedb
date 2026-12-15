@@ -93,6 +93,10 @@ LIMIT 1;
 
 INSERT INTO issue_7054 VALUES (3, 'wireless', 'a'), (4, 'wireless', 'Z');
 SELECT * FROM pg_temp.check_7054_order('category COLLATE "C", id', 4);
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category >= 'a' ORDER BY id
+$q$);
 DELETE FROM issue_7054 WHERE id > 2;
 INSERT INTO issue_7054 VALUES (3, 'wireless', 'å');
 DROP INDEX issue_7054_idx;
@@ -104,6 +108,12 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM issue_7054 WHERE body ||| 'wireless'
 ORDER BY lower(category) COLLATE "C", id LIMIT 2;
 SELECT * FROM pg_temp.check_7054_order('lower(category) COLLATE "C", id', 2);
+INSERT INTO issue_7054 VALUES (4, 'wireless', 'Z');
+SELECT pg_temp.check_7054_query($q$
+    SELECT id FROM issue_7054
+    WHERE body ||| 'wireless' AND category = 'Z' ORDER BY id
+$q$);
+DELETE FROM issue_7054 WHERE id = 4;
 SELECT pg_temp.check_7054_query($q$
     SELECT a.id, lower(a.category) AS lc
     FROM issue_7054 a JOIN issue_7054_other b ON a.id = b.bug_id

@@ -557,13 +557,20 @@ mod vector_filter_tests {
             ] {
                 let serialized = serde_json::to_string(&strategy).unwrap();
                 let restored = serde_json::from_str(&serialized).unwrap();
-                assert_eq!(
-                    matches!(
-                        WorkerPathPolicy::for_vector_topk(restored, workers, || None, true),
-                        WorkerPathPolicy::ParallelOnly { .. }
-                    ),
-                    parallel
-                );
+                for leader_participates in [false, true] {
+                    assert_eq!(
+                        matches!(
+                            WorkerPathPolicy::for_vector_topk(
+                                restored,
+                                workers,
+                                || None,
+                                leader_participates,
+                            ),
+                            WorkerPathPolicy::ParallelOnly { .. }
+                        ),
+                        parallel
+                    );
+                }
             }
         }
     }

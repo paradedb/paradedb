@@ -128,17 +128,16 @@ pub fn vector_parallel_wins(
     participants: f64,
     estimate: impl FnOnce() -> Option<VectorWork>,
 ) -> bool {
-    participants > 1.0
-        && match strategy {
-            Some(VectorFilterStrategy::Post {
-                stage: PostFilterStage::AfterQuantizedScoring,
-                ..
-            }) => false,
-            Some(VectorFilterStrategy::Pre {
-                uses_fast_fields: true,
-            }) => true,
-            _ => estimate().is_some_and(|work| work.parallel_wins(participants)),
-        }
+    match strategy {
+        Some(VectorFilterStrategy::Post {
+            stage: PostFilterStage::AfterQuantizedScoring,
+            ..
+        }) => false,
+        Some(VectorFilterStrategy::Pre {
+            uses_fast_fields: true,
+        }) => true,
+        _ => estimate().is_some_and(|work| work.parallel_wins(participants)),
+    }
 }
 
 #[cfg(test)]
@@ -185,20 +184,20 @@ mod tests {
                     } else {
                         work(8_000_000.0, 1024, 1024, 1)
                     };
-                    let parallel = participants > 1.0
-                        && match strategy {
-                            VectorFilterStrategy::Post {
-                                stage: PostFilterStage::BeforeQuantizedScoring,
-                                ..
-                            } => !cheap,
-                            VectorFilterStrategy::Post {
-                                stage: PostFilterStage::AfterQuantizedScoring,
-                                ..
-                            } => false,
-                            VectorFilterStrategy::Pre { uses_fast_fields } => {
-                                uses_fast_fields || !cheap
-                            }
-                        };
+                    let saved_enough = participants > 1.0 && !cheap;
+                    let parallel = match strategy {
+                        VectorFilterStrategy::Post {
+                            stage: PostFilterStage::BeforeQuantizedScoring,
+                            ..
+                        } => saved_enough,
+                        VectorFilterStrategy::Post {
+                            stage: PostFilterStage::AfterQuantizedScoring,
+                            ..
+                        } => false,
+                        VectorFilterStrategy::Pre { uses_fast_fields } => {
+                            uses_fast_fields || saved_enough
+                        }
+                    };
                     assert_eq!(
                         vector_parallel_wins(Some(strategy), participants, || Some(work)),
                         parallel

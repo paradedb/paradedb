@@ -587,8 +587,8 @@ SELECT * FROM vdp_compare(:'q');
 --------------------------------------------+--------------------------------------------+------
  1:0.01000, 2:0.02000, 3:0.03000, 4:0.04000 | 1:0.01000, 2:0.02000, 3:0.03000, 4:0.04000 | t
 (1 row)
-ROLLBACK;
 
+ROLLBACK;
 RESET paradedb.vector_cluster_max_probe;
 \set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 4'
 EXPLAIN (COSTS OFF) :q;

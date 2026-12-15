@@ -161,11 +161,7 @@ await db.query(
       category: f.category,
       score: search.score(f.id),
     }))
-    .where((f, fn) =>
-      fn.raw`${f.description} @@@ pdb.regex(${"key.*"})::pdb.boost(2)`.returns(
-        "pg/bool@1",
-      ),
-    )
+    .where((f) => search.regex(f.description, "key.*", { boost: 2 }))
     .orderBy("score", { direction: "desc" })
     .limit(5)
     .build(),

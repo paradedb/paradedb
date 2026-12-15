@@ -12,6 +12,10 @@ canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
 custom index type called the [ParadeDB
 index](/concepts/architecture#custom-index).
+For Prisma, [define the index in your contract](/start/create-your-first-index)
+to manage it with migrations. The standalone examples below use
+`indexing.createIndexSql` for indexes outside the contract.
+
 The following code block creates a ParadeDB index over several columns in the `mock_items` table.
 
 <CodeGroup>

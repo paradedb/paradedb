@@ -175,7 +175,7 @@
     {
       "reason": "Interactive REPL launcher or alternative ASP.NET host fragment; console setup and inner commands run headlessly in the getting-started scenario.",
       "fences": [
-        ["start/configure-your-environment.mdx::fence-009", "50e1d30117bdb16f60a28ed92fe38f54291f57cbb4ce84313fd7d35e3b325353"],
+        ["start/configure-your-environment.mdx::fence-010", "50e1d30117bdb16f60a28ed92fe38f54291f57cbb4ce84313fd7d35e3b325353"],
         ["start/configure-your-environment.mdx::fence-014", "f298ed44f67b43039c9f6a403f0caf46156824dc593c1a64c41eedef67ca49b3"],
         ["start/configure-your-environment.mdx::fence-040", "34432fbe99ec1f8216d501a12691976a6524dcf76e5729df4fc452997640c989"],
         ["start/configure-your-environment.mdx::fence-042", "b0a512c838bec9edc67969cdb6a5ec60f1c9c58115766b945e675ae18c85c2a9"]

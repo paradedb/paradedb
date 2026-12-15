@@ -22,10 +22,10 @@ SELECT * FROM pdb.verify_index('search_idx');
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await db.query(diagnostics.verifyIndex("search_idx").build(db.raw.sql));
+await db.query(diagnostics.verifyIndex(indexName).build(db.raw.sql));
 ```
 
 ```ts Drizzle
@@ -85,12 +85,12 @@ SELECT * FROM pdb.verify_index('search_idx', heapallindexed := true);
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       heapAllIndexed: true,
     })
     .build(db.raw.sql),
@@ -170,12 +170,12 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       heapAllIndexed: true,
       sampleRate: 0.1,
     })
@@ -251,12 +251,12 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       heapAllIndexed: true,
       reportProgress: true,
     })
@@ -333,12 +333,12 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       heapAllIndexed: true,
       reportProgress: true,
       verbose: true,
@@ -415,12 +415,12 @@ SELECT * FROM pdb.verify_index('search_idx', on_error_stop := true);
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       onErrorStop: true,
     })
     .build(db.raw.sql),
@@ -492,10 +492,10 @@ SELECT * FROM pdb.index_segments('search_idx');
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await db.query(diagnostics.indexSegments("search_idx").build(db.raw.sql));
+await db.query(diagnostics.indexSegments(indexName).build(db.raw.sql));
 ```
 
 ```ts Drizzle
@@ -558,11 +558,11 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 const segments = await db.query(
-  diagnostics.indexSegments("search_idx").build(db.raw.sql),
+  diagnostics.indexSegments(indexName).build(db.raw.sql),
 );
 const evenSegments = segments
   .map((row) => row.segment_idx)
@@ -574,7 +574,7 @@ const oddSegments = segments
 // Worker 1: Verify even segments
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       heapAllIndexed: true,
       segmentIds: evenSegments,
     })
@@ -585,7 +585,7 @@ await db.query(
 if (oddSegments.length) {
   await db.query(
     diagnostics
-      .verifyIndex("search_idx", {
+      .verifyIndex(indexName, {
         heapAllIndexed: true,
         segmentIds: oddSegments,
       })
@@ -741,16 +741,16 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
 const segments = await db.query(
-  diagnostics.indexSegments("search_idx").build(db.raw.sql),
+  diagnostics.indexSegments(indexName).build(db.raw.sql),
 );
 
 await db.query(
   diagnostics
-    .verifyIndex("search_idx", {
+    .verifyIndex(indexName, {
       heapAllIndexed: true,
       segmentIds: segments
         .map((row) => row.segment_idx)

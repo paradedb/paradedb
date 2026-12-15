@@ -19,11 +19,17 @@ mint dev
 
 ## 😎 Publishing Changes
 
-Production documentation updates are deployed manually through the
-`Publish ParadeDB (Docs)` GitHub Actions workflow. The workflow asks Mintlify to
-rebuild the configured production branch.
+The `Publish ParadeDB (Docs)` workflow asks Mintlify to rebuild `docs/` from
+`main` when we push a release tag, excluding release candidates. You can also
+run the workflow manually. Check that the features documented on `main` are
+available before publishing.
 
-After Mintlify successfully deploys production docs from `main`, the workflow triggers a Vercel website rebuild, which downloads the published docs and refreshes `/mcp`.
+Keep `paradedb/paradedb` out of the Mintlify GitHub app's repository selection.
+Giving the app access publishes docs on pushes to `main`, independently of
+the release workflow.
+
+Once Mintlify reports success, the workflow triggers a Vercel rebuild to refresh
+`/mcp`. Select `refresh_only` to retry the website rebuild without publishing docs.
 
 ## Troubleshooting
 

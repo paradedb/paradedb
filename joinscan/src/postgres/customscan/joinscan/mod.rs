@@ -1242,6 +1242,7 @@ impl JoinScan {
             &mut cs.datafusion_stream,
             &mut cs.current_batch,
             &mut cs.physical_plan,
+            &mut cs.physical_task_ctx,
             &mut cs.runtime,
             &mut cs.mpp,
             &cs.spilled,
@@ -1722,6 +1723,7 @@ impl CustomScan for JoinScan {
                 // leader's own nodes.
                 let plan = get_plan_with_merged_metrics(
                     physical_plan,
+                    state.custom_state().physical_task_ctx.as_ref(),
                     state.custom_state().mpp.is_active(),
                     state.custom_state().runtime.is_some(),
                     explainer,
@@ -2027,6 +2029,7 @@ impl CustomScan for JoinScan {
                     )),
                 );
                 let t_exec = std::time::Instant::now();
+                state.custom_state_mut().physical_task_ctx = Some(Arc::clone(&task_ctx));
                 let stream = {
                     let _guard = runtime.enter();
                     plan.execute(0, task_ctx)

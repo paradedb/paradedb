@@ -1674,7 +1674,7 @@ fn strategy_name(strategy: tantivy::query::StrategyTag) -> &'static str {
 }
 
 impl DisplayAs for PgSearchScanPlan {
-    fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    fn fmt_as(&self, t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         if let Some(ref partition_segments) = self.partition_segments {
             write!(
                 f,
@@ -1771,7 +1771,23 @@ impl DisplayAs for PgSearchScanPlan {
             write!(f, ", eager=[{}]", self.eager_fields.join(", "))?;
         }
         if !self.dynamic_filters.is_empty() {
-            write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?;
+            match t {
+                // EXPLAIN ANALYZE displays the plan in `Verbose`: each filter with the value it
+                // ended with, or `DynamicFilter [ empty ]` if its producer (e.g. a `HashJoinExec`
+                // build side or a `SortExec` Top K) never published one. Long `IN` lists are
+                // shortened.
+                DisplayFormatType::Verbose => write!(
+                    f,
+                    ", dynamic_filters={}",
+                    crate::scan::dynamic_filter_display::display_dynamic_filters(
+                        &self.dynamic_filters
+                    )
+                )?,
+                // Before execution (plain EXPLAIN), every filter is still empty: count them.
+                DisplayFormatType::Default | DisplayFormatType::TreeRender => {
+                    write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?
+                }
+            }
         }
         // A deferred check is already named by the `VisibilityFilterExec` that
         // runs it. A scan that checks itself has no such witness, so only that

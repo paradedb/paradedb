@@ -19,7 +19,7 @@
 -- Each inner-scan dispatch decision is captured as a token in the EXPLAIN
 -- ANALYZE plan:
 --
---     PgSearchScan: segments=1, dynamic_filters=1, dynamic_filter_pushdown=<strategy>, ...
+--     PgSearchScan: segments=1, dynamic_filters=[DynamicFilter [ ... ]], dynamic_filter_pushdown=<strategy>, ...
 --
 -- where <strategy> ∈ {bitset_from_postings, linear, gallop, empty, true}.
 -- The captured EXPLAIN block in `expected/term_set_dispatch.out` is the
@@ -96,7 +96,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":4}}}]}}, metrics=[output_rows=4, output_bytes=64.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=4, output_bytes=96.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=4]
+     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 4 AND fk@1 IN (SET) ([1, 2, 3, 4]) ], DynamicFilter [ empty ]], query="all", metrics=[output_rows=4, output_bytes=96.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=4]
 (14 rows)
 
 SELECT ts_outer.id, ts_unique.id
@@ -138,7 +138,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}, metrics=[output_rows=5, output_bytes=80.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=5, output_bytes=120.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=5]
+     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 5 AND fk@1 IN (SET) ([1, 2, 3, 4, 5]) ], DynamicFilter [ empty ]], query="all", metrics=[output_rows=5, output_bytes=120.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=5]
 (14 rows)
 
 SELECT ts_outer.id, ts_unique.id
@@ -180,7 +180,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":6}}}]}}, metrics=[output_rows=6, output_bytes=96.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=6, output_bytes=144.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=6]
+     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 6 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6]) ], DynamicFilter [ empty ]], query="all", metrics=[output_rows=6, output_bytes=144.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=6]
 (14 rows)
 
 SELECT ts_outer.id, ts_unique.id
@@ -225,7 +225,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":50}}}]}}, metrics=[output_rows=50, output_bytes=800.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=5.00 K, output_bytes=117.2 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=5.00 K]
+     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 50 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 40 more]) ], DynamicFilter [ id@2 < 10 ]], query="all", metrics=[output_rows=5.00 K, output_bytes=117.2 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=5.00 K]
 (14 rows)
 
 SELECT ts_outer.id, ts_multi.id
@@ -272,7 +272,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":60}}}]}}, metrics=[output_rows=60, output_bytes=960.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=4.92 K, output_bytes=115.3 KB, output_batches=2, rows_pruned=5.08 K, rows_scanned=10.00 K]
+     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 60 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 50 more]) ], DynamicFilter [ id@2 < 10 ]], query="all", metrics=[output_rows=4.92 K, output_bytes=115.3 KB, output_batches=2, rows_pruned=5.08 K, rows_scanned=10.00 K]
 (14 rows)
 
 SELECT ts_outer.id, ts_multi.id
@@ -320,7 +320,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":100}}}]}}, metrics=[output_rows=100, output_bytes=1600.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_sorted, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=100, output_bytes=2.3 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=100]
+     :           PgSearchScan: table=ts_sorted, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 100 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 90 more]) ], DynamicFilter [ id@2 < 10 ]], query="all", metrics=[output_rows=100, output_bytes=2.3 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=100]
 (14 rows)
 
 SELECT ts_outer.id, ts_sorted.id
@@ -368,7 +368,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":4}}}]}}, metrics=[output_rows=4, output_bytes=64.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=4, output_bytes=96.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=4]
+     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 4 AND fk@1 IN (SET) ([1, 2, 3, 4]) ], DynamicFilter [ empty ]], query="all", metrics=[output_rows=4, output_bytes=96.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=4]
 (14 rows)
 
 RESET paradedb.term_set_bitset_max_density_unique;
@@ -398,7 +398,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":20}}}]}}, metrics=[output_rows=20, output_bytes=320.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=20]
+     :           PgSearchScan: table=ts_unique, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 20 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 10 more]) ], DynamicFilter [ id@2 < 10 ]], query="all", metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=20]
 (14 rows)
 
 RESET paradedb.term_set_bitset_max_density_unique;
@@ -429,7 +429,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":40}}}]}}, metrics=[output_rows=40, output_bytes=640.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=4.00 K, output_bytes=93.8 KB, output_batches=2, rows_pruned=6.00 K, rows_scanned=10.00 K]
+     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 40 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 30 more]) ], DynamicFilter [ id@2 < 10 ]], query="all", metrics=[output_rows=4.00 K, output_bytes=93.8 KB, output_batches=2, rows_pruned=6.00 K, rows_scanned=10.00 K]
 (14 rows)
 
 RESET paradedb.term_set_bitset_max_density_multi;
@@ -460,7 +460,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":100}}}]}}, metrics=[output_rows=100, output_bytes=1600.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=8.19 K, output_bytes=192.0 KB, output_batches=2, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=1.81 K, rows_scanned=10.00 K]
+     :           PgSearchScan: table=ts_multi, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 100 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 90 more]) ], DynamicFilter [ id@2 < 10 ]], query="all", metrics=[output_rows=8.19 K, output_bytes=192.0 KB, output_batches=2, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=1.81 K, rows_scanned=10.00 K]
 (14 rows)
 
 RESET paradedb.term_set_bitset_max_density_multi;
@@ -492,7 +492,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":4}}}]}}, metrics=[output_rows=4, output_bytes=64.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=ts_sorted, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=4, output_bytes=96.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=4]
+     :           PgSearchScan: table=ts_sorted, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 4 AND fk@1 IN (SET) ([1, 2, 3, 4]) ], DynamicFilter [ empty ]], query="all", metrics=[output_rows=4, output_bytes=96.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=4]
 (14 rows)
 
 RESET paradedb.term_set_gallop_enabled;
@@ -526,7 +526,7 @@ LIMIT 10;
      :         PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":60}}}]}}, metrics=[output_rows=60, output_bytes=960.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[ts_multi], metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, ctids_fetched=20, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=ts_multi, segments=1, lazy_sort=20, dynamic_filters=1, query="all", metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=20]
+     :         PgSearchScan: table=ts_multi, segments=1, lazy_sort=20, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 60 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 50 more]) ]], query="all", metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=20]
 (14 rows)
 
 SELECT ts_outer.id, ts_multi.id
@@ -572,7 +572,7 @@ LIMIT 10;
      :         PgSearchScan: table=ts_outer, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"val","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":100}}}]}}, metrics=[output_rows=100, output_bytes=1600.0 B, output_batches=1]
      :     VisibilityFilterExec: tables=[ts_sorted], metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, ctids_fetched=20, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=ts_sorted, segments=1, lazy_sort=20, dynamic_filters=1, query="all", metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_gallop=1, queries=1, rows_pruned=0, rows_scanned=20]
+     :         PgSearchScan: table=ts_sorted, segments=1, lazy_sort=20, dynamic_filters=[DynamicFilter [ fk@1 >= 1 AND fk@1 <= 100 AND fk@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 90 more]) ]], query="all", metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_gallop=1, queries=1, rows_pruned=0, rows_scanned=20]
 (14 rows)
 
 SELECT ts_outer.id, ts_sorted.id

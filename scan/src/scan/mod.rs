@@ -21,6 +21,7 @@ pub mod batch_scanner;
 pub mod deferred_aggregate_rule;
 pub mod deferred_lookup;
 pub mod deferred_placement_rule;
+pub(crate) mod dynamic_filter_display;
 pub mod execution_plan;
 pub mod filter_passthrough_exec;
 pub mod filter_pushdown;

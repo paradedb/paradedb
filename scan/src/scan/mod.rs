@@ -18,6 +18,7 @@
 pub use index_read::scan::*;
 
 pub mod batch_scanner;
+pub mod capped_counts_rule;
 pub mod deferred_aggregate_rule;
 pub mod deferred_lookup;
 pub mod deferred_placement_rule;

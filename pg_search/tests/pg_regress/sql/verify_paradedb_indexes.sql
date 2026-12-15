@@ -191,10 +191,12 @@ DROP TABLE test_all_idx1, test_all_idx2;
 -- These tests verify that the verification functions correctly detect corruption
 -- =============================================================================
 
--- Test 14: Heap reference corruption detection
--- Disable triggers and delete rows to create "dangling" index entries
+-- Test 14: Heap-all-indexed corruption detection
+-- Like amcheck's heapallindexed, the check verifies that every visible heap tuple
+-- is in the index. Dead tuples whose index entries VACUUM has not yet removed must
+-- not be reported.
 DROP TABLE IF EXISTS corruption_test CASCADE;
-CREATE TABLE corruption_test (id serial PRIMARY KEY, content text);
+CREATE TABLE corruption_test (id serial PRIMARY KEY, content text, note text);
 CREATE INDEX corruption_idx ON corruption_test USING paradedb (id, content) 
     WITH (mutable_segment_rows = 10);
 -- Insert in batches to create multiple segments
@@ -206,14 +208,27 @@ SELECT 'Before corruption' as state, check_name, passed
 FROM pdb.verify_index('corruption_idx', heapallindexed := true)
 WHERE check_name LIKE '%heap%' OR check_name LIKE '%ctid_field%';
 
--- Induce corruption: delete rows without updating the index
-ALTER TABLE corruption_test DISABLE TRIGGER ALL;
+-- Dead tuples still in the index (DELETE, non-HOT UPDATE, aborted INSERT) are not corruption
 DELETE FROM corruption_test WHERE id <= 5;
-ALTER TABLE corruption_test ENABLE TRIGGER ALL;
+UPDATE corruption_test SET content = 'updated ' || id WHERE id BETWEEN 6 AND 10;
+BEGIN;
+INSERT INTO corruption_test (content) SELECT 'aborted ' || i FROM generate_series(1, 5) i;
+ROLLBACK;
+-- A HOT update leaves the index pointing at the HOT chain's root
+UPDATE corruption_test SET note = 'hot' WHERE id BETWEEN 11 AND 15;
+SELECT 'Dead tuples' as state, check_name, passed,
+       details LIKE '%All 45 visible heap tuples are indexed%' as checked_45
+FROM pdb.verify_index('corruption_idx', heapallindexed := true)
+WHERE check_name LIKE '%heap%';
+
+-- Induce corruption: insert rows while the index is not ready, so they are never indexed
+UPDATE pg_index SET indisready = false WHERE indexrelid = 'corruption_idx'::regclass;
+INSERT INTO corruption_test (content) SELECT 'unindexed ' || i FROM generate_series(1, 5) i;
+UPDATE pg_index SET indisready = true WHERE indexrelid = 'corruption_idx'::regclass;
 
 -- Verify corruption is detected
 SELECT 'After corruption' as state, check_name, passed, 
-       details LIKE '%5 of 50%' as detected_5_missing
+       details LIKE '%5 of 50 visible heap tuples missing from index%' as detected_5_missing
 FROM pdb.verify_index('corruption_idx', heapallindexed := true)
 WHERE check_name LIKE '%heap%' OR check_name LIKE '%ctid_field%';
 
@@ -247,10 +262,10 @@ CREATE INDEX verify_corrupted_idx ON verify_corrupted_table USING paradedb (id, 
 INSERT INTO verify_corrupted_table (content) SELECT 'corrupted ' || i FROM generate_series(1, 20) i;
 INSERT INTO verify_corrupted_table (content) SELECT 'more corrupted ' || i FROM generate_series(1, 20) i;
 
--- Corrupt the second index
-ALTER TABLE verify_corrupted_table DISABLE TRIGGER ALL;
-DELETE FROM verify_corrupted_table WHERE id <= 3;
-ALTER TABLE verify_corrupted_table ENABLE TRIGGER ALL;
+-- Corrupt the second index: insert rows it never indexes
+UPDATE pg_index SET indisready = false WHERE indexrelid = 'verify_corrupted_idx'::regclass;
+INSERT INTO verify_corrupted_table (content) SELECT 'unindexed ' || i FROM generate_series(1, 3) i;
+UPDATE pg_index SET indisready = true WHERE indexrelid = 'verify_corrupted_idx'::regclass;
 
 -- verify_all should show healthy passing and corrupted failing
 -- Use specific pattern to avoid matching indexes from other tests

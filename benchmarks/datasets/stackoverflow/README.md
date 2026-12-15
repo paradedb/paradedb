@@ -47,8 +47,9 @@ as `query@r90`, `query@r95`, and `query@r99`. Each row includes the achieved
 recall and probe. The job summary also lists any targets that could not be
 reached. The recall artifact contains the query plans and full reports.
 
-Each sweep uses a published fixture under `ground-truth/<size>/` in the dataset's
-S3 prefix. The fixture manifest must match the restored heap backup and the query
+Run **Generate Stack Overflow Ground Truth** on `main` for each dataset size
+that needs fixtures. It computes exact results and publishes them under
+`ground-truth/<size>/` in the dataset's S3 prefix. The fixture manifest must match the restored heap backup and the query
 file's checksum and recall cutoff. The job skips workloads without a matching
 fixture or a plan that pushes vector search into the index.
 

@@ -2631,7 +2631,7 @@ fn unproject_column(
 /// Maps `ordering` across a pass-through single-child operator (`ProjectionExec`,
 /// `FilterExec`, `VisibilityFilterExec`, `TantivyDecodeExec`, `TantivyFetchExec`,
 /// `CoalescePartitionsExec`).
-fn map_ordering_through_passthrough(
+pub(crate) fn map_ordering_through_passthrough(
     node: &Arc<dyn ExecutionPlan>,
     ordering: &LexOrdering,
 ) -> Result<Option<LexOrdering>> {

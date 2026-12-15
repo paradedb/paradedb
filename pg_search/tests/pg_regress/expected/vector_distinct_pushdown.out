@@ -681,7 +681,7 @@ EXPLAIN (COSTS OFF) :q;
            : SortExec: TopK(fetch=4), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(c_0.pdb.vector_score(c)) as agg_0]
            :     DistinctKeyLimitExec: key=doc_id@0, keys=4
-           :       RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, doc_id@0)], order=[pdb.vector_score(c)@1 DESC NULLS LAST]
+           :       RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, doc_id@0)], order=[pdb.vector_score(c)@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST]
            :         CooperativeExec
            :           PgSearchScan: table=p, segments=1, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"category","query_string":"keep","lenient":null,"conjunction_mode":null}}}}
            :         CooperativeExec
@@ -711,7 +711,7 @@ EXPLAIN (COSTS OFF) :q;
            : SortExec: TopK(fetch=4), expr=[agg_0@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[doc_id@0 as doc_id], aggr=[max(c_2.pdb.vector_score(c)) as agg_0]
            :     DistinctKeyLimitExec: key=doc_id@0, keys=4
-           :       RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, doc_id@0)], order=[pdb.vector_score(c)@1 DESC NULLS LAST]
+           :       RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, doc_id@0)], order=[pdb.vector_score(c)@1 DESC NULLS LAST, doc_id@0 ASC NULLS LAST]
            :         RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, owner_id@1)], order=[0 DESC NULLS LAST], projection=[id@0]
            :           CooperativeExec
            :             PgSearchScan: table=o, segments=1, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"tier","query_string":"active","lenient":null,"conjunction_mode":null}}}}
@@ -760,6 +760,79 @@ SELECT * FROM vdp_compare(:'q');
 RESET paradedb.rank_join_min_rows;
 DROP TABLE vdj_owners;
 DROP TABLE vdj_posts;
+-- ============================================================
+-- Secondary tiebreaker across LIMIT K boundary (exact distance ties across two segments).
+-- Keys are inserted out of order so DocAddress order disagrees with both ASC and DESC.
+-- ============================================================
+CREATE TABLE vdt_ties (
+    id     int PRIMARY KEY,
+    doc_id int,
+    vec    vector(3)
+);
+CREATE INDEX vdt_ties_idx ON vdt_ties USING paradedb (id, doc_id, vec vector_l2_ops);
+SET paradedb.global_mutable_segment_rows = 0;
+INSERT INTO vdt_ties VALUES
+    (1, 18,   '[0,1,0]'),
+    (2, 17,   '[0,1,0]'),
+    (3, NULL, '[0,1,0]');
+INSERT INTO vdt_ties VALUES
+    (4, 14,   '[0,1,0]'),
+    (5, 16,   '[0,1,0]'),
+    (6, 13,   '[0,1,0]'),
+    (7, 15,   '[1,0,0]');
+RESET paradedb.global_mutable_segment_rows;
+ANALYZE vdt_ties;
+-- Single-table ties: ASC NULLS LAST, DESC NULLS LAST, and ASC NULLS FIRST.
+SELECT * FROM vdp_compare('SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdt_ties GROUP BY doc_id ORDER BY d, doc_id ASC NULLS LAST LIMIT 3');
+               pushed               |             reference              | same 
+------------------------------------+------------------------------------+------
+ 15:0.00000, 13:1.41421, 14:1.41421 | 15:0.00000, 13:1.41421, 14:1.41421 | t
+(1 row)
+
+SELECT * FROM vdp_compare('SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdt_ties GROUP BY doc_id ORDER BY d, doc_id DESC NULLS LAST LIMIT 3');
+               pushed               |             reference              | same 
+------------------------------------+------------------------------------+------
+ 15:0.00000, 18:1.41421, 17:1.41421 | 15:0.00000, 18:1.41421, 17:1.41421 | t
+(1 row)
+
+SELECT * FROM vdp_compare('SELECT doc_id, MIN(vec <-> ''[1,0,0]'') AS d FROM vdt_ties GROUP BY doc_id ORDER BY d, doc_id ASC NULLS FIRST LIMIT 3');
+                pushed                |              reference               | same 
+--------------------------------------+--------------------------------------+------
+ 15:0.00000, NULL:1.41421, 13:1.41421 | 15:0.00000, NULL:1.41421, 13:1.41421 | t
+(1 row)
+
+-- Joined ties under both RankJoinExec and HashJoinExec.
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0;
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id ASC LIMIT 3');
+               pushed               |             reference              | same 
+------------------------------------+------------------------------------+------
+ 15:0.00000, 13:1.41421, 14:1.41421 | 15:0.00000, 13:1.41421, 14:1.41421 | t
+(1 row)
+
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id DESC LIMIT 3');
+               pushed               |             reference              | same 
+------------------------------------+------------------------------------+------
+ 15:0.00000, 18:1.41421, 17:1.41421 | 15:0.00000, 18:1.41421, 17:1.41421 | t
+(1 row)
+
+RESET paradedb.vector_rank_join_unscored_selectivity_threshold;
+RESET paradedb.rank_join_min_rows;
+SET paradedb.enable_rank_join = off;
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id ASC LIMIT 3');
+               pushed               |             reference              | same 
+------------------------------------+------------------------------------+------
+ 15:0.00000, 13:1.41421, 14:1.41421 | 15:0.00000, 13:1.41421, 14:1.41421 | t
+(1 row)
+
+SELECT * FROM vdp_compare('SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdt_ties c JOIN vdj_docs p ON c.doc_id = p.id WHERE p.category @@@ ''keep'' GROUP BY c.doc_id ORDER BY d, c.doc_id DESC LIMIT 3');
+               pushed               |             reference              | same 
+------------------------------------+------------------------------------+------
+ 15:0.00000, 18:1.41421, 17:1.41421 | 15:0.00000, 18:1.41421, 17:1.41421 | t
+(1 row)
+
+RESET paradedb.enable_rank_join;
+DROP TABLE vdt_ties;
 -- ============================================================
 -- Shapes that fall back to ordinary aggregation
 -- ============================================================

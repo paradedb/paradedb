@@ -43,8 +43,9 @@ use tantivy::vector::Nulls;
 ///
 /// The shape: one group column, a fast field of the table that owns the vector; a
 /// `MIN(vec <op> query)` as the only aggregate, with no `FILTER`; no `HAVING`; ordered by the
-/// aggregate ascending, optionally then the key; a constant `LIMIT` and `OFFSET`. Under a join the
-/// key must be the vector table's only equality join key, and nothing filters its rows after its scan.
+/// aggregate ascending, optionally then the key (when raw-sortable); a constant `LIMIT` and
+/// `OFFSET`. Under a join the key must be the vector table's only equality join key, and nothing
+/// filters its rows after its scan.
 ///
 /// # Safety
 ///
@@ -129,11 +130,26 @@ fn distinct_key(
         return None;
     }
 
+    let source = plan.source_at_plan_position(*plan_position)?;
+    if topk.sorts.len() == 2 {
+        let tie_break_sortable = source
+            .to_source_context()
+            .schema()
+            .and_then(|s| s.search_field(&key.field_name))
+            .is_some_and(|sf| {
+                sf.is_raw_sortable()
+                    && crate::postgres::customscan::orderby::sortable_at_position(
+                        &sf.field_type(),
+                        1,
+                    )
+            });
+        if !tie_break_sortable {
+            return None;
+        }
+    }
+
     if !matches!(plan, RelNode::Scan(_)) {
-        let source_rti = plan
-            .source_at_plan_position(*plan_position)?
-            .scan_info
-            .heap_rti;
+        let source_rti = source.scan_info.heap_rti;
         if !plan.supports_vector_order_by(source_rti)
             || !only_joins_on_key(plan, source_rti, key.attno)
             || has_multi_table_clauses

@@ -35,33 +35,19 @@ struct VectorSearchStats {
     matches: f64,
 }
 
-#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 pub struct VectorWork {
     scan_bytes: f64,
     extra_routing_bytes: f64,
 }
 
 impl VectorWork {
-    pub fn for_query(
-        strategy: VectorFilterStrategy,
-        query: Arc<SearchQueryInput>,
+    pub fn for_field(
         vectors: f64,
         selectivity: f64,
         field: &FieldName,
         options: &BM25IndexOptions,
     ) -> Option<Self> {
-        if matches!(
-            strategy,
-            VectorFilterStrategy::Pre {
-                uses_fast_fields: true
-            } | VectorFilterStrategy::Post {
-                stage: PostFilterStage::AfterQuantizedScoring,
-                ..
-            }
-        ) || query.is_match_all()
-        {
-            return None;
-        }
         let Some(SearchFieldType::Vector(_, dimensions, _)) = options.get_field_type(field) else {
             return None;
         };
@@ -138,11 +124,14 @@ impl VectorWork {
 }
 
 pub fn vector_parallel_wins(
-    strategy: VectorFilterStrategy,
-    work: Option<&VectorWork>,
+    match_all: bool,
+    inputs: Option<&VectorParallelInputs>,
     participants: f64,
 ) -> bool {
-    match strategy {
+    let Some(inputs) = inputs.filter(|_| !match_all) else {
+        return false;
+    };
+    match inputs.strategy {
         VectorFilterStrategy::Post {
             stage: PostFilterStage::AfterQuantizedScoring,
             ..
@@ -158,7 +147,7 @@ pub fn vector_parallel_wins(
             ..
         } => {
             participants > 1.0
-                && work.is_some_and(|work| {
+                && inputs.work.as_ref().is_some_and(|work| {
                     let saved_bytes =
                         work.scan_bytes * (1.0 - 1.0 / participants) - work.extra_routing_bytes;
                     saved_bytes > MIN_PARALLEL_SAVINGS_BYTES
@@ -188,14 +177,7 @@ impl VectorParallelInputs {
         let index = PgSearchRelation::open(scan.indexrelid);
         let estimate = estimate_selectivity_and_cost(&index, query.clone(), None, Some(field));
         let strategy = estimate.vector_filter_strategy?;
-        let work = VectorWork::for_query(
-            strategy,
-            query.clone(),
-            vectors,
-            estimate.selectivity?,
-            field,
-            index.options(),
-        );
+        let work = VectorWork::for_field(vectors, estimate.selectivity?, field, index.options());
         Some(Self { strategy, work })
     }
 }
@@ -221,10 +203,13 @@ mod tests {
 
     fn posting_filter_wins(work: &VectorWork, participants: f64) -> bool {
         vector_parallel_wins(
-            VectorFilterStrategy::Pre {
-                uses_fast_fields: false,
-            },
-            Some(work),
+            false,
+            Some(&VectorParallelInputs {
+                strategy: VectorFilterStrategy::Pre {
+                    uses_fast_fields: false,
+                },
+                work: Some(*work),
+            }),
             participants,
         )
     }
@@ -269,12 +254,31 @@ mod tests {
                         }
                     };
                     assert_eq!(
-                        vector_parallel_wins(strategy, Some(&work), participants),
+                        vector_parallel_wins(
+                            false,
+                            Some(&VectorParallelInputs {
+                                strategy,
+                                work: Some(work),
+                            }),
+                            participants,
+                        ),
                         parallel
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn match_all_and_missing_estimates_stay_serial() {
+        let fast_fields = VectorParallelInputs {
+            strategy: VectorFilterStrategy::Pre {
+                uses_fast_fields: true,
+            },
+            work: None,
+        };
+        assert!(!vector_parallel_wins(true, Some(&fast_fields), 8.0));
+        assert!(!vector_parallel_wins(false, None, 8.0));
     }
 
     #[test]

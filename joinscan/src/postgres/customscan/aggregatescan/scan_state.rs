@@ -34,7 +34,6 @@ use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::heap::VisibilityStats;
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::BitmapCell;
-use crate::scan::info::ScanMode;
 use std::ptr::NonNull;
 
 use arrow_array::RecordBatch;
@@ -131,19 +130,14 @@ impl DataFusionAggState {
     pub(super) fn vector_allows_mpp(&self, budget: &MppBudget) -> bool {
         if self.plan.is_standalone_vector_distinct()
             && let RelNode::Scan(source) = &self.plan
-            && let ScanMode::Standard { query } = &source.scan_info.mode
-            && query.is_match_all()
         {
-            return false;
-        }
-
-        self.vector_parallel_inputs.as_ref().is_none_or(|inputs| {
-            vector_parallel_wins(
-                inputs.strategy,
-                inputs.work.as_ref(),
+            return vector_parallel_wins(
+                source.scan_info.mode.query().is_match_all(),
+                self.vector_parallel_inputs.as_deref(),
                 f64::from(budget.participants().get()),
-            )
-        })
+            );
+        }
+        true
     }
 
     /// Visit every `SearchQueryInput` reachable from this aggregate: scan queries in `plan`,

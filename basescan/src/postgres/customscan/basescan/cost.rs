@@ -48,8 +48,7 @@
 use super::*;
 use crate::postgres::customscan::parallel::{ScanParallelStructure, parallel_scan_is_cheaper};
 pub(super) use crate::postgres::customscan::parallel::{WorkerDecisionReason, parallel_divisor};
-use planner::postgres::customscan::vector_cost::{VectorWork, vector_parallel_wins};
-use tantivy::vector::VectorFilterStrategy;
+use planner::postgres::customscan::vector_cost::{VectorParallelInputs, vector_parallel_wins};
 
 fn cpu_index_tuple_cost() -> f64 {
     unsafe { pg_sys::cpu_index_tuple_cost }
@@ -84,9 +83,9 @@ pub(super) enum WorkerPathPolicy {
 
 impl WorkerPathPolicy {
     pub(super) fn for_vector_topk(
-        strategy: VectorFilterStrategy,
+        match_all: bool,
+        inputs: Option<&VectorParallelInputs>,
         workers: usize,
-        work: Option<VectorWork>,
         leader_participates: bool,
     ) -> Self {
         let reason = WorkerDecisionReason::VectorWork;
@@ -94,8 +93,8 @@ impl WorkerPathPolicy {
             return Self::SerialOnly { reason };
         };
         let parallel = vector_parallel_wins(
-            strategy,
-            work.as_ref(),
+            match_all,
+            inputs,
             parallel_divisor(nworkers, leader_participates),
         );
         if parallel {
@@ -522,7 +521,7 @@ pub(super) fn estimate_path_cost(
 
 #[cfg(test)]
 mod vector_filter_tests {
-    use super::WorkerPathPolicy;
+    use super::{VectorParallelInputs, WorkerPathPolicy};
     use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
     #[test]
@@ -557,10 +556,13 @@ mod vector_filter_tests {
                 ),
             ] {
                 let serialized = serde_json::to_string(&strategy).unwrap();
-                let restored = serde_json::from_str(&serialized).unwrap();
+                let inputs = VectorParallelInputs {
+                    strategy: serde_json::from_str(&serialized).unwrap(),
+                    work: None,
+                };
                 assert_eq!(
                     matches!(
-                        WorkerPathPolicy::for_vector_topk(restored, workers, None, true),
+                        WorkerPathPolicy::for_vector_topk(false, Some(&inputs), workers, true),
                         WorkerPathPolicy::ParallelOnly { .. }
                     ),
                     parallel

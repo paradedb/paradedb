@@ -392,10 +392,15 @@ impl ExecMethod for TopKScanExecState {
                 ..
             } = state.exec_method_type
         {
-            self.limit = limit_offset
-                .resolve_mut(estate)
-                .expect("LIMIT must be resolvable from EState (param missing or NULL)")
-                .static_fetch();
+            // A NULL LIMIT or OFFSET parameter leaves K unresolved. PostgreSQL treats
+            // `LIMIT NULL` as no limit, so scan every match and let the outer Limit
+            // node apply the bounds.
+            self.limit = Some(
+                limit_offset
+                    .resolve_mut(estate)
+                    .and_then(|lo| lo.static_fetch())
+                    .unwrap_or(usize::MAX),
+            );
         }
 
         let planstate = unsafe { &raw mut (*cstate).ss.ps };

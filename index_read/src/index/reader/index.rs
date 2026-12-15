@@ -71,7 +71,8 @@ use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
-    ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
+    BooleanQuery, BoostQuery, ConstScoreQuery, EnableScoring, QueryParser, Scorer,
+    UnpositionedScorer, Weight,
 };
 use tantivy::schema::Field;
 use tantivy::snippet::SnippetGenerator;
@@ -1523,15 +1524,20 @@ impl SearchIndexReader {
         self
     }
 
-    /// Pruning keeps deciding from the original query input, which stays correct because a
-    /// further AND never makes a rejected segment match. The compiled query is kept as is: it may
-    /// contain Params resolved with an execution ExprContext.
-    pub fn inject_and_query(&mut self, additional_query: Box<dyn Query>) {
-        let orig_query = self.query.box_clone();
-        self.query = Arc::new(tantivy::query::BooleanQuery::new(vec![
-            (tantivy::query::Occur::Must, orig_query),
-            (tantivy::query::Occur::Must, additional_query),
-        ]));
+    /// Conjoin a zero-scoring filter without changing how the original query computes scores.
+    pub fn inject_filter(&mut self, filter: Box<dyn Query>) {
+        let mut query = self.query.box_clone();
+        if self.need_scores && query.is::<BooleanQuery>() {
+            // Flattening the conjunction can change the order of floating-point score additions.
+            query = Box::new(BoostQuery::new(query, 1.0));
+        }
+        self.inject_and_query(query, filter);
+    }
+
+    /// Pruning still uses the original query input because adding a conjunction can only
+    /// narrow the result. Keep the compiled query so resolved Params are preserved.
+    fn inject_and_query(&mut self, query: Box<dyn Query>, additional_query: Box<dyn Query>) {
+        self.query = Arc::new(BooleanQuery::intersection(vec![query, additional_query]));
         self.pruning_estimate = OnceLock::new();
         self.estimate_from_statistics = false;
     }
@@ -1540,7 +1546,7 @@ impl SearchIndexReader {
     /// further AND never makes a rejected segment match. The compiled query is kept as is: it may
     /// contain Params resolved with an execution ExprContext.
     pub fn and_query(mut self, additional_query: Box<dyn Query>) -> Self {
-        self.inject_and_query(additional_query);
+        self.inject_and_query(self.query.box_clone(), additional_query);
         self
     }
 

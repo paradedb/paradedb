@@ -41,7 +41,7 @@ LIMIT 3;
 </Tab>
 
 <Tab title="Prisma">
-Use Node.js 24.11 or later in the 24.x series and a TypeScript project with the [Prisma](https://www.prisma.io/) 8 release candidates, [node-postgres](https://node-postgres.com/), and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. Run the following to create one:
+To get started, create a TypeScript project with the [Prisma](https://www.prisma.io/) 8 release candidates, [node-postgres](https://node-postgres.com/), and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. Use Node.js 24.11 or later in the 24.x series.
 
 ```bash
 npm init -y
@@ -169,7 +169,7 @@ Keep the REPL open and [create your first index](/start/create-your-first-index)
 </Tab>
 
 <Tab title="Drizzle">
-Use Node.js 22.12 or later and a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. Run the following to create one:
+To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed.
 
 ```bash
 npm init -y
@@ -266,7 +266,7 @@ await db
 </Tab>
 
 <Tab title="Django">
-To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Python 3.11+.
+To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. Use Python 3.11 or later.
 
 ```bash
 python3 -m venv .venv
@@ -349,7 +349,7 @@ MockItem.objects.order_by("id").values_list("description", "rating", "category")
 </Tab>
 
 <Tab title="SQLAlchemy">
-Use Python 3.11 or later and a [SQLAlchemy](https://www.sqlalchemy.org/) project with [Alembic](https://alembic.sqlalchemy.org/en/latest/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) installed. Run the following to create one:
+To get started, create a [SQLAlchemy](https://www.sqlalchemy.org/) project with [Alembic](https://alembic.sqlalchemy.org/en/latest/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) installed. Use Python 3.11 or later.
 
 ```bash
 python3 -m venv .venv
@@ -425,7 +425,7 @@ session.execute(
 </Tab>
 
 <Tab title="Rails">
-Use Ruby 3.4 or later and a [Rails](https://rubyonrails.org/) project with PostgreSQL configured and [rails-paradedb](https://rubygems.org/gems/rails-paradedb) installed. Run the following to create one:
+To get started, create a [Rails](https://rubyonrails.org/) project with PostgreSQL configured and [rails-paradedb](https://rubygems.org/gems/rails-paradedb) installed. Use Ruby 3.4 or later.
 
 ```bash
 gem install rails --version "~> 8.1" --no-document
@@ -487,7 +487,7 @@ MockItem.order(:id).limit(3).pluck(:description, :rating, :category)
 </Tab>
 
 <Tab title="EF Core">
-Use .NET 11 and an [EF Core](https://learn.microsoft.com/en-us/ef/core/) project with [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql) and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed. Run the following to create one:
+To get started, create a .NET 11 project with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed.
 
 ```bash
 dotnet new console --framework net11.0

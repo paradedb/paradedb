@@ -87,7 +87,8 @@ use crate::postgres::customscan::projections::{
 };
 use crate::postgres::customscan::qual_inspect::{
     PlannerContext, Qual, QualExtractState, SecurityPushdown, classify_security_pushdown,
-    extract_join_predicates, extract_quals, is_subplan, optimize_quals_with_heap_expr,
+    extract_join_predicates, extract_quals, is_subplan, is_vector_not_null,
+    optimize_quals_with_heap_expr,
 };
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::customscan::{
@@ -112,7 +113,6 @@ use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
 
 use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
-use pgrx::pg_sys::NullTestType::IS_NOT_NULL;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 use tantivy::snippet::SnippetGenerator;
 
@@ -853,27 +853,6 @@ unsafe fn is_limit_pushdown_safe(
     (rel_is_single_or_partitioned || is_left_driven_lateral)
         && has_non_pushable_predicates(rel, quals, has_deferred_quals).is_ok()
         && !classify_target_list_srf(root).is_unsafe()
-}
-
-unsafe fn is_vector_not_null(
-    ri: *mut pg_sys::RestrictInfo,
-    root: *mut pg_sys::PlannerInfo,
-    rti: pg_sys::Index,
-    vector_attno: pg_sys::AttrNumber,
-) -> bool {
-    let Some(test) = nodecast!(NullTest, (*ri).clause) else {
-        return false;
-    };
-    let Some(var) = nodecast!(Var, (*test).arg) else {
-        return false;
-    };
-    // Policy quals can guard other heap filters.
-    (*ri).security_level >= (*root).qual_security_level
-        && (*test).nulltesttype == IS_NOT_NULL
-        && !(*test).argisrow
-        && (*var).varno as pg_sys::Index == rti
-        && (*var).varlevelsup == 0
-        && (*var).varattno == vector_attno
 }
 
 fn finish_result_assembly_accounting(

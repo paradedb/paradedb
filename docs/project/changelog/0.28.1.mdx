@@ -1,0 +1,42 @@
+---
+title: "0.28.1"
+description: "ParadeDB release notes for 0.28.1"
+---
+
+See GitHub release: [v0.28.1](https://github.com/paradedb/paradedb/releases/tag/v0.28.1)
+
+## Breaking Changes 🚨 {#breaking-changes}
+
+### pdb.more_like_this return type
+
+`pdb.more_like_this(document => ...)` and `pdb.more_like_this()` now return `pdb.query` instead of `paradedb.searchqueryinput`. A `paradedb.*` query builder no longer accepts the document form directly. Use SQL `AND`, `OR` and `NOT` with the `pdb.boost` and `pdb.const` casts, or wrap the call in `paradedb.to_search_query_input(...)`.
+
+### Other Changes
+
+- Deprecated V1 SQL and legacy index options now emit migration warnings by default. Sessions using `paradedb.planner_warnings = 'error'` now reject these statements. Use `warning` to see migration hints while continuing to run them. Use the V2 API for new queries and indexes. If you see a V1 warning, use its hint to plan your migration. We plan to remove the V1 API over the next few months.
+
+- We are consolidating all functions in the `pdb` schema. The index diagnostic and maintenance functions and the `create_paradedb_test_table` procedure are now in the `pdb` schema, for example `pdb.index_info`, `pdb.schema`, `pdb.version_info` and `CALL pdb.create_paradedb_test_table(...)`. The `paradedb` names still work and emit a V1 migration warning. Sessions using `paradedb.planner_warnings = 'error'` reject them.
+
+- The internal functions, types and operator classes behind the SQL API moved from `paradedb` to `pdb`, for example `pdb.bm25_handler`. Existing indexes and queries still work. In SQL that refers to one of these objects, change `paradedb.` to `pdb.`. `paradedb.rangerelation` still works as a domain that `pdb.range_term` accepts. Restart Postgres before you run `ALTER EXTENSION pg_search UPDATE`.
+
+## New Features ✨ {#new-features}
+
+- psql displays links to the ParadeDB guides and documentation index when you create the `pg_search` extension. On PostgreSQL 17 and newer, psql also shows these links when you connect to a database with the extension installed. Set `pdb.enable_connect_banner` to `off` for a database or role to disable the login notice.
+
+- ParadeDB can now use its approximate nearest-neighbor index when a scalar subquery supplies the query vector for a single-table search with `ORDER BY` distance and `LIMIT`. Previously these queries used an exact PostgreSQL sort. The approximate scan can return a different set of neighbors.
+
+## Performance Improvements 🚀 {#performance-improvements}
+
+- Join Scan and Aggregate Scan read `uuid` columns as 16-byte values instead of their text, so `uuid` join keys use less memory and hash as fixed-width values. This also fixes `ARRAY_AGG` of a `uuid` column over a join, which returned wrong values.
+
+- `GROUP BY key ORDER BY MIN(embedding <=> query) LIMIT K` asks the vector index for the K nearest keys, one row each, instead of over-fetching rows and grouping them (#7941).
+
+- Vector Top K searches skip redundant heap checks for `IS NOT NULL` on the searched vector column.
+
+- Grouped vector top-K scans skip redundant null checks on the searched embedding column.
+
+## Stability Improvements 💪 {#stability-improvements}
+
+- Views, policies, column defaults and SQL function bodies that cast a string to `pdb.boost`, `pdb.const`, `pdb.fuzzy` or `pdb.slop` now restore from `pg_dump` with the same query. A dump from an older version still doesn't restore correctly, so upgrade `pg_search` before you run `pg_dump` or `pg_upgrade`.
+
+- `CREATE INDEX` and `REINDEX` now refuse a `partition_by` other than the vector field on an index with a vector field, since vector queries that span partitions lose recall. Set `paradedb.vector_allow_scalar_partition = on` to build one anyway when every vector query filters to one partition.

@@ -171,7 +171,7 @@ pub(super) unsafe fn collect_join_sources_base_rel(
         side_info = side_info.with_index(&paradedb_index);
 
         let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-        if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
+        if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
             return None;
         }
 

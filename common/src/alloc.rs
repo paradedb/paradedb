@@ -92,7 +92,7 @@ struct BudgetScope {
 
 impl BudgetScope {
     fn enter(soft: usize, hard: Option<usize>) -> Self {
-        let hard = hard.unwrap_or(soft * 3 / 2); // default to 1.5x
+        let hard = hard.unwrap_or(usize::MAX);
         THREAD_MEMORY_BUDGET.with(|b| {
             let scope = BudgetScope {
                 parent_soft: b.soft_budget.get(),

@@ -161,8 +161,8 @@ impl Display for BudgetExceededError {
 impl std::error::Error for BudgetExceededError {}
 
 pub fn memory_budget_has_been_exceeded() -> bool {
-    // this will always return false in test builds
-    cfg!(debug_assertions) || THREAD_MEMORY_BUDGET.with(|b| b.exceeded())
+    // only check in test builds; always false otherwise
+    cfg!(debug_assertions) && THREAD_MEMORY_BUDGET.with(|b| b.exceeded())
 }
 
 pub fn maybe_memory_budget_exceeded() -> Result<(), BudgetExceededError> {

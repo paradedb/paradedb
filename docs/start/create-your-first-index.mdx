@@ -168,11 +168,12 @@ After updating `mock-items.ts`, run these commands in the same shell.
 ```bash
 npx prisma contract emit
 npx prisma migration plan --name search-index
-npx prisma db migrate --yes
+npx prisma db migrate --yes --advance-ref db
 npx prisma db verify
 ```
 
 Start the Node.js REPL and load the helpers from [Configure Your Environment](/start/configure-your-environment).
+
 </Accordion>
 
 <Note>

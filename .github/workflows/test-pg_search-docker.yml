@@ -311,6 +311,8 @@ jobs:
           fi
           for database in mydatabase template1 paradedb; do
             extensions="$(docker exec paradedb psql -At -v ON_ERROR_STOP=1 -U myuser -d "$database" -c "SELECT extname FROM pg_extension WHERE extname IN ('pg_search', 'vector') ORDER BY extname;")"
+            # Older releases required pgvector. Once all tested images use pg_search 0.28.0
+            # or later, we can drop this check and expect only pg_search.
             requires_vector="$(docker exec paradedb psql -At -v ON_ERROR_STOP=1 -U myuser -d "$database" -c "SELECT COALESCE('vector' = ANY(requires), false) FROM pg_available_extension_versions WHERE name = 'pg_search' AND installed;")"
             expected=pg_search
             if [ "$requires_vector" = t ]; then

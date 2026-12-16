@@ -192,6 +192,8 @@ jobs:
           STEP_PR_LABEL_RESULT: ${{ steps.pr_label.outputs.result }}
         run: echo "${STEP_PR_LABEL_RESULT}"
 
+      # Older releases required pgvector. Once we only benchmark pg_search 0.28.0
+      # or later, we can remove this step and the conditional pgvector installation.
       - name: Detect legacy pgvector requirement
         id: benchmark_dependencies
         run: |

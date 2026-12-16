@@ -594,7 +594,7 @@ fn window_aggregates_in_topk_agg(#[case] mode: Mode, mut conn: PgConnection) {
     assert_eq!(join_scan.len(), postgres.len());
     let exact_columns = |row: &Row| (row.0, row.1, row.2, row.3, row.5, row.6);
     for (actual, expected) in join_scan.iter().zip(&postgres) {
-        // Join Scan rounds AVG(integer) to 15 significant digits (#7708).
+        // Join Scan rounds AVG(integer) to 15 significant digits.
         approx::assert_relative_eq!(actual.4, expected.4, max_relative = 1e-14);
         assert_eq!(exact_columns(actual), exact_columns(expected));
     }

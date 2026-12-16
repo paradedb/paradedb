@@ -225,19 +225,19 @@ def run_prisma_snippets(cwd, env):
             print("prisma passed", file=output)
     if not snippets:
         raise ValueError("Run extract_code_snippets.py before testing Prisma examples")
-    # Only the reference examples need the external index tables.
+    # Add the reference fixtures after verifying the unmodified tutorial.
     shutil.copyfile(
         SCRIPT_DIR / "prisma_snippet_models.ts", cwd / "prisma_snippet_models.ts"
     )
     contract = cwd / "mock-items.ts"
     contract.write_text(
-        'import { GeoItem, PathItem } from "./prisma_snippet_models.ts";\n'
-        + contract.read_text().replace("models: {", "models: { GeoItem, PathItem,", 1)
+        'import * as fixtures from "./prisma_snippet_models.ts";\n'
+        + contract.read_text().replace("models: {", "models: { ...fixtures,", 1)
     )
     shell(
         """psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION IF NOT EXISTS ltree'
 npx prisma contract emit
-npx prisma migration plan --name external-indexes
+npx prisma migration plan --name reference-fixtures
 npx prisma db migrate --yes --advance-ref db""",
         cwd,
         env,

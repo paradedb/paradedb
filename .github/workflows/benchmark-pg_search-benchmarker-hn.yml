@@ -16,8 +16,8 @@ on:
       postgres_version:
         description: "PostgreSQL major version (pg_vectorsearch only supports PG18)."
         type: choice
-        options: ["18", "19"]
-        default: "18"
+        options: ["19", "18"]
+        default: "19"
       runner_type:
         description: "Runner availability"
         type: choice
@@ -78,9 +78,10 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       HN_SIZE: 28m
+      POSTGRES_VERSION: ${{ matrix.engine == 'pg_vectorsearch' && '18' || inputs.postgres_version || '19' }}
       PDBENCH_REF: >-
         ${{ inputs.pdbench_ref
-        || (inputs.postgres_version == '19' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || (matrix.engine != 'pg_vectorsearch' && inputs.postgres_version != '18' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
         || (github.event_name == 'workflow_dispatch' && '9372a7d18d8f24046808c512231b0ac9173047a4')
         || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
@@ -168,11 +169,11 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg${{ inputs.postgres_version || '18' }}
+          base_image: paradedb/paradedb:latest-pg${{ env.POSTGRES_VERSION }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: hackernews/vector
           size: ${{ env.HN_SIZE }}/39152428323-1
-          backup: ${{ inputs.postgres_version != '19' && '20261018-214625F' || '' }}
+          backup: ${{ env.POSTGRES_VERSION == '18' && '20261018-214625F' || '' }}
           compose_file: pdbench/datasets/hn/docker-compose.yml
           cpu_limit: "8"
           max_parallel_workers: "8"
@@ -446,7 +447,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ inputs.postgres_version != '19' && github.ref == 'refs/heads/main' && inputs.commit == '' }}",
+             "publish_baseline":"${{ (matrix.engine == 'pg_vectorsearch' || env.POSTGRES_VERSION == '19') && github.ref == 'refs/heads/main' && inputs.commit == '' }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
              "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}

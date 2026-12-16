@@ -2,7 +2,8 @@
 
 The HN workflow benchmarks filtered top-10 vector search on 28.7 million rows,
 including 24.1 million 1,536-dimensional `text-embedding-3-small` embeddings.
-It restores the PostgreSQL 18 heap by default and uses the first 100 held-out query vectors
+ParadeDB and VectorChord default to PostgreSQL 19. pg_vectorsearch uses PostgreSQL 18.
+Each run uses the first 100 held-out query vectors
 with published ground truth. Fixtures, row counts, and holdout exclusion are
 checked before each run.
 
@@ -23,7 +24,8 @@ gh workflow run benchmark-pg_search-benchmarker-hn.yml \
 ```
 
 Labels are removed when runs start. Daily runs use `pg_search`. Scheduled and
-manual runs on main update each engine's baseline unless `commit` is set to
+manual runs on main using the engine's default PostgreSQL version update its
+baseline unless `commit` is set to
 benchmark another revision. Runs restore a cached indexed snapshot from
 `s3://paradedb-benchmark/index-cache/` when the index fingerprint matches, or
 restore the heap, build the index, and publish the snapshot on a miss (pass

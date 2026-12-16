@@ -22,8 +22,8 @@ on:
       postgres_version:
         description: "PostgreSQL major version (pg_vectorsearch only supports PG18)."
         type: choice
-        options: ["18", "19"]
-        default: "18"
+        options: ["19", "18"]
+        default: "19"
       runner_type:
         description: "Runner availability"
         type: choice
@@ -75,9 +75,10 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       MSMARCO_SIZE: 113m
+      POSTGRES_VERSION: ${{ matrix.engine == 'pg_vectorsearch' && '18' || inputs.postgres_version || '19' }}
       PDBENCH_REF: >-
         ${{ inputs.pdbench_ref
-        || (inputs.postgres_version == '19' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || (matrix.engine != 'pg_vectorsearch' && inputs.postgres_version != '18' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
         || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
@@ -164,11 +165,11 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg${{ inputs.postgres_version || '18' }}
+          base_image: paradedb/paradedb:latest-pg${{ env.POSTGRES_VERSION }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: msmarco
           size: ${{ env.MSMARCO_SIZE }}
-          backup: ${{ inputs.postgres_version != '19' && '20261102-224214F' || '' }}
+          backup: ${{ env.POSTGRES_VERSION == '18' && '20261102-224214F' || '' }}
           compose_file: pdbench/datasets/msmarco/docker-compose.yml
           cpu_limit: "8"
           max_parallel_workers: "8"
@@ -388,7 +389,7 @@ jobs:
 
           $CACHE_SUMMARY
 
-          Engine: \`$BENCHMARK_ENGINE\`. Uses ${{ inputs.postgres_version == '19' && 'the latest PG19 heap backup' || 'PG18 heap backup 20261102-224214F' }} and the same 100 held-out query vectors for all engines. Each engine runs on its own runner, with a 8-CPU / 32-GiB database container with 16 GiB shared memory, 8 GiB shared buffers, 8 GiB maintenance_work_mem, 24 GiB effective_cache_size, and 256 MiB work_mem.
+          Engine: \`$BENCHMARK_ENGINE\`. Uses ${{ env.POSTGRES_VERSION == '19' && 'the latest PG19 heap backup' || 'PG18 heap backup 20261102-224214F' }} and the same 100 held-out query vectors for all engines. Each engine runs on its own runner, with a 8-CPU / 32-GiB database container with 16 GiB shared memory, 8 GiB shared buffers, 8 GiB maintenance_work_mem, 24 GiB effective_cache_size, and 256 MiB work_mem.
 
           ParadeDB uses eight index segments, a 0.32 training sample ratio, quantized routing, and adaptive probing. Its integer max_probe sweep starts at 100 and searches 1–100000. pg_vectorsearch at timescale/pg_vectorsearch commit \`$PG_VECTORSEARCH_REF\` includes the parallel-build detoast memory fix and uses PRISM with automatic nlist and an integer prism.nprobe sweep starting at 64, searching 1–4096. VectorChord revision \`$VECTORCHORD_REF\` uses the pdbench load profile (100,000 lists, residual quantization, spherical centroids, build.pin=2, hierarchical k-means in 100 dimensions, sampling factor 64, and eight build threads) and sweeps vchordrq.probes from 1–100000, starting at 100. Settings are selected independently for top-10 and top-100 at R90/R95/R99.
 
@@ -419,7 +420,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ inputs.postgres_version != '19' && github.ref == 'refs/heads/main' && inputs.commit == '' }}",
+             "publish_baseline":"${{ (matrix.engine == 'pg_vectorsearch' || env.POSTGRES_VERSION == '19') && github.ref == 'refs/heads/main' && inputs.commit == '' }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
              "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}

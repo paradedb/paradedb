@@ -20,7 +20,7 @@ on:
           [pg_search, pg_vectorsearch, vectorchord, vectorchord-prefilter]
         default: pg_search
       postgres_version:
-        description: "PostgreSQL major version for pg_search and VectorChord (pg_vectorsearch requires PG18)."
+        description: "PostgreSQL major version (pg_vectorsearch only supports PG18)."
         type: choice
         options: ["18", "19"]
         default: "18"
@@ -86,8 +86,7 @@ jobs:
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
       LOAD_CONFIG: ${{ matrix.engine == 'pg_vectorsearch' && '../benchmarks/msmarco/pg_vectorsearch/load.yaml' || format('configs/load/msmarco-113m-{0}.yaml', matrix.engine == 'pg_search' && 'paradedb' || matrix.engine) }}
       RESULTS_DATASET: ${{ matrix.engine == 'pg_search' && 'msmarco-113m' || format('msmarco-113m-{0}{1}', matrix.engine, matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '') }}-8cpu-32gb
-      # Pigsty vchord 1.5.0 for PG19, existing upstream revision for PG18.
-      VECTORCHORD_REF: 68886c5590de12f756dc8161f71e20552b05900e
+      VECTORCHORD_REF: 68886c5590de12f756dc8161f71e20552b05900e # Pigsty vchord 1.5.0 for PG18 and PG19.
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
 
     steps:
@@ -160,12 +159,6 @@ jobs:
           path: pdbench
           token: ${{ steps.pdbench_token.outputs.token }}
           persist-credentials: false
-
-      - name: Check pg_vectorsearch PostgreSQL Compatibility
-        if: matrix.engine == 'pg_vectorsearch' && inputs.postgres_version == '19'
-        run: |
-          echo "::error::pg_vectorsearch is only configured for PostgreSQL 18"
-          exit 1
 
       - name: Set Up Docker Benchmark Cluster
         id: cluster

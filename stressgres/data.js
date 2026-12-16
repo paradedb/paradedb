@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797390511253,
+  "lastUpdate": 1797390537870,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -571896,6 +571896,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16482801457-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797390534967,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - tps",
+            "value": 3893.7989173551546,
+            "unit": "median tps",
+            "extra": "avg tps: 3880.385314812277, max tps: 4628.160211316923, count: 58903"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - tps",
+            "value": 4611.327730314725,
+            "unit": "median tps",
+            "extra": "avg tps: 4625.602703162993, max tps: 5813.321941436927, count: 58903"
+          },
+          {
+            "name": "Replicated Updates - Publisher - tps",
+            "value": 507.32577800229825,
+            "unit": "median tps",
+            "extra": "avg tps: 663.9282089986341, max tps: 2650.3862275330075, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - tps",
+            "value": 14.05422571204189,
+            "unit": "median tps",
+            "extra": "avg tps: 33.08510613350602, max tps: 709.2567986142896, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - tps",
+            "value": 13.131380337904998,
+            "unit": "median tps",
+            "extra": "avg tps: 35.34977805371994, max tps: 741.4709385748606, count: 58903"
+          }
+        ],
+        "publication_id": "16956444845-tps"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - Other Metrics": [
@@ -590020,6 +590073,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16482801457-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797390537763,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Replicated Deletes - Publisher - cpu",
+            "value": 4.567079,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.43441279251708, max cpu: 9.142857, count: 58903"
+          },
+          {
+            "name": "Replicated Deletes - Publisher - mem",
+            "value": 23.6953125,
+            "unit": "median mem",
+            "extra": "avg mem: 23.561693987360577, max mem: 23.6953125, count: 58903"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - cpu",
+            "value": 4.569253,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.461750098140145, max cpu: 4.7105007, count: 58903"
+          },
+          {
+            "name": "Replicated Inserts - Publisher - mem",
+            "value": 23.19140625,
+            "unit": "median mem",
+            "extra": "avg mem: 23.1858494447439, max mem: 23.19140625, count: 58903"
+          },
+          {
+            "name": "Replicated Updates - Publisher - cpu",
+            "value": 4.5714283,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.542676760874901, max cpu: 9.217475, count: 58903"
+          },
+          {
+            "name": "Replicated Updates - Publisher - mem",
+            "value": 24.85546875,
+            "unit": "median mem",
+            "extra": "avg mem: 24.843113492733817, max mem: 24.859375, count: 58903"
+          },
+          {
+            "name": "Subscriber A Documents - SubscriberA - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.618457463966, max document_count: 10002.0, count: 58903"
+          },
+          {
+            "name": "Subscriber B Documents - SubscriberB - document_count",
+            "value": 10001,
+            "unit": "median document_count",
+            "extra": "avg document_count: 10000.616556032799, max document_count: 10002.0, count: 58903"
+          },
+          {
+            "name": "Subscriber Lag - Publisher - subscriber_count",
+            "value": 2,
+            "unit": "median subscriber_count",
+            "extra": "avg subscriber_count: 2.0, max subscriber_count: 2.0, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - cpu",
+            "value": 18.311874,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.75569225512034, max cpu: 32.860634, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberA - mem",
+            "value": 98.94921875,
+            "unit": "median mem",
+            "extra": "avg mem: 97.32565782143949, max mem: 169.140625, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - cpu",
+            "value": 22.66289,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.67796800160734, max cpu: 32.338787, count: 58903"
+          },
+          {
+            "name": "Subscriber Top K Base Scan - SubscriberB - mem",
+            "value": 87.8125,
+            "unit": "median mem",
+            "extra": "avg mem: 89.18944844967574, max mem: 173.81640625, count: 58903"
+          }
+        ],
+        "publication_id": "16956444845-other"
       }
     ]
   }

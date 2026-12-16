@@ -35,7 +35,7 @@ WHERE id @@@ pdb.all();
                                   QUERY PLAN                                   
 -------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.ordered_agg_items
-   Output: pdb.agg_fn('COUNT'::text)
+   Output: (count(id ORDER BY kind))
    Index: ordered_agg_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(id)
@@ -61,7 +61,7 @@ ORDER BY account_id;
                                                                                          QUERY PLAN                                                                                         
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.ordered_agg_items
-   Output: account_id, pdb.agg_fn('COUNT'::text)
+   Output: account_id, (count(id ORDER BY kind))
    Index: ordered_agg_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(id)
@@ -92,7 +92,7 @@ ORDER BY account_id;
                                                                                                                                                QUERY PLAN                                                                                                                                                
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.ordered_agg_items
-   Output: account_id, pdb.agg_fn('SUM'::text), pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+   Output: account_id, (sum(price ORDER BY kind)), (min(price ORDER BY kind)), (max(price ORDER BY (upper(kind))))
    Index: ordered_agg_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: SUM(price), MIN(price), MAX(price)
@@ -123,7 +123,7 @@ ORDER BY kind;
                                                                                       QUERY PLAN                                                                                      
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.ordered_agg_items
-   Output: kind, pdb.agg_fn('COUNT'::text)
+   Output: kind, (count(id ORDER BY kind, account_id))
    Index: ordered_agg_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(id)

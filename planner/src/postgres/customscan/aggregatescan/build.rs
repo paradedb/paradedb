@@ -27,11 +27,12 @@ use crate::postgres::customscan::aggregatescan::aggregate_type::AggregateType;
 use crate::postgres::customscan::aggregatescan::filterquery::{FilterQuery, new_filter_query};
 use crate::postgres::customscan::aggregatescan::orderby::OrderByClause;
 use crate::postgres::customscan::aggregatescan::searchquery::SearchQueryClause;
-use crate::postgres::customscan::aggregatescan::targetlist::{TargetList, TargetListEntry};
+use crate::postgres::customscan::aggregatescan::targetlist::{ExtractedTantivyTarget, TargetList};
 use crate::postgres::customscan::aggregatescan::{CustomScanBuildError, CustomScanClause};
 use crate::postgres::customscan::aggregatescan::{GroupByClause, GroupingColumn};
 use crate::postgres::customscan::builders::custom_path::{CustomPathBuilder, restrict_info};
 use crate::postgres::customscan::explain::cleanup_json_for_explain;
+use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::postgres::node::NodeExt;
 use crate::postgres::search_operator_relations;
@@ -279,10 +280,6 @@ impl AggregateCSClause {
         self.has_groupby() && !self.has_filter() && agg.can_use_doc_count()
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = &TargetListEntry> {
-        self.targetlist.entries()
-    }
-
     pub fn groupby(&self) -> &GroupByClause {
         self.targetlist.groupby()
     }
@@ -368,12 +365,6 @@ impl AggregateCSClause {
         field == CTID_FIELD_NAME
     }
 
-    pub fn planner_should_replace_aggrefs(&self) -> bool {
-        self.targetlist.grouping_columns().is_empty()
-            && !self.orderby.has_pushed_orders()
-            && !self.orderby.has_orderby()
-    }
-
     pub fn query(&self) -> Arc<SearchQueryInput> {
         self.quals.query()
     }
@@ -416,20 +407,94 @@ impl AggregateCSClause {
             .map(|order| order.field_name.clone())
             .collect()
     }
-}
 
-impl CustomScanClause for AggregateCSClause {
-    type Args = CreateUpperPathsHookArgs;
+    /// Build this clause and also return the raw `custom_scan_tlist` (`[group_exprs..., aggrefs...]`)
+    /// for PostgreSQL's `set_customscan_references` and `ExecProject`.
+    pub fn build_with_scan_tlist<CS: CustomScan<Args = CreateUpperPathsHookArgs>>(
+        builder: CustomPathBuilder<CS>,
+        context: &SourceContext,
+    ) -> Result<(CustomPathBuilder<CS>, Self, PgList<pg_sys::TargetEntry>), CustomScanBuildError>
+    {
+        let (clause, raw_scan_tlist) = Self::from_pg_with_scan_tlist(builder.args(), context)?;
+        let builder = clause.add_to_custom_path(builder);
+        Ok((builder, clause, raw_scan_tlist))
+    }
 
-    fn add_to_custom_path<CS: CustomScan<Args = Self::Args>>(
+    fn from_pg_with_scan_tlist(
+        args: &CreateUpperPathsHookArgs,
+        context: &SourceContext,
+    ) -> Result<(Self, PgList<pg_sys::TargetEntry>), CustomScanBuildError> {
+        let index = context
+            .indexrel
+            .as_ref()
+            .expect("should always have an index here");
+        // A query that doesn't imply a partial index's predicate can't use this
+        // index at all, whatever the targetlist holds, so this decides before the
+        // clauses below report a narrower reason for the same decline.
+        let (restrict_info, _) = restrict_info(args.input_rel());
+        if missing_partial_index_predicate(index.rd_indpred, &restrict_info) {
+            return Err("query does not imply the partial index predicate".into());
+        }
+
+        let extracted_target = ExtractedTantivyTarget::from_pg(args, context)?;
+        let orderby = OrderByClause::from_groupby(args, extracted_target.targetlist().groupby());
+        // `None` without a LIMIT, or when a DISTINCT or window stage above the
+        // grouping needs every bucket.
+        let limit_offset = args.grouping_limit_offset();
+        let quals = SearchQueryClause::from_pg(args, context)?;
+
+        // The planner can simplify the operator out of the quals, so the query as written counts too.
+        if !gucs::enable_custom_scan_without_operator()
+            && !quals.uses_our_operator()
+            && !extracted_target.targetlist().uses_our_operator()
+            && !unsafe { search_operator_relations::applies_to(args.root, context.heap_rti) }
+        {
+            return Err(CustomScanBuildError::NotInteresting);
+        }
+
+        // Detect ORDER BY on aggregate for TopK optimization
+        let aggregate_orderby = if orderby.has_orderby() && !orderby.has_pushed_orders() {
+            unsafe {
+                detect_aggregate_orderby(
+                    args,
+                    extracted_target.targetlist(),
+                    extracted_target.aggrefs(),
+                )
+            }
+        } else {
+            None
+        };
+
+        let (targetlist, raw_scan_tlist) = unsafe { extracted_target.into_parts() };
+
+        Ok((
+            Self {
+                targetlist,
+                orderby,
+                limit_offset,
+                quals,
+                indexrelid: index.oid(),
+                index_created_by_version: index.created_by_version(),
+                is_execution_time: false,
+                aggregate_orderby,
+            },
+            raw_scan_tlist,
+        ))
+    }
+
+    fn add_to_custom_path<CS: CustomScan<Args = CreateUpperPathsHookArgs>>(
         &self,
         builder: CustomPathBuilder<CS>,
     ) -> CustomPathBuilder<CS> {
-        let mut builder = self.targetlist.add_to_custom_path(builder);
-        builder = self.orderby.add_to_custom_path(builder);
-        builder = self.limit_offset.add_to_custom_path(builder);
-        builder = self.quals.add_to_custom_path(builder);
-        builder
+        let builder = self.orderby.add_to_custom_path(builder);
+        let builder = self.limit_offset.add_to_custom_path(builder);
+        self.quals.add_to_custom_path(builder)
+    }
+
+    pub fn add_to_explainer(&self, explainer: &mut Explainer) {
+        for (key, value) in self.explain_output() {
+            explainer.add_text(&format!("  {}", key), &value);
+        }
     }
 
     fn explain_output(&self) -> Box<dyn Iterator<Item = (String, String)>> {
@@ -477,54 +542,6 @@ impl CustomScanClause for AggregateCSClause {
                 .chain(aggregate_json),
         )
     }
-
-    fn from_pg(args: &Self::Args, context: &SourceContext) -> Result<Self, CustomScanBuildError> {
-        let index = context
-            .indexrel
-            .as_ref()
-            .expect("should always have an index here");
-        // A query that doesn't imply a partial index's predicate can't use this
-        // index at all, whatever the targetlist holds, so this decides before the
-        // clauses below report a narrower reason for the same decline.
-        let (restrict_info, _) = restrict_info(args.input_rel());
-        if missing_partial_index_predicate(index.rd_indpred, &restrict_info) {
-            return Err("query does not imply the partial index predicate".into());
-        }
-
-        let targetlist = TargetList::from_pg(args, context)?;
-        let orderby = OrderByClause::from_groupby(args, targetlist.groupby());
-        // `None` without a LIMIT, or when a DISTINCT or window stage above the
-        // grouping needs every bucket.
-        let limit_offset = args.grouping_limit_offset();
-        let quals = SearchQueryClause::from_pg(args, context)?;
-
-        // The planner can simplify the operator out of the quals, so the query as written counts too.
-        if !gucs::enable_custom_scan_without_operator()
-            && !quals.uses_our_operator()
-            && !targetlist.uses_our_operator()
-            && !unsafe { search_operator_relations::applies_to(args.root, context.heap_rti) }
-        {
-            return Err(CustomScanBuildError::NotInteresting);
-        }
-
-        // Detect ORDER BY on aggregate for TopK optimization
-        let aggregate_orderby = if orderby.has_orderby() && !orderby.has_pushed_orders() {
-            unsafe { detect_aggregate_orderby(args, &targetlist) }
-        } else {
-            None
-        };
-
-        Ok(Self {
-            targetlist,
-            orderby,
-            limit_offset,
-            quals,
-            indexrelid: index.oid(),
-            index_created_by_version: index.created_by_version(),
-            is_execution_time: false,
-            aggregate_orderby,
-        })
-    }
 }
 
 /// Returns true when the query has ORDER BY with an aggregate among its keys
@@ -565,6 +582,7 @@ pub unsafe fn has_aggregate_orderby_with_limit(args: &CreateUpperPathsHookArgs) 
 unsafe fn detect_aggregate_orderby(
     args: &CreateUpperPathsHookArgs,
     targetlist: &TargetList,
+    aggrefs: &[*mut pg_sys::Aggref],
 ) -> Option<AggregateOrderBy> {
     let parse = args.root().parse;
     if parse.is_null() || (*parse).sortClause.is_null() || (*parse).groupClause.is_null() {
@@ -598,32 +616,11 @@ unsafe fn detect_aggregate_orderby(
     let direction =
         SortDirection::from_sort_op((*sort_clause_ptr).sortop, (*sort_clause_ptr).nulls_first)?;
 
-    // Find matching position in output_rel target using structural equality
-    let reltarget = args.output_rel().reltarget;
-    if reltarget.is_null() {
-        return None;
-    }
-    let target_exprs = PgList::<pg_sys::Expr>::from_pg((*reltarget).exprs);
-
-    let mut match_pos = None;
-    for (pos, target_expr) in target_exprs.iter_ptr().enumerate() {
-        if pg_sys::equal(
-            sort_expr as *const core::ffi::c_void,
-            target_expr as *const core::ffi::c_void,
-        ) {
-            match_pos = Some(pos);
-            break;
-        }
-    }
-
-    let pos = match_pos?;
-
-    // Check if this position is an Aggregate in our TargetList
-    let entry = targetlist.entries().nth(pos)?;
-    let agg = match entry {
-        TargetListEntry::Aggregate(agg) => agg,
-        _ => return None,
-    };
+    // Match the sort Aggref against the deduplicated raw aggregates.
+    let pos = aggrefs
+        .iter()
+        .position(|known| pg_sys::equal(sort_expr.cast(), (*known).cast()))?;
+    let agg = targetlist.aggregates().nth(pos)?;
 
     // Only COUNT(*) is safe for TopK ordering pushdown. Non-COUNT
     // aggregates (SUM, AVG, MIN, MAX) can produce NULL when all values

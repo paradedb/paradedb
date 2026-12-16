@@ -104,7 +104,7 @@ SELECT count(*) FROM items WHERE content ||| 'wireless';
                                                                                             QUERY PLAN                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.items
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: items_paradedb_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"content","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*)

@@ -29,7 +29,6 @@ use crate::postgres::customscan::bitmap_intersection::BitmapExec;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::mpp::glue::{MppBudget, MppLaunchTiming, MppLifecycle};
 use crate::postgres::customscan::mpp::interrupt::PgTokioRuntime;
-use crate::postgres::customscan::projections::{PlaceholderColumn, PlaceholderProjection};
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::heap::VisibilityStats;
 use crate::query::SearchQueryInput;
@@ -233,21 +232,6 @@ impl SolvePostgresExpressions for DataFusionAggState {
     }
 }
 
-/// State for projecting wrapped aggregate expressions through Postgres' own
-/// `ExecBuildProjectionInfo`.
-///
-/// When the targetlist contains aggregates wrapped in `FuncExpr` calls, we
-/// build a copy of the targetlist with each `FuncExpr`'s aggregate replaced by
-/// a placeholder, and project that copy. Before each per-row projection we
-/// write the live aggregate values into the placeholder columns.
-pub struct WrappedAggregateProjection {
-    /// Projection of the targetlist copy, built one time for the scan.
-    pub projection: PlaceholderProjection,
-    /// The placeholder column and its type, indexed by target entry position
-    /// (0-based). `None` for entries without a placeholder.
-    pub placeholders: Vec<Option<(PlaceholderColumn, pg_sys::Oid)>>,
-}
-
 #[derive(Default)]
 pub struct AggregateScanState {
     pub state: ExecutionState,
@@ -263,19 +247,10 @@ pub struct AggregateScanState {
     pub aggregate_clause: AggregateCSClause,
     pub base_aggregate_clause: Option<AggregateCSClause>,
     /// Where the Tantivy path solves `aggregate_clause`; `None` when it has nothing to solve.
-    /// Separate from `ps_ExprContext`, which wrapped-aggregate projection resets per row: see the
-    /// rules in `solve_expr.rs`. Unused on the DataFusion path (which uses
+    /// Separate from `ps_ExprContext`, which per-row projection resets on each emitted row:
+    /// see the rules in `solve_expr.rs`. Unused on the DataFusion path (which uses
     /// `DataFusionAggState::runtime_context`).
     pub runtime_context: Option<NonNull<pg_sys::ExprContext>>,
-
-    /// Wrapped-aggregate projection state. `Some` only when the targetlist
-    /// has aggregates inside `FuncExpr` wrappers that need per-row projection.
-    pub wrapped_projection: Option<WrappedAggregateProjection>,
-
-    /// Tantivy-only reusable tuple slot for aggregate result rows.
-    /// Created once during begin_custom_scan and cleared/reused for each row
-    /// to avoid per-row memory allocation and leaks
-    pub scan_slot: Option<*mut pg_sys::TupleTableSlot>,
 
     /// Execution state for the child bitmap scan, if a bitmap intersection source was
     /// harvested at plan time.

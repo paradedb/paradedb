@@ -1,6 +1,6 @@
 import { escapeIdentifier } from "pg";
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { client, db, indexName } from "./db.ts";
 
 const [, , scripts, ...examples] = process.argv;
@@ -26,7 +26,6 @@ try {
     );
   }
   for (const file of examples) {
-    console.log(`Testing ${file}`);
     const source = readFileSync(file, "utf8");
     const files = ["bootstrap_code_snippet_tables"];
     if (!source.includes("indexing.createIndexSql(")) {
@@ -55,9 +54,23 @@ try {
         `ALTER INDEX search_idx RENAME TO ${escapeIdentifier(indexName)}`,
       );
     }
-    await import("./" + file);
+    let passed = true;
+    try {
+      await import("./" + file);
+    } catch (error) {
+      console.error(error);
+      passed = false;
+    }
+    console.error(
+      `[${passed ? "SUCCESS" : "FAIL"}] .github/scripts/verify/prisma/${file}`,
+    );
+    const results = process.env.DOCS_SNIPPET_RESULTS;
+    if (results) {
+      appendFileSync(results, passed ? "prisma passed\n" : "prisma failed\n");
+    } else if (!passed) {
+      process.exitCode = 1;
+    }
   }
-  console.log(`Prisma passed: ${examples.length}`);
 } finally {
   await db.close();
   await client.end();

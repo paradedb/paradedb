@@ -44,6 +44,9 @@ pub struct Bm25ScanState {
     /// Set once the scan is counted in the index statistics. Set from the start for a parallel
     /// scan, which the leader counts when it publishes the segment list.
     scan_counted: bool,
+    /// True when this process runs the whole scan locally (non-parallel scan, or the leader
+    /// executing a serial fallback when segment count exceeds the DSM estimate).
+    serial_scan: bool,
 }
 
 #[pg_guard]
@@ -206,19 +209,20 @@ pub extern "C-unwind" fn amrescan(
     let is_parallel = unsafe { !(*scan).parallel_scan.is_null() };
     let is_worker = unsafe { pg_sys::ParallelWorkerNumber >= 0 };
 
-    let search_reader = if is_parallel && is_worker {
+    let (search_reader, serial_scan) = if is_parallel && is_worker {
         // Workers use ParallelWorker visibility with the segment IDs from shared state.
         // This is because workers pick specific segments to query that are known to be
         // held open/pinned by the leader, but might not pass a ::Snapshot visibility
         // test due to concurrent merges/garbage collects.
         let view = unsafe { wait_for_segment_view(scan) };
-        SearchIndexReader::open(
+        let reader = SearchIndexReader::open(
             &indexrel,
             Arc::new(search_query_input),
             false,
             MvccSatisfies::ParallelWorker(view),
         )
-        .expect("amrescan: worker should be able to open a SearchIndexReader")
+        .expect("amrescan: worker should be able to open a SearchIndexReader");
+        (reader, false)
     } else {
         // The leader (ParallelWorkerNumber == -1) or non-parallel scans use Snapshot
         // visibility to see all currently snapshot-visible segments.
@@ -232,16 +236,22 @@ pub extern "C-unwind" fn amrescan(
 
         // For parallel scans, leader initializes shared state with its segment list. Publishing
         // starts a round of the scan, and the leader may never fetch, so the round counts here.
-        if is_parallel && unsafe { parallel::maybe_init_parallel_scan(scan, &reader) } {
-            count_index_scan(&indexrel);
-        }
+        let serial_fallback = if is_parallel {
+            let init = unsafe { parallel::maybe_init_parallel_scan(scan, &reader) };
+            if init.started {
+                count_index_scan(&indexrel);
+            }
+            init.serial_fallback
+        } else {
+            false
+        };
 
-        reader
+        (reader, !is_parallel || serial_fallback)
     };
 
     let scan = unsafe { &mut *scan };
-    let results = if scan.parallel_scan.is_null() {
-        // not a parallel scan - search all segments
+    let results = if serial_scan {
+        // Non-parallel scan or serial fallback - search all segments on this process.
         Some(search_reader.search())
     } else {
         // parallel scan: DON'T claim segments here
@@ -262,6 +272,7 @@ pub extern "C-unwind" fn amrescan(
         ambulkdelete_epoch,
         ctid_cache: None,
         scan_counted: !scan.parallel_scan.is_null(),
+        serial_scan,
     };
 
     scan.opaque = PgMemoryContexts::CurrentMemoryContext
@@ -439,6 +450,9 @@ unsafe fn get_parallel_scan_state(scan: IndexScanDesc) -> Option<&'static mut Pa
 
 // if there's a segment to be claimed for parallel query execution, do that now
 unsafe fn search_next_segment(scan: IndexScanDesc, state: &mut Bm25ScanState) -> bool {
+    if state.serial_scan {
+        return false;
+    }
     if let Some(segment_number) = parallel::maybe_claim_segment(scan) {
         state.results = Some(state.reader.search_segments([segment_number].into_iter()));
         return true;

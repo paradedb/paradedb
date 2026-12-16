@@ -688,6 +688,7 @@ pub struct ParallelScanState {
     vector_routing_cv: ConditionVariable,
 
     spilled: AtomicU32,
+    serial_fallback: bool,
 
     payload: ParallelScanPayload, // must be last field, b/c it allocates on the heap after this struct
 }
@@ -799,6 +800,17 @@ impl ParallelScanState {
         with_aggregates: bool,
         with_segment_info: bool,
     ) {
+        self.populate_inner(all_sources, with_aggregates, with_segment_info, false);
+    }
+
+    fn populate_inner(
+        &mut self,
+        all_sources: &[SegmentView],
+        with_aggregates: bool,
+        with_segment_info: bool,
+        serial_fallback: bool,
+    ) {
+        self.serial_fallback = serial_fallback;
         self.payload
             .init(all_sources, with_aggregates, with_segment_info);
         self.queries_per_worker = [0; WORKER_METRICS_MAX_COUNT];
@@ -831,17 +843,20 @@ impl ParallelScanState {
     /// Called by amparallelrescan before rescans.
     pub fn mark_uninitialized(&mut self) {
         self.nsegments = PARALLEL_STATE_UNINITIALIZED;
+        self.serial_fallback = false;
     }
 
     /// Signal that initialization is complete with zero segments available.
     /// Used to trigger serial scan fallback when the DSM region is too small for the actual
-    /// segment count. Wakes workers so they exit cleanly.
+    /// segment count. Initializes an empty payload so workers reading `segment_view` see zero
+    /// segments instead of an uninitialized layout, and records serial fallback for the leader.
     pub fn mark_initialized_empty(&mut self) {
-        self.nsegments = 0;
-        for slot in self.payload.remaining_by_source_mut() {
-            *slot = 0;
-        }
-        self.init_cv.broadcast();
+        self.populate_inner(&[SegmentView::default()], false, false, true);
+    }
+
+    /// Whether this round fell back to a leader-only serial scan.
+    pub fn is_serial_fallback(&self) -> bool {
+        self.serial_fallback
     }
 
     pub fn acquire_mutex(&mut self) -> impl Drop + use<> {
@@ -1440,6 +1455,31 @@ mod tests {
         }
     }
 
+    #[pg_test]
+    fn mark_initialized_empty_supports_worker_view_and_rescan() {
+        let size = ParallelScanState::size_of(&[0], false, false);
+        unsafe {
+            let state = pg_sys::palloc0(size).cast::<ParallelScanState>();
+            (*state).create();
+            assert!(!(*state).is_initialized());
+            assert!(!(*state).is_serial_fallback());
+
+            (*state).mark_initialized_empty();
+            assert!((*state).is_initialized());
+            assert!((*state).is_serial_fallback());
+            assert!((*state).segment_view().is_empty());
+            assert_eq!((*state).checkout_segment_for_source(0), None);
+            assert!((*state).explain_data().workers.is_empty());
+
+            (*state).reset();
+            assert!((*state).segment_view().is_empty());
+
+            (*state).mark_uninitialized();
+            assert!(!(*state).is_initialized());
+            assert!(!(*state).is_serial_fallback());
+        }
+    }
+
     /// A lazily checked-out scan decides each segment as it is claimed, so a participant never
     /// reads statistics for segments it does not own.
     #[pg_test]
@@ -1671,5 +1711,44 @@ mod segment_info_tests {
         assert!(!copy_segment_info(&mut slot, &mut stored_len, &oversize));
         assert_eq!(stored_len as usize, SEGMENT_INFO_BYTES_PER_SEGMENT);
         assert_eq!(slot, before);
+    }
+}
+
+#[cfg(test)]
+mod parallel_fallback_tests {
+    use super::{ParallelScanPayload, ParallelScanState, SegmentView};
+
+    fn zeroed_payload_storage(nsegments: usize) -> Vec<u128> {
+        let size = std::mem::size_of::<ParallelScanPayload>()
+            + ParallelScanState::payload_capacity_of(&[nsegments], false, false);
+        assert!(std::mem::align_of::<ParallelScanPayload>() <= std::mem::align_of::<u128>());
+        vec![0u128; size.div_ceil(std::mem::size_of::<u128>())]
+    }
+
+    fn as_payload(buf: &[u128]) -> &ParallelScanPayload {
+        unsafe { &*buf.as_ptr().cast::<ParallelScanPayload>() }
+    }
+
+    fn as_payload_mut(buf: &mut [u128]) -> &mut ParallelScanPayload {
+        unsafe { &mut *buf.as_mut_ptr().cast::<ParallelScanPayload>() }
+    }
+
+    #[test]
+    fn empty_initialized_payload_yields_empty_segment_view_without_panicking() {
+        let mut buf = zeroed_payload_storage(0);
+        as_payload_mut(&mut buf).init(&[SegmentView::default()], false, false);
+        assert!(as_payload(&buf).source_view(0).is_empty());
+        assert!(as_payload(&buf).source_ids(0).is_empty());
+        assert_eq!(as_payload(&buf).all_counts(), &[0]);
+        assert!(as_payload(&buf).claims().is_empty());
+        assert_eq!(as_payload_mut(&mut buf).remaining_by_source_mut(), &[0]);
+    }
+
+    #[test]
+    fn empty_payload_fits_every_estimated_segment_budget() {
+        let empty = ParallelScanState::size_of(&[0], false, false);
+        for estimated in [0, 1, 256, u16::MAX as usize] {
+            assert!(empty <= ParallelScanState::size_of(&[estimated], false, false));
+        }
     }
 }

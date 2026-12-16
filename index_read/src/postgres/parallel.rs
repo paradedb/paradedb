@@ -105,27 +105,34 @@ unsafe fn bm25_shared_state(
     }
 }
 
+/// Outcome of leader parallel scan initialization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ParallelScanInit {
+    /// Whether this call started a new round of the scan.
+    pub started: bool,
+    /// Whether the round fell back to a leader-only serial scan.
+    pub serial_fallback: bool,
+}
+
 /// Initialize parallel scan state if not already done.
 /// Only the leader calls this function to populate the segment pool with its
 /// snapshot-visible segments. Workers wait for this initialization and then
 /// use ParallelWorker visibility to see the same segments.
 /// Segments are NOT claimed here - they're claimed lazily in amgettuple/amgetbitmap.
-///
-/// Returns whether this call started a new round of the scan.
 pub unsafe fn maybe_init_parallel_scan(
     scan: pg_sys::IndexScanDesc,
     searcher: &SearchIndexReader,
-) -> bool {
+) -> ParallelScanInit {
     if unsafe { (*scan).parallel_scan.is_null() } {
         // not a parallel scan, so there's nothing to initialize
-        return false;
+        return ParallelScanInit::default();
     }
 
     // Read indexRelation before mutable borrow of scan
     let rel = (*scan).indexRelation;
 
     let Some(state) = get_bm25_scan_state(scan) else {
-        return false;
+        return ParallelScanInit::default();
     };
 
     let _mutex = state.acquire_mutex();
@@ -143,7 +150,10 @@ pub unsafe fn maybe_init_parallel_scan(
                 actual_segments,
                 estimated_segments
             );
-            return true;
+            return ParallelScanInit {
+                started: true,
+                serial_fallback: true,
+            };
         }
         state.populate(
             &[searcher.segment_view_for_parallel_workers()],
@@ -151,7 +161,10 @@ pub unsafe fn maybe_init_parallel_scan(
             false,
         );
     }
-    started
+    ParallelScanInit {
+        started,
+        serial_fallback: state.is_serial_fallback(),
+    }
 }
 
 /// Claim a segment from the shared pool.

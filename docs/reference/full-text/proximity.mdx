@@ -618,9 +618,7 @@ WHERE description @@@ (pdb.prox_not('shoes', 'running', pre_distance => 0) ## 1 
 ```
 
 <Note>
-  Only `include` contributes to the score, and the terms of `exclude` are not
-  highlighted. Highlighting does not follow the exclusion: the excluded
-  occurrences of `include` are highlighted too. A text exclusion is a single
-  token: use `('no' ##>0##> 'shoes')` rather than `'no shoes'` to exclude a
-  phrase.
+  Only `include` contributes to the score, and only its surviving occurrences
+  are highlighted. A text exclusion is a single token: use
+  `('no' ##>0##> 'shoes')` rather than `'no shoes'` to exclude a phrase.
 </Note>

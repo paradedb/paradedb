@@ -107,6 +107,7 @@ use crate::postgres::utils::{
 };
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb;
+use crate::query::proximity::highlight::Highlighter;
 use crate::vector::metric::VectorMetric;
 use crate::{DEFAULT_STARTUP_COST, PARAMETERIZED_SELECTIVITY, UNKNOWN_SELECTIVITY, nodecast};
 use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
@@ -114,7 +115,6 @@ use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
 use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
-use tantivy::snippet::SnippetGenerator;
 
 use super::pullup::SourceContext;
 
@@ -247,8 +247,8 @@ impl BaseScan {
         state.custom_state_mut().init_exec_method(csstate);
 
         if state.custom_state().need_snippets() {
-            let mut snippet_generators: HashMap<SnippetType, Option<SnippetGenerator>> =
-                std::mem::take(&mut state.custom_state_mut().snippet_generators);
+            let mut highlighters: HashMap<SnippetType, Option<Highlighter>> =
+                std::mem::take(&mut state.custom_state_mut().highlighters);
 
             // Pre-compute enhanced queries for snippet generation if we have join predicates
             let enhanced_query_for_snippets =
@@ -267,19 +267,19 @@ impl BaseScan {
                     None
                 };
 
-            for (snippet_type, generator) in &mut snippet_generators {
+            for (snippet_type, highlighter) in &mut highlighters {
                 // Use enhanced query if available, otherwise use base query
                 let query_to_use = enhanced_query_for_snippets
                     .as_ref()
                     .map(Arc::clone)
                     .unwrap_or_else(|| state.custom_state().search_query_input());
 
-                let mut new_generator = state
+                let mut new_highlighter = state
                     .custom_state()
                     .search_reader
                     .as_ref()
                     .unwrap()
-                    .snippet_generator(
+                    .highlighter(
                         snippet_type.field().root(),
                         &query_to_use,
                         std::ptr::NonNull::new(expr_context),
@@ -287,13 +287,13 @@ impl BaseScan {
 
                 unsafe {
                     let estate = (*csstate).ss.ps.state;
-                    snippet_type.configure_generator(&mut new_generator, estate);
+                    snippet_type.configure_generator(new_highlighter.generator_mut(), estate);
                 }
 
-                *generator = Some(new_generator);
+                *highlighter = Some(new_highlighter);
             }
 
-            state.custom_state_mut().snippet_generators = snippet_generators;
+            state.custom_state_mut().highlighters = highlighters;
         }
 
         unsafe {
@@ -1889,7 +1889,7 @@ impl CustomScan for BaseScan {
             .custom_private()
             .range_table_index()
             .expect("range table index should have been set");
-        builder.custom_state().snippet_generators = uses_snippets(
+        builder.custom_state().highlighters = uses_snippets(
             builder.custom_state().planning_rti,
             &builder.custom_state().var_attname_lookup,
             node,
@@ -2479,9 +2479,7 @@ impl CustomScan for BaseScan {
         drop(state.custom_state_mut().doc_from_heap_state.take());
         drop(state.custom_state_mut().score_explanation_weight.take());
         drop(state.custom_state_mut().search_reader.take());
-        drop(std::mem::take(
-            &mut state.custom_state_mut().snippet_generators,
-        ));
+        drop(std::mem::take(&mut state.custom_state_mut().highlighters));
         state.custom_state_mut().bitmap_cell = None;
         if let Some(bitmap_exec) = state.custom_state_mut().bitmap_exec.take() {
             unsafe { bitmap_exec.shutdown() };
@@ -3061,7 +3059,7 @@ unsafe fn inject_pdb_placeholders(state: &mut CustomScanStateWrapper<BaseScan>) 
         state.custom_state().snippets_funcoids,
         state.custom_state().snippet_positions_funcoids,
         &state.custom_state().var_attname_lookup,
-        &state.custom_state().snippet_generators,
+        &state.custom_state().highlighters,
         &mut columns,
     );
 

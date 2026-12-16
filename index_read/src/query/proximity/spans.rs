@@ -22,6 +22,7 @@
 
 use crate::query::proximity::{ProximityClause, ProximityDistance};
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use tantivy::postings::Postings;
 use tantivy::query::SimpleUnion;
 use tantivy::schema::{Field, IndexRecordOption};
@@ -589,6 +590,208 @@ impl MinEnds {
     }
 }
 
+/// A clause evaluated on a single document whose tokens are in memory: the spans of each node,
+/// as a [`SpanSource`] finds them on the index.
+pub struct SpanTree<'a> {
+    clause: &'a ProximityClause,
+    spans: Vec<Span>,
+    /// One tree per operand: `left` then `right`, every clause of a union, `include` then
+    /// `exclude`. Empty for a leaf, and for an operand left unevaluated because the clause
+    /// cannot match.
+    operands: Vec<SpanTree<'a>>,
+}
+
+impl<'a> SpanTree<'a> {
+    /// Evaluates `clause`, with `positions` giving the sorted positions a `Term` or `Regex` leaf
+    /// matches.
+    pub fn evaluate(
+        clause: &'a ProximityClause,
+        positions: &mut dyn FnMut(&ProximityClause) -> Vec<u32>,
+    ) -> Self {
+        let mut operands = Vec::new();
+        let spans = match clause {
+            ProximityClause::Uninitialized => Vec::new(),
+            ProximityClause::Term(_) | ProximityClause::Regex { .. } => positions(clause)
+                .into_iter()
+                .map(|p| Span {
+                    start: p,
+                    end: p + 1,
+                })
+                .collect(),
+            ProximityClause::Clauses(clauses) => {
+                operands.extend(clauses.iter().map(|c| Self::evaluate(c, positions)));
+                let mut spans: Vec<Span> = operands
+                    .iter()
+                    .flat_map(|operand| operand.spans.iter().copied())
+                    .collect();
+                spans.sort_unstable();
+                spans.dedup();
+                spans
+            }
+            ProximityClause::Proximity {
+                left,
+                distance,
+                right,
+            } => {
+                let left = Self::evaluate(left, positions);
+                let mut spans = Vec::new();
+                if !left.spans.is_empty() {
+                    let right = Self::evaluate(right, positions);
+                    near_spans(
+                        &left.spans,
+                        &right.spans,
+                        *distance,
+                        false,
+                        &mut MinEnds::default(),
+                        &mut spans,
+                    );
+                    operands.extend([left, right]);
+                }
+                spans
+            }
+            ProximityClause::Not {
+                include,
+                exclude,
+                pre_distance,
+                post_distance,
+            } => {
+                let include = Self::evaluate(include, positions);
+                let mut spans = Vec::new();
+                if !include.spans.is_empty() {
+                    let exclude = Self::evaluate(exclude, positions);
+                    not_spans(
+                        &include.spans,
+                        &exclude.spans,
+                        window(*pre_distance),
+                        window(*post_distance),
+                        false,
+                        &mut Vec::new(),
+                        &mut spans,
+                    );
+                    operands.extend([include, exclude]);
+                }
+                spans
+            }
+        };
+        Self {
+            clause,
+            spans,
+            operands,
+        }
+    }
+
+    /// The spans of the clause, sorted and deduplicated.
+    #[cfg(test)]
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
+    }
+
+    /// Adds to `out` the position of each leaf token that takes part in a match of the clause.
+    pub fn matched_positions(&self, out: &mut HashSet<u32>) {
+        self.collect(&self.spans, out);
+    }
+
+    /// Adds the leaf tokens that take part in the spans `kept` of this node, a sorted subset of
+    /// its own. A span of a union or a `Not` is a span of one of its operands; a span of a
+    /// `Near` is the envelope of the pairs that make it.
+    fn collect(&self, kept: &[Span], out: &mut HashSet<u32>) {
+        if kept.is_empty() {
+            return;
+        }
+        match self.clause {
+            ProximityClause::Uninitialized => {}
+            ProximityClause::Term(_) | ProximityClause::Regex { .. } => {
+                out.extend(kept.iter().map(|span| span.start))
+            }
+            ProximityClause::Clauses(_) => {
+                for operand in &self.operands {
+                    operand.collect(&intersect(&operand.spans, kept), out);
+                }
+            }
+            ProximityClause::Not { .. } => {
+                // the exclusion takes no part in a match
+                if let Some(include) = self.operands.first() {
+                    include.collect(kept, out);
+                }
+            }
+            ProximityClause::Proximity { distance, .. } => {
+                if let [left, right] = &self.operands[..] {
+                    let (left_kept, right_kept) =
+                        pairs_of(&left.spans, &right.spans, *distance, kept);
+                    left.collect(&left_kept, out);
+                    right.collect(&right_kept, out);
+                }
+            }
+        }
+    }
+}
+
+/// The spans present in both sorted lists.
+fn intersect(spans: &[Span], kept: &[Span]) -> Vec<Span> {
+    spans
+        .iter()
+        .copied()
+        .filter(|span| kept.binary_search(span).is_ok())
+        .collect()
+}
+
+/// The spans of `left` and of `right` that pair under `distance` into one of the spans `kept`,
+/// sorted.
+///
+/// A pairing covers both of its spans, so one of them starts where the kept span starts, and
+/// both lie inside it: only those are tried.
+fn pairs_of(
+    left: &[Span],
+    right: &[Span],
+    distance: ProximityDistance,
+    kept: &[Span],
+) -> (Vec<Span>, Vec<Span>) {
+    let gap = distance.distance() as i64;
+    let pairs = |a: Span, b: Span| {
+        if distance.in_order() {
+            (b.start >= a.end && (b.start - a.end) as i64 <= gap) || (a.is_token() && a == b)
+        } else {
+            a.start.max(b.start) as i64 - a.end.min(b.end) as i64 <= gap
+        }
+    };
+    let inside = |spans: &[Span], k: Span| -> Vec<Span> {
+        let from = spans.partition_point(|s| s.start < k.start);
+        let to = spans.partition_point(|s| s.start < k.end);
+        spans[from..to]
+            .iter()
+            .copied()
+            .filter(|s| s.end <= k.end)
+            .collect()
+    };
+    let (mut left_kept, mut right_kept) = (Vec::new(), Vec::new());
+    for &k in kept {
+        let (lefts, rights) = (inside(left, k), inside(right, k));
+        let envelope =
+            |a: Span, b: Span| a.start.min(b.start) == k.start && a.end.max(b.end) == k.end;
+        for &a in lefts.iter().filter(|a| a.start == k.start) {
+            for &b in &rights {
+                if envelope(a, b) && pairs(a, b) {
+                    left_kept.push(a);
+                    right_kept.push(b);
+                }
+            }
+        }
+        for &b in rights.iter().filter(|b| b.start == k.start) {
+            for &a in &lefts {
+                if envelope(a, b) && pairs(a, b) {
+                    left_kept.push(a);
+                    right_kept.push(b);
+                }
+            }
+        }
+    }
+    for spans in [&mut left_kept, &mut right_kept] {
+        spans.sort_unstable();
+        spans.dedup();
+    }
+    (left_kept, right_kept)
+}
+
 /// Appends the postings of a `Term` or `Regex` clause.
 fn read_leaf(
     field: Field,
@@ -853,6 +1056,191 @@ mod tests {
         ) {
             check_not(&include, &exclude);
         }
+    }
+
+    const WORDS: [&str; 4] = ["a", "b", "c", "d"];
+
+    /// Clauses over `WORDS`, nested up to 3 levels, with a regex capped to one expansion.
+    fn arbitrary_clause() -> impl Strategy<Value = ProximityClause> {
+        let leaf = prop_oneof![
+            4 => (0..WORDS.len()).prop_map(|i| ProximityClause::Term(WORDS[i].to_string())),
+            1 => Just(ProximityClause::Regex {
+                pattern: crate::api::Regex::new("[cd]").unwrap(),
+                max_expansions: 1,
+            }),
+        ];
+        leaf.prop_recursive(3, 12, 3, |inner| {
+            prop_oneof![
+                (inner.clone(), any::<bool>(), 0u32..4, inner.clone()).prop_map(
+                    |(left, in_order, gap, right)| ProximityClause::Proximity {
+                        left: Box::new(left),
+                        distance: if in_order {
+                            ProximityDistance::InOrder(gap)
+                        } else {
+                            ProximityDistance::AnyOrder(gap)
+                        },
+                        right: Box::new(right),
+                    }
+                ),
+                prop::collection::vec(inner.clone(), 1..3).prop_map(ProximityClause::Clauses),
+                (
+                    inner.clone(),
+                    inner,
+                    prop::option::of(0u32..3),
+                    prop::option::of(0u32..3)
+                )
+                    .prop_map(|(include, exclude, pre, post)| {
+                        ProximityClause::Not {
+                            include: Box::new(include),
+                            exclude: Box::new(exclude),
+                            pre_distance: pre,
+                            post_distance: post,
+                        }
+                    }),
+            ]
+        })
+    }
+
+    /// Up to 8 documents of 1 to 12 words of `WORDS`.
+    fn arbitrary_documents() -> impl Strategy<Value = Vec<Vec<&'static str>>> {
+        prop::collection::vec(
+            prop::collection::vec(prop::sample::select(&WORDS[..]), 1..12),
+            1..8,
+        )
+    }
+
+    /// Checks that a [`SpanTree`] finds the spans a [`SpanSource`] finds on the index, document
+    /// by document, and that the tokens it keeps are leaf tokens of a matching document.
+    fn check_tree(clause: &ProximityClause, documents: &[Vec<&str>]) {
+        use tantivy::schema::{Schema, TEXT};
+        use tantivy::{Index, TantivyDocument};
+
+        let mut schema = Schema::builder();
+        let field = schema.add_text_field("body", TEXT);
+        let index = Index::create_in_ram(schema.build());
+        let mut writer = index
+            .writer_with_num_threads::<TantivyDocument>(1, 50_000_000)
+            .unwrap();
+        for words in documents {
+            let mut document = TantivyDocument::new();
+            document.add_text(field, words.join(" "));
+            writer.add_document(document).unwrap();
+        }
+        writer.commit().unwrap();
+        let searcher = index.reader().unwrap().searcher();
+        let segment = searcher.segment_reader(0);
+
+        let mut source = SpanSource::build(field, segment, clause, false).unwrap();
+        for (doc, words) in documents.iter().enumerate() {
+            let doc = doc as DocId;
+            let indexed = if source.seek(doc) == doc {
+                source.spans().to_vec()
+            } else {
+                Vec::new()
+            };
+            let mut leaf_positions = HashSet::new();
+            let tree = SpanTree::evaluate(clause, &mut |leaf| {
+                let terms: Vec<String> = leaf
+                    .terms(field, Some(segment))
+                    .unwrap()
+                    .map(|term| term.into_owned())
+                    .collect();
+                let positions: Vec<u32> = (0..words.len() as u32)
+                    .filter(|&p| terms.iter().any(|term| term == words[p as usize]))
+                    .collect();
+                leaf_positions.extend(positions.iter().copied());
+                positions
+            });
+            assert_eq!(tree.spans(), &indexed[..], "{clause:?} on {words:?}");
+
+            let mut matched = HashSet::new();
+            tree.matched_positions(&mut matched);
+            assert_eq!(
+                matched.is_empty(),
+                indexed.is_empty(),
+                "{clause:?} on {words:?}"
+            );
+            assert!(
+                matched.is_subset(&leaf_positions),
+                "{clause:?} on {words:?}"
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn a_span_tree_matches_as_a_span_source(
+            clause in arbitrary_clause(),
+            documents in arbitrary_documents(),
+        ) {
+            check_tree(&clause, &documents);
+        }
+    }
+
+    /// The leaf positions a [`SpanTree`] keeps for `clause` on `text`, one word per position.
+    fn kept(clause: &ProximityClause, text: &str) -> Vec<u32> {
+        let words: Vec<&str> = text.split(' ').collect();
+        let tree = SpanTree::evaluate(clause, &mut |leaf| match leaf {
+            ProximityClause::Term(term) => (0..words.len() as u32)
+                .filter(|&p| words[p as usize] == term)
+                .collect(),
+            _ => Vec::new(),
+        });
+        let mut matched = HashSet::new();
+        tree.matched_positions(&mut matched);
+        let mut matched: Vec<u32> = matched.into_iter().collect();
+        matched.sort_unstable();
+        matched
+    }
+
+    fn term(text: &str) -> ProximityClause {
+        ProximityClause::Term(text.to_string())
+    }
+
+    fn proximity(
+        left: ProximityClause,
+        distance: ProximityDistance,
+        right: ProximityClause,
+    ) -> ProximityClause {
+        ProximityClause::Proximity {
+            left: Box::new(left),
+            distance,
+            right: Box::new(right),
+        }
+    }
+
+    #[test]
+    fn a_span_tree_keeps_the_tokens_of_a_pairing_only() {
+        use ProximityDistance::*;
+        // `('a' ##>3##> 'b') ##>0##> 'c'` on `a c x b c`: the first `c` follows nothing
+        let clause = proximity(
+            proximity(term("a"), InOrder(3), term("b")),
+            InOrder(0),
+            term("c"),
+        );
+        assert_eq!(kept(&clause, "a c x b c"), [0, 3, 4]);
+        // `pdb.prox_array(('a' ##>2##> 'd'), ('b' ##>0##> 'c')) ##>0##> 'e'` on `a b c d e`
+        let clause = proximity(
+            ProximityClause::Clauses(vec![
+                proximity(term("a"), InOrder(2), term("d")),
+                proximity(term("b"), InOrder(0), term("c")),
+            ]),
+            InOrder(0),
+            term("e"),
+        );
+        assert_eq!(kept(&clause, "a b c d e"), [0, 3, 4]);
+        // in any order, the right operand may lead
+        let clause = proximity(term("b"), AnyOrder(0), term("a"));
+        assert_eq!(kept(&clause, "a b x b"), [0, 1]);
+        // a `Not` keeps its `include` only
+        let clause = ProximityClause::Not {
+            include: Box::new(term("a")),
+            exclude: Box::new(term("b")),
+            pre_distance: Some(0),
+            post_distance: None,
+        };
+        assert_eq!(kept(&clause, "b a x a"), [3]);
     }
 
     #[test]

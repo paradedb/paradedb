@@ -43,7 +43,6 @@ use crate::postgres::var::VarContext;
 use crate::postgres::var::find_one_fieldname;
 use crate::postgres::var::find_one_var;
 use pgrx::{Internal, PgList, pg_extern, pg_sys};
-use tantivy::snippet::SnippetGenerator;
 
 // Anchored in `_SUBCRATE_PGRX_ANCHORS` in `pg_search/src/lib.rs` so the `cdylib` linker retains
 // this C-ABI symbol.
@@ -293,7 +292,7 @@ pub unsafe fn inject_placeholders(
     snippets_funcoids: [pg_sys::Oid; 2],
     snippet_positions_funcoids: [pg_sys::Oid; 2],
     attname_lookup: &HashMap<(Varno, pg_sys::AttrNumber), FieldName>,
-    snippet_generators: &HashMap<SnippetType, Option<SnippetGenerator>>,
+    snippet_generators: &HashMap<SnippetType, impl Sized>,
     columns: &mut PlaceholderColumns,
 ) -> (
     *mut pg_sys::List,

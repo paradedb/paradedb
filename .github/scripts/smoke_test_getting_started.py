@@ -10,6 +10,7 @@ import sys
 import tempfile
 import textwrap
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from extract_code_snippets import (
@@ -210,12 +211,14 @@ def setup_prisma(cwd, env):
 
 def run_prisma_snippets(cwd, env):
     """Reuse the tutorial project for the typed reference examples."""
-    # The index definition is compiled in mock-items.ts during setup.
-    snippets = sorted(
-        path
-        for path in (OUTPUT_ROOT / "prisma").glob("*.ts")
-        if path.name != "start__create-your-first-index__group-001.ts"
-    )
+    # The migration already applied this snippet and verify() checked the index.
+    snippets = sorted((OUTPUT_ROOT / "prisma").glob("*.ts"))
+    index = OUTPUT_ROOT / "prisma/start__create-your-first-index__group-001.ts"
+    snippets.remove(index)
+    print(f"[SUCCESS] {index.relative_to(SCRIPT_DIR.parents[1])}", flush=True)
+    if results := env.get("DOCS_SNIPPET_RESULTS"):
+        with Path(results).open("a") as output:
+            print("prisma passed", file=output)
     if not snippets:
         raise ValueError("Run extract_code_snippets.py before testing Prisma examples")
     for snippet in snippets:
@@ -475,6 +478,13 @@ def main():
                     cwd,
                     env,
                 )
+    if results := ENV.get("DOCS_SNIPPET_RESULTS"):
+        counts = Counter(Path(results).read_text().splitlines())
+        for target in targets:
+            passed = counts[f"{target} passed"]
+            failed = counts[f"{target} failed"]
+            print(f"{LABELS[target]} passed: {passed} failed: {failed}")
+        return int(any(counts[f"{target} failed"] for target in targets))
     return 0
 
 

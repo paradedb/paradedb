@@ -33,18 +33,12 @@ try {
     }
     if (file.includes("__synonyms__")) {
       const setup = file.includes("__getting-started__group-001")
-        ? "-drop"
-        : file.includes("__getting-started__group-002")
-          ? "-table"
-          : "";
+        ? "-table"
+        : "";
       files.push("verify/fixtures/synonyms" + setup);
     }
     if (file.includes("__chunked-search__")) {
-      const setup = file.includes("__group-001")
-        ? "-drop"
-        : file.includes("__group-002")
-          ? "-table"
-          : "";
+      const setup = file.includes("__group-001") ? "-table" : "";
       files.push("verify/fixtures/chunks" + setup);
     }
     fixture(...files);

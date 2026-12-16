@@ -110,10 +110,40 @@ run_psql_file() {
   fi
 }
 
-# Each CodeGroup has one setup file shared by SQL and all five ORMs.
-prepare_snippet() {
-  local filename="${1##*/}"
-  run_psql_file "$VERIFY_DIR/fixtures/${filename%.*}.sql"
+create_snippet_indexes() {
+  run_psql_file "${SCRIPT_DIR}/create_code_snippet_indexes.sql"
+}
+
+drop_snippet_indexes() {
+  run_psql_file "${SCRIPT_DIR}/drop_code_snippet_indexes.sql"
+}
+
+# Index examples create their own index; queries use the complete fixture.
+create_snippet_synonyms() {
+  local snippet_file="${1:-}"
+  case "${snippet_file##*/}" in
+    reference__full-text__synonyms__getting-started__group-001.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-table.sql"
+      ;;
+    *)
+      run_psql_file "${VERIFY_DIR}/fixtures/synonyms.sql"
+      ;;
+  esac
+}
+
+create_snippet_chunks() {
+  local snippet_file="$1"
+  case "${snippet_file##*/}" in
+    reference__vector__chunked-search__fence-001.sql)
+      run_psql_file "${VERIFY_DIR}/fixtures/chunks-drop.sql"
+      ;;
+    reference__vector__chunked-search__group-001.*)
+      run_psql_file "${VERIFY_DIR}/fixtures/chunks-table.sql"
+      ;;
+    reference__vector__chunked-search__*)
+      run_psql_file "${VERIFY_DIR}/fixtures/chunks.sql"
+      ;;
+  esac
 }
 
 prepare_snippet() {

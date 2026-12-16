@@ -1891,7 +1891,7 @@ dependencies = [
 [[package]]
 name = "datafusion-cost-model"
 version = "5.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git?tag=snapshot-main-2026-12-15-174800#dd21511543af4a12d999c5ba3b53f3d123e7ac08"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=stuhood.integrate-980#55cec2973eb8d70c285cd412cd8d5e1764df60cb"
 dependencies = [
  "datafusion",
  "itertools 0.14.0",
@@ -2001,7 +2001,7 @@ dependencies = [
 [[package]]
 name = "datafusion-distributed"
 version = "6.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git?tag=snapshot-main-2026-12-15-174800#dd21511543af4a12d999c5ba3b53f3d123e7ac08"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=stuhood.integrate-980#55cec2973eb8d70c285cd412cd8d5e1764df60cb"
 dependencies = [
  "arrow-flight",
  "arrow-ipc",

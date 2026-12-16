@@ -333,8 +333,10 @@ await db
 ```
 
 ```python Django
-MockItem.objects.extra(
-    where=["description ### ARRAY['running', 'shoes']"]
+from paradedb import ParadeDB, Phrase
+
+MockItem.objects.filter(
+    description=ParadeDB(Phrase('running', 'shoes'))
 ).values('description', 'rating', 'category')
 ```
 
@@ -408,8 +410,10 @@ await db
 ```
 
 ```python Django
-MockItem.objects.extra(
-    where=["description ### ARRAY['shoes', 'running']::pdb.slop(2)"]
+from paradedb import ParadeDB, Phrase, Slop
+
+MockItem.objects.filter(
+    description=ParadeDB(Phrase(Slop(('shoes', 'running'), 2)))
 ).values('description', 'rating', 'category')
 ```
 

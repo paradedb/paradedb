@@ -182,12 +182,15 @@ await client.query(
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
+import { indexing } from "@paradedb/drizzle-paradedb";
 
-await db.execute(sql`
-  CREATE INDEX document_chunks_search_idx ON document_chunks
-  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops)
-`);
+indexing
+  .paradedbIndex("document_chunks_search_idx")
+  .on(
+    documentChunks.id,
+    documentChunks.documentId,
+    indexing.vectorField(documentChunks.embedding, "cosine"),
+  );
 ```
 
 ```python Django
@@ -271,16 +274,19 @@ await db.query(
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
+import { min } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
 
-const queryEmbedding = JSON.stringify([1, 0, 0]);
-await db.execute(sql`
-  SELECT document_id, MIN(embedding <=> ${queryEmbedding}::pdb.vector) AS distance
-  FROM document_chunks
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-`);
+const distance = min(
+  search.cosineDistance(documentChunks.embedding, [1, 0, 0]),
+).mapWith(Number);
+
+await db
+  .select({ documentId: documentChunks.documentId, distance })
+  .from(documentChunks)
+  .groupBy(documentChunks.documentId)
+  .orderBy(distance, documentChunks.documentId)
+  .limit(2);
 ```
 
 ```python Django
@@ -293,7 +299,7 @@ DocumentChunk.objects.values("document_id").annotate(
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import Float, func, literal_column, select
+from sqlalchemy import Float, func, select
 from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
@@ -304,7 +310,7 @@ stmt = (
     select(DocumentChunk.document_id, distance)
     .group_by(DocumentChunk.document_id)
     .order_by(distance, DocumentChunk.document_id)
-    .limit(literal_column("2"))
+    .limit(2)
 )
 
 with Session(engine) as session:
@@ -312,27 +318,29 @@ with Session(engine) as session:
 ```
 
 ```ruby Rails
-query_embedding = [1, 0, 0].to_json
-DocumentChunk.find_by_sql([<<~SQL, query_embedding])
-  SELECT document_id, MIN(embedding <=> ?::pdb.vector) AS distance
-  FROM document_chunks
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-SQL
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0]).minimum
+
+DocumentChunk.select(:document_id, distance.as("distance"))
+             .group(:document_id)
+             .order(:distance, :document_id)
+             .limit(2)
+             .to_a
 ```
 
 ```cs EF Core
-var queryEmbedding = "[1, 0, 0]";
-var results = await dbContext.Database.SqlQuery<ChunkResult>($"""
-    SELECT document_id AS "DocumentId", MIN(embedding <=> {queryEmbedding}::pdb.vector) AS "Distance"
-    FROM document_chunks
-    GROUP BY document_id
-    ORDER BY "Distance", "DocumentId"
-    LIMIT 2
-    """).ToListAsync();
+var queryEmbedding = new float[] { 1, 0, 0 };
 
-public sealed record ChunkResult(long? DocumentId, double Distance);
+var results = await dbContext.Set<DocumentChunk>()
+    .GroupBy(chunk => chunk.DocumentId)
+    .Select(group => new
+    {
+        DocumentId = group.Key,
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding)),
+    })
+    .OrderBy(row => row.Distance)
+    .ThenBy(row => row.DocumentId)
+    .Take(2)
+    .ToListAsync();
 ```
 
 </CodeGroup>
@@ -370,17 +378,20 @@ await db.query(
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
+import { isNotNull, min } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
 
-const queryEmbedding = JSON.stringify([1, 0, 0]);
-await db.execute(sql`
-  SELECT document_id, MIN(embedding <=> ${queryEmbedding}::pdb.vector) AS distance
-  FROM document_chunks
-  WHERE document_id IS NOT NULL
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-`);
+const distance = min(
+  search.cosineDistance(documentChunks.embedding, [1, 0, 0]),
+).mapWith(Number);
+
+await db
+  .select({ documentId: documentChunks.documentId, distance })
+  .from(documentChunks)
+  .where(isNotNull(documentChunks.documentId))
+  .groupBy(documentChunks.documentId)
+  .orderBy(distance, documentChunks.documentId)
+  .limit(2);
 ```
 
 ```python Django
@@ -393,7 +404,7 @@ DocumentChunk.objects.filter(document_id__isnull=False).values("document_id").an
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import Float, func, literal_column, select
+from sqlalchemy import Float, func, select
 from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
@@ -405,7 +416,7 @@ stmt = (
     .where(DocumentChunk.document_id.is_not(None))
     .group_by(DocumentChunk.document_id)
     .order_by(distance, DocumentChunk.document_id)
-    .limit(literal_column("2"))
+    .limit(2)
 )
 
 with Session(engine) as session:
@@ -413,29 +424,31 @@ with Session(engine) as session:
 ```
 
 ```ruby Rails
-query_embedding = [1, 0, 0].to_json
-DocumentChunk.find_by_sql([<<~SQL, query_embedding])
-  SELECT document_id, MIN(embedding <=> ?::pdb.vector) AS distance
-  FROM document_chunks
-  WHERE document_id IS NOT NULL
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-SQL
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0]).minimum
+
+DocumentChunk.select(:document_id, distance.as("distance"))
+             .where.not(document_id: nil)
+             .group(:document_id)
+             .order(:distance, :document_id)
+             .limit(2)
+             .to_a
 ```
 
 ```cs EF Core
-var queryEmbedding = "[1, 0, 0]";
-var results = await dbContext.Database.SqlQuery<ChunkResult>($"""
-    SELECT document_id AS "DocumentId", MIN(embedding <=> {queryEmbedding}::pdb.vector) AS "Distance"
-    FROM document_chunks
-    WHERE document_id IS NOT NULL
-    GROUP BY document_id
-    ORDER BY "Distance", "DocumentId"
-    LIMIT 2
-    """).ToListAsync();
+var queryEmbedding = new float[] { 1, 0, 0 };
 
-public sealed record ChunkResult(long? DocumentId, double Distance);
+var results = await dbContext.Set<DocumentChunk>()
+    .Where(chunk => chunk.DocumentId != null)
+    .GroupBy(chunk => chunk.DocumentId)
+    .Select(group => new
+    {
+        DocumentId = group.Key,
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding)),
+    })
+    .OrderBy(row => row.Distance)
+    .ThenBy(row => row.DocumentId)
+    .Take(2)
+    .ToListAsync();
 ```
 
 </CodeGroup>

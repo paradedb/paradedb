@@ -3,6 +3,7 @@ import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import { indexing as paradeIndexing } from "@paradedb/drizzle-paradedb";
 import {
+  bigint as pgBigint,
   boolean as pgBoolean,
   customType as pgCustomType,
   jsonb as pgJsonb,
@@ -27,6 +28,12 @@ const int4range = pgCustomType({
   },
 });
 
+function indexesFor(name: string, table: unknown) {
+  return docsIndexes
+    .filter((index) => index.table === name)
+    .map((index) => index.build(table));
+}
+
 const mockItems = definePgTable(
   "mock_items",
   {
@@ -40,10 +47,7 @@ const mockItems = definePgTable(
     weightRange: int4range("weight_range"),
     embedding: paradeIndexing.vector("embedding", { dimensions: 8 }),
   },
-  (table) =>
-    docsIndexes
-      .filter((index) => index.table === "mock_items")
-      .map((index) => index.build(table)),
+  (table) => indexesFor("mock_items", table),
 );
 
 const orders = definePgTable("orders", {
@@ -58,10 +62,17 @@ const arrayDemo = definePgTable(
     id: pgSerial("id").primaryKey(),
     categories: pgText("categories").array(),
   },
-  (table) =>
-    docsIndexes
-      .filter((index) => index.table === "array_demo")
-      .map((index) => index.build(table)),
+  (table) => indexesFor("array_demo", table),
+);
+
+const documentChunks = definePgTable(
+  "document_chunks",
+  {
+    id: pgBigint("id", { mode: "bigint" }).primaryKey(),
+    documentId: pgBigint("document_id", { mode: "bigint" }),
+    embedding: paradeIndexing.vector("embedding", { dimensions: 3 }).notNull(),
+  },
+  (table) => indexesFor("document_chunks", table),
 );
 
 const synonymRule = pgCustomType({
@@ -104,7 +115,11 @@ async function verifyDocsIndexes() {
     const { generateDrizzleJson, generateMigration } =
       await import("drizzle-kit/api-postgres");
     const before = await generateDrizzleJson({});
-    const after = await generateDrizzleJson({ mockItems, arrayDemo });
+    const after = await generateDrizzleJson({
+      mockItems,
+      arrayDemo,
+      documentChunks,
+    });
     const statements = await generateMigration(before, after);
     const indexStatements = statements.filter((statement: string) =>
       /^CREATE (UNIQUE )?INDEX/i.test(statement),

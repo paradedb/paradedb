@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797437038138,
+  "lastUpdate": 1797437084710,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -139408,6 +139408,119 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16557007031-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797437082008,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "postgres (knn_top100_unfiltered@r90) p50 latency",
+            "value": 23.436,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r90) p95 latency",
+            "value": 25.696,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r90) p99 latency",
+            "value": 26.406,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r95) p50 latency",
+            "value": 102.941,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r95) p95 latency",
+            "value": 133.676,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r95) p99 latency",
+            "value": 138.929,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r99) p50 latency",
+            "value": 883.598,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r99) p95 latency",
+            "value": 1128.05,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r99) p99 latency",
+            "value": 1175.177,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r90) p50 latency",
+            "value": 11.438,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r90) p95 latency",
+            "value": 12.465,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r90) p99 latency",
+            "value": 13.124,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r95) p50 latency",
+            "value": 42.35,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r95) p95 latency",
+            "value": 60.068,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r95) p99 latency",
+            "value": 64.812,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r99) p50 latency",
+            "value": 1376.215,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r99) p95 latency",
+            "value": 1664.175,
+            "unit": "ms"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r99) p99 latency",
+            "value": 1741.437,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17013864601-latency"
       }
     ],
     "benchmarker msmarco-113m-vectorchord-8cpu-32gb (throughput)": [
@@ -139516,6 +139629,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16557007031-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797437083509,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "postgres (knn_top100_unfiltered@r90) QPS",
+            "value": 42.648332082264716,
+            "unit": "queries/s"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r95) QPS",
+            "value": 9.554428119510082,
+            "unit": "queries/s"
+          },
+          {
+            "name": "postgres (knn_top100_unfiltered@r99) QPS",
+            "value": 1.1106757200567066,
+            "unit": "queries/s"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r90) QPS",
+            "value": 87.55556815242964,
+            "unit": "queries/s"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r95) QPS",
+            "value": 22.476354185921853,
+            "unit": "queries/s"
+          },
+          {
+            "name": "postgres (knn_top10_unfiltered@r99) QPS",
+            "value": 0.7290710139820045,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17013864601-throughput"
       }
     ],
     "benchmarker msmarco-113m-vectorchord-8cpu-32gb (buffers)": [
@@ -139624,6 +139790,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16557007031-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797437084684,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top100_unfiltered@r90 shared hits/query",
+            "value": 15465.2,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r95 shared hits/query",
+            "value": 32081.33,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r99 shared hits/query",
+            "value": 233929.47,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 7451.47,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 21659.78,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 309577.73,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "17013864601-buffers"
       }
     ]
   }

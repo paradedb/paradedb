@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- A prepared search query with a `NULL` `LIMIT` parameter now returns all matching rows in a generic plan instead of raising `LIMIT must be resolvable from EState`.

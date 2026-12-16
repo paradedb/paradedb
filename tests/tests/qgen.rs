@@ -2012,9 +2012,19 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                 DistinctGroupKeySource::JoinKey if !vec_equi_cols.is_empty() => vec_equi_cols[0],
                 _ => "color",
             };
+            // A `first_table.<group key> = constant` base filter makes the join key a constant:
+            // Postgres pushes it into each joined table and drops the join clause, so no rank
+            // join is planned.
+            let join_key_pinned = base_where_is_pushdown_filter
+                && extra_base_where.as_ref().is_some_and(|base_w| {
+                    base_w.requires_atom_on(&format!("{first_table}.{group_col}"))
+                        && (vec_table == first_table
+                            || join.equi_joined_on(first_table, group_col).contains(&vec_table))
+                });
             distinct_plan_eligible = key_source == DistinctGroupKeySource::JoinKey
                 && !use_disjunctive
-                && vec_equi_cols.len() == 1;
+                && vec_equi_cols.len() == 1
+                && !join_key_pinned;
 
             let where_distinct = null_filters.append_to(&where_bm25, vec_table, group_col);
             let order_by_distinct = if extra_vector_tiebreaker {

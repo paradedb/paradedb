@@ -11,7 +11,6 @@
 -- `products.id`, and the non-equi `age` condition on the inner join. It also needs parallel
 -- workers, so the plan has more than one partition: this test does not use `common_setup.sql`,
 -- which turns them off.
-CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
 DROP TABLE IF EXISTS issue_7994_users, issue_7994_products, issue_7994_orders;
 CREATE TABLE issue_7994_users    (id BIGINT PRIMARY KEY, name TEXT, age INT, embedding vector(3));

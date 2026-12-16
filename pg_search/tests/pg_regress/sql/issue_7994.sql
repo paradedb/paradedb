@@ -12,7 +12,6 @@
 -- workers, so the plan has more than one partition: this test does not use `common_setup.sql`,
 -- which turns them off.
 
-CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_search;
 
 DROP TABLE IF EXISTS issue_7994_users, issue_7994_products, issue_7994_orders;

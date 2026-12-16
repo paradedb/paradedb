@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797399860830,
+  "lastUpdate": 1797399884569,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search 'stackoverflow (bm25)' (100k rows)": [
@@ -820208,6 +820208,330 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16253554920-queries"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797399884471,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "stackoverflow_posts_idx build time",
+            "value": 5.73086287745,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=32"
+          },
+          {
+            "name": "stackoverflow_posts_idx index size",
+            "value": 97396,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=32"
+          },
+          {
+            "name": "comments_idx build time",
+            "value": 5.4772460534,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=32"
+          },
+          {
+            "name": "comments_idx index size",
+            "value": 132409,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=32"
+          },
+          {
+            "name": "users_idx build time",
+            "value": 0.020063687033333333,
+            "range": "",
+            "unit": "min",
+            "extra": "segments=8"
+          },
+          {
+            "name": "users_idx index size",
+            "value": 101,
+            "range": "",
+            "unit": "MB",
+            "extra": "segments=8"
+          },
+          {
+            "name": "join_hybrid_comments_posts_03pct - rrf",
+            "value": 166.0015328,
+            "range": "\u00b13.349 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=639.690; n=10; p50=164.627; p95=174.052; p99=177.717; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 10 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY distance, post_id) AS rank FROM ( SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE p.id @@@ pdb.all() AND p.score >= 10 AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_03pct_uuid - rrf",
+            "value": 365.5845516,
+            "range": "\u00b10.632 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=964.252; n=10; p50=365.687; p95=366.575; p99=366.646; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 10 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY distance, post_uuid) AS rank FROM ( SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE p.id @@@ pdb.all() AND p.score >= 10 AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_12pct - rrf",
+            "value": 190.37515079999997,
+            "range": "\u00b11.029 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=768.179; n=10; p50=189.906; p95=192.677; p99=192.791; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 4 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY distance, post_id) AS rank FROM ( SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE p.id @@@ pdb.all() AND p.score >= 4 AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_12pct_uuid - rrf",
+            "value": 729.2034474,
+            "range": "\u00b11.153 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=9296.324; n=10; p50=729.258; p95=731.398; p99=731.621; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 4 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY distance, post_uuid) AS rank FROM ( SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE p.id @@@ pdb.all() AND p.score >= 4 AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_25pct - rrf",
+            "value": 264.0676694,
+            "range": "\u00b10.368 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=816.768; n=10; p50=263.994; p95=264.911; p99=265.030; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.post_type_id = 2 AND p.score <= 0 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY distance, post_id) AS rank FROM ( SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE p.id @@@ pdb.all() AND p.post_type_id = 2 AND p.score <= 0 AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_25pct_uuid - rrf",
+            "value": 1082.6472872,
+            "range": "\u00b11.821 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=10025.570; n=10; p50=1082.845; p95=1086.573; p99=1087.760; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.post_type_id = 2 AND p.score <= 0 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY distance, post_uuid) AS rank FROM ( SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE p.id @@@ pdb.all() AND p.post_type_id = 2 AND p.score <= 0 AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_55pct - rrf",
+            "value": 196.2409682,
+            "range": "\u00b10.314 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=953.285; n=10; p50=196.276; p95=196.831; p99=196.971; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.id) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 1 ORDER BY pdb.score(p.id) DESC, p.id LIMIT 100 ), semantic AS ( SELECT post_id AS id, RANK() OVER (ORDER BY distance, post_id) AS rank FROM ( SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_hybrid_comments_posts_55pct_uuid - rrf",
+            "value": 324.65553450000004,
+            "range": "\u00b10.339 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3680.594; n=10; p50=324.719; p95=325.132; p99=325.137; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; WITH lexical AS ( SELECT p.post_uuid AS id, RANK() OVER (ORDER BY pdb.score(p.id) DESC, p.post_uuid) AS rank FROM stackoverflow_posts p WHERE ( p.title ||| 'How do I merge two pandas DataFrames on a common column?' OR p.body ||| 'How do I merge two pandas DataFrames on a common column?' ) AND p.score >= 1 ORDER BY pdb.score(p.id) DESC, p.post_uuid LIMIT 100 ), semantic AS ( SELECT post_uuid AS id, RANK() OVER (ORDER BY distance, post_uuid) AS rank FROM ( SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid WHERE p.id @@@ pdb.all() AND p.score >= 1 AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100 ) top_posts ), fused AS ( SELECT id, sum(1.0 / (60 + rank)) AS score FROM ( SELECT id, rank FROM lexical UNION ALL SELECT id, rank FROM semantic ) ranks GROUP BY id ) SELECT id FROM fused ORDER BY score DESC, id LIMIT 50"
+          },
+          {
+            "name": "join_top_k_vector_chunked_00.5pct - default",
+            "value": 265.8531082,
+            "range": "\u00b11.042 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1455.333; n=10; p50=265.696; p95=268.043; p99=268.391; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'security' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_00.5pct - lazy_topk",
+            "value": 264.90036299999997,
+            "range": "\u00b10.681 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1461.489; n=10; p50=264.817; p95=266.027; p99=266.141; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'security' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_00.5pct - rank_join",
+            "value": 1219.5065768,
+            "range": "\u00b10.618 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8793.584; n=10; p50=1219.538; p95=1220.473; p99=1220.557; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'security' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_00.5pct_uuid - default",
+            "value": 465.296173,
+            "range": "\u00b11.136 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1925.255; n=10; p50=465.066; p95=467.976; p99=468.009; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'security' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_00.5pct_uuid - lazy_topk",
+            "value": 464.75742440000005,
+            "range": "\u00b10.674 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1908.396; n=10; p50=464.958; p95=465.851; p99=465.995; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'security' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_00.5pct_uuid - rank_join",
+            "value": 6795.6810249,
+            "range": "\u00b15.054 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=18987.548; n=10; p50=6794.429; p95=6806.385; p99=6807.976; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'security' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_14pct - lazy_topk",
+            "value": 139.1929217,
+            "range": "\u00b10.347 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=527.991; n=10; p50=139.283; p95=139.740; p99=139.774; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_14pct - rank_join",
+            "value": 299.31482520000003,
+            "range": "\u00b10.254 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=2850.820; n=10; p50=299.311; p95=299.884; p99=299.985; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_14pct_uuid - default",
+            "value": 426.0237111,
+            "range": "\u00b10.935 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=940.171; n=10; p50=425.885; p95=427.961; p99=427.969; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_14pct_uuid - lazy_topk",
+            "value": 426.00620829999997,
+            "range": "\u00b11.373 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=922.806; n=10; p50=426.187; p95=428.714; p99=429.900; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_14pct_uuid - rank_join",
+            "value": 1250.6171507,
+            "range": "\u00b10.951 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=12125.619; n=10; p50=1250.100; p95=1252.557; p99=1252.648; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.body ||| 'code developer' AND u.about_me ||| 'code developer' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_30pct - default",
+            "value": 251.3869768,
+            "range": "\u00b11.588 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=709.294; n=10; p50=250.510; p95=254.741; p99=255.214; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND u.about_me ||| 'code developer software engineer web programming work years' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_30pct - lazy_topk",
+            "value": 251.89853060000002,
+            "range": "\u00b11.162 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=723.098; n=10; p50=252.234; p95=253.589; p99=253.599; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND u.about_me ||| 'code developer software engineer web programming work years' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_30pct - rank_join",
+            "value": 180.1184642,
+            "range": "\u00b10.376 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1659.777; n=10; p50=180.076; p95=180.947; p99=181.283; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND u.about_me ||| 'code developer software engineer web programming work years' AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_30pct_uuid - default",
+            "value": 682.2711244,
+            "range": "\u00b10.785 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8772.246; n=10; p50=682.133; p95=683.781; p99=683.988; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND u.about_me ||| 'code developer software engineer web programming work years' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_30pct_uuid - lazy_topk",
+            "value": 1375.9564378,
+            "range": "\u00b110.927 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1915.397; n=10; p50=1370.975; p95=1399.144; p99=1415.183; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND u.about_me ||| 'code developer software engineer web programming work years' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_30pct_uuid - rank_join",
+            "value": 684.9813874,
+            "range": "\u00b11.022 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=8741.958; n=10; p50=684.647; p95=687.202; p99=687.832; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND u.about_me ||| 'code developer software engineer web programming work years' AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_54pct - default",
+            "value": 52.493837,
+            "range": "\u00b10.126 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=839.283; n=10; p50=52.462; p95=52.778; p99=52.827; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND u.id @@@ pdb.all() AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_54pct - lazy_topk",
+            "value": 225.3212365,
+            "range": "\u00b12.124 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=706.688; n=10; p50=225.486; p95=229.479; p99=230.323; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND u.id @@@ pdb.all() AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_54pct - rank_join",
+            "value": 52.3689472,
+            "range": "\u00b10.089 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=835.626; n=10; p50=52.350; p95=52.561; p99=52.604; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_id, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_id = p.id JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND u.id @@@ pdb.all() AND c.embedding IS NOT NULL GROUP BY c.post_id ORDER BY distance, c.post_id LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_54pct_uuid - default",
+            "value": 190.15995279999999,
+            "range": "\u00b10.275 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3494.986; n=10; p50=190.136; p95=190.673; p99=190.682; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND u.id @@@ pdb.all() AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_54pct_uuid - lazy_topk",
+            "value": 1205.4115378000001,
+            "range": "\u00b121.548 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=1782.108; n=10; p50=1191.990; p95=1256.790; p99=1279.607; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO off; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND u.id @@@ pdb.all() AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "join_top_k_vector_chunked_54pct_uuid - rank_join",
+            "value": 190.65291489999998,
+            "range": "\u00b10.243 ms",
+            "unit": "mean ms",
+            "extra": "cold_query_ms=3502.407; n=10; p50=190.693; p95=191.046; p99=191.138; query=SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT c.post_uuid, MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance FROM comments c JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid JOIN users u ON p.owner_user_id = u.id WHERE p.id @@@ pdb.all() AND p.score >= 1 AND u.id @@@ pdb.all() AND c.embedding IS NOT NULL GROUP BY c.post_uuid ORDER BY distance, c.post_uuid LIMIT 100"
+          },
+          {
+            "name": "top_k_vector@r90",
+            "value": 14.4569777,
+            "range": "90.75% recall, max_probe=160",
+            "unit": "mean ms",
+            "extra": "n=10, p50=14.345 ms"
+          },
+          {
+            "name": "top_k_vector@r95",
+            "value": 16.484868799999997,
+            "range": "95.50% recall, max_probe=214",
+            "unit": "mean ms",
+            "extra": "n=10, p50=16.386 ms"
+          },
+          {
+            "name": "top_k_vector@r99",
+            "value": 44.1009,
+            "range": "99.25% recall, max_probe=1144",
+            "unit": "mean ms",
+            "extra": "n=10, p50=44.087 ms"
+          },
+          {
+            "name": "top_k_vector_chunked@r90",
+            "value": 15.7146468,
+            "range": "91.00% recall, max_probe=160",
+            "unit": "mean ms",
+            "extra": "n=10, p50=15.633 ms"
+          },
+          {
+            "name": "top_k_vector_chunked@r95",
+            "value": 17.6210599,
+            "range": "95.00% recall, max_probe=214",
+            "unit": "mean ms",
+            "extra": "n=10, p50=17.580 ms"
+          },
+          {
+            "name": "top_k_vector_chunked@r99",
+            "value": 44.02047619999999,
+            "range": "99.00% recall, max_probe=1126",
+            "unit": "mean ms",
+            "extra": "n=10, p50=43.912 ms"
+          }
+        ],
+        "publication_id": "16966404960-queries"
       }
     ],
     "pg_search 'stackoverflow (vector_by_embedding)' (1m rows)": [

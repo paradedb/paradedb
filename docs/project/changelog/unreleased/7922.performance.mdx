@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+An aggregate `FILTER` shared by every aggregate of a query without `GROUP BY` is pushed into the search query, so the index finds the rows that pass it instead of testing every row the search matches. `paradedb.enable_aggregate_filter_pushdown` turns this off (#7922).

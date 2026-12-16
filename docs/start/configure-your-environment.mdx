@@ -46,7 +46,7 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @paradedb/prisma-paradedb@0.2.0 pg \
+npm install @paradedb/prisma-paradedb@0.3.0 pg \
   @prisma/orm-postgres@8.0.0-rc.28 @prisma/orm-family-sql@8.0.0-rc.28 \
   @prisma/orm-target-postgres@8.0.0-rc.28
 npm install -D prisma@8.0.0-rc.39 @prisma/cli-engine@0.10.4 @types/pg typescript@7.0.2
@@ -125,7 +125,7 @@ Keep this shell open so the next migration uses the same connection.
 export DATABASE_URL='postgres://postgres:<PASSWORD>@localhost:5432/paradedb'
 npx prisma contract emit
 npx prisma migration plan --from @empty --name create-items
-npx prisma db migrate --yes
+npx prisma db migrate --yes --advance-ref db
 ```
 
 Use `psql` to copy ParadeDB’s sample rows into the table Prisma created.

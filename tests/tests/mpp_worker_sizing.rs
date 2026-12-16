@@ -233,11 +233,11 @@ fn worker_sizing_matrix(
     assert!(!serial_agg.is_empty());
 
     format!(
-        "SET max_parallel_workers_per_gather TO {}; SET parallel_leader_participation TO {}; DISCARD PLANS;",
+        "SET max_parallel_workers_per_gather TO {}; SET parallel_leader_participation TO {}",
         per_gather.0,
         leader.as_guc()
     )
-    .execute(&mut serial_conn);
+    .execute_and_discard_plans(&mut serial_conn);
 
     for (label, sql) in [("JoinScan", join_sql), ("AggregateScan", agg_sql)] {
         let plain = explain(&mut serial_conn, ExplainMode::Verbose, sql);

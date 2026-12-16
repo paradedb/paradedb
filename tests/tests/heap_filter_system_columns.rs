@@ -127,13 +127,13 @@ fn heap_filter_system_columns_match_postgres(#[case] case: HeapFilterCase, mut c
         ),
     };
 
-    format!("SET {scan_guc} = on; DISCARD PLANS;").execute(&mut conn);
+    format!("SET {scan_guc} = on").execute_and_discard_plans(&mut conn);
     let plan: Vec<String> = format!("EXPLAIN (COSTS OFF) {query}").fetch_scalar(&mut conn);
     let plan = plan.join("\n");
     assert!(plan.contains(scan), "{plan}");
     let paradedb_rows = fetch_raw(query, &mut conn);
 
-    format!("SET {scan_guc} = off; DISCARD PLANS;").execute(&mut conn);
+    format!("SET {scan_guc} = off").execute_and_discard_plans(&mut conn);
     let plan: Vec<String> = format!("EXPLAIN (COSTS OFF) {query}").fetch_scalar(&mut conn);
     let plan = plan.join("\n");
     assert!(!plan.contains(scan), "{plan}");

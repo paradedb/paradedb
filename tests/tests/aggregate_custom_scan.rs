@@ -55,8 +55,8 @@ fn test_count(mut conn: PgConnection) {
 
     // Use the aggregate custom scan only if it is enabled.
     for enabled in [true, false] {
-        format!("SET paradedb.enable_aggregate_custom_scan TO {enabled}; DISCARD PLANS;")
-            .execute(&mut conn);
+        format!("SET paradedb.enable_aggregate_custom_scan TO {enabled}")
+            .execute_and_discard_plans(&mut conn);
 
         let query = "SELECT COUNT(*) FROM paradedb.bm25_search WHERE description ||| 'keyboard'";
 

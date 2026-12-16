@@ -279,7 +279,7 @@ fn joinscan_self_join_matches_fallback(mut conn: PgConnection) -> Result<(), sql
     "SET paradedb.enable_join_custom_scan = on;".execute(&mut conn);
     let joinscan_rows = query.fetch_result::<Row>(&mut conn)?;
 
-    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off".execute_and_discard_plans(&mut conn);
     let fallback_rows = query.fetch_result::<Row>(&mut conn)?;
 
     assert_eq!(joinscan_rows, fallback_rows);
@@ -373,7 +373,7 @@ fn joinscan_self_join_duplicate_name_sort_matches_fallback(
     "SET paradedb.enable_join_custom_scan = on;".execute(&mut conn);
     let joinscan_rows = query.fetch_result::<Row>(&mut conn)?;
 
-    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off".execute_and_discard_plans(&mut conn);
     let fallback_rows = query.fetch_result::<Row>(&mut conn)?;
 
     assert_eq!(joinscan_rows, fallback_rows);
@@ -423,10 +423,9 @@ fn joinscan_self_join_multi_segment_sort_matches_fallback(
     r#"
     SET paradedb.enable_custom_scan = on;
     SET paradedb.enable_join_custom_scan = on;
-    SET max_parallel_workers_per_gather = 0;
-    DISCARD PLANS;
+    SET max_parallel_workers_per_gather = 0
     "#
-    .execute(&mut conn);
+    .execute_and_discard_plans(&mut conn);
     let serial_explain = format!("EXPLAIN (COSTS OFF, VERBOSE) {serial_query}")
         .fetch_scalar::<String>(&mut conn)
         .join("\n");
@@ -444,7 +443,7 @@ fn joinscan_self_join_multi_segment_sort_matches_fallback(
         "{serial_explain}"
     );
     let serial_joinscan = serial_query.fetch_result::<(i32, String, String)>(&mut conn)?;
-    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off".execute_and_discard_plans(&mut conn);
     let serial_fallback = serial_query.fetch_result::<(i32, String, String)>(&mut conn)?;
     assert_eq!(serial_joinscan, serial_fallback);
     assert_eq!(serial_joinscan.len(), 5);
@@ -460,10 +459,9 @@ fn joinscan_self_join_multi_segment_sort_matches_fallback(
     r#"
     SET paradedb.enable_join_custom_scan = on;
     SET max_parallel_workers_per_gather = 2;
-    SET paradedb.mpp_min_rows = 0;
-    DISCARD PLANS;
+    SET paradedb.mpp_min_rows = 0
     "#
-    .execute(&mut conn);
+    .execute_and_discard_plans(&mut conn);
     let parallel_explain = format!("EXPLAIN (COSTS OFF, VERBOSE) {parallel_query}")
         .fetch_scalar::<String>(&mut conn)
         .join("\n");
@@ -477,7 +475,7 @@ fn joinscan_self_join_multi_segment_sort_matches_fallback(
         "{parallel_explain}"
     );
     let parallel_joinscan = parallel_query.fetch_result::<(i32, String)>(&mut conn)?;
-    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off".execute_and_discard_plans(&mut conn);
     let parallel_fallback = parallel_query.fetch_result::<(i32, String)>(&mut conn)?;
     assert_eq!(parallel_joinscan, parallel_fallback);
     assert_eq!(parallel_joinscan.len(), 5);
@@ -568,12 +566,12 @@ fn joinscan_cross_table_duplicate_output_name_matches_fallback(
 
     type Row = (String, String);
 
-    "SET paradedb.enable_custom_scan = on; SET paradedb.enable_join_custom_scan = on; DISCARD PLANS;"
-        .execute(&mut conn);
+    "SET paradedb.enable_custom_scan = on; SET paradedb.enable_join_custom_scan = on"
+        .execute_and_discard_plans(&mut conn);
     let joinscan_rows = query.fetch_result::<Row>(&mut conn)?;
 
-    "SET paradedb.enable_custom_scan = off; SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;"
-        .execute(&mut conn);
+    "SET paradedb.enable_custom_scan = off; SET paradedb.enable_join_custom_scan = off"
+        .execute_and_discard_plans(&mut conn);
     let fallback_rows = query.fetch_result::<Row>(&mut conn)?;
 
     assert_eq!(
@@ -656,10 +654,10 @@ fn joinscan_nullable_numeric_composite_sort_matches_fallback(
         );
         assert!(explain.contains("SegmentedTopKExec"), "{explain}");
 
-        "SET paradedb.enable_join_custom_scan = on; DISCARD PLANS;".execute(&mut conn);
+        "SET paradedb.enable_join_custom_scan = on".execute_and_discard_plans(&mut conn);
         let joinscan_rows = query.as_str().fetch_result::<(i32,)>(&mut conn)?;
 
-        "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+        "SET paradedb.enable_join_custom_scan = off".execute_and_discard_plans(&mut conn);
         let fallback_rows = query.as_str().fetch_result::<(i32,)>(&mut conn)?;
 
         "SET paradedb.enable_join_custom_scan = on;".execute(&mut conn);

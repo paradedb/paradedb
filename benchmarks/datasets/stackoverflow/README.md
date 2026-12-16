@@ -41,7 +41,9 @@ See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the 
 ## Recall Sweeps
 
 Vector benchmark jobs use pdbench to sweep `paradedb.vector_cluster_max_probe`
-for selected queries marked with `-- @recall <k>`. The job takes fresh latency
+for selected recall queries. `-- @recall <k>` selects a query with its own
+fixture. `-- @recall_against <fixture_stem>` uses a tagged query's exact results
+and cutoff for a variant with the same query vector. The job takes fresh latency
 samples at the selected probe for R90, R95, and R99 and publishes mean latency
 as `query@r90`, `query@r95`, and `query@r99`. Each row includes the achieved
 recall and probe. The job summary also lists any targets that could not be

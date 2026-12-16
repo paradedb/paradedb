@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -30,7 +31,6 @@ def fixtures_for_snapshot(config, snapshot, queries):
     if not heap:
         return {}
     dataset = urlsplit(config["s3_base_path"])
-    prefix = f"{dataset.path.strip('/')}/ground-truth/{snapshot['size']}/"
     listing = json.loads(
         subprocess.check_output(
             [
@@ -40,7 +40,7 @@ def fixtures_for_snapshot(config, snapshot, queries):
                 "--bucket",
                 dataset.netloc,
                 "--prefix",
-                prefix,
+                f"{dataset.path.strip('/')}/ground-truth/{snapshot['size']}/",
                 "--output",
                 "json",
             ]
@@ -56,7 +56,8 @@ def fixtures_for_snapshot(config, snapshot, queries):
         reverse=True,
     )
     pending = {
-        stem: fixture_file(query.source, DATASET) for stem, query in queries.items()
+        stem: fixture_file(query.fixture_source, DATASET)
+        for stem, query in queries.items()
     }
     matches = {}
     for obj in manifests:
@@ -73,9 +74,15 @@ def fixtures_for_snapshot(config, snapshot, queries):
             or manifest["postgres_major"] != snapshot["pg_major"]
         ):
             continue
-        for stem in pending.keys() & manifest["workloads"].keys():
-            fixture = manifest["workloads"][stem]
-            if fixture["sql"] == pending[stem] and fixture["k"] == queries[stem].k:
+        for stem in list(pending):
+            query = queries[stem]
+            fixture = manifest["workloads"].get(query.fixture_stem)
+            if (
+                fixture
+                and fixture["sql"] == pending[stem]
+                and fixture["k"] == query.k
+                and fixture["vector"] == query.vector_name
+            ):
                 matches[stem] = source, manifest
                 del pending[stem]
         if not pending:
@@ -83,14 +90,14 @@ def fixtures_for_snapshot(config, snapshot, queries):
     return matches
 
 
-def download_fixtures(work, stem, source, manifest):
+def download_fixtures(work, stem, fixture_stem, source, manifest):
     """Download both Parquets and verify them against the published manifest."""
-    root = work / stem
-    files = workload_fixtures(root, stem, manifest["size"])
+    root = work / fixture_stem
+    files = workload_fixtures(root, fixture_stem, manifest["size"])
     prefix = source.rsplit("/", 1)[0]
     for kind, path in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
-        metadata = manifest["workloads"][stem][kind]
+        metadata = manifest["workloads"][fixture_stem][kind]
         subprocess.run(
             [
                 "aws",
@@ -104,6 +111,9 @@ def download_fixtures(work, stem, source, manifest):
         )
         if fixture_file(path, work) != metadata:
             raise ValueError(f"{source}: bad checksum or path for {path.name}")
+    if fixture_stem != stem:
+        target = workload_fixtures(root, stem, manifest["size"])
+        shutil.copyfile(files["ground_truth"], target["ground_truth"])
     return root, duckdb.read_parquet(str(files["query_vectors"])).limit(1).fetchall()[
         0
     ][1]
@@ -194,7 +204,9 @@ def time_operating_points(command, output, stem, name):
 def sweep_workload(args, stem, query, match, options):
     """Tune one query with an index-backed vector plan."""
     source, manifest = match
-    root, vector = download_fixtures(args.work / "fixtures", stem, source, manifest)
+    root, vector = download_fixtures(
+        args.work / "fixtures", stem, query.fixture_stem, source, manifest
+    )
     plan = explain(args.url, query, vector)
     (args.output / f"{stem}.explain.txt").write_text(plan)
     grouped = re.search(r"PgSearchScan:.*\bdistinct_by=", plan)

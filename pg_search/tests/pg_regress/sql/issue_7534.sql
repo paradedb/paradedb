@@ -28,10 +28,26 @@ SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE null_limit(NULL);
 EXECUTE null_limit(20);
 EXECUTE null_limit(1);
+-- An unbounded scan must read past the first chunk.
+SET paradedb.max_topk_chunk_size = 1;
 EXECUTE null_limit(NULL);
 EXECUTE null_offset(NULL, 1);
+RESET paradedb.max_topk_chunk_size;
 EXECUTE null_offset(1, NULL);
 
+-- A NULL offset must preserve the finite TopK bound.
+DO $$
+DECLARE
+    plan_line text;
+BEGIN
+    FOR plan_line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE null_offset(1, NULL)' LOOP
+        IF trim(plan_line) = 'TopK Limit: 1' THEN
+            RETURN;
+        END IF;
+    END LOOP;
+    RAISE EXCEPTION 'expected TopK Limit: 1 for LIMIT 1 OFFSET NULL';
+END;
+$$;
 SET plan_cache_mode = force_custom_plan;
 EXECUTE null_limit(NULL);
 

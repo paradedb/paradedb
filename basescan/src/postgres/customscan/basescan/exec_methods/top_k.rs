@@ -392,9 +392,7 @@ impl ExecMethod for TopKScanExecState {
                 ..
             } = state.exec_method_type
         {
-            // A NULL LIMIT or OFFSET parameter leaves K unresolved. PostgreSQL treats
-            // `LIMIT NULL` as no limit, so scan every match and let the outer Limit
-            // node apply the bounds.
+            // LIMIT NULL is unbounded. The outer Limit node still applies OFFSET.
             self.limit = Some(
                 limit_offset
                     .resolve_mut(estate)

@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796959095152,
+  "lastUpdate": 1797390424477,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -114222,6 +114222,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16483061555-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797390421727,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 1675.2789190664093,
+            "unit": "median tps",
+            "extra": "avg tps: 1687.6946596854846, max tps: 1867.4598427928775, count: 59233"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - tps",
+            "value": 7.02587519834459,
+            "unit": "median tps",
+            "extra": "avg tps: 7.083607977319247, max tps: 7.66265492176345, count: 59233"
+          },
+          {
+            "name": "Single Insert - Primary - tps",
+            "value": 1801.6714283261047,
+            "unit": "median tps",
+            "extra": "avg tps: 1799.2232340867333, max tps: 1809.8483512395787, count: 59233"
+          },
+          {
+            "name": "Single Update - Primary - tps",
+            "value": 2644.9190147288264,
+            "unit": "median tps",
+            "extra": "avg tps: 2590.9087999172293, max tps: 2837.3065408529696, count: 59233"
+          }
+        ],
+        "publication_id": "16956978783-tps"
       }
     ],
     "pg_search wide-table.toml Performance - Other Metrics": [
@@ -161918,6 +161965,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16483061555-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797390424348,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Background Merger - Primary - background_merging",
+            "value": 0,
+            "unit": "median background_merging",
+            "extra": "avg background_merging: 0.0004895919504330356, max background_merging: 1.0, count: 59233"
+          },
+          {
+            "name": "Background Merger - Primary - cpu",
+            "value": 4.5845275,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.280074983666419, max cpu: 9.7859335, count: 59233"
+          },
+          {
+            "name": "Background Merger - Primary - mem",
+            "value": 31.13671875,
+            "unit": "median mem",
+            "extra": "avg mem: 31.127782443907957, max mem: 31.13671875, count: 59233"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 4.599904,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.680386279889679, max cpu: 9.810936, count: 59233"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 44.4609375,
+            "unit": "median mem",
+            "extra": "avg mem: 44.44270798161498, max mem: 44.4609375, count: 59233"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 45048,
+            "unit": "median block_count",
+            "extra": "avg block_count: 44807.52745935543, max block_count: 45048.0, count: 59233"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 11,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 11.539192679756217, max segment_count: 18.0, count: 59233"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - cpu",
+            "value": 23.255816,
+            "unit": "median cpu",
+            "extra": "avg cpu: 22.999001549880095, max cpu: 34.285717, count: 59233"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - mem",
+            "value": 40.109375,
+            "unit": "median mem",
+            "extra": "avg mem: 40.07958058641298, max mem: 40.109375, count: 59233"
+          },
+          {
+            "name": "Single Insert - Primary - cpu",
+            "value": 4.597701,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.437630110609087, max cpu: 9.2708845, count: 59233"
+          },
+          {
+            "name": "Single Insert - Primary - mem",
+            "value": 44.21875,
+            "unit": "median mem",
+            "extra": "avg mem: 44.18590302280823, max mem: 44.21875, count: 59233"
+          },
+          {
+            "name": "Single Update - Primary - cpu",
+            "value": 4.58891,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.470251455304051, max cpu: 9.805924, count: 59233"
+          },
+          {
+            "name": "Single Update - Primary - mem",
+            "value": 44.4609375,
+            "unit": "median mem",
+            "extra": "avg mem: 44.46018688906522, max mem: 44.4609375, count: 59233"
+          }
+        ],
+        "publication_id": "16956978783-other"
       }
     ],
     "pg_search background-merge.toml Performance - TPS": [

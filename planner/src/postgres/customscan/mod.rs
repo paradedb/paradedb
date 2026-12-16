@@ -399,26 +399,27 @@ impl CreateUpperPathsHookArgs {
         false
     }
 
-    pub unsafe fn has_int8_sum_aggregate(&self) -> bool {
+    pub unsafe fn has_int8_sum_min_max_aggregate(&self) -> bool {
         let parse = self.root().parse;
         if parse.is_null() {
             return false;
         }
 
-        let is_int8_sum = |node: *mut pg_sys::Node| {
+        let is_int8_agg = |node: *mut pg_sys::Node| {
             crate::nodecast!(Aggref, node).is_some_and(|aggref| {
-                (*aggref).aggfnoid.to_u32() == pg_sys::F_SUM_INT8
-                    && PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
-                        .iter_ptr()
-                        .any(|arg| {
-                            aggregatescan::join_targetlist::unwrap_to_var((*arg).expr.cast())
-                                .is_some()
-                        })
+                matches!(
+                    (*aggref).aggfnoid.to_u32(),
+                    pg_sys::F_SUM_INT8 | pg_sys::F_MIN_INT8 | pg_sys::F_MAX_INT8
+                ) && PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
+                    .iter_ptr()
+                    .any(|arg| {
+                        aggregatescan::join_targetlist::unwrap_to_var((*arg).expr.cast()).is_some()
+                    })
             })
         };
 
-        (!(*parse).targetList.is_null() && (*parse).targetList.any(is_int8_sum))
-            || (!(*parse).havingQual.is_null() && (*parse).havingQual.any(is_int8_sum))
+        (!(*parse).targetList.is_null() && (*parse).targetList.any(is_int8_agg))
+            || (!(*parse).havingQual.is_null() && (*parse).havingQual.any(is_int8_agg))
     }
 
     pub unsafe fn has_date_group(&self) -> bool {

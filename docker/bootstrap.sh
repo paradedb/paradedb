@@ -103,13 +103,9 @@ psql -d postgres -c "CREATE EXTENSION IF NOT EXISTS pg_cron;"
 # Load ParadeDB and third-party extensions into template1 and $POSTGRES_DB.
 initialize() {
   psql -v ON_ERROR_STOP=1 -d "$1" <<-'EOSQL'
-    SELECT 'CREATE EXTENSION IF NOT EXISTS vector'
-    FROM pg_available_extension_versions AS version
-    JOIN pg_available_extensions AS extension
-      ON version.name = extension.name AND version.version = extension.default_version
-    WHERE version.name = 'pg_search' AND 'vector' = ANY(version.requires)
-    \gexec
-    CREATE EXTENSION IF NOT EXISTS pg_search;
+    -- We keep CASCADE here to be compatible with older releases, when pgvector was required.
+    -- Once we start upgrading from 0.28.0 onwards, we can remove this.
+    CREATE EXTENSION IF NOT EXISTS pg_search CASCADE;
     CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
 EOSQL
 }

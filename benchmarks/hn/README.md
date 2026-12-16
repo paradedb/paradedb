@@ -30,12 +30,6 @@ restore the heap, build the index, and publish the snapshot on a miss (pass
 `-f rebuild_index=true` to force a rebuild; index build metrics are only published
 on misses).
 
-A manual run can select `postgres_version=19` for ParadeDB or VectorChord.
-It requires a PostgreSQL 19 heap at
-`s3://paradedb-benchmark/snapshots/pg19/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`.
-The run uses the latest backup in that repository and skips updating the
-published benchmark baseline.
-
 ## Workloads and results
 
 Six workloads cover timestamp ranges at 10%, 1%, and 0.1% selectivity, and exact

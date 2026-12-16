@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use crate::api::{HashSet, OrderByFeature, OrderByInfo};
+use crate::api::{HashSet, OrderByInfo};
 use crate::customscan::builders::custom_path::{CustomPathBuilder, OrderByStyle};
 use crate::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::customscan::aggregatescan::{CustomScanBuildError, CustomScanClause};
@@ -29,8 +29,12 @@ use pgrx::pg_sys;
 
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OrderByClause {
+    /// The pathkeys that the path declares as its order: the leading
+    /// `query_pathkeys` that name a field of the query's `ORDER BY`.
+    /// `query_pathkeys` can also hold the order that a `GROUP BY`, a set
+    /// operation or a merge join wants, and the scan does not sort by it (#6616).
     #[serde(skip)]
-    pathkeys: Option<PathKeyInfo>,
+    pushed_pathkeys: Vec<OrderByStyle>,
     orderby_info: Vec<OrderByInfo>,
     has_orderby: bool,
 }
@@ -40,7 +44,7 @@ impl OrderByClause {
     /// but we couldn't extract it for pushdown (e.g., ORDER BY on aggregates)
     pub fn unpushable() -> Self {
         Self {
-            pathkeys: None,
+            pushed_pathkeys: Vec::new(),
             orderby_info: Vec::new(),
             has_orderby: true,
         }
@@ -62,11 +66,9 @@ impl CustomScanClause for OrderByClause {
         &self,
         mut builder: CustomPathBuilder<CS>,
     ) -> CustomPathBuilder<CS> {
-        if let Some(pathkeys) = self.pathkeys.as_ref().and_then(|pki| pki.pathkeys()) {
-            for pathkey_style in pathkeys {
-                builder = builder.add_path_key(pathkey_style);
-            }
-        };
+        for pathkey_style in &self.pushed_pathkeys {
+            builder = builder.add_path_key(pathkey_style);
+        }
 
         builder
     }
@@ -103,19 +105,8 @@ impl CustomScanClause for OrderByClause {
             )
         };
 
-        let orderby_info = OrderByStyle::extract_orderby_info(pathkeys.pathkeys())
-            .into_iter()
-            .filter(|info| {
-                if let OrderByFeature::Field {
-                    name: field_name, ..
-                } = &info.feature
-                {
-                    sort_fields.contains(field_name.as_ref())
-                } else {
-                    false
-                }
-            })
-            .collect::<Vec<_>>();
+        let pushed_pathkeys = leading_pathkeys_in_sort_clause(&pathkeys, &sort_fields);
+        let orderby_info = OrderByStyle::extract_orderby_info(Some(&pushed_pathkeys));
 
         let has_orderby = unsafe { !parse.is_null() && !(*parse).sortClause.is_null() };
 
@@ -127,9 +118,33 @@ impl CustomScanClause for OrderByClause {
         }
 
         Ok(Self {
-            pathkeys: Some(pathkeys),
+            pushed_pathkeys,
             orderby_info,
             has_orderby,
         })
+    }
+}
+
+/// The leading pathkeys that name a field of the query's `ORDER BY`. The scan
+/// sorts by those fields only, so it cannot declare any pathkey after the first
+/// one that is not such a field.
+fn leading_pathkeys_in_sort_clause(
+    pathkeys: &PathKeyInfo,
+    sort_fields: &HashSet<String>,
+) -> Vec<OrderByStyle> {
+    let Some(pathkeys) = pathkeys.pathkeys() else {
+        return Vec::new();
+    };
+    pathkeys
+        .iter()
+        .take_while(|style| is_sort_clause_field(style, sort_fields))
+        .cloned()
+        .collect()
+}
+
+fn is_sort_clause_field(style: &OrderByStyle, sort_fields: &HashSet<String>) -> bool {
+    match style {
+        OrderByStyle::Field { name, .. } => sort_fields.contains(name.as_ref()),
+        _ => false,
     }
 }

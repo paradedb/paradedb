@@ -219,8 +219,12 @@ def sweep_workload(args, stem, query, match, options):
         query,
         profile_toml(manifest, root, query, len(vector), options),
     )
-    # Grouped scans lack the per-segment telemetry expected by pdbench's audit.
-    audit = ["--explain-sample", "0"] if grouped else []
+    # Grouped plans can lack the stage timings required by pdbench's audit.
+    audit = (
+        ["--explain-sample", "0"]
+        if grouped or re.search(r"\b(?:HashAggregate|GroupAggregate)\b", plan)
+        else []
+    )
     command = [
         "pdbench",
         "search",

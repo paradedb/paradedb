@@ -1091,10 +1091,12 @@ fn pdb_agg_window_declines(mut conn: PgConnection, #[case] call: &str) {
     let error = query
         .fetch_result::<(i64, serde_json::Value)>(&mut conn)
         .expect_err("the query must not run");
+    let code = error.as_database_error().and_then(|error| error.code());
+    assert_eq!(code.as_deref(), Some("0A000"), "{error}");
     assert!(
         error
             .to_string()
-            .contains("pdb.agg() must be handled by ParadeDB's custom scan"),
+            .contains("pdb.agg() was not handled by a ParadeDB scan"),
         "{error}"
     );
 }

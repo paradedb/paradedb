@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- When no ParadeDB scan runs a `pdb.agg()` call, the error now includes the planner's reason, such as a window aggregate whose `LIMIT` is in an outer query. When the reason is unknown, the error names the scan settings that are off, or says how to find the reason. The error code is now `0A000` (`feature_not_supported`). The Join Scan warning now says that the `LIMIT` must be a constant or a parameter in the same `SELECT` as the window aggregate. Planner warnings that a query records before it first reads tokenizer options in a session are no longer lost.

@@ -115,6 +115,32 @@ def classify(info):
     return ""
 
 
+def prepare_drizzle_snippet(source):
+    """Capture complete index-builder expressions so the harness can migrate them."""
+    pattern = re.compile(r"^indexing(?=\s*\.paradedbIndex)[\s\S]*?;", re.MULTILINE)
+
+    fixtures = {
+        "mockItems": "mock_items",
+        "arrayDemo": "array_demo",
+        "documentChunks": "document_chunks",
+    }
+    table_ref = re.compile(r"\b(" + "|".join(fixtures) + r")\.")
+
+    def capture_index(match):
+        expression = match.group()[:-1]
+        tables = set(table_ref.findall(expression))
+        if len(tables) != 1:
+            raise ValueError("Drizzle index must reference exactly one fixture table")
+        table = fixtures[tables.pop()]
+        expression = table_ref.sub("docsTable.", expression)
+        return (
+            f'docsIndexes.push({{ table: "{table}", '
+            f"build: (docsTable) => {expression} }});"
+        )
+
+    return pattern.sub(capture_index, source)
+
+
 def codegroup_name(path, index):
     """Build a stable identity for a page CodeGroup."""
     return path.with_suffix("").as_posix().replace("/", "__") + f"__group-{index:03d}"

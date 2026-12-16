@@ -21,17 +21,30 @@ WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
 
-await client.query(`
-  EXPLAIN (COSTS OFF)
-  SELECT id FROM mock_items
-  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-`);
+const query = items
+  .select("id")
+  .where((f) =>
+    search.matchAny(
+      f.description,
+      search.expand("couch", "shop_synonyms", "rule"),
+    ),
+  );
+
+await db.query(
+  db.raw.sql`EXPLAIN (COSTS OFF) ${query}`
+    .returnsRow({ "QUERY PLAN": "pg/text@1" })
+    .build(),
+);
 ```
 
 ```ts Drizzle
-var query = db
+import { sql } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
+const query = db
   .select({ id: mockItems.id })
   .from(mockItems)
   .where(
@@ -41,15 +54,16 @@ var query = db
     ),
   );
 
-console.log(await diagnostics.explain(db, query));
+await db.execute(sql`EXPLAIN (COSTS OFF) ${query}`);
 ```
 
 ```python Django
 from paradedb import Expand, MatchAny, ParadeDB
 
-print(MockItem.objects.filter(
-    description=ParadeDB(MatchAny(Expand("couch", ShopSynonym, "rule")))
-).values("id").explain(costs=False))
+query = MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Expand('couch', ShopSynonym, 'rule')))
+).values('id')
+print(query.explain(costs=False))
 ```
 
 ```python SQLAlchemy
@@ -67,7 +81,6 @@ print(paradedb_explain(session, stmt))
 query = MockItem.search(:description)
                 .match_any(ParadeDB.expand("couch", ShopSynonym, :rule))
                 .select(:id)
-
 puts query.explain("COSTS OFF").inspect
 ```
 

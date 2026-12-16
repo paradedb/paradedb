@@ -184,12 +184,15 @@ await client.query(
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
+import { indexing } from "@paradedb/drizzle-paradedb";
 
-await db.execute(sql`
-  CREATE INDEX document_chunks_search_idx ON document_chunks
-  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
-`);
+indexing
+  .paradedbIndex("document_chunks_search_idx")
+  .on(
+    documentChunks.id,
+    documentChunks.documentId,
+    indexing.vectorField(documentChunks.embedding, "cosine"),
+  );
 ```
 
 Map the table in the same REPL:
@@ -407,7 +410,12 @@ await db.query(
 ```
 
 ```ts Drizzle
-var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
+import { min } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
+const distance = min(
+  search.cosineDistance(documentChunks.embedding, [1, 0, 0]),
+).mapWith(Number);
 
 await db
   .select({ documentId: documentChunks.documentId, distance })
@@ -428,6 +436,7 @@ DocumentChunk.objects.values("document_id").annotate(
 
 ```python SQLAlchemy
 from sqlalchemy import Float, func, select
+from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -444,28 +453,29 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0])
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0]).minimum
 
-DocumentChunk.select(:document_id, distance.minimum.as("distance"))
+DocumentChunk.select(:document_id, distance.as("distance"))
              .group(:document_id)
              .order(:distance, :document_id)
              .limit(2)
+             .to_a
 ```
 
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 0, 0 };
 
-PrintResults(await dbContext.DocumentChunks
+var results = await dbContext.Set<DocumentChunk>()
     .GroupBy(chunk => chunk.DocumentId)
     .Select(group => new
     {
         DocumentId = group.Key,
-        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding))
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding)),
     })
     .OrderBy(row => row.Distance)
     .ThenBy(row => row.DocumentId)
     .Take(2)
-    .ToListAsync());
+    .ToListAsync();
 ```
 
 </CodeGroup>
@@ -503,7 +513,12 @@ await db.query(
 ```
 
 ```ts Drizzle
-var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
+import { isNotNull, min } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
+const distance = min(
+  search.cosineDistance(documentChunks.embedding, [1, 0, 0]),
+).mapWith(Number);
 
 await db
   .select({ documentId: documentChunks.documentId, distance })
@@ -525,6 +540,7 @@ DocumentChunk.objects.filter(document_id__isnull=False).values("document_id").an
 
 ```python SQLAlchemy
 from sqlalchemy import Float, func, select
+from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -542,30 +558,31 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0])
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0]).minimum
 
-DocumentChunk.select(:document_id, distance.minimum.as("distance"))
+DocumentChunk.select(:document_id, distance.as("distance"))
              .where.not(document_id: nil)
              .group(:document_id)
              .order(:distance, :document_id)
              .limit(2)
+             .to_a
 ```
 
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 0, 0 };
 
-PrintResults(await dbContext.DocumentChunks
+var results = await dbContext.Set<DocumentChunk>()
     .Where(chunk => chunk.DocumentId != null)
     .GroupBy(chunk => chunk.DocumentId)
     .Select(group => new
     {
         DocumentId = group.Key,
-        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding))
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding)),
     })
     .OrderBy(row => row.Distance)
     .ThenBy(row => row.DocumentId)
     .Take(2)
-    .ToListAsync());
+    .ToListAsync();
 ```
 
 </CodeGroup>

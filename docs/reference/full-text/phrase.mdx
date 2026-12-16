@@ -395,7 +395,7 @@ await db
 from paradedb import ParadeDB, Phrase, Slop
 
 MockItem.objects.filter(
-    description=ParadeDB(Phrase(Slop(['shoes', 'running'], 2)))
+    description=ParadeDB(Phrase(Slop(('shoes', 'running'), 2)))
 ).values('description', 'rating', 'category')
 ```
 

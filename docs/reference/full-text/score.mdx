@@ -707,6 +707,9 @@ await db.query(
 ```
 
 ```ts Drizzle
+import { asc, desc } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+
 await db
   .select({
     id: mockItems.id,
@@ -732,6 +735,7 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -759,18 +763,18 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-PrintResults(await dbContext
+await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
-    .OrderByDescending(item => EF.Functions.Score(item.Id))
-    .ThenBy(item => item.Id)
     .Select(item => new
     {
         item.Id,
         Score = EF.Functions.Score(item.Id),
         Explanation = EF.Functions.ExplainScore(item.Id),
     })
+    .OrderByDescending(item => item.Score)
+    .ThenBy(item => item.Id)
     .Take(1)
-    .ToListAsync());
+    .ToListAsync();
 ```
 
 </CodeGroup>

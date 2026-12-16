@@ -18,7 +18,7 @@
   },
   "favicon": "/favicon.png",
   "banner": {
-    "content": "[ParadeDB Cloud is now available in private preview](https://auth.paradedb.com/sign-up)",
+    "content": "[ParadeDB Cloud is now available in public preview](https://auth.paradedb.com/sign-up)",
     "dismissible": false
   },
   "navigation": {

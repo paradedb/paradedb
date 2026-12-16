@@ -2373,7 +2373,7 @@ pub fn try_dynamic_filter_pushdown(
 /// columns and values keep the segment; the row filters and the parent operator stay exact.
 pub struct DynamicSegmentPruner {
     sources: Box<[Arc<DynamicFilterPhysicalExpr>]>,
-    tracker: Option<DynamicFilterTracker>,
+    trackers: Vec<DynamicFilterTracker>,
     kept: Option<SegmentOrdinal>,
     rejected: HashSet<SegmentOrdinal>,
     reported: usize,
@@ -2391,16 +2391,19 @@ impl DynamicSegmentPruner {
         if sources.is_empty() || !crate::gucs::enable_segment_pruning() {
             return None;
         }
-        let tracker = sources.iter().find_map(|source| {
-            let source = Arc::clone(source) as Arc<dyn PhysicalExpr>;
-            match DynamicFilterTracking::classify(&source) {
-                DynamicFilterTracking::Watching(tracker) => Some(tracker),
-                DynamicFilterTracking::Static | DynamicFilterTracking::AllComplete => None,
-            }
-        });
+        let trackers = sources
+            .iter()
+            .filter_map(|source| {
+                let source = Arc::clone(source) as Arc<dyn PhysicalExpr>;
+                match DynamicFilterTracking::classify(&source) {
+                    DynamicFilterTracking::Watching(tracker) => Some(tracker),
+                    DynamicFilterTracking::Static | DynamicFilterTracking::AllComplete => None,
+                }
+            })
+            .collect();
         Some(Self {
             sources,
-            tracker,
+            trackers,
             kept: None,
             rejected: HashSet::default(),
             reported: 0,
@@ -2414,12 +2417,10 @@ impl DynamicSegmentPruner {
         segment: SegmentOrdinal,
         schema: &SchemaRef,
     ) -> bool {
-        if self
-            .tracker
-            .as_mut()
-            .is_some_and(DynamicFilterTracker::changed)
-        {
-            self.kept = None;
+        for tracker in &mut self.trackers {
+            if tracker.changed() {
+                self.kept = None;
+            }
         }
         if self.kept == Some(segment) {
             return true;

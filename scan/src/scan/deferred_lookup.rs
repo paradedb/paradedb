@@ -250,6 +250,10 @@ pub fn rebuild_missing_ffhelpers(
     Ok(())
 }
 
+/// The maximum number of equivalent orderings that can be added to the equivalence properties
+/// returned by `preservered_ordering`
+const MAX_EQUIVALENT_ORDERINGS: usize = 32;
+
 /// Carries the input's output ordering onto `output_schema` for a node that keeps row order
 /// and only changes column types, so DataFusion does not add a sort above it.
 pub fn preserved_ordering(
@@ -281,12 +285,12 @@ fn with_equal_columns(
     input_schema: &SchemaRef,
     output_schema: &SchemaRef,
 ) -> Vec<LexOrdering> {
-    let mut orderings = vec![ordering.clone()];
+    let mut orderings = vec![ordering.to_vec()];
     for (i, sort_expr) in ordering.iter().enumerate() {
         let Some(class) = eq_group.get_equivalence_class(&sort_expr.expr) else {
             continue;
         };
-        let eq_orderings = class
+        let eq_members = class
             .iter()
             // get class member column expressions that are not `sort_expr` and are the same type in both
             // the input and output schemas
@@ -298,18 +302,25 @@ fn with_equal_columns(
                             && output_schema.field(c.index()).data_type()
                                 == input_schema.field(c.index()).data_type()
                     })
-            })
-            .filter_map(|m| {
-                let mut alt = ordering.to_vec();
+            });
+
+        let mut grow = Vec::new();
+        'members: for member in eq_members {
+            for base in orderings.iter() {
+                if orderings.len() + grow.len() >= MAX_EQUIVALENT_ORDERINGS {
+                    break 'members;
+                }
+                let mut alt = base.to_vec();
                 alt[i] = PhysicalSortExpr {
-                    expr: Arc::clone(m),
+                    expr: Arc::clone(member),
                     options: sort_expr.options,
                 };
-                LexOrdering::new(alt)
-            });
-        orderings.extend(eq_orderings);
+                grow.push(alt);
+            }
+        }
+        orderings.extend(grow);
     }
-    orderings
+    orderings.into_iter().filter_map(LexOrdering::new).collect()
 }
 
 /// Whether `ordering` can be carried from the `input_schema` to the `output_schema`.

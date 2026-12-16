@@ -49,17 +49,20 @@ LIMIT 10;
 
 ```ts Prisma
 import { db } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
 
+// The Prisma contract maps mock_items_geo with a point column named location.
 await db.query(
-  db.raw.sql`
-  SELECT id, description
-  FROM mock_items_geo
-  WHERE description ||| ${"running shoes"}
-    AND location <@ circle(point(50, 20), 4)
-  ORDER BY id
-  LIMIT 10;
-`
-    .returnsRow({ id: "pg/int8@1", description: "pg/text@1" })
+  db.sql.public.mock_items_geo
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.location} <@ circle(point(50, 20), 4)`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
     .build(),
 );
 ```
@@ -226,17 +229,21 @@ LIMIT 10;
 
 ```ts Prisma
 import { db } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
 
+// The Prisma contract maps mock_items_paths with an ltree column named path.
+const path = "Products.Footwear";
 await db.query(
-  db.raw.sql`
-  SELECT id, description
-  FROM mock_items_paths
-  WHERE description ||| ${"running shoes"}
-    AND path <@ ${"Products.Footwear"}::ltree
-  ORDER BY id
-  LIMIT 10;
-`
-    .returnsRow({ id: "pg/int4@1", description: "pg/text@1" })
+  db.sql.public.mock_items_paths
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.path} <@ ${path}::ltree`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
     .build(),
 );
 ```

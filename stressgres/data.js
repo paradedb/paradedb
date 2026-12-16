@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797390484705,
+  "lastUpdate": 1797390511253,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -546336,6 +546336,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16482647866-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797390508492,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 27.850828388250715,
+            "unit": "median tps",
+            "extra": "avg tps: 64.65198839498326, max tps: 702.1008351783863, count: 58691"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 12.772673679229968,
+            "unit": "median tps",
+            "extra": "avg tps: 33.99462421165015, max tps: 463.4423923215312, count: 58691"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 82.46404149895365,
+            "unit": "median tps",
+            "extra": "avg tps: 230.10688750522573, max tps: 1216.3436079959931, count: 58691"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 12.453075663306494,
+            "unit": "median tps",
+            "extra": "avg tps: 31.247163098872296, max tps: 364.8801269623376, count: 58691"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 31.973520791597505,
+            "unit": "median tps",
+            "extra": "avg tps: 68.20293710829708, max tps: 684.6449195686326, count: 58691"
+          }
+        ],
+        "publication_id": "16956349038-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -562222,6 +562275,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16482647866-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "paradedb-github-bot[bot]",
+            "username": "paradedb-github-bot[bot]",
+            "email": "282009505+paradedb-github-bot[bot]@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "23dc366399d4a9aa48b9832bfc78d0fffe8c410f",
+          "message": "chore: Generate Dockerfiles for v0.28.1 (#8066)\n\nUpdates generated Dockerfiles for v0.28.1 after the Docker images were\npublished.\n\nCo-authored-by: paradedb-github-bot[bot] <282009505+paradedb-github-bot[bot]@users.noreply.github.com>",
+          "timestamp": "2026-12-16T00:16:32Z",
+          "url": "https://github.com/paradedb/paradedb/commit/23dc366399d4a9aa48b9832bfc78d0fffe8c410f"
+        },
+        "date": 1797390511140,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 115.7421875,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 108.46889881966571, max partition_index_size:MB: 157.2578125, count: 58691"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 18.34687,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.130729761052425, max cpu: 32.030506, count: 58691"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 88.1875,
+            "unit": "median mem",
+            "extra": "avg mem: 84.78635918677907, max mem: 155.234375, count: 58691"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 22.955523,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.655192696490356, max cpu: 36.940838, count: 58691"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 110.60546875,
+            "unit": "median mem",
+            "extra": "avg mem: 105.69479435997427, max mem: 178.609375, count: 58691"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 4.610951,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.809784320276659, max cpu: 32.32323, count: 58691"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 90.68359375,
+            "unit": "median mem",
+            "extra": "avg mem: 81.19004896939053, max mem: 161.4453125, count: 58691"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 22.955523,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.37438223348262, max cpu: 32.35436, count: 58691"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 105.39453125,
+            "unit": "median mem",
+            "extra": "avg mem: 100.63361909460139, max mem: 173.40625, count: 58691"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.911695,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.208195770084906, max cpu: 32.338787, count: 58691"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 101.99609375,
+            "unit": "median mem",
+            "extra": "avg mem: 98.59424943773321, max mem: 168.0625, count: 58691"
+          }
+        ],
+        "publication_id": "16956349038-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

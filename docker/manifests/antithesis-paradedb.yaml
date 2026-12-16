@@ -11,7 +11,7 @@
 #   cluster:
 #     instances: 1
 #     imageName: us-central1-docker.pkg.dev/molten-verve-216720/paradedb-repository/paradedb
-#     storage: { size: 256Mi }
+#     storage: { size: 2Gi }
 #     affinity: { topologyKey: topology.kubernetes.io/zone }
 #     env:
 #       - { name: RUST_BACKTRACE, value: "1" }
@@ -381,7 +381,7 @@ spec:
   postgresUID: 999
   postgresGID: 999
   storage:
-    size: 256Mi
+    size: 2Gi
   affinity:
     topologyKey: topology.kubernetes.io/zone
   env:

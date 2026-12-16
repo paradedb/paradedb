@@ -9,10 +9,6 @@ There are two flavors of files generated:
 - `paradedb`: The default ParadeDB Docker image, published to `paradedb/paradedb`. Includes Barman Cloud which is used in our CNPG deployments.
 - `official`: The image for Docker Official Images which will be published to `paradedb` once approved by Docker. Initializes `pg_search` in `template1`, `paradedb`, and `POSTGRES_DB`.
 
-The default image ships pgvector and initializes it only when the packaged
-`pg_search` release requires it. To opt in, run `CREATE EXTENSION vector`.
-The official image does not include pgvector.
-
 ## Source Image
 
 `Dockerfile.source` compiles a selected source revision inside Docker and overlays it onto a released ParadeDB image for workload testing. Set `DST=true` to build the instrumented `dst` profile with split debug symbols in `/symbols`. DST runs currently use Antithesis, which injects `libvoidstar` at runtime. The build verifies coverage instrumentation and unresolved Rust symbols before shipping the image.

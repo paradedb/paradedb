@@ -12,9 +12,7 @@ ParadeDB has native support for datasets with multiple embeddings per document. 
 
 We recommend a normalized schema where each chunk is stored as its own row and shares a `document_id` with the other chunks from the same document.
 
-<CodeGroup>
-
-```sql SQL
+```sql
 CREATE TABLE document_chunks (
   id bigint PRIMARY KEY,
   document_id bigint,
@@ -29,131 +27,7 @@ INSERT INTO document_chunks (id, document_id, embedding) VALUES
   (5, NULL, '[0.95, 0.1, 0]');
 ```
 
-```ts Prisma
-import { client } from "./db.ts";
-
-await client.query(`
-CREATE TABLE document_chunks (
-  id bigint PRIMARY KEY,
-  document_id bigint,
-  embedding pdb.vector(3) NOT NULL
-);
-
-INSERT INTO document_chunks (id, document_id, embedding) VALUES
-  (1, 101, '[1, 0, 0]'),
-  (2, 101, '[0.98, 0.1, 0]'),
-  (3, 102, '[0.8, 0.6, 0]'),
-  (4, 103, '[0, 1, 0]'),
-  (5, NULL, '[0.95, 0.1, 0]');
-`);
-```
-
-```ts Drizzle
-import { sql } from "drizzle-orm";
-
-await db.transaction(async (tx) => {
-  await tx.execute(sql`
-    CREATE TABLE document_chunks (
-      id bigint PRIMARY KEY,
-      document_id bigint,
-      embedding pdb.vector(3) NOT NULL
-    )
-  `);
-  await tx.execute(sql`
-    INSERT INTO document_chunks (id, document_id, embedding) VALUES
-      (1, 101, '[1, 0, 0]'),
-      (2, 101, '[0.98, 0.1, 0]'),
-      (3, 102, '[0.8, 0.6, 0]'),
-      (4, 103, '[0, 1, 0]'),
-      (5, NULL, '[0.95, 0.1, 0]')
-  `);
-});
-```
-
-```python Django
-from django.db import connection, transaction
-
-with transaction.atomic(), connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE TABLE document_chunks (
-          id bigint PRIMARY KEY,
-          document_id bigint,
-          embedding pdb.vector(3) NOT NULL
-        )
-    """)
-    cursor.execute("""
-        INSERT INTO document_chunks (id, document_id, embedding) VALUES
-          (1, 101, '[1, 0, 0]'),
-          (2, 101, '[0.98, 0.1, 0]'),
-          (3, 102, '[0.8, 0.6, 0]'),
-          (4, 103, '[0, 1, 0]'),
-          (5, NULL, '[0.95, 0.1, 0]')
-    """)
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE TABLE document_chunks (
-          id bigint PRIMARY KEY,
-          document_id bigint,
-          embedding pdb.vector(3) NOT NULL
-        )
-    """))
-    conn.execute(text("""
-        INSERT INTO document_chunks (id, document_id, embedding) VALUES
-          (1, 101, '[1, 0, 0]'),
-          (2, 101, '[0.98, 0.1, 0]'),
-          (3, 102, '[0.8, 0.6, 0]'),
-          (4, 103, '[0, 1, 0]'),
-          (5, NULL, '[0.95, 0.1, 0]')
-    """))
-```
-
-```ruby Rails
-connection = ActiveRecord::Base.connection
-connection.transaction do
-  connection.execute <<~SQL
-    CREATE TABLE document_chunks (
-      id bigint PRIMARY KEY,
-      document_id bigint,
-      embedding pdb.vector(3) NOT NULL
-    )
-  SQL
-  connection.execute <<~SQL
-    INSERT INTO document_chunks (id, document_id, embedding) VALUES
-      (1, 101, '[1, 0, 0]'),
-      (2, 101, '[0.98, 0.1, 0]'),
-      (3, 102, '[0.8, 0.6, 0]'),
-      (4, 103, '[0, 1, 0]'),
-      (5, NULL, '[0.95, 0.1, 0]')
-  SQL
-end
-```
-
-```cs EF Core
-await using var transaction = await dbContext.Database.BeginTransactionAsync();
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE TABLE document_chunks (
-      id bigint PRIMARY KEY,
-      document_id bigint,
-      embedding pdb.vector(3) NOT NULL
-    )
-    """);
-await dbContext.Database.ExecuteSqlRawAsync("""
-    INSERT INTO document_chunks (id, document_id, embedding) VALUES
-      (1, 101, '[1, 0, 0]'),
-      (2, 101, '[0.98, 0.1, 0]'),
-      (3, 102, '[0.8, 0.6, 0]'),
-      (4, 103, '[0, 1, 0]'),
-      (5, NULL, '[0.95, 0.1, 0]')
-    """);
-await transaction.CommitAsync();
-```
-
-</CodeGroup>
+The ORM examples use `DocumentChunk` (`documentChunks` in Drizzle) for `document_chunks`.
 
 Both `document_id` and `embedding` must be in the ParadeDB index.
 

@@ -118,14 +118,11 @@ drop_snippet_indexes() {
   run_psql_file "${SCRIPT_DIR}/drop_code_snippet_indexes.sql"
 }
 
-# Setup examples create their own table or index; queries use the complete fixture.
+# Index examples create their own index; queries use the complete fixture.
 create_snippet_synonyms() {
   local snippet_file="${1:-}"
   case "${snippet_file##*/}" in
     reference__full-text__synonyms__getting-started__group-001.*)
-      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-drop.sql"
-      ;;
-    reference__full-text__synonyms__getting-started__group-002.*)
       run_psql_file "${VERIFY_DIR}/fixtures/synonyms-table.sql"
       ;;
     *)
@@ -137,10 +134,10 @@ create_snippet_synonyms() {
 create_snippet_chunks() {
   local snippet_file="$1"
   case "${snippet_file##*/}" in
-    reference__vector__chunked-search__group-001.*)
+    reference__vector__chunked-search__fence-001.sql)
       run_psql_file "${VERIFY_DIR}/fixtures/chunks-drop.sql"
       ;;
-    reference__vector__chunked-search__group-002.*)
+    reference__vector__chunked-search__group-001.*)
       run_psql_file "${VERIFY_DIR}/fixtures/chunks-table.sql"
       ;;
     reference__vector__chunked-search__*)

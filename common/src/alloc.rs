@@ -32,8 +32,7 @@ use std::marker::PhantomData;
 /// in use, so checking them never has to walk up a chain of parents.
 ///
 /// `scope_used` is i64 to allow for sub-zero values. This will happen when memory allocated in an
-/// enclosing scope (or on another thread) is freed in this one. Memory crossing threads shouldn't
-/// happen in production contexts, but is quite common in tests.
+/// enclosing scope (or on another thread) is freed in this one.
 pub struct Budget {
     soft_budget: Cell<usize>,
     hard_budget: Cell<usize>,

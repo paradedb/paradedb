@@ -150,5 +150,117 @@ LIMIT 5;
 (5 rows)
 
 RESET paradedb.enable_custom_scan;
+-- The same shape with the inner join on two keys, and both `users` keys as tie-breakers. After
+-- ProjectionPushdown both keys can normalize to their `products` side, so the ordering needs
+-- both swapped back to `users` to survive the outer join's projection, not just one.
+CREATE TABLE issue_7994_mk_users (
+    id BIGINT PRIMARY KEY, tenant INT, name TEXT, age INT, embedding vector(3)
+);
+CREATE TABLE issue_7994_mk_products (id BIGINT PRIMARY KEY, tenant INT, age INT);
+CREATE TABLE issue_7994_mk_orders   (id BIGINT PRIMARY KEY, tenant INT);
+-- Embeddings repeat every 5 rows, so rows tie on distance and the tie-breakers decide the order.
+INSERT INTO issue_7994_mk_users
+SELECT i, i % 3, 'bob', i, format('[1,1,%s]', i % 5 + 1)::vector FROM generate_series(1, 20) i;
+INSERT INTO issue_7994_mk_products SELECT i, i % 3, i + 1 FROM generate_series(1, 20) i;
+INSERT INTO issue_7994_mk_orders   SELECT i, i % 3 FROM generate_series(1, 20) i;
+CREATE INDEX issue_7994_mk_users_idx ON issue_7994_mk_users
+USING paradedb (id, tenant, (name::pdb.literal), age, embedding vector_cosine_ops)
+WITH (target_segment_count = 2);
+WARNING:  only 2 parallel workers were available for index build
+CREATE INDEX issue_7994_mk_products_idx ON issue_7994_mk_products USING paradedb (id, tenant, age);
+CREATE INDEX issue_7994_mk_orders_idx   ON issue_7994_mk_orders   USING paradedb (id, tenant);
+SELECT count(*) > 1 AS multiple_segments FROM paradedb.index_info('issue_7994_mk_users_idx');
+WARNING:  paradedb.index_info() uses the deprecated ParadeDB V1 API. Replace this call with the pdb function shown in the HINT.
+ multiple_segments 
+-------------------
+ t
+(1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT u.id, u.tenant
+FROM issue_7994_mk_users u
+JOIN issue_7994_mk_products p ON u.id = p.id AND u.tenant = p.tenant AND u.age < p.age
+JOIN issue_7994_mk_orders   o ON p.id = o.id AND p.tenant = o.tenant
+WHERE u.name IS NOT NULL OR o.id @@@ pdb.all()
+ORDER BY u.embedding <=> '[1,1,1]', u.tenant, u.id
+LIMIT 5;
+                                                                                                           QUERY PLAN                                                                                                           
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (u INNER p) INNER o
+   Join Cond: p.id = o.id, p.tenant = o.tenant, u.id = p.id, u.tenant = p.tenant
+   Join Filter: (u.age < p.age)
+   Join Predicate: (heap:(u.name IS NOT NULL) OR o:{"with_index":{"query":{"all":{"field":"id"}}}})
+   Limit: 5
+   Order By: embedding <=> vector asc, u.tenant asc, u.id asc
+   DataFusion Physical Plan: 
+     : ┌───── DistributedExec
+     : │ ProjectionExec: expr=[id@1 as col_1, tenant@2 as col_2, NULL as col_3, ctid_0@0 as ctid_0]
+     : │   SortPreservingMergeExec: [pdb.vector_score(u)@3 DESC NULLS LAST, tenant@2 ASC NULLS LAST, id@1 ASC NULLS LAST], fetch=5
+     : │     [Stage 3] => NetworkCoalesceExec: output_partitions=2, input_tasks=2
+     : └──────────────────────────────────────────────────
+     :   ┌───── Stage 3 ── tasks=2, partitions=2
+     :   │ HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, id@5), (tenant@1, tenant@6)], filter=name@0 IS NOT NULL OR __o_2_tag_0@1, projection=[ctid_0@4, id@5, tenant@6, pdb.vector_score(u)@8], fetch=5
+     :   │   CoalescePartitionsExec
+     :   │     [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=1
+     :   │   TantivyDecodeExec: decode=[name]
+     :   │     TantivyFetchExec: fetch=[name]
+     :   │       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, id@1), (tenant@1, tenant@2)], filter=age@0 < age@1, projection=[ctid_0@4, id@5, tenant@6, name@8, pdb.vector_score(u)@9, id@0, tenant@1, ctid_1@3]
+     :   │         CoalescePartitionsExec
+     :   │           [Stage 2] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=1
+     :   │         VisibilityFilterExec: tables=[u]
+     :   │           DistributedLeafExec:
+     :   │             t0: PgSearchScan: table=u, segments=2, lazy_sort=100000, dynamic_filters=2, query="all"
+     :   │             t1: PgSearchScan: table=u, segments=2, lazy_sort=100000, dynamic_filters=2, query="all"
+     :   └──────────────────────────────────────────────────
+     :     ┌───── Stage 1 ── tasks=1, partitions=2
+     :     │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
+     :     │   VisibilityFilterExec: tables=[o]
+     :     │     DistributedLeafExec:
+     :     │       t0: PgSearchScan: table=o, segments=1, tag_0={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     └──────────────────────────────────────────────────
+     :     ┌───── Stage 2 ── tasks=1, partitions=2
+     :     │ BroadcastExec: input_partitions=1, consumer_tasks=2, output_partitions=2
+     :     │   VisibilityFilterExec: tables=[p]
+     :     │     DistributedLeafExec:
+     :     │       t0: PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all"
+     :     └──────────────────────────────────────────────────
+(39 rows)
+
+SELECT u.id, u.tenant, round((u.embedding <=> '[1,1,1]')::numeric, 5) AS distance
+FROM issue_7994_mk_users u
+JOIN issue_7994_mk_products p ON u.id = p.id AND u.tenant = p.tenant AND u.age < p.age
+JOIN issue_7994_mk_orders   o ON p.id = o.id AND p.tenant = o.tenant
+WHERE u.name IS NOT NULL OR o.id @@@ pdb.all()
+ORDER BY u.embedding <=> '[1,1,1]', u.tenant, u.id
+LIMIT 5;
+ id | tenant | distance 
+----+--------+----------
+ 15 |      0 |  0.00000
+ 10 |      1 |  0.00000
+  5 |      2 |  0.00000
+ 20 |      2 |  0.00000
+  6 |      0 |  0.05719
+(5 rows)
+
+SET paradedb.enable_custom_scan = off;
+SELECT u.id, u.tenant, round((u.embedding <=> '[1,1,1]')::numeric, 5) AS distance
+FROM issue_7994_mk_users u
+JOIN issue_7994_mk_products p ON u.id = p.id AND u.tenant = p.tenant AND u.age < p.age
+JOIN issue_7994_mk_orders   o ON p.id = o.id AND p.tenant = o.tenant
+WHERE u.name IS NOT NULL OR o.id @@@ pdb.all()
+ORDER BY u.embedding <=> '[1,1,1]', u.tenant, u.id
+LIMIT 5;
+ id | tenant | distance 
+----+--------+----------
+ 15 |      0 |  0.00000
+ 10 |      1 |  0.00000
+  5 |      2 |  0.00000
+ 20 |      2 |  0.00000
+  6 |      0 |  0.05719
+(5 rows)
+
+RESET paradedb.enable_custom_scan;
 RESET paradedb.mpp_min_rows;
 DROP TABLE issue_7994_users, issue_7994_products, issue_7994_orders;
+DROP TABLE issue_7994_mk_users, issue_7994_mk_products, issue_7994_mk_orders;

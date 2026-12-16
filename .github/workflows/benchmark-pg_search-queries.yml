@@ -130,8 +130,8 @@ jobs:
       DATASET_SIZE: ${{ matrix.size }}
       INDEX_LAYOUT: ${{ matrix.index }}
       QUERY_FILTER: ${{ inputs.query_filter }}
-      WARMUP_SECONDS: "2"
-      DURATION_SECONDS: "8"
+      WARMUP_SECONDS: "10"
+      DURATION_SECONDS: "50"
       PROFILE_DURATION_SECONDS: "5"
       PUBLISH_BASELINE: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (inputs.publish_baseline && inputs.size == 'all' && inputs.query_filter == '')) }}
 

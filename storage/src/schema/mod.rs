@@ -674,6 +674,30 @@ impl SearchField {
         }
     }
 
+    /// Whether a `TermSetQuery` on this field must bypass the fast-field string dictionary and
+    /// read inverted-index postings instead.
+    ///
+    /// ParadeDB registers the deprecated `"raw"` tokenizer (`SearchTokenizer::Raw`) with
+    /// lowercase/stemmer filters enabled under the name `"raw"`, so postings hold lowercased
+    /// tokens while a `"raw"` fast field stores un-lowercased values. Because both sides report
+    /// the name `"raw"`, Tantivy's `ExactFastField::Infer` would wrongly query the fast-field
+    /// dictionary instead of postings.
+    pub fn term_set_requires_inverted_index(&self) -> bool {
+        if !self.is_tokenized_text() {
+            return false;
+        }
+        match self.field_entry.field_type() {
+            FieldType::Str(opts) => matches!(
+                (
+                    opts.fast_field_normalizer_name(),
+                    opts.get_indexing_options(),
+                ),
+                (Some(norm), Some(idx)) if norm == idx.tokenizer()
+            ),
+            _ => false,
+        }
+    }
+
     /// Whether this field's `.stats` min/max order the way query values compare, so a
     /// comparison against them can prove a segment holds no matching value. `is_sortable` does
     /// not advertise IP fields, but their fast-field and query representations are both
@@ -970,5 +994,75 @@ mod tests {
         let schema = builder.build();
         let sf = super::SearchField::for_testing(field, &schema, field_type, field_config);
         assert_eq!(sf.exact_fast_field_for_term_set(), expected);
+    }
+
+    #[rstest]
+    #[case::raw_tokenizer_raw_fast(
+        SearchFieldType::Text(pg_sys::TEXTOID),
+        SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "raw" }, "fast": true }
+        })),
+        true
+    )]
+    #[case::raw_tokenizer_lowercase_fast(
+        SearchFieldType::Text(pg_sys::TEXTOID),
+        SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "raw" }, "fast": true, "normalizer": "lowercase" }
+        })),
+        false
+    )]
+    #[case::raw_tokenizer_not_fast(
+        SearchFieldType::Text(pg_sys::TEXTOID),
+        SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "raw" }, "fast": false }
+        })),
+        false
+    )]
+    #[case::raw_tokenizer_lowercase_false_raw_fast(
+        SearchFieldType::Text(pg_sys::TEXTOID),
+        SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "raw", "lowercase": false }, "fast": true }
+        })),
+        false
+    )]
+    #[case::keyword_tokenizer_raw_fast(
+        SearchFieldType::Text(pg_sys::TEXTOID),
+        SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "keyword" }, "fast": true, "normalizer": "raw" }
+        })),
+        false
+    )]
+    #[case::default_tokenizer_raw_fast(
+        SearchFieldType::Text(pg_sys::TEXTOID),
+        SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "default" }, "fast": true, "normalizer": "raw" }
+        })),
+        false
+    )]
+    #[case::numeric_default(
+        SearchFieldType::I64(pg_sys::INT8OID),
+        SearchFieldConfig::default_numeric(),
+        false
+    )]
+    fn test_term_set_requires_inverted_index(
+        #[case] field_type: SearchFieldType,
+        #[case] field_config: SearchFieldConfig,
+        #[case] expected: bool,
+    ) {
+        let mut builder = tantivy::schema::Schema::builder();
+        let field = match &field_config {
+            SearchFieldConfig::Text { .. } => {
+                let opts: TextOptions = field_config.clone().into();
+                builder.add_text_field("f", opts)
+            }
+            SearchFieldConfig::Numeric { .. } => {
+                let opts: NumericOptions = field_config.clone().into();
+                builder.add_i64_field("f", opts)
+            }
+            _ => unreachable!("unexpected SearchFieldConfig variant in test"),
+        };
+        let schema = builder.build();
+        let sf = super::SearchField::for_testing(field, &schema, field_type, field_config);
+        assert_eq!(sf.term_set_requires_inverted_index(), expected);
     }
 }

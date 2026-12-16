@@ -44,7 +44,7 @@ pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-use crate::schema::SearchIndexSchema;
+use crate::schema::{SearchField, SearchIndexSchema};
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -59,7 +59,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
-    Query as TantivyQuery, QueryParser, TermSetQuery,
+    InvertedIndexTermSetQuery, Query as TantivyQuery, QueryParser, TermSetQuery,
 };
 use tantivy::{
     Searcher, Term,
@@ -1920,54 +1920,19 @@ impl SearchQueryInput {
             SearchQueryInput::TermSet { termset } => {
                 let term_count = termset.values().map(|s| s.len()).sum();
                 check_term_set_size(term_count);
-                let mut terms = Vec::with_capacity(term_count);
-                let mut saw_str_field = false;
-                let mut all_str_fields_exact = true;
+                let mut entries = Vec::with_capacity(termset.len());
                 for (field, values) in termset.iter() {
                     let search_field = schema
                         .search_field(field.root())
                         .ok_or_else(|| QueryError::NonIndexedField(field.clone()))?;
-
-                    let field_type = search_field.field_entry().field_type();
-                    if matches!(field_type, tantivy::schema::FieldType::Str(_)) {
-                        saw_str_field = true;
-                        all_str_fields_exact &= search_field.exact_fast_field_for_term_set()
-                            == tantivy::query::ExactFastField::Available;
-                    }
-                    for value in values {
-                        // A number that no integer of the field equals matches nothing, so it is
-                        // left out.
-                        if numeric::is_outside_int_domain(value, &search_field.field_type()) {
-                            continue;
-                        }
-
-                        // The tantivy `FieldType` can't tell a scaled `Numeric64` or an encoded
-                        // `NumericBytes` column from a plain `I64` or `Bytes` one, so the term has
-                        // to be converted from the schema-level type, same as a single `Term`.
-                        let value = numeric::convert_value_for_field(
-                            value.clone(),
-                            &search_field.field_type(),
-                            index_created_by_version,
-                        )?;
-
-                        let term = value_to_term(
-                            search_field.field(),
-                            &value,
-                            field_type,
-                            field.path().as_deref(),
-                            index_created_by_version,
-                        )?;
-                        terms.push(term);
-                    }
+                    entries.push((search_field, field.path(), values.as_slice()));
                 }
-                let exact_fast_field = if saw_str_field && all_str_fields_exact {
-                    tantivy::query::ExactFastField::Available
-                } else {
-                    tantivy::query::ExactFastField::Infer
-                };
-                let query = Box::new(SharedTermSetQuery(Arc::new(
-                    TermSetQuery::new(terms).with_exact_fast_field(exact_fast_field),
-                )));
+                let query = build_term_set_query(
+                    entries
+                        .iter()
+                        .map(|(sf, path, vals)| (sf, path.as_deref(), *vals)),
+                    index_created_by_version,
+                )?;
 
                 Ok(builder.build_leaf(query, || "TermSet Query".to_string(), cloned_for_estimate))
             }
@@ -2071,6 +2036,129 @@ impl SearchQueryInput {
             expr_context,
             planstate,
         )
+    }
+}
+
+pub(super) fn build_term_set_query<'a>(
+    entries: impl IntoIterator<Item = (&'a SearchField, Option<&'a str>, &'a [PdbOwnedValue])>,
+    index_created_by_version: Option<Version>,
+) -> Result<Box<dyn TantivyQuery>> {
+    let mut inverted_terms = Vec::new();
+    let mut fast_terms = Vec::new();
+    let mut saw_fast_str_field = false;
+    let mut all_fast_str_fields_exact = true;
+    for (search_field, path, values) in entries {
+        let field_type = search_field.field_entry().field_type();
+        let use_inverted_index = search_field.term_set_requires_inverted_index();
+        if !use_inverted_index && matches!(field_type, tantivy::schema::FieldType::Str(_)) {
+            saw_fast_str_field = true;
+            all_fast_str_fields_exact &= search_field.exact_fast_field_for_term_set()
+                == tantivy::query::ExactFastField::Available;
+        }
+        let target = if use_inverted_index {
+            &mut inverted_terms
+        } else {
+            &mut fast_terms
+        };
+        for value in values {
+            // A number that no integer of the field equals matches nothing, so it is left out.
+            if numeric::is_outside_int_domain(value, &search_field.field_type()) {
+                continue;
+            }
+
+            // The tantivy `FieldType` can't tell a scaled `Numeric64` or an encoded
+            // `NumericBytes` column from a plain `I64` or `Bytes` one, so the term has
+            // to be converted from the schema-level type, same as a single `Term`.
+            let value = numeric::convert_value_for_field(
+                value.clone(),
+                &search_field.field_type(),
+                index_created_by_version,
+            )?;
+
+            let term = value_to_term(
+                search_field.field(),
+                &value,
+                field_type,
+                path,
+                index_created_by_version,
+            )?;
+            target.push(term);
+        }
+    }
+    let exact_fast_field = if saw_fast_str_field && all_fast_str_fields_exact {
+        tantivy::query::ExactFastField::Available
+    } else {
+        tantivy::query::ExactFastField::Infer
+    };
+    match (inverted_terms.is_empty(), fast_terms.is_empty()) {
+        (false, true) => Ok(Box::new(SharedInvertedIndexTermSetQuery::new(
+            inverted_terms,
+        ))),
+        (true, _) => Ok(Box::new(SharedTermSetQuery(Arc::new(
+            TermSetQuery::new(fast_terms).with_exact_fast_field(exact_fast_field),
+        )))),
+        (false, false) => {
+            let subqueries: Vec<(Occur, Box<dyn TantivyQuery>)> = vec![
+                (
+                    Occur::Should,
+                    Box::new(SharedInvertedIndexTermSetQuery::new(inverted_terms)),
+                ),
+                (
+                    Occur::Should,
+                    Box::new(SharedTermSetQuery(Arc::new(
+                        TermSetQuery::new(fast_terms).with_exact_fast_field(exact_fast_field),
+                    ))),
+                ),
+            ];
+            Ok(Box::new(ConstScoreQuery::new(
+                BooleanQuery::with_minimum_required_clauses(subqueries, 1),
+                1.0,
+            )))
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SharedInvertedIndexTermSetQuery(Arc<(InvertedIndexTermSetQuery, Vec<Term>)>);
+
+impl SharedInvertedIndexTermSetQuery {
+    fn new(terms: Vec<Term>) -> Self {
+        let query = InvertedIndexTermSetQuery::new(terms.iter().cloned());
+        Self(Arc::new((query, terms)))
+    }
+}
+
+impl tantivy::query::Query for SharedInvertedIndexTermSetQuery {
+    fn weight(
+        &self,
+        enable_scoring: tantivy::query::EnableScoring<'_>,
+    ) -> tantivy::Result<Box<dyn tantivy::query::Weight>> {
+        self.0.0.weight(enable_scoring)
+    }
+
+    fn query_terms(
+        &self,
+        field: Field,
+        _segment_reader: &tantivy::SegmentReader,
+        visitor: &mut dyn FnMut(&Term, bool),
+    ) {
+        for term in &self.0.1 {
+            if term.field() == field {
+                visitor(term, false);
+            }
+        }
+    }
+
+    fn count(&self, searcher: &Searcher) -> tantivy::Result<usize> {
+        self.0.0.count(searcher)
+    }
+
+    fn explain(
+        &self,
+        searcher: &Searcher,
+        doc_address: tantivy::DocAddress,
+    ) -> tantivy::Result<tantivy::query::Explanation> {
+        self.0.0.explain(searcher, doc_address)
     }
 }
 
@@ -3197,6 +3285,134 @@ mod tests {
             tantivy::Term::from_field_i64(field, i64::MAX)
         );
         assert!(term(PdbOwnedValue::U64(1 << 63)).is_err());
+    }
+
+    #[test]
+    fn raw_tokenized_fast_term_set_matches_lowercase_postings() {
+        use super::build_term_set_query;
+        use crate::schema::{SearchField, SearchFieldConfig, SearchFieldType};
+        use pgrx::pg_sys;
+        use tantivy::collector::Count;
+        use tantivy::doc;
+        use tantivy::query::TermQuery;
+        use tantivy::schema::{IndexRecordOption, Schema, TextOptions};
+
+        let raw_cfg = SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "raw" }, "fast": true }
+        }));
+        let kw_cfg = SearchFieldConfig::from_json(serde_json::json!({
+            "Text": { "tokenizer": { "type": "keyword" }, "fast": true }
+        }));
+        let id_cfg = SearchFieldConfig::default_numeric();
+
+        let raw_tok = raw_cfg.tokenizer().unwrap().clone();
+        let kw_tok = kw_cfg.tokenizer().unwrap().clone();
+
+        let mut builder = Schema::builder();
+        let ticker_field = builder.add_text_field("ticker", TextOptions::from(raw_cfg.clone()));
+        let kw_field = builder.add_text_field("kw", TextOptions::from(kw_cfg.clone()));
+        let id_field =
+            builder.add_i64_field("id", tantivy::schema::NumericOptions::from(id_cfg.clone()));
+        let schema = builder.build();
+
+        let mut index = tantivy::Index::create_in_ram(schema.clone());
+        index.set_tokenizers(tokenizers::create_tokenizer_manager(vec![raw_tok, kw_tok]));
+        let mut writer = index.writer(15_000_000).unwrap();
+        writer
+            .add_document(doc!(ticker_field => "ABC", kw_field => "ABC", id_field => 1_i64))
+            .unwrap();
+        writer
+            .add_document(doc!(ticker_field => "XYZ", kw_field => "XYZ", id_field => 2_i64))
+            .unwrap();
+        writer.commit().unwrap();
+
+        let reader = index.reader().unwrap();
+        let searcher = reader.searcher();
+
+        let ticker_sf = SearchField::for_testing(
+            ticker_field,
+            &schema,
+            SearchFieldType::Text(pg_sys::TEXTOID),
+            raw_cfg,
+        );
+        let kw_sf = SearchField::for_testing(
+            kw_field,
+            &schema,
+            SearchFieldType::Text(pg_sys::TEXTOID),
+            kw_cfg,
+        );
+        let id_sf = SearchField::for_testing(
+            id_field,
+            &schema,
+            SearchFieldType::I64(pg_sys::INT8OID),
+            id_cfg,
+        );
+
+        let abc_lower = [PdbOwnedValue::Str("abc".to_string())];
+        let abc_upper = [PdbOwnedValue::Str("ABC".to_string())];
+
+        // Control: single TermQuery on postings matches lowercase "abc" and not "ABC".
+        assert_eq!(
+            searcher
+                .search(
+                    &TermQuery::new(
+                        tantivy::Term::from_field_text(ticker_field, "abc"),
+                        IndexRecordOption::WithFreqs
+                    ),
+                    &Count
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            searcher
+                .search(
+                    &TermQuery::new(
+                        tantivy::Term::from_field_text(ticker_field, "ABC"),
+                        IndexRecordOption::WithFreqs
+                    ),
+                    &Count
+                )
+                .unwrap(),
+            0
+        );
+
+        // Regression (#7736): term_set on raw-tokenized fast field must agree with term.
+        let ts_lower =
+            build_term_set_query([(&ticker_sf, None, abc_lower.as_slice())], None).unwrap();
+        assert_eq!(searcher.search(&*ts_lower, &Count).unwrap(), 1);
+
+        let ts_upper =
+            build_term_set_query([(&ticker_sf, None, abc_upper.as_slice())], None).unwrap();
+        assert_eq!(searcher.search(&*ts_upper, &Count).unwrap(), 0);
+
+        // Keyword fast field stays case-preserving exact match.
+        let kw_lower = build_term_set_query([(&kw_sf, None, abc_lower.as_slice())], None).unwrap();
+        assert_eq!(searcher.search(&*kw_lower, &Count).unwrap(), 0);
+        let kw_upper = build_term_set_query([(&kw_sf, None, abc_upper.as_slice())], None).unwrap();
+        assert_eq!(searcher.search(&*kw_upper, &Count).unwrap(), 1);
+
+        // Mixed multi-field term_set (raw text + i64) matches via both clauses.
+        let id_two = [PdbOwnedValue::I64(2)];
+        let mixed = build_term_set_query(
+            [
+                (&ticker_sf, None, abc_lower.as_slice()),
+                (&id_sf, None, id_two.as_slice()),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(searcher.search(&*mixed, &Count).unwrap(), 2);
+
+        // `must_not` exclusion with raw-tokenized fast-field term_set also matches lowercase postings.
+        let excluded = tantivy::query::BooleanQuery::new(vec![
+            (
+                tantivy::query_grammar::Occur::Must,
+                Box::new(tantivy::query::AllQuery),
+            ),
+            (tantivy::query_grammar::Occur::MustNot, ts_lower),
+        ]);
+        assert_eq!(searcher.search(&excluded, &Count).unwrap(), 1);
     }
 
     #[pg_test]

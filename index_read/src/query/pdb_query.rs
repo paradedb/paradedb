@@ -59,7 +59,7 @@ use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
     Query as TantivyQuery, Query, QueryParser, RangeQuery, RegexPhraseQuery, RegexQuery,
-    SynonymQuery, TermQuery, TermSetQuery,
+    SynonymQuery, TermQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
 use tantivy::schema::{Field, FieldType, Type};
@@ -818,7 +818,7 @@ impl pdb::Query {
             } => Box::new(regex_phrase(&field, schema, regexes, slop, max_expansions)?),
             pdb::Query::Term { value } => term(field, schema, index_created_by_version, &value)?,
             pdb::Query::TermSet { terms } => {
-                Box::new(term_set(field, schema, index_created_by_version, terms)?)
+                term_set(field, schema, index_created_by_version, terms)?
             }
         };
 
@@ -1066,34 +1066,16 @@ fn term_set(
     schema: &SearchIndexSchema,
     index_created_by_version: Option<Version>,
     terms: Vec<PdbOwnedValue>,
-) -> anyhow::Result<TermSetQuery> {
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
     crate::query::check_term_set_size(terms.len());
     let search_field = schema
         .search_field(&field)
         .expect("field should exist in schema");
-    let field_type = search_field.field_entry().field_type();
-    let tantivy_field = search_field.field();
-    let search_field_type = search_field.field_type();
 
-    // Convert terms based on field type (uses same logic as term())
-    let converted_terms = terms
-        .into_iter()
-        // A number that no integer of the field equals matches nothing, so it is left out.
-        .filter(|term| !is_outside_int_domain(term, &search_field_type))
-        .map(|term| convert_value_for_field(term, &search_field_type, index_created_by_version))
-        .collect::<anyhow::Result<Vec<PdbOwnedValue>>>()?;
-
-    Ok(TermSetQuery::new(converted_terms.into_iter().map(|term| {
-        value_to_term(
-            tantivy_field,
-            &term,
-            field_type,
-            field.path().as_deref(),
-            index_created_by_version,
-        )
-        .expect("could not convert argument to search term")
-    }))
-    .with_exact_fast_field(search_field.exact_fast_field_for_term_set()))
+    crate::query::build_term_set_query(
+        [(&search_field, field.path().as_deref(), terms.as_slice())],
+        index_created_by_version,
+    )
 }
 
 fn term(

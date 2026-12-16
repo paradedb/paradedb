@@ -69,7 +69,8 @@ Diagnostics include fixtures, plans, raw reports, k6 dashboards, and database lo
 
 ## Fixtures
 
-- Heap: `s3://paradedb-benchmark/snapshots/pg18/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
+- PG19 heap (latest backup): `s3://paradedb-benchmark/snapshots/pg19/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
+- PG18 heap: `s3://paradedb-benchmark/snapshots/pg18/hackernews/vector/v1/28m/39152428323-1/pg_backrest/`
   (stanza `bench`, backup `20261018-214625F`).
 - Queries and ground truth: `s3://paradedb-benchmark/datasets/hackernews/vector/v1/`.
 

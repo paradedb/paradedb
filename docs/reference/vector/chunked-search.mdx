@@ -389,16 +389,19 @@ LIMIT 2;
 
 ```ts Prisma
 import { db } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
 
+// Map document_chunks in your Prisma contract with a nullable document_id.
 await db.query(
-  db.raw.sql`
-  SELECT document_id, MIN(embedding <=> ${JSON.stringify([1, 0, 0])}::pdb.vector) AS distance
-  FROM document_chunks
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2;
-`
-    .returnsRow({ document_id: "pg/int8@1", distance: "pg/float8@1" })
+  db.sql.public.document_chunks
+    .select((f, fn) => ({
+      document_id: f.document_id,
+      distance: fn.min(search.cosineDistance(f.embedding, [1, 0, 0])),
+    }))
+    .groupBy("document_id")
+    .orderBy("distance")
+    .orderBy("document_id")
+    .limit(2)
     .build(),
 );
 ```
@@ -482,17 +485,19 @@ LIMIT 2;
 
 ```ts Prisma
 import { db } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
 
 await db.query(
-  db.raw.sql`
-  SELECT document_id, MIN(embedding <=> ${JSON.stringify([1, 0, 0])}::pdb.vector) AS distance
-  FROM document_chunks
-  WHERE document_id IS NOT NULL
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2;
-`
-    .returnsRow({ document_id: "pg/int8@1", distance: "pg/float8@1" })
+  db.sql.public.document_chunks
+    .select((f, fn) => ({
+      document_id: f.document_id,
+      distance: fn.min(search.cosineDistance(f.embedding, [1, 0, 0])),
+    }))
+    .where((f, fn) => fn.ne(f.document_id, null))
+    .groupBy("document_id")
+    .orderBy("distance")
+    .orderBy("document_id")
+    .limit(2)
     .build(),
 );
 ```

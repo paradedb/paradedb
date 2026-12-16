@@ -445,28 +445,31 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
 
+// Map orders in your Prisma contract before joining it to mock_items.
 await db.query(
-  db.raw.sql`
-  SELECT
-    o.order_id,
-    o.customer_name,
-    m.description,
-    pdb.score(o.order_id) + pdb.score(m.id) AS score
-  FROM orders o
-  JOIN mock_items m ON o.product_id = m.id
-  WHERE o.customer_name ||| ${"Johnson"}
-    OR m.description ||| ${"running shoes"}
-  ORDER BY score DESC, o.order_id
-  LIMIT 5;
-`
-    .returnsRow({
-      order_id: "pg/int4@1",
-      customer_name: "pg/text@1",
-      description: "pg/text@1",
-      score: "pg/float4@1",
-    })
+  db.sql.public.orders
+    .innerJoin(items, (f, fn) => fn.eq(f.product_id, f.id))
+    .select((f, fn) => ({
+      order_id: f.order_id,
+      customer_name: f.customer_name,
+      description: f.description,
+      score:
+        fn.raw`${search.score(f.order_id)} + ${search.score(f.id)}`.returns(
+          "pg/float4@1",
+        ),
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.customer_name, "Johnson"),
+        search.matchAny(f.description, "running shoes"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("order_id")
+    .limit(5)
     .build(),
 );
 ```

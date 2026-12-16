@@ -21,21 +21,13 @@ WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
 ```ts Prisma
-import { client, db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
+import { client } from "./db.ts";
 
-const query = db.toSql(
-  items
-    .select("id")
-    .where((f) =>
-      search.matchAny(
-        f.description,
-        search.expand("couch", "shop_synonyms", "rule"),
-      ),
-    )
-    .build(),
-);
-await client.query(`EXPLAIN (COSTS OFF) ${query.sql}`, [...query.params]);
+await client.query(`
+  EXPLAIN (COSTS OFF)
+  SELECT id FROM mock_items
+  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
+`);
 ```
 
 ```ts Drizzle

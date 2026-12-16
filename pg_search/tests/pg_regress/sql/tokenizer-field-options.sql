@@ -24,6 +24,11 @@ SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';
 DROP INDEX record_idx;
 
 SELECT 'a'::pdb.simple('record=basic', 'record=freq')::text[];
+SELECT 'a'::pdb.simple('lowercase=true', 'lowercase=false')::text[];
+SELECT 'a'::pdb.simple('columnar=true', 'columnar=true')::text[];
+SELECT 'a'::pdb.ngram('min=1', 'max=3', 'min=2')::text[];
+SELECT 'a'::pdb.literal('alias=x', 'alias=y')::text[];
+SELECT 'a'::pdb.simple('expand_dots=true', 'expand_dots=false')::text[];
 DROP TABLE record_items;
 
 -- expand_dots

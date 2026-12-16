@@ -817,17 +817,13 @@ pub(crate) mod pdb {
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn literal_typmod_in<'a>(typmod_parts: Array<'a, &'a CStr>) -> i32 {
     let parsed_typmod = ParsedTypmod::try_from(&typmod_parts).unwrap();
-    let mut seen = Vec::new();
     let allowed = (0..parsed_typmod.len()).all(|i| {
         let prop = &parsed_typmod[i];
-        let valid = match prop.key() {
+        match prop.key() {
             Some("alias") => true,
             Some("expand_dots") => prop.as_bool().is_some(),
             _ => false,
-        };
-        let first = !seen.contains(&prop.key());
-        seen.push(prop.key());
-        valid && first
+        }
     });
     if allowed {
         drop(parsed_typmod);

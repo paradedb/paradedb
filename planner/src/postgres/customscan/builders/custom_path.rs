@@ -56,30 +56,7 @@ impl OrderByStyle {
     }
 
     pub fn direction(&self) -> SortDirection {
-        let pathkey = self.pathkey();
-        assert!(!pathkey.is_null());
-        let pathkey = unsafe { &*pathkey };
-        let nulls_first = pathkey.pk_nulls_first;
-
-        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
-        let is_asc = match pathkey.pk_strategy as u32 {
-            pg_sys::BTLessStrategyNumber => true,
-            pg_sys::BTGreaterStrategyNumber => false,
-            value => panic!("unrecognized sort strategy number: {value}"),
-        };
-        #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
-        let is_asc = match pathkey.pk_cmptype {
-            pg_sys::CompareType::COMPARE_LT => true,
-            pg_sys::CompareType::COMPARE_GT => false,
-            value => panic!("unrecognized compare type: {value}"),
-        };
-
-        match (is_asc, nulls_first) {
-            (true, true) => SortDirection::AscNullsFirst,
-            (true, false) => SortDirection::AscNullsLast,
-            (false, true) => SortDirection::DescNullsFirst,
-            (false, false) => SortDirection::DescNullsLast,
-        }
+        pathkey_direction(self.pathkey())
     }
 
     /// Extract ORDER BY information from query pathkeys
@@ -90,6 +67,33 @@ impl OrderByStyle {
             .iter()
             .map(|style| style.into())
             .collect()
+    }
+}
+
+/// Extract the `SortDirection` encoded in a PostgreSQL `PathKey`.
+pub fn pathkey_direction(pathkey: *mut pg_sys::PathKey) -> SortDirection {
+    assert!(!pathkey.is_null());
+    let pathkey = unsafe { &*pathkey };
+    let nulls_first = pathkey.pk_nulls_first;
+
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+    let is_asc = match pathkey.pk_strategy as u32 {
+        pg_sys::BTLessStrategyNumber => true,
+        pg_sys::BTGreaterStrategyNumber => false,
+        value => panic!("unrecognized sort strategy number: {value}"),
+    };
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
+    let is_asc = match pathkey.pk_cmptype {
+        pg_sys::CompareType::COMPARE_LT => true,
+        pg_sys::CompareType::COMPARE_GT => false,
+        value => panic!("unrecognized compare type: {value}"),
+    };
+
+    match (is_asc, nulls_first) {
+        (true, true) => SortDirection::AscNullsFirst,
+        (true, false) => SortDirection::AscNullsLast,
+        (false, true) => SortDirection::DescNullsFirst,
+        (false, false) => SortDirection::DescNullsLast,
     }
 }
 
@@ -284,11 +288,11 @@ impl<CS: CustomScan> CustomPathBuilder<CS> {
         self.custom_path_node.path.total_cost
     }
 
-    pub fn add_path_key(mut self, style: &OrderByStyle) -> Self {
+    pub fn add_path_key(mut self, pathkey: *mut pg_sys::PathKey) -> Self {
         unsafe {
             let mut pklist =
                 PgList::<pg_sys::PathKey>::from_pg(self.custom_path_node.path.pathkeys);
-            pklist.push(style.pathkey());
+            pklist.push(pathkey);
 
             self.custom_path_node.path.pathkeys = pklist.into_pg();
         }

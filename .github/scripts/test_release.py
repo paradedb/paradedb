@@ -161,6 +161,118 @@ class UpgradeVersionSelectionTests(unittest.TestCase):
                 )
                 self.assertIsNone(release.latest_released_sql_version(root))
 
+    def test_upgrade_starting_versions_discovers_diverged_minor_tips(self):
+        """Discover baseline, latest, and any off-path prior-minor release tips."""
+        base_chain = [
+            ("0.25.11", "0.26.0"),
+            ("0.26.0", "0.26.1"),
+            ("0.26.1", "0.27.0"),
+            ("0.27.0", "0.27.1"),
+            ("0.27.1", "0.28.0"),
+            ("0.28.0", "0.28.1"),
+        ]
+        base_tags = [
+            "0.25.11",
+            "0.26.0",
+            "0.26.1",
+            "0.27.0",
+            "0.27.1",
+            "0.28.0",
+            "0.28.1",
+        ]
+        cases = [
+            (
+                "linear_chain_only_tests_baseline_and_latest",
+                base_chain,
+                base_tags,
+                "v0.26.0",
+                ["v0.26.0", "v0.28.1"],
+            ),
+            (
+                "main_with_post_branch_patch_and_bridge",
+                base_chain + [("0.27.1", "0.27.2"), ("0.27.2", "0.28.0")],
+                base_tags + ["0.27.2"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.2", "v0.28.1"],
+            ),
+            (
+                "release_branch_with_bridge_script_only",
+                base_chain + [("0.27.2", "0.28.0")],
+                base_tags + ["0.27.2"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.2", "v0.28.1"],
+            ),
+            (
+                "dead_end_patch_still_discovered_so_ci_catches_missing_bridge",
+                base_chain + [("0.27.1", "0.27.2")],
+                base_tags + ["0.27.2"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.2", "v0.28.1"],
+            ),
+            (
+                "multiple_diverged_patches_pick_newest_per_minor",
+                base_chain
+                + [
+                    ("0.27.1", "0.27.2"),
+                    ("0.27.2", "0.27.3"),
+                    ("0.27.2", "0.28.0"),
+                    ("0.27.3", "0.28.0"),
+                ],
+                base_tags + ["0.27.2", "0.27.3"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.3", "v0.28.1"],
+            ),
+            (
+                "untagged_or_unsynced_maintenance_tag_does_not_affect_older_checkout",
+                base_chain + [("0.27.1", "0.27.2"), ("0.27.2", "0.28.0")],
+                base_tags + ["0.27.2", "0.27.3"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.2", "v0.28.1"],
+            ),
+            (
+                "diverged_minor_older_than_baseline_is_ignored",
+                base_chain
+                + [
+                    ("0.25.11", "0.25.12"),
+                    ("0.25.12", "0.26.0"),
+                    ("0.27.1", "0.27.2"),
+                    ("0.27.2", "0.28.0"),
+                ],
+                base_tags + ["0.25.12", "0.27.2"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.2", "v0.28.1"],
+            ),
+            (
+                "older_release_branch_does_not_include_self_twice",
+                [
+                    ("0.26.0", "0.26.1"),
+                    ("0.26.1", "0.27.0"),
+                    ("0.27.0", "0.27.1"),
+                    ("0.27.1", "0.27.2"),
+                ],
+                ["0.26.0", "0.26.1", "0.27.0", "0.27.1", "0.27.2", "0.28.0"],
+                "v0.26.0",
+                ["v0.26.0", "v0.27.2"],
+            ),
+        ]
+        for name, edges, tags, since, expected in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                sql_dir = Path(directory) / "pg_search" / "sql"
+                sql_dir.mkdir(parents=True)
+                for src, dst in edges:
+                    (sql_dir / f"pg_search--{src}--{dst}.sql").touch()
+                with (
+                    patch.object(release, "get_git_tags", return_value=tags),
+                    contextlib.redirect_stdout(io.StringIO()) as output,
+                ):
+                    release.handle_upgrade_starting_versions_command(
+                        release.build_parser().parse_args(
+                            ["upgrade-starting-versions", "--since", since]
+                        ),
+                        Path(directory),
+                    )
+                self.assertEqual(output.getvalue().strip().splitlines(), expected)
+
 
 class ChangelogIndexingTests(unittest.TestCase):
     """Latest promotions and maintenance syncs preserve indexing policy."""

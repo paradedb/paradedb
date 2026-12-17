@@ -42,7 +42,8 @@ permissions:
   contents: read
 
 jobs:
-  # Test the newest release in this checkout's SQL chain and the pinned legacy release.
+  # Test the pinned legacy release, any diverged prior-minor tips in this checkout's
+  # SQL chain, and the newest release in this checkout's SQL chain.
   discover-upgrade-starting-points:
     name: Discover upgrade starting points
     runs-on: ubuntu-latest
@@ -61,20 +62,26 @@ jobs:
         id: compute
         run: |
           set -euo pipefail
-          LATEST_TAG=$(./scripts/release.sh latest-sql-version --released)
-          LATEST_PGRX=$(git show "$LATEST_TAG:Cargo.toml" | sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' | head -1)
-          if [ -z "$LATEST_PGRX" ]; then
-            echo "Could not determine pgrx version at $LATEST_TAG" >&2
+          # v0.25.0 is the first stable release with vector indexes and also
+          # preserves legacy tokenizer coverage.
+          ENTRIES=()
+          while IFS= read -r TAG; do
+            [ -n "$TAG" ] || continue
+            PGRX=$(git show "$TAG:Cargo.toml" | sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' | head -1)
+            if [ -z "$PGRX" ]; then
+              echo "Could not determine pgrx version at $TAG" >&2
+              exit 1
+            fi
+            echo "Resolved upgrade starting point tag=$TAG pgrx=$PGRX"
+            ENTRIES+=("$(jq -nc --arg v "$TAG" --arg p "$PGRX" '{ "pg_search_version": $v, "pgrx_version": $p }')")
+          done < <(./scripts/release.sh upgrade-starting-versions --since v0.25.0)
+
+          if [ "${#ENTRIES[@]}" -eq 0 ]; then
+            echo "Could not determine any upgrade starting points" >&2
             exit 1
           fi
-          echo "Resolved latest tag=$LATEST_TAG pgrx=$LATEST_PGRX"
 
-          # v0.25.0 is the first stable release with vector indexes and also
-          # preserves legacy tokenizer coverage. Dedup if it is the latest tag.
-          MATRIX=$(jq -nc --arg p "$LATEST_TAG" --arg pgrx "$LATEST_PGRX" '[
-            { "pg_search_version": "v0.25.0", "pgrx_version": "0.19.0" },
-            { "pg_search_version": $p, "pgrx_version": $pgrx }
-          ] | unique_by(.pg_search_version)')
+          MATRIX=$(printf '%s\n' "${ENTRIES[@]}" | jq -sc 'unique_by(.pg_search_version)')
           echo "prior_matrix=$MATRIX" >> $GITHUB_OUTPUT
 
   test-pg_search-upgrade:

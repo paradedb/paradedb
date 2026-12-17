@@ -512,15 +512,17 @@ pub enum VectorAssignmentMode {
 static VECTOR_ASSIGNMENT_MODE: GucSetting<VectorAssignmentMode> =
     GucSetting::<VectorAssignmentMode>::new(VectorAssignmentMode::Approximate);
 
-static VECTOR_ASSIGNMENT_MESO_PROBES: GucSetting<i32> =
-    GucSetting::<i32>::new(tantivy::vector::clustering::DEFAULT_APPROXIMATE_MESO_PROBES as i32);
+static VECTOR_ASSIGNMENT_MESO_PROBE_FRACTION: GucSetting<f64> = GucSetting::<f64>::new(
+    tantivy::vector::clustering::DEFAULT_APPROXIMATE_MESO_PROBE_FRACTION as f64,
+);
 
 /// Returns the SuperKMeans assignment mode configured for IVF index builds and merges.
 pub fn vector_assignment_mode() -> tantivy::vector::clustering::AssignmentMode {
     match VECTOR_ASSIGNMENT_MODE.get() {
         VectorAssignmentMode::Approximate => {
             tantivy::vector::clustering::AssignmentMode::Approximate {
-                meso_probes: VECTOR_ASSIGNMENT_MESO_PROBES.get().max(1) as usize,
+                meso_probe_fraction: (VECTOR_ASSIGNMENT_MESO_PROBE_FRACTION.get() as f32)
+                    .clamp(f32::MIN_POSITIVE, 1.0),
             }
         }
         VectorAssignmentMode::Exact => tantivy::vector::clustering::AssignmentMode::Exact,
@@ -1023,19 +1025,19 @@ pub fn init() {
     GucRegistry::define_enum_guc(
         c"paradedb.vector_assignment_mode",
         c"Vector assignment mode used by SuperKMeans during IVF index build and merge",
-        c"When 'approximate' (default), SuperKMeans routes each vector through the nearest meso clusters (controlled by paradedb.vector_assignment_meso_probes) before scoring fine centroids. When 'exact', every vector is scored against all fine centroids.",
+        c"When 'approximate' (default), SuperKMeans scores all meso centroids, orders them, and probes the fine centroids owned by the top fraction of meso clusters (controlled by paradedb.vector_assignment_meso_probe_fraction). When 'exact', every vector is scored against all fine centroids.",
         &VECTOR_ASSIGNMENT_MODE,
         GucContext::Userset,
         GucFlags::default(),
     );
 
-    GucRegistry::define_int_guc(
-        c"paradedb.vector_assignment_meso_probes",
-        c"Number of nearest meso clusters probed per vector during approximate IVF assignment",
-        c"Applies when paradedb.vector_assignment_mode is 'approximate'. Higher values probe more meso clusters and approach exact assignment; values at or above the meso cluster count fall back to exact search.",
-        &VECTOR_ASSIGNMENT_MESO_PROBES,
-        1,
-        i32::MAX,
+    GucRegistry::define_float_guc(
+        c"paradedb.vector_assignment_meso_probe_fraction",
+        c"Fraction of nearest meso clusters probed per vector during approximate IVF assignment",
+        c"Applies when paradedb.vector_assignment_mode is 'approximate'. Each vector scores all meso centroids, orders them, and probes the fine centroids of the top ceil(n_meso * fraction) meso clusters (at least 1). Setting 1.0 falls back to exact search.",
+        &VECTOR_ASSIGNMENT_MESO_PROBE_FRACTION,
+        0.000001,
+        1.0,
         GucContext::Userset,
         GucFlags::default(),
     );

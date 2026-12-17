@@ -35,12 +35,12 @@ serde_json.workspace = true
 tantivy.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-superkmeans = { git = "https://github.com/paradedb/superkmeans-rs", package = "superkmeans-rs", rev = "cbe7fcc6ee8ce6b88cd10ef3192c8f6eba056383", features = [
+superkmeans = { git = "https://github.com/paradedb/superkmeans-rs", package = "superkmeans-rs", rev = "5e7b6e1c2f12ef1a77494b5de21973ee94a1f4ae", features = [
   "accelerate",
 ] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-superkmeans = { git = "https://github.com/paradedb/superkmeans-rs", package = "superkmeans-rs", rev = "cbe7fcc6ee8ce6b88cd10ef3192c8f6eba056383", features = [
+superkmeans = { git = "https://github.com/paradedb/superkmeans-rs", package = "superkmeans-rs", rev = "5e7b6e1c2f12ef1a77494b5de21973ee94a1f4ae", features = [
   "openblas",
 ] }
 

@@ -847,7 +847,9 @@ mod tests {
 
     #[pg_test]
     fn test_vector_assignment_mode_gucs() {
-        use tantivy::vector::clustering::{AssignmentMode, DEFAULT_APPROXIMATE_MESO_PROBES};
+        use tantivy::vector::clustering::{
+            AssignmentMode, DEFAULT_APPROXIMATE_MESO_PROBE_FRACTION,
+        };
 
         assert_eq!(
             Spi::get_one::<String>("SHOW paradedb.vector_assignment_mode")
@@ -856,15 +858,15 @@ mod tests {
             Some("approximate")
         );
         assert_eq!(
-            Spi::get_one::<String>("SHOW paradedb.vector_assignment_meso_probes")
+            Spi::get_one::<String>("SHOW paradedb.vector_assignment_meso_probe_fraction")
                 .unwrap()
                 .as_deref(),
-            Some(DEFAULT_APPROXIMATE_MESO_PROBES.to_string().as_str())
+            Some("0.25")
         );
         assert_eq!(
             gucs::vector_assignment_mode(),
             AssignmentMode::Approximate {
-                meso_probes: DEFAULT_APPROXIMATE_MESO_PROBES,
+                meso_probe_fraction: DEFAULT_APPROXIMATE_MESO_PROBE_FRACTION,
             }
         );
 
@@ -920,13 +922,15 @@ mod tests {
         assert_ivf_valid();
 
         Spi::run(
-            "SET LOCAL paradedb.vector_assignment_meso_probes = 2;
+            "SET LOCAL paradedb.vector_assignment_meso_probe_fraction = 0.5;
              REINDEX INDEX vector_assignment_guc_idx;",
         )
         .unwrap();
         assert_eq!(
             gucs::vector_assignment_mode(),
-            AssignmentMode::Approximate { meso_probes: 2 }
+            AssignmentMode::Approximate {
+                meso_probe_fraction: 0.5,
+            }
         );
         assert_ivf_valid();
 

@@ -600,20 +600,20 @@ impl SearchField {
         matches!(self.field_type, SearchFieldType::NumericBytes(..))
     }
 
-    pub fn supports_positions(&self) -> bool {
-        let tokenizer = self.field_config.tokenizer();
-
-        // these tokenizers only emit one token, so they implicitly "support" positions
-        #[allow(deprecated)]
-        if matches!(
-            tokenizer,
+    /// Whether this field's tokenizer emits at most one token per value.
+    #[allow(deprecated)]
+    pub fn is_single_token_tokenizer(&self) -> bool {
+        matches!(
+            self.field_config.tokenizer(),
             Some(SearchTokenizer::Keyword)
                 | Some(SearchTokenizer::KeywordDeprecated)
                 | Some(SearchTokenizer::Raw(..))
                 | Some(SearchTokenizer::LiteralNormalized(..))
-        ) {
-            return true;
-        }
+        )
+    }
+
+    pub fn supports_positions(&self) -> bool {
+        let tokenizer = self.field_config.tokenizer();
 
         let has_positions = self
             .field_entry
@@ -970,5 +970,66 @@ mod tests {
         let schema = builder.build();
         let sf = super::SearchField::for_testing(field, &schema, field_type, field_config);
         assert_eq!(sf.exact_fast_field_for_term_set(), expected);
+    }
+
+    #[rstest]
+    #[case::literal_basic(
+        serde_json::json!({ "tokenizer": { "type": "raw" } }),
+        true,
+        false
+    )]
+    #[case::literal_position(
+        serde_json::json!({ "tokenizer": { "type": "raw" }, "record": "position" }),
+        true,
+        true
+    )]
+    #[case::literal_normalized_basic(
+        serde_json::json!({ "tokenizer": { "type": "literal_normalized" } }),
+        true,
+        false
+    )]
+    #[case::literal_normalized_position(
+        serde_json::json!({ "tokenizer": { "type": "literal_normalized" }, "record": "position" }),
+        true,
+        true
+    )]
+    #[case::keyword_basic(
+        serde_json::json!({ "tokenizer": { "type": "keyword" } }),
+        true,
+        false
+    )]
+    #[case::simple_basic(
+        serde_json::json!({ "tokenizer": { "type": "default" }, "record": "basic" }),
+        false,
+        false
+    )]
+    #[case::simple_position(
+        serde_json::json!({ "tokenizer": { "type": "default" }, "record": "position" }),
+        false,
+        true
+    )]
+    #[case::ngram_no_positions(
+        serde_json::json!({ "tokenizer": { "type": "ngram", "min_gram": 3, "max_gram": 3, "prefix_only": false } }),
+        false,
+        false
+    )]
+    fn test_supports_positions_reflects_indexed_record_option(
+        #[case] text_json: serde_json::Value,
+        #[case] expected_single_token: bool,
+        #[case] expected_supports_positions: bool,
+    ) {
+        let field_config = SearchFieldConfig::text_from_json(text_json).unwrap();
+        let opts: TextOptions = field_config.clone().into();
+        let mut builder = tantivy::schema::Schema::builder();
+        let field = builder.add_text_field("body", opts);
+        let schema = builder.build();
+        let sf = super::SearchField::for_testing(
+            field,
+            &schema,
+            SearchFieldType::Text(pg_sys::TEXTOID),
+            field_config,
+        );
+        assert_eq!(sf.is_single_token_tokenizer(), expected_single_token);
+        assert_eq!(sf.supports_positions(), expected_supports_positions);
     }
 }

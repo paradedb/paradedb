@@ -1212,7 +1212,23 @@ unsafe extern "C-unwind" fn object_access_hook(
         prev(access, class_id, object_id, sub_id, arg);
     }
 
-    if access == pg_sys::ObjectAccessType::OAT_DROP && class_id == pg_sys::RelationRelationId {
+    if access != pg_sys::ObjectAccessType::OAT_DROP {
+        return;
+    }
+    if class_id == pg_sys::DatabaseRelationId {
+        super::cleanup::dropping_database(object_id);
+    } else if class_id == pg_sys::RelationRelationId {
         invalidate_index(pg_sys::MyDatabaseId, object_id);
+        if sub_id == 0 {
+            // SAFETY: PostgreSQL passes ObjectAccessDrop for OAT_DROP.
+            let flags = (*arg.cast::<pg_sys::ObjectAccessDrop>()).dropflags;
+            super::cleanup::dropping_index(
+                pg_sys::LockRelId {
+                    dbId: pg_sys::MyDatabaseId,
+                    relId: object_id,
+                },
+                flags & pg_sys::PERFORM_DELETION_CONCURRENTLY as i32 != 0,
+            );
+        }
     }
 }

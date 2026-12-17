@@ -31,9 +31,9 @@ use crate::api::{
     CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
 };
 use crate::gucs;
-use crate::index::directory::utils::load_metas;
+use crate::index::directory::utils::visible_segment_count;
 use crate::index::fast_fields_helper::FFHelper;
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, SegmentPins, SegmentView};
+use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, ReaderDirectory, SegmentPins, SegmentView};
 use crate::index::reader::io_stats;
 use crate::index::reader::scorer::{DeferredScorer, LazyWeight, ScorerIter};
 use crate::index::reader::sort_by_range::SortByRange;
@@ -49,7 +49,7 @@ use crate::postgres::options::{SortByDirection, SortByField};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::KeySet;
-use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
+use crate::postgres::storage::metadata::CleanupAdmission;
 use crate::postgres::types::TantivyValue;
 use crate::query::SearchQueryInput;
 use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
@@ -69,7 +69,7 @@ use tantivy::collector::sort_key::{
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
-use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
+use tantivy::index::{Index, Order, SegmentId};
 use tantivy::query::{
     ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
 };
@@ -769,7 +769,7 @@ pub struct SearchIndexReader {
     scan_init_ns: u64,
     /// The directory `underlying_index` opened over; kept to capture this reader's
     /// [`SegmentView`].
-    directory: MVCCDirectory,
+    directory: ReaderDirectory,
 
     vector_segments_valid: OnceCell<tantivy::Result<()>>,
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
@@ -780,9 +780,6 @@ pub struct SearchIndexReader {
     pub vector_segment_info: bool,
     pruning_estimate: OnceLock<SegmentPruningEstimate>,
     candidate_segments: Arc<[OnceLock<bool>]>,
-
-    // Keep cleanup admission alive across reader clones.
-    _cleanup_lock: Arc<CleanupAdmission>,
 }
 
 /// A queryless snapshot of visible segments used to initialize parallel JoinScan and
@@ -823,6 +820,7 @@ impl Clone for SearchIndexReader {
             total_docs: self.total_docs,
             index_created_by_version: self.index_created_by_version,
             scan_init_ns: self.scan_init_ns,
+            // Keep cleanup admission alive across reader clones.
             directory: self.directory.clone(),
             vector_segments_valid: self.vector_segments_valid.clone(),
             vector_routing_plan: self.vector_routing_plan.clone(),
@@ -831,7 +829,6 @@ impl Clone for SearchIndexReader {
             vector_segment_info: self.vector_segment_info,
             pruning_estimate: self.pruning_estimate.clone(),
             candidate_segments: Arc::clone(&self.candidate_segments),
-            _cleanup_lock: self._cleanup_lock.clone(),
         }
     }
 }
@@ -977,8 +974,7 @@ pub mod test_support {
 
 #[derive(Clone)]
 struct IndexComponents {
-    cleanup_lock: Arc<CleanupAdmission>,
-    directory: MVCCDirectory,
+    directory: ReaderDirectory,
     index: Index,
     /// Statistics of `searcher`'s segments, opened on first use. Built once per open, so readers
     /// sharing a manifest share one lazily opened cache.
@@ -1244,11 +1240,7 @@ impl SearchIndexReader {
         let _metadata = io_stats.as_ref().map(|stats| stats.external("Metadata"));
         #[cfg(any(test, feature = "pg_test"))]
         test_support::INDEX_COMPONENT_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let cleanup_lock = Arc::new(MetaPage::open(index_relation).cleanup_lock_for_reader());
-
-        let mut directory = mvcc_style.directory(index_relation);
-        directory.io_stats = io_stats;
-        let mut index = crate::index::open_index(directory.clone())?;
+        let (directory, mut index) = ReaderDirectory::open(index_relation, mvcc_style, io_stats)?;
         index.settings_mut().bitmap_postings.use_for_queries = gucs::enable_bitmap_postings();
         let total_segment_count = directory
             .total_segment_count()
@@ -1269,7 +1261,6 @@ impl SearchIndexReader {
         let segment_stats_snapshot = SegmentStatsSnapshot::capture(&searcher, &directory);
 
         Ok(IndexComponents {
-            cleanup_lock,
             directory,
             index,
             segment_stats_snapshot,
@@ -1399,7 +1390,6 @@ impl SearchIndexReader {
         planstate: Option<NonNull<pgrx::pg_sys::PlanState>>,
     ) -> Result<Self> {
         let IndexComponents {
-            cleanup_lock,
             directory,
             index,
             segment_stats_snapshot,
@@ -1460,7 +1450,6 @@ impl SearchIndexReader {
             index_created_by_version,
             scan_init_ns: 0,
             directory,
-            _cleanup_lock: cleanup_lock,
             vector_segments_valid: OnceCell::new(),
             vector_routing_plan: None,
             vector_filter_strategy: None,
@@ -1503,8 +1492,9 @@ impl SearchIndexReader {
         self.directory.segment_pins()
     }
 
+    /// Keep this view protected while fast fields can still yield heap CTIDs.
     pub fn cleanup_admission(&self) -> Arc<CleanupAdmission> {
-        self._cleanup_lock.clone()
+        self.directory.admission()
     }
 
     pub fn need_scores(&self) -> bool {
@@ -1838,16 +1828,8 @@ impl SearchIndexReader {
         } else {
             // SAFETY: `index_relation` is an open pg_search index whose schema is `schema`, read
             // in a transaction during planning.
-            unsafe {
-                load_metas(
-                    index_relation,
-                    &SegmentMetaInventory::default(),
-                    &MvccSatisfies::LargestSegment,
-                    schema.tantivy_schema(),
-                )
-            }
-            .expect("custom_scan: should be able to read the segment list")
-            .total_segments
+            unsafe { visible_segment_count(index_relation, schema.tantivy_schema()) }
+                .expect("custom_scan: should be able to read the segment list")
         }
     }
 

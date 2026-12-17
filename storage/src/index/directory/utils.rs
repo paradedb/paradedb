@@ -17,7 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::api::{HashMap, HashSet};
-use crate::index::mvcc::{MvccSatisfies, PinCushion};
+use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, PinCushion, VacuumBatch};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -60,16 +60,25 @@ pub fn save_settings(indexrel: &PgSearchRelation, tantivy_settings: &IndexSettin
     Ok(())
 }
 
-pub unsafe fn save_new_metas(
-    indexrel: &PgSearchRelation,
+/// Publish a batch of segment changes to readers atomically.
+///
+/// # Safety
+/// Keep the index open. VACUUM must reserve cleanup before publishing deletions.
+pub(super) unsafe fn save_new_metas(
+    directory: &MVCCDirectory,
     new_meta: &IndexMeta,
     prev_meta: &IndexMeta,
     directory_entries: &mut HashMap<PathBuf, FileEntry>,
     deferred_ctids: &[u64],
 ) -> Result<()> {
+    let indexrel = directory.indexrel();
+    if matches!(&*directory.mvcc_style, MvccSatisfies::Vacuum) {
+        anyhow::bail!("cannot publish segment changes through a VACUUM scan");
+    }
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
-    let mut segment_metas_linked_list = MetaPage::open(indexrel).segment_metas();
+    let metapage = MetaPage::open(indexrel);
+    let mut segment_metas_linked_list = metapage.segment_metas();
     let mut linked_list = segment_metas_linked_list.atomically();
 
     let incoming_segments = new_meta
@@ -360,31 +369,80 @@ pub unsafe fn save_new_metas(
     }
 
     // atomically replace the SegmentMetaEntry list, and then mark any orphaned files deleted.
-    linked_list.commit();
+    match &*directory.mvcc_style {
+        MvccSatisfies::VacuumDelete(VacuumBatch::Final)
+        | MvccSatisfies::VacuumMerge {
+            batch: VacuumBatch::Final,
+            ..
+        } => linked_list.commit_with(|| metapage.publish_cleanup()),
+        _ => linked_list.commit(),
+    }
 
     Ok(())
 }
 
-pub struct LoadedMetas {
+/// Visible segment metadata whose pins are held by the loading directory.
+pub(super) struct LoadedMetas {
     pub entries: Vec<SegmentMetaEntry>,
     pub meta: IndexMeta,
-    pub pin_cushion: PinCushion,
     pub total_segments: usize,
     pub total_docs: usize,
 }
 
-pub unsafe fn load_metas(
+/// Estimate the number of visible segments without exposing a CTID-bearing view.
+///
+/// # Safety
+/// Keep the index open and pass its schema.
+pub unsafe fn visible_segment_count(
+    indexrel: &PgSearchRelation,
+    schema: &Schema,
+) -> tantivy::Result<usize> {
+    Ok(read_metas(
+        indexrel,
+        &SegmentMetaInventory::default(),
+        &MvccSatisfies::LargestSegment,
+        schema,
+        &mut PinCushion::default(),
+        |_| {},
+    )?
+    .total_segments)
+}
+
+/// Capture the visible segments and the pins that keep them available.
+///
+/// # Safety
+/// The index must remain open and the schema must belong to it.
+pub(super) unsafe fn load_metas(
+    directory: &MVCCDirectory,
+    inventory: &SegmentMetaInventory,
+    tantivy_schema: &Schema,
+) -> tantivy::Result<LoadedMetas> {
+    let mut pins = PinCushion::default();
+    let metas = read_metas(
+        directory.indexrel(),
+        inventory,
+        &directory.mvcc_style,
+        tantivy_schema,
+        &mut pins,
+        |metadata| directory.admit_under_header(metadata),
+    )?;
+    directory.install_pins(pins);
+    Ok(metas)
+}
+
+unsafe fn read_metas(
     indexrel: &PgSearchRelation,
     inventory: &SegmentMetaInventory,
     solve_mvcc: &MvccSatisfies,
     tantivy_schema: &Schema,
+    pin_cushion: &mut PinCushion,
+    admit_under_header: impl Fn(&MetaPage),
 ) -> tantivy::Result<LoadedMetas> {
     let mut total_segments = 0;
     let mut total_docs = 0usize;
     let mut alive_segments = vec![];
     let mut alive_entries = vec![];
     let mut opstamp = None;
-    let mut pin_cushion = PinCushion::default();
 
     // Collect segments from each relevant list.
     let metapage = MetaPage::open(indexrel);
@@ -402,7 +460,11 @@ pub unsafe fn load_metas(
 
     loop {
         // Find all relevant segments in this list.
-        segment_metas.for_each(|bman, mut entry| {
+        let admit = || {
+            // VACUUM can switch locks between the live list and the garbage list.
+            admit_under_header(&metapage);
+        };
+        segment_metas.for_each_after_lock(admit, |bman, mut entry| {
             // Skip unrelated segments before recycling checks touch their pin-test buffers.
             if matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_))
                 && !replay_ids.contains(&entry.segment_id())
@@ -424,9 +486,9 @@ pub unsafe fn load_metas(
                 matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_) if replay_ids.contains(&entry.segment_id()))
 
                     // vacuum sees all non-retired segments
-                    || (matches!(solve_mvcc, MvccSatisfies::Vacuum) && entry.xmax() == pg_sys::InvalidTransactionId)
+                    || (matches!(solve_mvcc, MvccSatisfies::Vacuum | MvccSatisfies::VacuumDelete(_)) && entry.xmax() == pg_sys::InvalidTransactionId)
 
-                    || (matches!(solve_mvcc, MvccSatisfies::VacuumMerge { live_ctids } if live_ctids.contains_key(&entry.segment_id()))
+                    || (matches!(solve_mvcc, MvccSatisfies::VacuumMerge { live_ctids, .. } if live_ctids.contains_key(&entry.segment_id()))
                         && entry.xmax() == pg_sys::InvalidTransactionId)
 
                     // a snapshot or ::LargestSegment can see any that are visible in its snapshot
@@ -463,7 +525,7 @@ pub unsafe fn load_metas(
             }
 
             let mut tantivy_meta = entry.as_tantivy();
-            if let MvccSatisfies::VacuumMerge { live_ctids } = solve_mvcc {
+            if let MvccSatisfies::VacuumMerge { live_ctids, .. } = solve_mvcc {
                 let live_ctids = &live_ctids[&entry.segment_id()];
                 assert!(entry.is_mutable() && entry.is_mergeable(indexrel));
                 assert!(live_ctids.len() <= entry.num_docs());
@@ -564,7 +626,6 @@ pub unsafe fn load_metas(
             // Older segments can lack these optional components; readers fall back when absent.
             persisted_custom_extensions: vec![STATS_EXT.to_string(), CTID_MAP_EXT.to_string()],
         },
-        pin_cushion,
         total_segments,
         total_docs,
     })

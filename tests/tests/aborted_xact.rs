@@ -139,7 +139,7 @@ async fn cleanup_lock_wait_cancelled_then_retried(database: Db) -> anyhow::Resul
 
 #[rstest]
 #[tokio::test]
-async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> anyhow::Result<()> {
+async fn vacuum_waits_only_for_readers_of_the_previous_view(database: Db) -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
 
     let mut observer = database.connection().await;
@@ -149,23 +149,39 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
     observer.execute(
         "CREATE EXTENSION IF NOT EXISTS pg_search; \
          CREATE TABLE cleanup_admission (id int PRIMARY KEY, body text) WITH (autovacuum_enabled=false); \
-         INSERT INTO cleanup_admission SELECT g, 'hello world' FROM generate_series(1,5000) g; \
-         CREATE INDEX cleanup_admission_idx ON cleanup_admission USING paradedb (id,body); \
-         DELETE FROM cleanup_admission WHERE id<=100",
+         CREATE INDEX cleanup_admission_idx ON cleanup_admission USING paradedb (id,body) \
+         WITH (mutable_segment_rows=0, layer_sizes='0', background_layer_sizes='0')",
     ).await?;
+    // Parallel BaseScan needs separate segments to distribute to workers.
+    for start in (1..=5000).step_by(1000) {
+        sqlx::query("INSERT INTO cleanup_admission SELECT g, 'hello world' FROM generate_series($1::int, $1+999) g")
+            .bind(start)
+            .execute(&mut observer)
+            .await?;
+    }
+    observer
+        .execute("DELETE FROM cleanup_admission WHERE id<=100")
+        .await?;
     wait_for_vacuum_horizon(&mut reader).await?;
     reader.execute("SET statement_timeout='10s'; BEGIN; DECLARE c CURSOR FOR SELECT id FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0); FETCH 1 FROM c").await?;
-    let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='page' AND relation='cleanup_admission_idx'::regclass AND mode='ShareLock' AND granted)").fetch_one(&mut reader).await?;
-    assert!(held, "cursor did not retain cleanup admission");
+    let held_page = "SELECT page FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='page'
+                     AND relation='cleanup_admission_idx'::regclass AND mode='ShareLock' AND granted";
+    let old_page: i32 = sqlx::query_scalar(held_page).fetch_one(&mut reader).await?;
     vacuum.execute("SET statement_timeout='10s'").await?;
-    late_reader.execute("SET statement_timeout='10s'").await?;
+    let vacuum_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut vacuum)
+        .await?;
     let vacuum_task = tokio::spawn(async move { vacuum.execute("VACUUM cleanup_admission").await });
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let queued: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='page' \
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND locktype='page' AND page=$2 \
              AND relation='cleanup_admission_idx'::regclass AND mode='ExclusiveLock' AND NOT granted)",
-        ).fetch_one(&mut observer).await?;
+        )
+        .bind(vacuum_pid)
+        .bind(old_page)
+        .fetch_one(&mut observer)
+        .await?;
         if queued {
             break;
         }
@@ -181,30 +197,19 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let late_task = tokio::spawn(async move {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)",
-        )
+    // Keep the new cursor open until VACUUM returns to catch a wait on both locks.
+    late_reader.execute("SET statement_timeout='3s'; BEGIN; DECLARE fresh CURSOR FOR SELECT id FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0); FETCH 1 FROM fresh").await?;
+    let late_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)",
+    )
+    .fetch_one(&mut late_reader)
+    .await?;
+    assert_eq!(late_count, 4900);
+    let fresh_page: i32 = sqlx::query_scalar(held_page)
         .fetch_one(&mut late_reader)
-        .await
-    });
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let queued: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM pg_locks WHERE locktype='page' \
-             AND relation='cleanup_admission_idx'::regclass AND mode='ShareLock' AND NOT granted)",
-        )
-        .fetch_one(&mut observer)
         .await?;
-        if queued {
-            break;
-        }
-        anyhow::ensure!(
-            Instant::now() < deadline,
-            "new reader bypassed queued VACUUM"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    assert_ne!(fresh_page, old_page);
+    assert!(!vacuum_task.is_finished());
     let nested: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)",
     )
@@ -221,18 +226,48 @@ async fn vacuum_admission_allows_existing_readers_to_finish(database: Db) -> any
             "SET force_parallel_mode=on"
         })
         .await?;
-    reader.execute("SET paradedb.enable_custom_scan=false; SET paradedb.enable_aggregate_custom_scan=false; SET max_parallel_workers_per_gather=2; SET parallel_setup_cost=0; SET parallel_tuple_cost=0; SET min_parallel_table_scan_size=0; SET min_parallel_index_scan_size=0").await?;
-    let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (ANALYZE, COSTS OFF) SELECT count(*) FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)")
-        .fetch_all(&mut reader).await?;
-    assert!(
-        plan.iter().any(|line| line
-            .split_once("Workers Launched:")
-            .is_some_and(|(_, count)| count.trim().parse::<u32>().is_ok_and(|n| n > 0))),
-        "parallel reader was not exercised: {plan:?}"
-    );
+    reader.execute("SET paradedb.enable_aggregate_custom_scan=false; SET max_parallel_workers_per_gather=2; SET parallel_setup_cost=0; SET parallel_tuple_cost=0; SET min_parallel_table_scan_size=0; SET min_parallel_index_scan_size=0; SET paradedb.min_rows_per_worker=0").await?;
+    for custom in [false, true] {
+        reader
+            .execute(if custom {
+                "SET paradedb.enable_custom_scan=true"
+            } else {
+                "SET paradedb.enable_custom_scan=false"
+            })
+            .await?;
+        let plan: Vec<String> = sqlx::query_scalar("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) SELECT id FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)")
+            .fetch_all(&mut reader).await?;
+        let expected_scan = if custom {
+            "Parallel Custom Scan (ParadeDB Base Scan)"
+        } else {
+            // A single-copy Gather can launch a worker for a serial Index Scan.
+            "Parallel Index Scan using cleanup_admission_idx"
+        };
+        assert!(
+            plan.iter().any(|line| line.contains(expected_scan)),
+            "unexpected cleanup admission plan: {plan:?}"
+        );
+        assert!(
+            plan.iter().any(|line| line
+                .split_once("Workers Launched:")
+                .is_some_and(|(_, count)| count.trim().parse::<u32>().is_ok_and(|n| n > 0))),
+            "parallel reader was not exercised: {plan:?}"
+        );
+        let mut ids: Vec<i32> = sqlx::query_scalar(
+            "SELECT id FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0)",
+        )
+        .fetch_all(&mut reader)
+        .await?;
+        ids.sort_unstable();
+        assert_eq!(ids, (101..=5000).collect::<Vec<_>>());
+    }
     reader.execute("FETCH 1 FROM c; COMMIT").await?;
     vacuum_task.await??;
-    assert_eq!(late_task.await??, 4900);
+    let next_id: i32 = sqlx::query_scalar("FETCH 1 FROM fresh")
+        .fetch_one(&mut late_reader)
+        .await?;
+    assert!((101..=5000).contains(&next_id));
+    late_reader.execute("COMMIT").await?;
     let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype='page' AND relation='cleanup_admission_idx'::regclass")
         .fetch_one(&mut observer).await?;
     assert_eq!(locks, 0);

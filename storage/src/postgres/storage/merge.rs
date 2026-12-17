@@ -59,7 +59,7 @@ impl MergeLock {
         indexrel: &PgSearchRelation,
         block_number: pg_sys::BlockNumber,
     ) -> Option<Self> {
-        let mut bman = BufferManager::new(indexrel);
+        let bman = BufferManager::new(indexrel);
         let buffer = bman.get_buffer_conditional(block_number)?;
         Some(Self::from_buffer(bman, buffer))
     }

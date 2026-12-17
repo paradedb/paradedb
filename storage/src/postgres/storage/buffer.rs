@@ -393,6 +393,16 @@ crate::impl_safe_drop!(BufferMut, |self| {
 });
 
 impl BufferMut {
+    /// Run `published` under the content lock after the page update.
+    /// Generic WAL edits a private copy until `GenericXLogFinish`.
+    pub(super) fn finish_before_unlock(mut self, published: impl FnOnce()) {
+        unsafe { finish_xlog(&mut self) };
+        // Drop must not finish the same WAL record twice.
+        self.style = XlogStyle::Unlogged;
+        self.dirty = false;
+        published();
+    }
+
     /// Pins and exclusively locks an existing main-fork block for WAL redo, returning `None` when
     /// the block does not exist (`RBM_NORMAL_NO_LOG`, matching `XLogReadBufferForRedo`).
     pub(crate) unsafe fn read_for_redo(
@@ -1228,8 +1238,8 @@ impl BufferManager {
         buffer
     }
 
-    #[allow(dead_code)]
-    pub fn get_buffer_conditional(&mut self, blockno: pg_sys::BlockNumber) -> Option<BufferMut> {
+    /// Try to take the exclusive content lock without waiting for other holders.
+    pub fn get_buffer_conditional(&self, blockno: pg_sys::BlockNumber) -> Option<BufferMut> {
         unsafe {
             let pg_buffer = self.rbufacc.get_buffer(blockno, None);
             if pg_sys::ConditionalLockBuffer(pg_buffer) {

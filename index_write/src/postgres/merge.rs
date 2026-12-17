@@ -29,8 +29,7 @@ use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry};
 use crate::postgres::storage::buffer::BufferManager;
 use crate::postgres::storage::fsm::FreeSpaceManager;
-use crate::postgres::storage::merge::MergeLock;
-use crate::postgres::storage::metadata::{MergePins, MetaPage};
+use crate::postgres::storage::metadata::{MergeSelection, MetaPage};
 use crate::postgres::{IsLogicalWorker, PgSearchRelation};
 use common::dst;
 
@@ -356,7 +355,7 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
     }
     let target_segment_count = index.target_segment_count();
     let metadata = MetaPage::open(index);
-    let (merge_pins, merge_lock) = if matches!(style, MergeStyle::Background) {
+    let selection = if matches!(style, MergeStyle::Background) {
         if VacuumSignal::new(index.oid()).wants_cancel() {
             return Ok(false);
         }
@@ -365,18 +364,23 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
         };
         locks
     } else {
-        (metadata.pin_merge(), metadata.acquire_merge_lock())
+        metadata.pin_and_lock_merge()
     };
     let merger = SearchIndexMerger::open(index, MvccSatisfies::Mergeable)?;
     let mut merge_policy = LayeredMergePolicy::new(layer_sizes.combined());
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::selection_pause();
-    merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
+    merge_policy.set_mergeable_segment_entries(&metadata, selection.lock(), &merger);
     let (candidates, largest_layer_size, skipped) = merge_policy.simulate_supported(&merger)?;
     warn_unsupported_vector_merge(index, skipped);
     let no_candidates = matches!(style, MergeStyle::Background)
         && candidates.is_empty()
-        && merge_lock.merge_list().list_segment_ids().next().is_none()
+        && selection
+            .lock()
+            .merge_list()
+            .list_segment_ids()
+            .next()
+            .is_none()
         && metadata.vacuum_list().read_list().is_empty();
     let needs_background_merge =
         layer_sizes.user_configured_background_layers() && !candidates.is_empty();
@@ -423,8 +427,7 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
                 index,
                 merger,
                 std::slice::from_ref(candidate),
-                merge_lock,
-                merge_pins,
+                selection,
                 MergeMode::Foreground,
                 current_xid,
                 next_xid,
@@ -535,17 +538,16 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
         }
         let mut merge_policy = LayeredMergePolicy::new(layer_sizes.combined());
 
-        let merge_pins = metadata.pin_merge();
         // this ensures there's only one merge running at a time for the given index,
         // while the lock is held
-        let merge_lock = metadata.acquire_merge_lock();
+        let selection = metadata.pin_and_lock_merge();
 
         PgTryBuilder::new(AssertUnwindSafe(|| {
             let merger = SearchIndexMerger::open(&index, MvccSatisfies::Mergeable)
                 .expect("should be able to open merger");
             #[cfg(feature = "pg_test")]
             crate::postgres::storage::coordination_test::selection_pause();
-            merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
+            merge_policy.set_mergeable_segment_entries(&metadata, selection.lock(), &merger);
             let (mut candidates, _, skipped) = merge_policy
                 .simulate_supported(&merger)
                 .expect("should be able to validate merge candidates");
@@ -557,8 +559,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
                 &index,
                 merger,
                 &candidates,
-                merge_lock,
-                merge_pins,
+                selection,
                 MergeMode::Background,
                 current_xid,
                 next_xid,
@@ -582,13 +583,11 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
 }
 
 #[inline]
-#[allow(clippy::too_many_arguments)]
 pub unsafe fn merge_index(
     indexrel: &PgSearchRelation,
     merger: SearchIndexMerger,
     merge_candidates: &[LayeredMergeCandidate],
-    merge_lock: MergeLock,
-    merge_pins: MergePins,
+    selection: MergeSelection,
     mode: MergeMode,
     current_xid: pg_sys::FullTransactionId,
     next_xid: pg_sys::FullTransactionId,
@@ -607,20 +606,22 @@ pub unsafe fn merge_index(
         .expect("should be able to adjust merger pins");
 
     let ncandidates = merge_candidates.len();
-    if ncandidates > 0 {
-        // record all the segments the SearchIndexMerger can see, as those are the ones that
-        // could be merged
-        let merge_entry = merge_lock
-            .merge_list()
-            .add_segment_ids(
-                merge_candidates
-                    .iter()
-                    .flat_map(|(_, candidate)| &candidate.0),
-                current_xid,
-            )
-            .expect("should be able to write current merge segment_id list");
-        drop(merge_lock);
-
+    if ncandidates == 0 {
+        return;
+    }
+    // record all the segments the SearchIndexMerger can see, as those are the ones that
+    // could be merged
+    let merge_entry = selection
+        .lock()
+        .merge_list()
+        .add_segment_ids(
+            merge_candidates
+                .iter()
+                .flat_map(|(_, candidate)| &candidate.0),
+            current_xid,
+        )
+        .expect("should be able to write current merge segment_id list");
+    selection.with_pins(|| {
         #[cfg(feature = "pg_test")]
         crate::postgres::storage::coordination_test::merge_pause();
 
@@ -705,10 +706,7 @@ pub unsafe fn merge_index(
                 panic!("failed to merge: {e:?}");
             }
         }
-    } else {
-        drop(merge_lock);
-    }
-    drop(merge_pins);
+    });
 }
 
 ///

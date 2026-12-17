@@ -20,11 +20,13 @@
 //! shared work assignment / telemetry IPC.
 
 use std::cell::RefCell;
+use std::mem::DropGuard;
 use std::os::raw::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::index::mvcc::SegmentPins;
 use crate::index::reader::io_stats::Trace;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::basescan::BaseScan;
@@ -102,9 +104,23 @@ impl ParallelScanHandle {
 }
 
 struct BaseScanDsmDetach {
+    // Workers can still replay this view after the leader replaces its reader.
+    _published_view: SegmentPins,
     parallel: ParallelScanHandle,
     trace: Option<Trace>,
     runtime_shutdown: Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>>,
+}
+
+// on_dsm_detach can fail while allocating the callback, leaving the payload unclaimed.
+fn register_detach<T>(payload: Box<T>, register: impl FnOnce(*mut T)) {
+    // We intentionally do NOT use `impl_safe_drop!` here because a failed registration
+    // must reclaim the Rust box during unwinding. Its fields guard their own PostgreSQL cleanup.
+    let pending = DropGuard::new(Box::into_raw(payload), |ptr| {
+        // SAFETY: until registration succeeds this guard owns the only raw box.
+        unsafe { drop(Box::from_raw(ptr)) };
+    });
+    register(*pending);
+    let _ = DropGuard::dismiss(pending);
 }
 
 // LIMIT can shut down the leader scan before its workers; collect after Gather joins them.
@@ -118,6 +134,7 @@ unsafe extern "C-unwind" fn on_basescan_dsm_detach(
     arg: pg_sys::Datum,
 ) {
     let BaseScanDsmDetach {
+        _published_view,
         parallel,
         trace,
         runtime_shutdown,
@@ -174,15 +191,23 @@ impl ParallelQueryCapable for BaseScan {
             if !(*pcxt).seg.is_null() {
                 let runtime_shutdown = state.custom_state_mut().alloc_dsm_runtime_shutdown_slot();
                 let callback = Box::new(BaseScanDsmDetach {
+                    _published_view: state
+                        .custom_state()
+                        .search_reader
+                        .as_ref()
+                        .expect("parallel scan must have a reader to publish")
+                        .segment_pins(),
                     parallel: ParallelScanHandle::new(pscan_state, ParallelRole::Leader),
                     trace: state.custom_state().io_trace.clone(),
                     runtime_shutdown,
                 });
-                pg_sys::on_dsm_detach(
-                    (*pcxt).seg,
-                    Some(on_basescan_dsm_detach),
-                    pg_sys::Datum::from(Box::into_raw(callback)),
-                );
+                register_detach(callback, |ptr| {
+                    pg_sys::on_dsm_detach(
+                        (*pcxt).seg,
+                        Some(on_basescan_dsm_detach),
+                        pg_sys::Datum::from(ptr),
+                    );
+                });
             }
 
             // The leader owns the bitmap build: build in this scan's own DSA area,
@@ -346,5 +371,29 @@ unsafe fn leader_publish_bitmap(
         && let Some(source) = state.custom_state().bitmap_exec.as_ref().unwrap().source()
     {
         cell.fill(source);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::register_detach;
+    use std::rc::Rc;
+
+    #[test]
+    fn detach_registration_transfers_ownership_only_on_success() {
+        let view = Rc::new(());
+        let failed = std::panic::catch_unwind(|| {
+            register_detach(Box::new(view.clone()), |_| panic!("registration failed"));
+        });
+        assert!(failed.is_err());
+        assert_eq!(Rc::strong_count(&view), 1);
+
+        let mut installed = None;
+        register_detach(Box::new(view.clone()), |ptr| installed = Some(ptr));
+        assert_eq!(Rc::strong_count(&view), 2);
+        let ptr = installed.expect("callback installed");
+        // SAFETY: the test stands in for the sole detach callback.
+        unsafe { drop(Box::from_raw(ptr)) };
+        assert_eq!(Rc::strong_count(&view), 1);
     }
 }

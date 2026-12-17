@@ -303,9 +303,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     return;
                                 };
                                 let metadata = MetaPage::open(&index);
-                                let Some((merge_pins, merge_lock)) =
-                                    metadata.try_pin_and_lock_merge()
-                                else {
+                                let Some(selection) = metadata.try_pin_and_lock_merge() else {
                                     return;
                                 };
                                 let frozen = metadata.freeze_mutable_segments_matching(|entry| {
@@ -326,7 +324,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 let mut policy = LayeredMergePolicy::new(Vec::new());
                                 policy.set_mergeable_segment_entries(
                                     &metadata,
-                                    &merge_lock,
+                                    selection.lock(),
                                     &merger,
                                 );
                                 policy.retain(
@@ -341,8 +339,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     &index,
                                     merger,
                                     &candidates,
-                                    merge_lock,
-                                    merge_pins,
+                                    selection,
                                     MergeMode::Background,
                                     xid,
                                     xid,

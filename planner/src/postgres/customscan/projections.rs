@@ -234,6 +234,7 @@ pub unsafe fn placeholder_support(arg: Internal) -> ReturnedNodePointer {
     // emitted by our custom scan from underneath:
     // - JOIN nodes (Hash Join, Merge Join, etc.)
     // - Gather nodes (parallel aggregation)
+    // - WindowAgg nodes above a Gather Merge
     //
     // Without PlaceHolderVar, PostgreSQL may decide to re-evaluate the score function at a higher
     // level (e.g., in the Aggregate node above a Gather), which fails because scores can only be
@@ -248,6 +249,14 @@ pub unsafe fn placeholder_support(arg: Internal) -> ReturnedNodePointer {
 
         let root = (*srs).root;
         let has_aggs = !(*root).parse.is_null() && (*(*root).parse).hasAggs;
+
+        // A WindowAgg's input target keeps only plain Vars of expressions that aren't window
+        // keys, so a parallel plan's Gather Merge would drop the score and the WindowAgg would
+        // try to evaluate it itself. Window functions that our planner hook already replaced
+        // with `window_agg` placeholders are computed by our scan, so no WindowAgg is planned.
+        let has_window_funcs = !(*root).parse.is_null()
+            && (*(*root).parse).hasWindowFuncs
+            && (*(*root).parse).targetList.contains_window_func();
 
         // We walk the jointree instead of checking hasJoinRTEs because
         // anti/semi-joins (from NOT EXISTS/EXISTS sublinks pulled up by
@@ -268,8 +277,9 @@ pub unsafe fn placeholder_support(arg: Internal) -> ReturnedNodePointer {
         let reads_inheritance_parent =
             vars.len() == 1 && var_reads_inheritance_parent(root, vars[0]);
 
-        if !has_joins && !has_aggs && !reads_inheritance_parent {
-            // No joins, no aggregates and no inheritance parent - PlaceHolderVar provides no benefit
+        if !has_joins && !has_aggs && !has_window_funcs && !reads_inheritance_parent {
+            // No joins, no aggregates, no window functions and no inheritance parent -
+            // PlaceHolderVar provides no benefit
             return ReturnedNodePointer::unsupported();
         }
 

@@ -1,0 +1,110 @@
+-- Regression test for #8071: pdb.score() in ORDER BY, together with a window
+-- function, under a parallel plan.
+--
+-- With a WindowAgg above Gather Merge, PostgreSQL flattens pdb.score(id) out of
+-- the window input target, so Gather Merge did not pass the score up and the
+-- WindowAgg tried to evaluate pdb.score() itself, which fails outside a ParadeDB
+-- scan.
+CREATE EXTENSION IF NOT EXISTS pg_search;
+DROP TABLE IF EXISTS issue_8071_posts CASCADE;
+CREATE TABLE issue_8071_posts (
+    id     BIGINT  PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+    title  TEXT    NOT NULL,
+    pinned BOOLEAN NOT NULL DEFAULT false
+);
+CREATE INDEX issue_8071_posts_idx
+    ON issue_8071_posts USING paradedb (id, title)
+    WITH (mutable_segment_rows = 256);
+INSERT INTO issue_8071_posts (title, pinned)
+SELECT 'works on my machine #' || g, (g % 5 = 0)
+FROM generate_series(1, 300) AS g;
+INSERT INTO issue_8071_posts (title, pinned)
+SELECT 'ship to prod on friday #' || g, (g % 3 = 0)
+FROM generate_series(1, 300) AS g;
+-- A few rows that score higher, so the result shows the ORDER BY on the score.
+INSERT INTO issue_8071_posts (title, pinned)
+SELECT 'friday friday friday hotfix #' || g, true
+FROM generate_series(1, 3) AS g;
+-- Force the WindowAgg -> Gather Merge -> Sort -> Parallel Custom Scan plan.
+SET max_parallel_workers_per_gather = 2;
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+SET enable_indexscan TO OFF;
+EXPLAIN (VERBOSE, COSTS OFF)
+SELECT id, title, pinned, COUNT(*) OVER () AS total
+FROM issue_8071_posts
+WHERE title &&& 'friday'
+ORDER BY pdb.score(id) DESC, pinned ASC, id ASC
+LIMIT 20;
+                                                                                                     QUERY PLAN                                                                                                      
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   Output: id, title, pinned, (count(*) OVER w1), (pdb.score(id))
+   ->  WindowAgg
+         Output: id, title, pinned, count(*) OVER w1, (pdb.score(id))
+         Window: w1 AS ()
+         ->  Gather Merge
+               Output: id, title, pinned, (pdb.score(id))
+               Workers Planned: 2
+               ->  Sort
+                     Output: id, title, pinned, (pdb.score(id)), (pdb.score(id))
+                     Sort Key: (pdb.score(issue_8071_posts.id)) DESC, issue_8071_posts.pinned, issue_8071_posts.id
+                     ->  Parallel Custom Scan (ParadeDB Base Scan) on public.issue_8071_posts
+                           Output: id, title, pinned, pdb.score(id), pdb.score(id)
+                           Table: issue_8071_posts
+                           Index: issue_8071_posts_idx
+                           Worker Selection: Row-capped
+                           Exec Method: NormalScanExecState
+                           Scores: true
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"friday","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":true}}}}
+(19 rows)
+
+SELECT id, title, pinned, COUNT(*) OVER () AS total
+FROM issue_8071_posts
+WHERE title &&& 'friday'
+ORDER BY pdb.score(id) DESC, pinned ASC, id ASC
+LIMIT 20;
+ id  |             title              | pinned | total 
+-----+--------------------------------+--------+-------
+ 601 | friday friday friday hotfix #1 | t      |   303
+ 602 | friday friday friday hotfix #2 | t      |   303
+ 603 | friday friday friday hotfix #3 | t      |   303
+ 301 | ship to prod on friday #1      | f      |   303
+ 302 | ship to prod on friday #2      | f      |   303
+ 304 | ship to prod on friday #4      | f      |   303
+ 305 | ship to prod on friday #5      | f      |   303
+ 307 | ship to prod on friday #7      | f      |   303
+ 308 | ship to prod on friday #8      | f      |   303
+ 310 | ship to prod on friday #10     | f      |   303
+ 311 | ship to prod on friday #11     | f      |   303
+ 313 | ship to prod on friday #13     | f      |   303
+ 314 | ship to prod on friday #14     | f      |   303
+ 316 | ship to prod on friday #16     | f      |   303
+ 317 | ship to prod on friday #17     | f      |   303
+ 319 | ship to prod on friday #19     | f      |   303
+ 320 | ship to prod on friday #20     | f      |   303
+ 322 | ship to prod on friday #22     | f      |   303
+ 323 | ship to prod on friday #23     | f      |   303
+ 325 | ship to prod on friday #25     | f      |   303
+(20 rows)
+
+-- The score can also be selected next to the window function.
+SELECT id, pdb.score(id) > 0 AS has_score, COUNT(*) OVER () AS total
+FROM issue_8071_posts
+WHERE title &&& 'friday'
+ORDER BY pdb.score(id) DESC, pinned ASC, id ASC
+LIMIT 5;
+ id  | has_score | total 
+-----+-----------+-------
+ 601 | t         |   303
+ 602 | t         |   303
+ 603 | t         |   303
+ 301 | t         |   303
+ 302 | t         |   303
+(5 rows)
+
+RESET max_parallel_workers_per_gather;
+RESET parallel_setup_cost;
+RESET parallel_tuple_cost;
+RESET enable_indexscan;
+DROP TABLE issue_8071_posts;
